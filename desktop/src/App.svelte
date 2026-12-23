@@ -155,9 +155,20 @@
   let targetLangCode = $state('pt-BR');
   let langVerdict = $state<any | null>(null);
   let aiProviders = $state<any[]>([]);
+  let ocrProbe = $state<any | null>(null);
+  let trApiProvider = $state('openai');
+  let trApiKeyInput = $state('');
+  let trGlossaryJson = $state('{"Shadow Monarch": "Monarca das Sombras"}');
 
   // Telegram / Updates / Diagnostics (lazy)
   let telegramInfo = $state<any | null>(null);
+  let tgApiId = $state('');
+  let tgApiHash = $state('');
+  let tgPhone = $state('');
+  let tgCode = $state('');
+  let tgPassword = $state('');
+  let tgUploadMode = $state<'original' | 'translated' | 'both' | 'translatedWhenAuto'>('both');
+  let tgStatusMsg = $state('');
   let bridgeInfo = $state<any | null>(null);
   let appInfo = $state<any>({ version: '0.4.1', supportUrl: 'https://livepix.gg/projectnox' });
   let updateManifestUrl = $state('');
@@ -1839,16 +1850,106 @@
               </div>
 
             {:else if settingsOpenTab === 'telegram'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:12px;padding:20px">
-                <h3 style="margin:0">{t.telegram}</h3>
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px;padding:20px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                  <h3 style="margin:0">{t.telegram}</h3>
+                  <span class="count-pill">{telegramInfo?.libraryLoaded ? `TDLib ${telegramInfo.tdlibVersion}` : 'TDLib indisponível'}</span>
+                </div>
                 <p style="margin:0;color:var(--text-muted);font-size:0.94rem">
                   {telegramInfo?.detail ?? 'Configure a integração TDLib oficial para Telegram Nuvem e Telegram Extensão.'}
                 </p>
+                <div style="display:grid;grid-template-columns:1fr 2fr;gap:10px">
+                  <input class="nox-input" placeholder="API ID" bind:value={tgApiId} />
+                  <input class="nox-input" type="password" placeholder="API Hash" bind:value={tgApiHash} />
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button class="btn btn-primary btn-sm" onclick={async () => {
+                    const idNum = parseInt(tgApiId, 10);
+                    if (!Number.isFinite(idNum) || !tgApiHash.trim()) {
+                      tgStatusMsg = 'Informe API ID numérico e API Hash.';
+                      return;
+                    }
+                    try {
+                      await invoke('save_api_secret', { key: 'telegram_api_id', value: String(idNum) });
+                      await invoke('save_api_secret', { key: 'telegram_api_hash', value: tgApiHash.trim() });
+                      await invoke('telegram_start_session', { apiId: idNum, apiHash: tgApiHash.trim() });
+                      telegramInfo = await invoke<any>('telegram_status');
+                      tgStatusMsg = 'Sessão TDLib inicializada localmente.';
+                    } catch (e) {
+                      tgStatusMsg = typeof e === 'string' ? e : 'Erro iniciando TDLib.';
+                    }
+                  }}>Conectar TDLib</button>
+                  <button class="btn btn-tonal btn-sm" onclick={async () => {
+                    try {
+                      await invoke('telegram_send', { request: { '@type': 'requestQrCodeAuthentication', other_user_ids: [] } });
+                      const ev = await invoke<any>('telegram_poll', { timeoutMs: 1200 });
+                      tgStatusMsg = ev ? `Evento TDLib: ${ev['@type']}` : 'Aguardando resposta QR do Telegram.';
+                    } catch (e) { tgStatusMsg = typeof e === 'string' ? e : 'Erro no fluxo QR.'; }
+                  }}>Login via QR</button>
+                  <select class="nox-select" bind:value={tgUploadMode}>
+                    <option value="original">Upload: Original</option>
+                    <option value="translated">Upload: Traduzido</option>
+                    <option value="both">Upload: Ambos</option>
+                    <option value="translatedWhenAuto">Upload: Traduzido quando Auto</option>
+                  </select>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input class="nox-input" placeholder="+55..." bind:value={tgPhone} style="max-width:170px" />
+                  <button class="btn btn-tonal btn-sm" onclick={async () => {
+                    try { await invoke('telegram_send', { request: { '@type': 'setAuthenticationPhoneNumber', phone_number: tgPhone.trim() } }); tgStatusMsg = 'Telefone enviado à TDLib.'; } catch (e) { tgStatusMsg = String(e); }
+                  }}>Enviar telefone</button>
+                  <input class="nox-input" placeholder="Código" bind:value={tgCode} style="max-width:120px" />
+                  <button class="btn btn-tonal btn-sm" onclick={async () => {
+                    try { await invoke('telegram_send', { request: { '@type': 'checkAuthenticationCode', code: tgCode.trim() } }); tgStatusMsg = 'Código enviado.'; } catch (e) { tgStatusMsg = String(e); }
+                  }}>Validar código</button>
+                  <input class="nox-input" type="password" placeholder="Senha 2FA" bind:value={tgPassword} style="max-width:150px" />
+                  <button class="btn btn-tonal btn-sm" onclick={async () => {
+                    try { await invoke('telegram_send', { request: { '@type': 'checkAuthenticationPassword', password: tgPassword } }); tgStatusMsg = 'Senha 2FA enviada.'; } catch (e) { tgStatusMsg = String(e); }
+                  }}>Confirmar 2FA</button>
+                </div>
+                {#if tgStatusMsg}
+                  <div style="font-size:0.86rem;color:var(--accent)">{tgStatusMsg}</div>
+                {/if}
               </div>
 
             {:else if settingsOpenTab === 'translation'}
               <div class="surface-card" style="display:flex;flex-direction:column;gap:14px;padding:20px">
-                <h3 style="margin:0">{t.translation}</h3>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                  <h3 style="margin:0">{t.translation}</h3>
+                  <button class="btn btn-tonal btn-sm" onclick={async () => { ocrProbe = await invoke('ocr_probe'); }}>
+                    Verificar PP-OCRv6
+                  </button>
+                </div>
+                {#if ocrProbe}
+                  <div class="surface-card" style="padding:10px;border-color:{ocrProbe.ready ? 'var(--ok)' : 'var(--err)'}">
+                    <strong>{ocrProbe.backend}</strong>
+                    <div style="font-size:0.82rem;color:var(--text-dim)">{ocrProbe.detail}</div>
+                  </div>
+                {/if}
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                  <select class="nox-select" bind:value={trApiProvider}>
+                    {#each aiProviders as p}
+                      <option value={p.id}>{p.name}</option>
+                    {/each}
+                    {#if aiProviders.length === 0}
+                      <option value="openai">OpenAI</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="anthropic">Anthropic</option>
+                    {/if}
+                  </select>
+                  <input class="nox-input" type="password" placeholder="API Key (salva localmente no cofre seguro)" bind:value={trApiKeyInput} style="flex:1;min-width:200px" />
+                  <button class="btn btn-primary btn-sm" onclick={async () => {
+                    if (!trApiKeyInput.trim()) return;
+                    await invoke('save_api_secret', { key: `tr_${trApiProvider}_key`, value: trApiKeyInput.trim() });
+                    trApiKeyInput = '';
+                    notify(`Chave salva localmente para ${trApiProvider}.`);
+                  }}>Salvar chave</button>
+                </div>
+                <div>
+                  <div style="font-size:0.85rem;color:var(--text-dim);margin-bottom:4px">Glossário de termos (JSON)</div>
+                  <textarea class="nox-textarea" rows="2" bind:value={trGlossaryJson}></textarea>
+                </div>
                 <p style="margin:0;color:var(--text-muted);font-size:0.92rem">{t.smartLangTitle}</p>
                 <textarea class="nox-textarea" rows="3" bind:value={sampleLangText}></textarea>
                 <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">

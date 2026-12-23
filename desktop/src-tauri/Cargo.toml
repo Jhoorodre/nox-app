@@ -16,6 +16,9 @@ tauri-build = { version = "2", features = [] }
 nox-core-domain = { path = "../crates/core-domain" }
 nox-core-sync = { path = "../crates/core-sync" }
 nox-core-external = { path = "../crates/core-external" }
+nox-core-ocr = { path = "../crates/core-ocr" }
+nox-core-torrent = { path = "../crates/core-torrent" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

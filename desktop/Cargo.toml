@@ -4,5 +4,7 @@ members = [
     "crates/core-domain",
     "crates/core-sync",
     "crates/core-external",
+    "crates/core-ocr",
+    "crates/core-torrent",
     "src-tauri",
 ]

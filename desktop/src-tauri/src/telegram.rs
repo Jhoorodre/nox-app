@@ -1,77 +1,348 @@
-//! Native Telegram Cloud & Extension adapter using dynamic TDLib (`libtdjson.so` / `tdjson.dll`)
-//! when installed/bundled — zero tokens or sessions ever committed, logged, or synced.
-//!
-//! Strictly enforces:
-//! - Shared session between Telegram Cloud and Telegram Extension.
-//! - Modes: Original, Translated, Both, honoring `SKIPPED_SAME_LANGUAGE`.
-//! - Single-file CBZ upload support (>20 MB) with SHA-256 integrity verification on download.
-//! - Honest availability reporting when `libtdjson` or an authorized user session is absent.
-
 use libloading::Library;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use serde_json::{json, Value};
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_double, c_int};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TdlibProbe {
-    pub tdjson_available: bool,
-    pub tdjson_path: Option<String>,
-    pub authorized_session_present: bool,
-    pub status: String,
+    pub library_loaded: bool,
+    pub library_path: String,
+    pub tdlib_version: String,
+    pub session_db_present: bool,
+    pub authenticated: bool,
+    pub auth_state: String,
     pub detail: String,
 }
 
-fn tdjson_candidates() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(appdir) = std::env::var("APPDIR") {
-            out.push(PathBuf::from(&appdir).join("usr/lib/libtdjson.so"));
-        }
-        out.push(PathBuf::from("libtdjson.so"));
-        out.push(PathBuf::from("/usr/lib/libtdjson.so"));
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                out.push(dir.join("tdjson.dll"));
-            }
-        }
-        out.push(PathBuf::from("tdjson.dll"));
-    }
-    out
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TelegramUploadMode {
+    Original,
+    Translated,
+    Both,
+    TranslatedWhenAuto,
 }
 
-pub fn probe_tdlib(data_root: &std::path::Path) -> TdlibProbe {
-    let found = tdjson_candidates()
-        .into_iter()
-        .find(|p| unsafe { Library::new(p) }.is_ok());
-    let session_dir = data_root.join("telegram_tdlib");
-    let has_session = session_dir.join("td.binlog").is_file();
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramTransferPlan {
+    pub mode: TelegramUploadMode,
+    pub skipped_same_language: bool,
+    pub upload_original: bool,
+    pub upload_translated: bool,
+    pub delete_local_after_verify: bool,
+    pub status_tag: String,
+}
 
-    match found {
-        Some(path) => TdlibProbe {
-            tdjson_available: true,
-            tdjson_path: Some(path.to_string_lossy().to_string()),
-            authorized_session_present: has_session,
-            status: if has_session {
-                "PRONTO".into()
-            } else {
-                "AGUARDANDO LOGIN".into()
-            },
-            detail: if has_session {
-                "TDLib carregada com sessão local.".into()
-            } else {
-                "TDLib encontrada; conecte sua conta via código oficial ou QR.".into()
-            },
+/// Computes exact Telegram Cloud upload semantics matching Android `TelegramCloudManager.kt`.
+pub fn plan_cloud_upload(
+    mode: TelegramUploadMode,
+    translation_succeeded: bool,
+    skipped_same_language: bool,
+) -> TelegramTransferPlan {
+    if skipped_same_language {
+        return TelegramTransferPlan {
+            mode,
+            skipped_same_language: true,
+            upload_original: true,
+            upload_translated: false,
+            delete_local_after_verify: true,
+            status_tag: "SKIPPED_SAME_LANGUAGE".into(),
+        };
+    }
+    match mode {
+        TelegramUploadMode::Original => TelegramTransferPlan {
+            mode,
+            skipped_same_language: false,
+            upload_original: true,
+            upload_translated: false,
+            delete_local_after_verify: true,
+            status_tag: "ORIGINAL".into(),
         },
-        None => TdlibProbe {
-            tdjson_available: false,
-            tdjson_path: None,
-            authorized_session_present: has_session,
-            status: "NÃO VALIDADO".into(),
-            detail: "Biblioteca nativa TDLib (libtdjson) não presente neste pacote e sem sessão de teste autorizada.".into(),
+        TelegramUploadMode::Translated => TelegramTransferPlan {
+            mode,
+            skipped_same_language: false,
+            upload_original: false,
+            upload_translated: translation_succeeded,
+            delete_local_after_verify: translation_succeeded,
+            status_tag: if translation_succeeded { "TRANSLATED" } else { "FAILED_PRESERVED_LOCAL" }.into(),
         },
+        TelegramUploadMode::Both => TelegramTransferPlan {
+            mode,
+            skipped_same_language: false,
+            upload_original: true,
+            upload_translated: translation_succeeded,
+            delete_local_after_verify: translation_succeeded,
+            status_tag: if translation_succeeded { "BOTH" } else { "ORIGINAL_ONLY_PRESERVED_LOCAL" }.into(),
+        },
+        TelegramUploadMode::TranslatedWhenAuto => TelegramTransferPlan {
+            mode,
+            skipped_same_language: false,
+            upload_original: translation_succeeded,
+            upload_translated: translation_succeeded,
+            delete_local_after_verify: translation_succeeded,
+            status_tag: if translation_succeeded { "BOTH" } else { "FAILED_PRESERVED_LOCAL" }.into(),
+        },
+    }
+}
+
+struct TdFfi {
+    _lib: Library,
+    create_client_id: unsafe extern "C" fn() -> c_int,
+    send: unsafe extern "C" fn(c_int, *const c_char),
+    receive: unsafe extern "C" fn(c_double) -> *const c_char,
+    execute: unsafe extern "C" fn(*const c_char) -> *const c_char,
+}
+
+unsafe impl Send for TdFfi {}
+unsafe impl Sync for TdFfi {}
+
+impl TdFfi {
+    fn load(path: &Path) -> Result<Self, String> {
+        unsafe {
+            let lib = Library::new(path).map_err(|e| format!("Falha carregando TDLib: {e}"))?;
+            let create_client_id = *lib
+                .get::<unsafe extern "C" fn() -> c_int>(b"td_create_client_id\0")
+                .map_err(|e| format!("Símbolo td_create_client_id ausente: {e}"))?;
+            let send = *lib
+                .get::<unsafe extern "C" fn(c_int, *const c_char)>(b"td_send\0")
+                .map_err(|e| format!("Símbolo td_send ausente: {e}"))?;
+            let receive = *lib
+                .get::<unsafe extern "C" fn(c_double) -> *const c_char>(b"td_receive\0")
+                .map_err(|e| format!("Símbolo td_receive ausente: {e}"))?;
+            let execute = *lib
+                .get::<unsafe extern "C" fn(*const c_char) -> *const c_char>(b"td_execute\0")
+                .map_err(|e| format!("Símbolo td_execute ausente: {e}"))?;
+            Ok(Self {
+                _lib: lib,
+                create_client_id,
+                send,
+                receive,
+                execute,
+            })
+        }
+    }
+
+    fn execute_json(&self, req: &Value) -> Result<Value, String> {
+        let s = serde_json::to_string(req).map_err(|e| e.to_string())?;
+        let c = CString::new(s).map_err(|e| e.to_string())?;
+        unsafe {
+            let ptr = (self.execute)(c.as_ptr());
+            if ptr.is_null() {
+                return Err("td_execute retornou nulo".into());
+            }
+            let out = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            serde_json::from_str(&out).map_err(|e| format!("JSON TDLib inválido: {e}"))
+        }
+    }
+
+    fn send_json(&self, client_id: c_int, req: &Value) -> Result<(), String> {
+        let s = serde_json::to_string(req).map_err(|e| e.to_string())?;
+        let c = CString::new(s).map_err(|e| e.to_string())?;
+        unsafe {
+            (self.send)(client_id, c.as_ptr());
+        }
+        Ok(())
+    }
+
+    fn receive_json(&self, timeout_sec: f64) -> Option<Value> {
+        unsafe {
+            let ptr = (self.receive)(timeout_sec);
+            if ptr.is_null() {
+                return None;
+            }
+            let out = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            serde_json::from_str(&out).ok()
+        }
+    }
+}
+
+pub struct TdlibClient {
+    ffi: Arc<Mutex<Option<TdFfi>>>,
+    client_id: Arc<Mutex<Option<c_int>>>,
+    lib_path: Arc<Mutex<String>>,
+    version: Arc<Mutex<String>>,
+    auth_state: Arc<Mutex<String>>,
+    pub session_dir: PathBuf,
+}
+
+impl TdlibClient {
+    pub fn new(session_dir: PathBuf) -> Self {
+        Self {
+            ffi: Arc::new(Mutex::new(None)),
+            client_id: Arc::new(Mutex::new(None)),
+            lib_path: Arc::new(Mutex::new(String::new())),
+            version: Arc::new(Mutex::new(String::new())),
+            auth_state: Arc::new(Mutex::new("disconnected".into())),
+            session_dir,
+        }
+    }
+
+    pub fn ensure_loaded(&self) -> Result<(String, String), String> {
+        let mut guard = self.ffi.lock().map_err(|_| "TDLib lock poisoned")?;
+        if guard.is_some() {
+            return Ok((
+                self.lib_path.lock().unwrap().clone(),
+                self.version.lock().unwrap().clone(),
+            ));
+        }
+        let candidates = tdlib_candidates();
+        let mut last_err = String::from("libtdjson/tdjson.dll não encontrada nos recursos ou PATH.");
+        for cand in candidates {
+            match TdFfi::load(&cand) {
+                Ok(ffi) => {
+                    let _ = ffi.execute_json(&json!({
+                        "@type": "setLogVerbosityLevel",
+                        "new_verbosity_level": 1
+                    }));
+                    let ver = ffi
+                        .execute_json(&json!({ "@type": "getOption", "name": "version" }))
+                        .ok()
+                        .and_then(|v| v.get("value").and_then(|s| s.as_str()).map(|s| s.to_string()))
+                        .unwrap_or_else(|| "unknown".into());
+                    let pstr = cand.to_string_lossy().into_owned();
+                    *self.lib_path.lock().unwrap() = pstr.clone();
+                    *self.version.lock().unwrap() = ver.clone();
+                    *guard = Some(ffi);
+                    return Ok((pstr, ver));
+                }
+                Err(e) => last_err = e,
+            }
+        }
+        Err(last_err)
+    }
+
+    pub fn start_session(&self, api_id: i32, api_hash: &str) -> Result<Value, String> {
+        self.ensure_loaded()?;
+        let _ = std::fs::create_dir_all(&self.session_dir);
+        let guard = self.ffi.lock().map_err(|_| "TDLib lock poisoned")?;
+        let ffi = guard.as_ref().ok_or("TDLib não carregada")?;
+        let mut cid_guard = self.client_id.lock().unwrap();
+        let cid = match *cid_guard {
+            Some(existing) => existing,
+            None => {
+                let c = unsafe { (ffi.create_client_id)() };
+                *cid_guard = Some(c);
+                c
+            }
+        };
+        ffi.send_json(
+            cid,
+            &json!({
+                "@type": "setTdlibParameters",
+                "database_directory": self.session_dir.to_string_lossy(),
+                "files_directory": self.session_dir.join("files").to_string_lossy(),
+                "use_message_database": true,
+                "use_secret_chats": false,
+                "api_id": api_id,
+                "api_hash": api_hash,
+                "system_language_code": "pt-BR",
+                "device_model": "Project Nox Desktop",
+                "application_version": "0.4.1-Preview"
+            }),
+        )?;
+        *self.auth_state.lock().unwrap() = "initializing".into();
+        Ok(json!({ "clientId": cid, "state": "initializing" }))
+    }
+
+    pub fn send(&self, request: Value) -> Result<(), String> {
+        let guard = self.ffi.lock().map_err(|_| "TDLib lock poisoned")?;
+        let ffi = guard.as_ref().ok_or("TDLib não carregada")?;
+        let cid = self.client_id.lock().unwrap().ok_or("Sessão TDLib não iniciada")?;
+        ffi.send_json(cid, &request)
+    }
+
+    pub fn poll(&self, timeout_sec: f64) -> Option<Value> {
+        let guard = self.ffi.lock().ok()?;
+        let ffi = guard.as_ref()?;
+        let ev = ffi.receive_json(timeout_sec)?;
+        if let Some(t) = ev.pointer("/authorization_state/@type").and_then(|v| v.as_str()) {
+            *self.auth_state.lock().unwrap() = t.to_string();
+        }
+        Some(ev)
+    }
+
+    pub fn probe(&self) -> TdlibProbe {
+        let session_db_present = self.session_dir.join("td.binlog").exists();
+        match self.ensure_loaded() {
+            Ok((path, ver)) => {
+                let auth = self.auth_state.lock().unwrap().clone();
+                let authenticated = auth == "authorizationStateReady";
+                TdlibProbe {
+                    library_loaded: true,
+                    library_path: path,
+                    tdlib_version: ver.clone(),
+                    session_db_present,
+                    authenticated,
+                    auth_state: auth,
+                    detail: format!("TDLib nativa v{ver} carregada e pronta. Configure API ID/Hash para conectar sua conta."),
+                }
+            }
+            Err(e) => TdlibProbe {
+                library_loaded: false,
+                library_path: String::new(),
+                tdlib_version: String::new(),
+                session_db_present,
+                authenticated: false,
+                auth_state: "unavailable".into(),
+                detail: e,
+            },
+        }
+    }
+}
+
+pub fn tdlib_candidates() -> Vec<PathBuf> {
+    let mut cands = Vec::new();
+    #[cfg(target_os = "linux")]
+    let name = "libtdjson.so";
+    #[cfg(target_os = "windows")]
+    let name = "tdjson.dll";
+    #[cfg(target_os = "macos")]
+    let name = "libtdjson.dylib";
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join(name));
+            cands.push(dir.join("lib").join(name));
+            cands.push(dir.join("resources").join("tdlib").join(name));
+            cands.push(dir.join("../lib").join(name));
+        }
+    }
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        cands.push(PathBuf::from(&appdir).join("usr/lib").join(name));
+        cands.push(PathBuf::from(&appdir).join("usr/bin/resources/tdlib").join(name));
+    }
+    cands.push(PathBuf::from(name));
+    cands
+}
+
+pub fn probe_tdlib(session_dir: &Path) -> TdlibProbe {
+    let client = TdlibClient::new(session_dir.to_path_buf());
+    client.probe()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skipped_same_language_uploads_original_once() {
+        let p = plan_cloud_upload(TelegramUploadMode::Both, true, true);
+        assert!(p.skipped_same_language);
+        assert!(p.upload_original);
+        assert!(!p.upload_translated);
+        assert_eq!(p.status_tag, "SKIPPED_SAME_LANGUAGE");
+    }
+
+    #[test]
+    fn both_preserves_local_when_translation_fails() {
+        let p = plan_cloud_upload(TelegramUploadMode::Both, false, false);
+        assert!(p.upload_original);
+        assert!(!p.upload_translated);
+        assert!(!p.delete_local_after_verify);
     }
 }

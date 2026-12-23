@@ -1,0 +1,12 @@
+[package]
+name = "nox-core-torrent"
+version = "0.4.1"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
+
+[dev-dependencies]
+tempfile = "3"

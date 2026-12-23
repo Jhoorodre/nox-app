@@ -3,6 +3,7 @@ mod db;
 mod integrations;
 mod local_source;
 mod mpv_ffi;
+mod ocr_service;
 mod player;
 mod repo;
 mod sandbox;
@@ -24,6 +25,7 @@ use crate::local_source::{
     scan_unified_local_folder, LocalItem,
 };
 use crate::mpv_ffi::{EmbeddedMpvController, EmbeddedPlayerStatus};
+use crate::ocr_service::{DesktopOcrService, OcrProbeDto};
 use crate::player::{detect_player_capabilities, launch_mpv, PlayRequest, PlayerCapabilities};
 use crate::repo::{download_apk_to_file, fetch_catalog_for_media, fetch_icon_data_url, RepoCatalog, RepoExtension, RepoSource};
 use crate::sandbox::{build_convert_command, resolve_resources};
@@ -54,6 +56,8 @@ struct AppState {
     bridge: Arc<BridgeManager>,
     sync: Arc<DesktopSyncService>,
     mpv: Arc<EmbeddedMpvController>,
+    ocr: Arc<DesktopOcrService>,
+    tdlib: Arc<telegram::TdlibClient>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
 }
@@ -974,7 +978,89 @@ fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> R
 #[tauri::command]
 fn telegram_status(state: State<'_, AppState>) -> crate::telegram::TdlibProbe {
     let _ = get_telegram_status;
-    crate::telegram::probe_tdlib(&state.data_root)
+    state.tdlib.probe()
+}
+
+#[tauri::command]
+fn telegram_start_session(state: State<'_, AppState>, api_id: i32, api_hash: String) -> Result<Value, String> {
+    state.tdlib.start_session(api_id, &api_hash)
+}
+
+#[tauri::command]
+fn telegram_send(state: State<'_, AppState>, request: Value) -> Result<(), String> {
+    state.tdlib.send(request)
+}
+
+#[tauri::command]
+fn telegram_poll(state: State<'_, AppState>, timeout_ms: Option<u64>) -> Option<Value> {
+    let sec = (timeout_ms.unwrap_or(200) as f64) / 1000.0;
+    state.tdlib.poll(sec.clamp(0.05, 5.0))
+}
+
+#[tauri::command]
+fn telegram_plan_upload(
+    mode: crate::telegram::TelegramUploadMode,
+    translation_succeeded: bool,
+    skipped_same_language: bool,
+) -> crate::telegram::TelegramTransferPlan {
+    crate::telegram::plan_cloud_upload(mode, translation_succeeded, skipped_same_language)
+}
+
+#[tauri::command]
+fn ocr_probe(state: State<'_, AppState>) -> OcrProbeDto {
+    state.ocr.probe()
+}
+
+#[tauri::command]
+async fn ocr_recognize_page(
+    state: State<'_, AppState>,
+    image_base64: String,
+    is_rtl: bool,
+) -> Result<Vec<nox_core_ocr::TextRegion>, String> {
+    let ocr = state.ocr.clone();
+    tokio::task::spawn_blocking(move || ocr.recognize_base64(&image_base64, is_rtl))
+        .await
+        .map_err(|e| format!("Falha worker OCR: {e}"))?
+}
+
+#[tauri::command]
+async fn ocr_translate_batch(
+    state: State<'_, AppState>,
+    request: nox_core_ocr::TranslationRequest,
+) -> Result<nox_core_ocr::TranslationResult, String> {
+    state.ocr.translate_batch(request).await
+}
+
+#[tauri::command]
+async fn ocr_render_page(
+    state: State<'_, AppState>,
+    image_base64: String,
+    regions: Vec<nox_core_ocr::TextRegion>,
+    use_arabic_font: bool,
+) -> Result<String, String> {
+    let ocr = state.ocr.clone();
+    tokio::task::spawn_blocking(move || ocr.render_base64(&image_base64, &regions, use_arabic_font))
+        .await
+        .map_err(|e| format!("Falha worker render: {e}"))?
+}
+
+#[tauri::command]
+fn ocr_export_cbz(
+    state: State<'_, AppState>,
+    pages: Vec<(String, String)>,
+    dest_path: String,
+) -> Result<u64, String> {
+    state.ocr.export_cbz_base64(pages, &dest_path)
+}
+
+#[tauri::command]
+fn ocr_detect_language(
+    state: State<'_, AppState>,
+    sample_text: String,
+    target_lang: String,
+    hint_lang: Option<String>,
+) -> nox_core_ocr::LanguageVerdict {
+    state.ocr.detect_language(&sample_text, &target_lang, hint_lang.as_deref())
 }
 
 #[tauri::command]
@@ -1053,6 +1139,8 @@ pub fn run() {
     let bridge = Arc::new(BridgeManager::new(data_root.clone(), resources));
     let bridge_for_exit = bridge.clone();
     let mpv = Arc::new(EmbeddedMpvController::new());
+    let ocr = Arc::new(DesktopOcrService::new());
+    let tdlib = Arc::new(telegram::TdlibClient::new(data_root.join("tdlib_session")));
     let mpv_for_proto = mpv.clone();
     let mpv_for_exit = mpv.clone();
 
@@ -1081,6 +1169,8 @@ pub fn run() {
             bridge,
             sync,
             mpv,
+            ocr,
+            tdlib,
             data_root,
             _instance_guard: instance_guard,
         })
@@ -1140,6 +1230,16 @@ pub fn run() {
             has_api_secret,
             discord_update_presence,
             telegram_status,
+            telegram_start_session,
+            telegram_send,
+            telegram_poll,
+            telegram_plan_upload,
+            ocr_probe,
+            ocr_recognize_page,
+            ocr_translate_batch,
+            ocr_render_page,
+            ocr_export_cbz,
+            ocr_detect_language,
             verify_backup_file,
             nox_sync_overview,
             nox_sync_renew_code,

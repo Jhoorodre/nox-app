@@ -55,7 +55,109 @@
   let saturate = $state(100);
   let hudVisible = $state(true);
   let settingsOpen = $state(false);
+  let ocrOpen = $state(false);
+  let ocrBusy = $state(false);
+  let ocrMsg = $state('');
+  let ocrTargetLang = $state('pt-BR');
+  let ocrProvider = $state('google_free');
+  let ocrRegions = $state<Array<{ x: number; y: number; w: number; h: number; sourceText: string; translatedText: string; confidence?: number; isVertical?: boolean }>>([]);
+  let translatedPages = $state<Record<number, string>>({});
   let fullscreen = $state(false);
+
+  async function runOcrAndTranslateCurrent() {
+    const src = imgCache[currentIndex];
+    if (!src) {
+      ocrMsg = 'Aguarde o carregamento da página atual.';
+      return;
+    }
+    ocrBusy = true;
+    ocrMsg = 'Executando PP-OCRv6 local...';
+    try {
+      const b64 = src.split(',')[1] || '';
+      const regions = await invoke<typeof ocrRegions>('ocr_recognize_page', {
+        imageBase64: b64,
+        isRtl: mode === 'rtl',
+      });
+      ocrRegions = regions;
+      if (regions.length === 0) {
+        ocrMsg = 'Nenhum balão de texto detectado nesta página.';
+        return;
+      }
+      const joined = regions.map((r) => r.sourceText).join(' ');
+      const verdict = await invoke<{ decision: string; detectedLang: string }>('ocr_detect_language', {
+        sampleText: joined,
+        targetLang: ocrTargetLang,
+        hintLang: null,
+      });
+      if (verdict.decision === 'SKIPPED_SAME_LANGUAGE') {
+        ocrMsg = `Conteúdo já está em ${verdict.detectedLang}. Tradução dispensada.`;
+        return;
+      }
+      ocrMsg = `Traduzindo ${regions.length} trecho(s)...`;
+      const tr = await invoke<{ providerUsed: string; translations: string[] }>('ocr_translate_batch', {
+        request: {
+          texts: regions.map((r) => r.sourceText),
+          sourceLang: verdict.detectedLang || 'auto',
+          targetLang: ocrTargetLang,
+          providerId: ocrProvider,
+          glossary: {},
+        },
+      });
+      ocrRegions = regions.map((r, i) => ({
+        ...r,
+        translatedText: tr.translations[i] ?? r.sourceText,
+      }));
+      ocrMsg = `${ocrRegions.length} trecho(s) traduzidos (${tr.providerUsed}). Revise ou aplique na página.`;
+    } catch (e) {
+      ocrMsg = typeof e === 'string' ? e : 'Erro no OCR/tradução local.';
+    } finally {
+      ocrBusy = false;
+    }
+  }
+
+  async function applyRenderedPage() {
+    const src = imgCache[currentIndex];
+    if (!src || ocrRegions.length === 0) return;
+    ocrBusy = true;
+    try {
+      const b64 = src.split(',')[1] || '';
+      const renderedB64 = await invoke<string>('ocr_render_page', {
+        imageBase64: b64,
+        regions: ocrRegions,
+        useArabicFont: ocrTargetLang.startsWith('ar'),
+      });
+      translatedPages = { ...translatedPages, [currentIndex]: `data:image/png;base64,${renderedB64}` };
+      ocrMsg = 'Página traduzida aplicada! Você pode reverter a qualquer momento.';
+    } catch (e) {
+      ocrMsg = typeof e === 'string' ? e : 'Falha ao renderizar balões.';
+    } finally {
+      ocrBusy = false;
+    }
+  }
+
+  async function exportCurrentCbz() {
+    const entries: Array<[string, string]> = [];
+    for (let i = 0; i < pages.length; i++) {
+      const dataUrl = translatedPages[i] || imgCache[i];
+      if (!dataUrl) continue;
+      entries.push([`page_${String(i + 1).padStart(3, '0')}.png`, dataUrl]);
+    }
+    if (entries.length === 0) {
+      ocrMsg = 'Carregue ou traduza ao menos uma página antes de exportar.';
+      return;
+    }
+    const safeTitle = title.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48) || 'nox_chapter';
+    const dest = `/tmp/${safeTitle}_traduzido.cbz`;
+    ocrBusy = true;
+    try {
+      const bytes = await invoke<number>('ocr_export_cbz', { pages: entries, destPath: dest });
+      ocrMsg = `CBZ exportado (${Math.round(bytes / 1024)} KB) em ${dest}`;
+    } catch (e) {
+      ocrMsg = typeof e === 'string' ? e : 'Falha ao exportar CBZ.';
+    } finally {
+      ocrBusy = false;
+    }
+  }
 
   // Bounded LRU-like cache of page data URLs
   let imgCache = $state<Record<number, string>>({});
@@ -272,7 +374,10 @@
       </div>
     </div>
     <div class="hud-right">
-      <button type="button" class="btn btn-tonal btn-sm" onclick={() => (settingsOpen = !settingsOpen)}>
+      <button type="button" class="btn btn-tonal btn-sm" onclick={() => { ocrOpen = !ocrOpen; if (ocrOpen) settingsOpen = false; }}>
+        <Icon name="translate" size={16} /> OCR &amp; Tradução
+      </button>
+      <button type="button" class="btn btn-tonal btn-sm" onclick={() => { settingsOpen = !settingsOpen; if (settingsOpen) ocrOpen = false; }}>
         <Icon name="settings" size={16} /> Opções
       </button>
       <button type="button" class="icon-btn" onclick={toggleFullscreen} aria-label="Tela cheia">
@@ -280,6 +385,63 @@
       </button>
     </div>
   </header>
+
+  {#if ocrOpen}
+    <aside class="reader-settings" style="width:min(380px,92vw);max-height:76vh;overflow:auto;">
+      <div class="rs-section">
+        <span class="rs-label">Ultra OCR &amp; Tradução (Local)</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <select class="nox-select" style="flex:1;min-width:110px" bind:value={ocrTargetLang}>
+            <option value="pt-BR">Português (BR)</option>
+            <option value="en">Inglês</option>
+            <option value="es">Espanhol</option>
+            <option value="ar">Árabe (RTL)</option>
+          </select>
+          <select class="nox-select" style="flex:1;min-width:120px" bind:value={ocrProvider}>
+            <option value="google_free">Google Free</option>
+            <option value="mymemory">MyMemory</option>
+            <option value="offline">Apenas OCR local</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+          <button type="button" class="btn btn-primary btn-sm" disabled={ocrBusy} onclick={runOcrAndTranslateCurrent}>
+            {ocrBusy ? 'Processando...' : 'Traduzir página'}
+          </button>
+          <button type="button" class="btn btn-accent btn-sm" disabled={ocrBusy || ocrRegions.length === 0} onclick={applyRenderedPage}>
+            Aplicar balões
+          </button>
+          <button type="button" class="btn btn-tonal btn-sm" disabled={ocrBusy} onclick={exportCurrentCbz}>
+            Exportar CBZ
+          </button>
+          {#if translatedPages[currentIndex]}
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => {
+              const next = { ...translatedPages };
+              delete next[currentIndex];
+              translatedPages = next;
+            }}>
+              Ver original
+            </button>
+          {/if}
+        </div>
+        {#if ocrMsg}
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px">{ocrMsg}</div>
+        {/if}
+      </div>
+      {#if ocrRegions.length > 0}
+        <div class="rs-section">
+          <span class="rs-label">Editor manual ({ocrRegions.length} balões)</span>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            {#each ocrRegions as reg, ri}
+              <div style="background:rgba(255,255,255,0.04);border-radius:8px;padding:6px">
+                <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">#{ri + 1} · {reg.sourceText}</div>
+                <input class="nox-input" style="padding:5px 8px;font-size:12px;width:100%" bind:value={reg.translatedText} />
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    </aside>
+  {/if}
 
   <!-- Settings Popover -->
   {#if settingsOpen}
@@ -370,9 +532,9 @@
       >
         {#each pages as p, idx (idx)}
           <div class="webtoon-slot" data-page-idx={idx}>
-            {#if imgCache[idx]}
+            {#if translatedPages[idx] || imgCache[idx]}
               <img
-                src={imgCache[idx]}
+                src={translatedPages[idx] || imgCache[idx]}
                 alt={`Página ${idx + 1}`}
                 class="webtoon-img"
                 class:gapless={mode === 'webtoon'}
@@ -398,9 +560,9 @@
         style={`transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px); filter: ${activeFilter};`}
       >
         {#each shown as idx (idx)}
-          {#if imgCache[idx]}
+          {#if translatedPages[idx] || imgCache[idx]}
             <img
-              src={imgCache[idx]}
+              src={translatedPages[idx] || imgCache[idx]}
               alt={`Página ${idx + 1}`}
               class="paged-img fit-{ef}"
               style={ef === 'width' ? `width: ${widthPct}%; max-width: 100%; height: auto;` : ''}
