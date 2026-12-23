@@ -160,6 +160,11 @@
   let trApiKeyInput = $state('');
   let trGlossaryJson = $state('{"Shadow Monarch": "Monarca das Sombras"}');
 
+  // BitTorrent Opt-In P2P Policy (STRICTLY OFF by default)
+  let p2pEnabled = $state(false);
+  let p2pAck = $state(false);
+  let p2pMsg = $state('');
+
   // Telegram / Updates / Diagnostics (lazy)
   let telegramInfo = $state<any | null>(null);
   let tgApiId = $state('');
@@ -1379,6 +1384,25 @@
                     <div style="font-weight:600;font-size:14px">{er.name}</div>
                     <div style="font-size:12px;color:var(--text-dim)">{er.format} • {er.itemCount} itens</div>
                   </div>
+                  {#if er.format === 'Stremio'}
+                    <button class="btn btn-tonal btn-sm" onclick={async () => {
+                      try {
+                        const items = await invoke<any[]>('stremio_catalog', { manifestUrl: er.url, contentType: 'series', catalogId: 'top', searchQuery: null });
+                        notify(`${er.name}: ${items.length} títulos carregados.`);
+                        if (items.length > 0) {
+                          const meta = await invoke<any>('stremio_meta', { manifestUrl: er.url, contentType: items[0].type || 'series', itemId: items[0].id });
+                          if (meta?.videos?.length) {
+                            const streams = await invoke<any[]>('stremio_streams', { manifestUrl: er.url, contentType: meta.type || 'series', videoId: meta.videos[0].id });
+                            const playable = streams.find((s: any) => s.url && !s.is_torrent_info_hash);
+                            if (playable) {
+                              playerOpenUrl = playable.url;
+                              playerOpenTitle = `${meta.name} — ${meta.videos[0].title}`;
+                            }
+                          }
+                        }
+                      } catch (e) { notify(typeof e === 'string' ? e : 'Erro consultando add-on Stremio.', 'err'); }
+                    }}>Explorar</button>
+                  {/if}
                   <button class="btn btn-danger btn-sm" onclick={async () => {
                     await invoke('remove_external_repo', { id: er.id });
                     externalRepos = await invoke<ExternalRepo[]>('list_external_repos');
@@ -2013,8 +2037,52 @@
               </div>
 
             {:else if settingsOpenTab === 'reader'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px">
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:16px;padding:18px">
                 <VideoPlayer sourceUrl={playerOpenUrl} title={playerOpenTitle} />
+                <div class="pref-divider"></div>
+                <div style="display:flex;flex-direction:column;gap:10px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                    <div>
+                      <strong>Streaming P2P / BitTorrent (Opcional)</strong>
+                      <div style="font-size:0.84rem;color:var(--text-dim)">Desativado por padrão. Ativar conecta-se à rede P2P e pode expor seu IP aos peers.</div>
+                    </div>
+                    <button
+                      aria-label="Ativar streaming BitTorrent P2P"
+                      class="nox-switch"
+                      class:on={p2pEnabled}
+                      onclick={async () => {
+                        const next = !p2pEnabled;
+                        if (next && !p2pAck) {
+                          p2pMsg = 'Confirme o aviso de privacidade P2P abaixo antes de ativar.';
+                          return;
+                        }
+                        try {
+                          await invoke('torrent_set_policy', {
+                            policy: {
+                              p2pEnabled: next,
+                              privacyAcknowledged: p2pAck,
+                              maxConnections: 40,
+                              maxDownloadKbps: 0,
+                              maxUploadKbps: 256,
+                              maxCacheMb: 2048,
+                            },
+                          });
+                          p2pEnabled = next;
+                          p2pMsg = next ? 'Motor BitTorrent (librqbit loopback) habilitado.' : 'Motor BitTorrent desativado e sessões encerradas.';
+                        } catch (e) {
+                          p2pMsg = typeof e === 'string' ? e : 'Erro configurando política P2P.';
+                        }
+                      }}
+                    ></button>
+                  </div>
+                  <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;color:var(--text-muted)">
+                    <input type="checkbox" bind:checked={p2pAck} />
+                    <span>Entendo que o tráfego BitTorrent é ponto-a-ponto e pode expor meu endereço IP.</span>
+                  </label>
+                  {#if p2pMsg}
+                    <div style="font-size:0.84rem;color:var(--accent)">{p2pMsg}</div>
+                  {/if}
+                </div>
               </div>
 
             {:else if settingsOpenTab === 'updates'}

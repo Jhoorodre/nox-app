@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Opaque C handles
@@ -38,8 +38,8 @@ const MPV_RENDER_PARAM_SW_FORMAT: c_int = 18;
 const MPV_RENDER_PARAM_SW_STRIDE: c_int = 19;
 const MPV_RENDER_PARAM_SW_POINTER: c_int = 20;
 
-const FRAME_W: usize = 960;
-const FRAME_H: usize = 540;
+const DEFAULT_FRAME_W: usize = 1280;
+const DEFAULT_FRAME_H: usize = 720;
 
 type FnCreate = unsafe extern "C" fn() -> *mut MpvHandle;
 type FnInitialize = unsafe extern "C" fn(*mut MpvHandle) -> c_int;
@@ -192,6 +192,8 @@ pub struct EmbeddedMpvController {
     runtime: Arc<Mutex<Option<MpvRuntime>>>,
     frame: Arc<Mutex<FrameBuffer>>,
     render_running: Arc<AtomicBool>,
+    target_w: Arc<AtomicUsize>,
+    target_h: Arc<AtomicUsize>,
     pub backend_path: Option<String>,
 }
 
@@ -206,8 +208,17 @@ impl EmbeddedMpvController {
                 rgba: Vec::new(),
             })),
             render_running: Arc::new(AtomicBool::new(false)),
+            target_w: Arc::new(AtomicUsize::new(DEFAULT_FRAME_W)),
+            target_h: Arc::new(AtomicUsize::new(DEFAULT_FRAME_H)),
             backend_path: found,
         }
+    }
+
+    pub fn set_render_size(&self, w: usize, h: usize) {
+        let cw = w.clamp(320, 3840) & !1;
+        let ch = h.clamp(180, 2160) & !1;
+        self.target_w.store(cw, Ordering::Relaxed);
+        self.target_h.store(ch, Ordering::Relaxed);
     }
 
     pub fn snapshot_frame(&self) -> (usize, usize, Vec<u8>) {
@@ -326,12 +337,23 @@ impl EmbeddedMpvController {
         let runtime = self.runtime.clone();
         let frame = self.frame.clone();
         let flag = self.render_running.clone();
+        let tw = self.target_w.clone();
+        let th = self.target_h.clone();
         std::thread::spawn(move || {
             let sw_fmt = CString::new("rgb0").unwrap();
-            let mut scratch = vec![0u8; FRAME_W * FRAME_H * 4];
-            let mut size = [FRAME_W as c_int, FRAME_H as c_int];
-            let mut stride: usize = FRAME_W * 4;
+            let mut cur_w = tw.load(Ordering::Relaxed);
+            let mut cur_h = th.load(Ordering::Relaxed);
+            let mut scratch = vec![0u8; cur_w * cur_h * 4];
             while flag.load(Ordering::SeqCst) {
+                let want_w = tw.load(Ordering::Relaxed);
+                let want_h = th.load(Ordering::Relaxed);
+                if want_w != cur_w || want_h != cur_h {
+                    cur_w = want_w;
+                    cur_h = want_h;
+                    scratch.resize(cur_w * cur_h * 4, 0);
+                }
+                let mut size = [cur_w as c_int, cur_h as c_int];
+                let mut stride: usize = cur_w * 4;
                 let rendered = {
                     if let Ok(guard) = runtime.lock() {
                         if let Some(rt) = guard.as_ref() {
@@ -376,8 +398,8 @@ impl EmbeddedMpvController {
                         px[3] = 255;
                     }
                     if let Ok(mut fg) = frame.lock() {
-                        fg.width = FRAME_W;
-                        fg.height = FRAME_H;
+                        fg.width = cur_w;
+                        fg.height = cur_h;
                         if fg.rgba.len() != scratch.len() {
                             fg.rgba.resize(scratch.len(), 0);
                         }
@@ -486,6 +508,16 @@ impl EmbeddedMpvController {
                 "set_volume" => set_str("volume", value),
                 "set_aid" => set_str("aid", value),
                 "set_sid" => set_str("sid", if value == "0" { "no" } else { value }),
+                "set_hwdec" => {
+                    let allowed = ["auto-copy", "vaapi-copy", "vulkan-copy", "d3d11va-copy", "dxva2-copy", "nvdec-copy", "no"];
+                    if allowed.contains(&value) {
+                        set_str("hwdec", value);
+                    }
+                }
+                "set_audio_delay" => set_str("audio-delay", value),
+                "set_sub_delay" => set_str("sub-delay", value),
+                "set_aspect" => set_str("video-aspect-override", value),
+                "set_zoom" => set_str("video-zoom", value),
                 "stop" => {
                     let c = CString::new("stop").unwrap();
                     let mut argv = [c.as_ptr(), std::ptr::null()];
@@ -587,8 +619,8 @@ impl EmbeddedMpvController {
                     if s > 0.0 { s } else { 1.0 }
                 },
                 hwdec_current: if hwdec.is_empty() { "sw".into() } else { hwdec },
-                width: FRAME_W,
-                height: FRAME_H,
+                width: self.target_w.load(Ordering::Relaxed),
+                height: self.target_h.load(Ordering::Relaxed),
                 audio_tracks,
                 subtitle_tracks,
                 active_audio: get_i64("aid"),

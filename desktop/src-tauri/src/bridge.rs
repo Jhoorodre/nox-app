@@ -272,6 +272,11 @@ impl BridgeManager {
         self.send_rpc(&origin_hash, method, params).await
     }
 
+    pub async fn call_rpc(&self, trust_origin: &str, method: &str, params: Value) -> Result<Value, String> {
+        let origin_hash = Self::origin_hash(trust_origin);
+        self.send_rpc(&origin_hash, method, params).await
+    }
+
     pub async fn recent_diagnostics(&self) -> Vec<String> {
         let map = self.workers.lock().await;
         let mut out = Vec::new();

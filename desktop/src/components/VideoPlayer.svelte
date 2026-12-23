@@ -43,6 +43,23 @@
   let hudTimer: number | undefined;
   let pollTimer: number | undefined;
   let frameActive = false;
+  let hwdecMode = $state('auto-copy');
+  let audioDelaySec = $state(0);
+  let subDelaySec = $state(0);
+
+  $effect(() => {
+    if (!playerRoot) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(320, Math.min(3840, Math.round(rect.width * dpr)));
+      const h = Math.max(180, Math.min(2160, Math.round(rect.height * dpr)));
+      invoke('mpv_set_render_size', { width: w, height: h }).catch(() => {});
+    });
+    ro.observe(playerRoot);
+    return () => ro.disconnect();
+  });
 
   $effect(() => {
     if (sourceUrl) {
@@ -205,6 +222,29 @@
     status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_sid', value: String(id) });
   }
 
+  async function setHwdec(mode: string) {
+    hwdecMode = mode;
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_hwdec', value: mode });
+  }
+
+  async function nudgeDelay(kind: 'audio' | 'sub', delta: number) {
+    if (kind === 'audio') {
+      audioDelaySec = +(audioDelaySec + delta).toFixed(2);
+      status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_audio_delay', value: String(audioDelaySec) });
+    } else {
+      subDelaySec = +(subDelaySec + delta).toFixed(2);
+      status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_sub_delay', value: String(subDelaySec) });
+    }
+  }
+
+  function togglePip() {
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture?.().catch(() => {});
+    } else if (videoEl && 'requestPictureInPicture' in videoEl) {
+      (videoEl as HTMLVideoElement).requestPictureInPicture?.().catch(() => {});
+    }
+  }
+
   function toggleFullscreen() {
     if (!document.fullscreenElement) playerRoot?.requestFullscreen?.();
     else document.exitFullscreen?.();
@@ -215,8 +255,17 @@
     if (e.key === ' ') { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowRight') seekDelta(10);
     else if (e.key === 'ArrowLeft') seekDelta(-10);
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setVolume(Math.min(130, (status.volume || 100) + 5)); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); setVolume(Math.max(0, (status.volume || 100) - 5)); }
+    else if (e.key === '[') setSpeed(Math.max(0.5, +(status.speed - 0.25).toFixed(2)));
+    else if (e.key === ']') setSpeed(Math.min(3.0, +(status.speed + 0.25).toFixed(2)));
     else if (e.key === 'm' || e.key === 'M') toggleMute();
     else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+    else if (e.key === 'p' || e.key === 'P') togglePip();
+    else if (e.key === 'a') nudgeDelay('audio', 0.1);
+    else if (e.key === 'A') nudgeDelay('audio', -0.1);
+    else if (e.key === 'z') nudgeDelay('sub', -0.1);
+    else if (e.key === 'Z') nudgeDelay('sub', 0.1);
   }
 </script>
 
@@ -304,6 +353,14 @@
             oninput={(e) => setVolume(Number((e.target as HTMLInputElement).value))}
           />
 
+          <select class="hud-select" value={hwdecMode} onchange={(e) => setHwdec((e.target as HTMLSelectElement).value)} title="Aceleração de hardware">
+            <option value="auto-copy">HW Auto</option>
+            <option value="vaapi-copy">VA-API</option>
+            <option value="vulkan-copy">Vulkan</option>
+            <option value="d3d11va-copy">D3D11VA</option>
+            <option value="dxva2-copy">DXVA2</option>
+            <option value="no">SW</option>
+          </select>
           <select class="hud-select" value={status.speed} onchange={(e) => setSpeed(Number((e.target as HTMLSelectElement).value))}>
             <option value={0.5}>0.5x</option>
             <option value={0.75}>0.75x</option>

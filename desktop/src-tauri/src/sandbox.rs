@@ -120,10 +120,17 @@ pub fn check_sandbox() -> SandboxStatus {
 pub fn check_sandbox() -> SandboxStatus {
     #[cfg(target_os = "windows")]
     {
-        return SandboxStatus {
-            available: true,
-            detail: "Processo JVM auxiliar isolado por diretório de origem (sem janela de console, kill_on_drop; AppContainer completo planejado).".into(),
-            bwrap_path: None,
+        return match crate::win_appcontainer::probe_appcontainer() {
+            Ok(msg) => SandboxStatus {
+                available: true,
+                detail: msg,
+                bwrap_path: None,
+            },
+            Err(e) => SandboxStatus {
+                available: false,
+                detail: format!("AppContainer indisponível (fail-closed): {e}"),
+                bwrap_path: None,
+            },
         };
     }
     #[cfg(not(target_os = "windows"))]

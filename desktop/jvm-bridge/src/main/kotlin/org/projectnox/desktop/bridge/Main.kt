@@ -189,6 +189,10 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     "get_cookies" -> getCookiesRpc(params)
     "set_cookies" -> setCookiesRpc(params)
     "clear_cookies" -> clearCookiesRpc(params)
+    "cs3_load" -> cs3Load(params, Application(File(System.getProperty("java.io.tmpdir"), "nox-cs3-data")))
+    "cs3_search" -> cs3Search(params)
+    "cs3_load_details" -> cs3LoadDetails(params)
+    "cs3_extract_links" -> cs3ExtractLinks(params)
     "probe_read_file" -> probeReadFile(params)
     else -> throw IllegalArgumentException("Unknown method: $method")
 }
@@ -623,6 +627,126 @@ private fun clearCookiesRpc(params: JsonObject): JsonObject {
         DesktopCookieJar.clearAll()
     }
     return buildJsonObject { put("ok", true) }
+}
+
+private fun cs3Load(params: JsonObject, appCtx: Application): JsonObject {
+    val jarPath = params["jarPath"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing jarPath")
+    val pluginClass = params["pluginClass"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing pluginClass")
+    val jarFile = File(jarPath)
+    require(jarFile.isFile) { "CS3 JAR not found: $jarPath" }
+    val cl = URLClassLoader(arrayOf(jarFile.toURI().toURL()), com.lagradost.cloudstream3.MainAPI::class.java.classLoader)
+    classLoaders.add(cl)
+    val cls = Class.forName(pluginClass, true, cl)
+    val plugin = cls.getDeclaredConstructor().newInstance()
+    if (plugin is com.lagradost.cloudstream3.plugins.Plugin) {
+        plugin.load(appCtx)
+    } else if (plugin is com.lagradost.cloudstream3.MainAPI) {
+        com.lagradost.cloudstream3.APIHolder.registerProvider(plugin)
+    }
+    return buildJsonObject {
+        put("loaded", true)
+        put("providers", buildJsonArray {
+            for (p in com.lagradost.cloudstream3.APIHolder.allProviders) {
+                add(buildJsonObject {
+                    put("name", p.name)
+                    put("lang", p.lang)
+                    put("mainUrl", p.mainUrl)
+                })
+            }
+        })
+    }
+}
+
+private fun requireCs3Provider(params: JsonObject): com.lagradost.cloudstream3.MainAPI {
+    val name = params["provider"]?.jsonPrimitive?.content ?: ""
+    return com.lagradost.cloudstream3.APIHolder.allProviders.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        ?: com.lagradost.cloudstream3.APIHolder.allProviders.firstOrNull()
+        ?: throw IllegalStateException("No CloudStream provider loaded")
+}
+
+private fun cs3Search(params: JsonObject): JsonObject {
+    val api = requireCs3Provider(params)
+    val query = params["query"]?.jsonPrimitive?.content ?: ""
+    val res = runBlocking { api.search(query) }
+    return buildJsonObject {
+        put("items", buildJsonArray {
+            for (r in res) {
+                add(buildJsonObject {
+                    put("name", r.name)
+                    put("url", r.url)
+                    put("apiName", r.apiName)
+                    put("posterUrl", r.posterUrl ?: "")
+                    put("type", r.type?.name ?: "Anime")
+                })
+            }
+        })
+    }
+}
+
+private fun cs3LoadDetails(params: JsonObject): JsonObject {
+    val api = requireCs3Provider(params)
+    val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
+    val detail = runBlocking { api.load(url) } ?: throw IllegalStateException("Empty load response")
+    return buildJsonObject {
+        put("name", detail.name)
+        put("url", detail.url)
+        put("apiName", detail.apiName)
+        put("posterUrl", detail.posterUrl ?: "")
+        put("plot", detail.plot ?: "")
+        put("type", detail.type.name)
+        put("episodes", buildJsonArray {
+            if (detail is com.lagradost.cloudstream3.TvSeriesLoadResponse) {
+                for (ep in detail.episodes) {
+                    add(buildJsonObject {
+                        put("data", ep.data)
+                        put("name", ep.name ?: "")
+                        put("season", ep.season ?: 1)
+                        put("episode", ep.episode ?: 1)
+                        put("posterUrl", ep.posterUrl ?: "")
+                    })
+                }
+            } else if (detail is com.lagradost.cloudstream3.MovieLoadResponse) {
+                add(buildJsonObject {
+                    put("data", detail.dataUrl)
+                    put("name", detail.name)
+                    put("season", 1)
+                    put("episode", 1)
+                })
+            }
+        })
+    }
+}
+
+private fun cs3ExtractLinks(params: JsonObject): JsonObject {
+    val api = requireCs3Provider(params)
+    val data = params["data"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing data")
+    val links = mutableListOf<com.lagradost.cloudstream3.ExtractorLink>()
+    val subs = mutableListOf<com.lagradost.cloudstream3.SubtitleFile>()
+    runBlocking {
+        api.loadLinks(data, false, { s -> subs.add(s) }, { l -> links.add(l) })
+    }
+    return buildJsonObject {
+        put("links", buildJsonArray {
+            for (l in links) {
+                add(buildJsonObject {
+                    put("source", l.source)
+                    put("name", l.name)
+                    put("url", l.url)
+                    put("referer", l.referer)
+                    put("quality", l.quality)
+                    put("isM3u8", l.isM3u8)
+                })
+            }
+        })
+        put("subtitles", buildJsonArray {
+            for (s in subs) {
+                add(buildJsonObject {
+                    put("lang", s.lang)
+                    put("url", s.url)
+                })
+            }
+        })
+    }
 }
 
 private fun probeReadFile(params: JsonObject): JsonObject {

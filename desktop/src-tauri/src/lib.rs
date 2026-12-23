@@ -13,11 +13,13 @@ mod telegram;
 mod translation;
 mod updater;
 mod webview;
+#[cfg(target_os = "windows")]
+mod win_appcontainer;
 
 use crate::bridge::BridgeManager;
 use crate::db::{AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto};
 use crate::integrations::{
-    get_telegram_status, load_local_secret, save_local_secret, send_discord_ipc_if_available,
+    load_local_secret, save_local_secret, send_discord_ipc_if_available,
     validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
 };
 use crate::local_source::{
@@ -58,6 +60,7 @@ struct AppState {
     mpv: Arc<EmbeddedMpvController>,
     ocr: Arc<DesktopOcrService>,
     tdlib: Arc<telegram::TdlibClient>,
+    torrent: Arc<nox_core_torrent::TorrentSessionManager>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
 }
@@ -814,6 +817,126 @@ fn inspect_cs3_file(path: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn cs3_load_plugin(
+    state: State<'_, AppState>,
+    cs3_path: String,
+) -> Result<Value, String> {
+    let p = PathBuf::from(&cs3_path);
+    let info = validate_cs3_archive(&p).map_err(|e| e.to_string())?;
+    if info.has_native_libs {
+        return Err("Plugin .cs3 contém bibliotecas nativas .so e foi bloqueado pela política de sandbox.".into());
+    }
+    let res = resolve_resources()?;
+    let sandbox = crate::sandbox::check_sandbox();
+    if !sandbox.available {
+        return Err(sandbox.detail);
+    }
+    let origin = format!("cs3:{}", info.plugin_class_name);
+    let origin_hash = BridgeManager::origin_hash(&origin);
+    let out_dir = state.bridge.ext_jars_dir(&origin_hash);
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let jar_name = "plugin.jar";
+    let meta_name = "meta.json";
+    let mut cmd = build_convert_command(&res, &sandbox, &p, &out_dir, jar_name, meta_name)?;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = cmd.output().await.map_err(|e| format!("Falha convertendo .cs3: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Conversão .cs3 falhou: {}", err.chars().take(300).collect::<String>()));
+    }
+    #[cfg(target_os = "linux")]
+    let container_jar = format!("/ext/{jar_name}");
+    #[cfg(not(target_os = "linux"))]
+    let container_jar = out_dir.join(jar_name).to_string_lossy().into_owned();
+    state
+        .bridge
+        .call_rpc(
+            &origin,
+            "cs3_load",
+            json!({
+                "jarPath": container_jar,
+                "pluginClass": info.plugin_class_name,
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn cs3_search(
+    state: State<'_, AppState>,
+    origin: String,
+    provider: String,
+    query: String,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call_rpc(&origin, "cs3_search", json!({ "provider": provider, "query": query }))
+        .await
+}
+
+#[tauri::command]
+async fn cs3_load_details(
+    state: State<'_, AppState>,
+    origin: String,
+    provider: String,
+    url: String,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call_rpc(&origin, "cs3_load_details", json!({ "provider": provider, "url": url }))
+        .await
+}
+
+#[tauri::command]
+async fn cs3_extract_links(
+    state: State<'_, AppState>,
+    origin: String,
+    provider: String,
+    data: String,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call_rpc(&origin, "cs3_extract_links", json!({ "provider": provider, "data": data }))
+        .await
+}
+
+#[tauri::command]
+async fn torrent_get_policy(state: State<'_, AppState>) -> Result<nox_core_torrent::TorrentPolicy, String> {
+    Ok(state.torrent.get_policy().await)
+}
+
+#[tauri::command]
+async fn torrent_set_policy(
+    state: State<'_, AppState>,
+    policy: nox_core_torrent::TorrentPolicy,
+) -> Result<nox_core_torrent::TorrentPolicy, String> {
+    state.torrent.set_policy(policy).await
+}
+
+#[tauri::command]
+async fn torrent_start_stream(
+    state: State<'_, AppState>,
+    request: nox_core_torrent::TorrentStreamRequest,
+) -> Result<nox_core_torrent::TorrentStreamInfo, String> {
+    state.torrent.start_stream(request).await
+}
+
+#[tauri::command]
+async fn torrent_list_sessions(state: State<'_, AppState>) -> Result<Vec<nox_core_torrent::TorrentStreamInfo>, String> {
+    Ok(state.torrent.list_sessions().await)
+}
+
+#[tauri::command]
+async fn torrent_cleanup_cache(state: State<'_, AppState>) -> Result<u64, String> {
+    state.torrent.cleanup_cache().await
+}
+
+#[tauri::command]
+fn mpv_set_render_size(state: State<'_, AppState>, width: usize, height: usize) {
+    state.mpv.set_render_size(width, height);
+}
+
+#[tauri::command]
 fn scan_local_folder(state: State<'_, AppState>, custom_path: Option<String>) -> Result<Vec<LocalItem>, String> {
     let root = custom_path
         .map(PathBuf::from)
@@ -977,7 +1100,6 @@ fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> R
 
 #[tauri::command]
 fn telegram_status(state: State<'_, AppState>) -> crate::telegram::TdlibProbe {
-    let _ = get_telegram_status;
     state.tdlib.probe()
 }
 
@@ -1141,6 +1263,8 @@ pub fn run() {
     let mpv = Arc::new(EmbeddedMpvController::new());
     let ocr = Arc::new(DesktopOcrService::new());
     let tdlib = Arc::new(telegram::TdlibClient::new(data_root.join("tdlib_session")));
+    let torrent = Arc::new(nox_core_torrent::TorrentSessionManager::new(data_root.join("torrent_cache")));
+    let torrent_for_exit = torrent.clone();
     let mpv_for_proto = mpv.clone();
     let mpv_for_exit = mpv.clone();
 
@@ -1171,6 +1295,7 @@ pub fn run() {
             mpv,
             ocr,
             tdlib,
+            torrent,
             data_root,
             _instance_guard: instance_guard,
         })
@@ -1214,6 +1339,16 @@ pub fn run() {
             stremio_meta,
             stremio_streams,
             inspect_cs3_file,
+            cs3_load_plugin,
+            cs3_search,
+            cs3_load_details,
+            cs3_extract_links,
+            torrent_get_policy,
+            torrent_set_policy,
+            torrent_start_stream,
+            torrent_list_sessions,
+            torrent_cleanup_cache,
+            mpv_set_render_size,
             scan_local_folder,
             list_local_archive,
             sanitize_novel_markup,
@@ -1257,8 +1392,10 @@ pub fn run() {
             if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
                 let b = bridge_for_exit.clone();
                 let m = mpv_for_exit.clone();
+                let tor = torrent_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
                     m.shutdown();
+                    tor.stop_all().await;
                     b.shutdown_all().await;
                 });
             }

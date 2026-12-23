@@ -512,14 +512,144 @@ pub async fn fetch_stremio_streams(
     Ok(streams)
 }
 
+/// Validates that an outbound HTTP URL does not target loopback, RFC1918, link-local,
+/// unspecified, or cloud metadata addresses (SSRF protection for Nuvio JS plugins).
+pub fn is_ip_ssrf_blocked(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.octets()[0] == 0
+                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+pub fn ssrf_guarded_fetch_text(
+    raw_url: &str,
+    headers_json: Option<&str>,
+    allow_loopback_for_test: bool,
+) -> Result<String, ExternalError> {
+    let parsed = Url::parse(raw_url.trim()).map_err(|e| ExternalError::InvalidUrl(e.to_string()))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "https" && !(scheme == "http" && allow_loopback_for_test) {
+        return Err(ExternalError::Policy(
+            "fetchText permits HTTPS only (HTTP blocked outside loopback test)".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ExternalError::InvalidUrl("Missing host".into()))?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+
+    use std::net::ToSocketAddrs;
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| ExternalError::Policy(format!("DNS resolution failed: {e}")))?;
+    let mut resolved_any = false;
+    for addr in addrs {
+        resolved_any = true;
+        if is_ip_ssrf_blocked(addr.ip()) && !(allow_loopback_for_test && addr.ip().is_loopback()) {
+            return Err(ExternalError::Policy(format!(
+                "SSRF guard blocked target IP {}",
+                addr.ip()
+            )));
+        }
+    }
+    if !resolved_any {
+        return Err(ExternalError::Policy("Host resolved to no addresses".into()));
+    }
+
+    let url_owned = parsed.to_string();
+    let hdr_owned = headers_json.map(|s| s.to_string());
+    // Run blocking HTTP on an isolated OS thread so it never panics inside a Tokio runtime.
+    let res = std::thread::spawn(move || -> Result<String, String> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let mut req = client.get(&url_owned);
+        if let Some(hj) = hdr_owned.filter(|s| !s.trim().is_empty()) {
+            if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&hj) {
+                for (k, v) in map {
+                    if !k.eq_ignore_ascii_case("host") {
+                        req = req.header(k, v);
+                    }
+                }
+            }
+        }
+        let resp = req.send().map_err(|e| format!("HTTP fetch error: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {status}"));
+        }
+        let mut buf = Vec::new();
+        resp.take(2 * 1024 * 1024)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Read body error: {e}"))?;
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    })
+    .join()
+    .map_err(|_| ExternalError::Policy("fetchText worker panicked".into()))?;
+    res.map_err(ExternalError::Policy)
+}
+
+fn boa_fetch_text(
+    _this: &boa_engine::JsValue,
+    args: &[boa_engine::JsValue],
+    ctx: &mut boa_engine::Context,
+) -> boa_engine::JsResult<boa_engine::JsValue> {
+    let url = args
+        .first()
+        .and_then(|v| v.as_string())
+        .map(|s| s.to_std_string_escaped())
+        .unwrap_or_default();
+    let hdr = args
+        .get(1)
+        .and_then(|v| v.as_string())
+        .map(|s| s.to_std_string_escaped());
+    let allow_loop = std::env::var("NOX_NUVIO_ALLOW_LOOPBACK_TEST")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    match ssrf_guarded_fetch_text(&url, hdr.as_deref(), allow_loop) {
+        Ok(body) => Ok(boa_engine::JsValue::new(boa_engine::js_string!(body))),
+        Err(e) => Err(boa_engine::JsNativeError::error()
+            .with_message(format!("fetchText blocked: {e}"))
+            .into()),
+    }
+    .map(|v| {
+        let _ = ctx;
+        v
+    })
+}
+
 /// Runs a Nuvio JS plugin inside an isolated embedded pure-Rust Boa JS engine
-/// (ZERO Node.js, ZERO filesystem/env/process globals, strict loop iteration cap).
+/// (ZERO Node.js, ZERO filesystem/env/process globals, strict loop iteration cap,
+/// SSRF-guarded `fetchText(url, headersJson)` host helper).
 pub fn execute_nuvio_js_sandboxed(source: &str, call_expr: &str) -> Result<serde_json::Value, ExternalError> {
     validate_nuvio_js_source(source)?;
-    use boa_engine::{Context, Source};
+    use boa_engine::{Context, NativeFunction, Source};
     let mut ctx = Context::default();
     ctx.runtime_limits_mut().set_loop_iteration_limit(200_000);
     ctx.runtime_limits_mut().set_recursion_limit(256);
+    ctx.register_global_builtin_callable(
+        boa_engine::js_string!("fetchText"),
+        2,
+        NativeFunction::from_fn_ptr(boa_fetch_text),
+    )
+    .map_err(|e| ExternalError::Policy(format!("JS register fetchText error: {e}")))?;
     ctx.eval(Source::from_bytes(source.as_bytes()))
         .map_err(|e| ExternalError::Policy(format!("JS eval error: {e}")))?;
     let wrapped = format!("JSON.stringify({call_expr})");
@@ -612,5 +742,14 @@ mod tests {
 
         // Infinite loop must be killed cleanly by runtime limit
         assert!(execute_nuvio_js_sandboxed("function spin() { while(true){} }", "spin()").is_err());
+
+        // SSRF guard must block private/loopback/metadata IPs unconditionally
+        assert!(is_ip_ssrf_blocked("127.0.0.1".parse().unwrap()));
+        assert!(is_ip_ssrf_blocked("169.254.169.254".parse().unwrap()));
+        assert!(is_ip_ssrf_blocked("10.0.0.5".parse().unwrap()));
+        assert!(is_ip_ssrf_blocked("192.168.1.1".parse().unwrap()));
+        assert!(!is_ip_ssrf_blocked("1.1.1.1".parse().unwrap()));
+        assert!(ssrf_guarded_fetch_text("http://169.254.169.254/latest/meta-data", None, false).is_err());
+        assert!(ssrf_guarded_fetch_text("https://127.0.0.1:9999/secret", None, false).is_err());
     }
 }

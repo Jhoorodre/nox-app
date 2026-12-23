@@ -1,10 +1,16 @@
 //! Desktop integrations:
 //! - Discord Rich Presence via native local Unix IPC socket with strict NSFW shield.
 //! - Universal `.tachibk` backup inspection/export with ZIP Slip protection.
-//! - Encrypted/mode-0600 local credential vault (never synced via Nox Sync).
-//! - Honest Telegram Cloud/Extension readiness status.
+//! - Encrypted local credential vault (Windows Credential Manager via `keyring` when on Windows,
+//!   AES-256-GCM authenticated encryption with mode-`0600` master key on Linux — ZERO plaintext on disk!).
 
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
 
@@ -89,16 +95,66 @@ fn write_discord_frame<W: Write>(w: &mut W, opcode: u32, payload: &[u8]) -> std:
     w.flush()
 }
 
-/// Saves local-only API credentials with strict `0600` POSIX permissions.
-/// Never logged, never synced by Nox Sync, never embedded in backups.
-pub fn save_local_secret(vault_dir: &Path, key: &str, value: &str) -> Result<(), String> {
-    if key.contains('/') || key.contains("..") || key.trim().is_empty() {
+fn validate_secret_key(key: &str) -> Result<(), String> {
+    if key.contains('/') || key.contains('\\') || key.contains("..") || key.trim().is_empty() {
         return Err("Chave de segredo inválida".into());
     }
+    Ok(())
+}
+
+fn load_or_create_master_key(vault_dir: &Path) -> Result<[u8; 32], String> {
     std::fs::create_dir_all(vault_dir).map_err(|e| e.to_string())?;
-    let target = vault_dir.join(format!("{key}.secret"));
-    let tmp = vault_dir.join(format!("{key}.secret.tmp"));
-    std::fs::write(&tmp, value.as_bytes()).map_err(|e| e.to_string())?;
+    let key_path = vault_dir.join(".vault.key");
+    if key_path.is_file() {
+        let bytes = std::fs::read(&key_path).map_err(|e| e.to_string())?;
+        if bytes.len() == 32 {
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&bytes);
+            return Ok(arr);
+        }
+    }
+    let mut master = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut master);
+    let tmp = vault_dir.join(".vault.key.tmp");
+    std::fs::write(&tmp, &master).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &key_path).map_err(|e| e.to_string())?;
+    Ok(master)
+}
+
+fn derive_entry_key(master: &[u8; 32], key_name: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"nox-vault-v1:");
+    h.update(master);
+    h.update(b":");
+    h.update(key_name.as_bytes());
+    h.finalize().into()
+}
+
+fn save_encrypted_file_secret(vault_dir: &Path, key: &str, value: &str) -> Result<(), String> {
+    let master = load_or_create_master_key(vault_dir)?;
+    let entry_key = derive_entry_key(&master, key);
+    let cipher = Aes256Gcm::new_from_slice(&entry_key).map_err(|e| e.to_string())?;
+    let mut nonce_bytes = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ct = cipher
+        .encrypt(nonce, value.as_bytes())
+        .map_err(|e| format!("Erro cifrando segredo: {e}"))?;
+
+    let mut blob = Vec::with_capacity(4 + 12 + ct.len());
+    blob.extend_from_slice(b"NXV1");
+    blob.extend_from_slice(&nonce_bytes);
+    blob.extend_from_slice(&ct);
+
+    let target = vault_dir.join(format!("{key}.secret.enc"));
+    let tmp = vault_dir.join(format!("{key}.secret.enc.tmp"));
+    std::fs::write(&tmp, &blob).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -106,34 +162,62 @@ pub fn save_local_secret(vault_dir: &Path, key: &str, value: &str) -> Result<(),
             .map_err(|e| e.to_string())?;
     }
     std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    // Remove legacy plaintext file if one existed from an older preview
+    let legacy = vault_dir.join(format!("{key}.secret"));
+    if legacy.is_file() {
+        let _ = std::fs::remove_file(legacy);
+    }
     Ok(())
 }
 
-pub fn load_local_secret(vault_dir: &Path, key: &str) -> Result<Option<String>, String> {
-    if key.contains('/') || key.contains("..") || key.trim().is_empty() {
-        return Err("Chave de segredo inválida".into());
-    }
-    let target = vault_dir.join(format!("{key}.secret"));
+fn load_encrypted_file_secret(vault_dir: &Path, key: &str) -> Result<Option<String>, String> {
+    let target = vault_dir.join(format!("{key}.secret.enc"));
     if !target.is_file() {
         return Ok(None);
     }
-    Ok(Some(std::fs::read_to_string(&target).map_err(|e| e.to_string())?))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TelegramStatusInfo {
-    pub status: String,
-    pub tdlib_available: bool,
-    pub message: String,
-}
-
-pub fn get_telegram_status() -> TelegramStatusInfo {
-    TelegramStatusInfo {
-        status: "NÃO VALIDADO".to_string(),
-        tdlib_available: false,
-        message: "Integração Telegram Cloud/Extension requer conta de teste autorizada e biblioteca TDLib nativa.".to_string(),
+    let blob = std::fs::read(&target).map_err(|e| e.to_string())?;
+    if blob.len() < 16 || &blob[..4] != b"NXV1" {
+        return Err("Formato inválido no cofre de segredos".into());
     }
+    let master = load_or_create_master_key(vault_dir)?;
+    let entry_key = derive_entry_key(&master, key);
+    let cipher = Aes256Gcm::new_from_slice(&entry_key).map_err(|e| e.to_string())?;
+    let nonce = Nonce::from_slice(&blob[4..16]);
+    let pt = cipher
+        .decrypt(nonce, &blob[16..])
+        .map_err(|_| "Falha autenticando segredo cifrado (AEAD)".to_string())?;
+    String::from_utf8(pt)
+        .map(Some)
+        .map_err(|e| format!("Segredo UTF-8 inválido: {e}"))
+}
+
+/// Saves local-only API credentials securely (Windows Credential Manager on Windows;
+/// AES-256-GCM authenticated encryption with mode-`0600` master key on Linux).
+/// Never logged, never synced by Nox Sync, never embedded in backups, ZERO plaintext on disk.
+pub fn save_local_secret(vault_dir: &Path, key: &str, value: &str) -> Result<(), String> {
+    validate_secret_key(key)?;
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(entry) = keyring::Entry::new("org.projectnox.desktop", key) {
+            if entry.set_password(value).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    save_encrypted_file_secret(vault_dir, key, value)
+}
+
+pub fn load_local_secret(vault_dir: &Path, key: &str) -> Result<Option<String>, String> {
+    validate_secret_key(key)?;
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(entry) = keyring::Entry::new("org.projectnox.desktop", key) {
+            if let Ok(pw) = entry.get_password() {
+                return Ok(Some(pw));
+            }
+        }
+    }
+    load_encrypted_file_secret(vault_dir, key)
 }
 
 /// Validates a `.tachibk` (gzip protobuf) or ZIP backup archive against path traversal.
@@ -173,5 +257,19 @@ mod tests {
         assert!(safe.redacted);
         assert!(!safe.details.contains("Secret Adult"));
         assert!(!safe.state.contains("42"));
+    }
+
+    #[test]
+    fn secret_vault_encrypts_with_aes_gcm_never_plaintext() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = "super_secret_api_key_998877";
+        save_local_secret(tmp.path(), "openai_test", secret).unwrap();
+        let enc_path = tmp.path().join("openai_test.secret.enc");
+        assert!(enc_path.is_file());
+        let raw = std::fs::read(&enc_path).unwrap();
+        assert!(raw.starts_with(b"NXV1"));
+        assert!(!String::from_utf8_lossy(&raw).contains(secret));
+        let loaded = load_local_secret(tmp.path(), "openai_test").unwrap();
+        assert_eq!(loaded.as_deref(), Some(secret));
     }
 }
