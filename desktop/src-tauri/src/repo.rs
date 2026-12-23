@@ -125,6 +125,8 @@ struct PbExtension {
     content_warning: i32,
     #[prost(message, repeated, tag = "8")]
     sources: Vec<PbSource>,
+    #[prost(message, repeated, tag = "9")]
+    anime_sources: Vec<PbSource>,
     #[prost(bool, tag = "99")]
     is_torrent: bool,
 }
@@ -278,8 +280,12 @@ fn pb_store_to_extensions(
                         .last()
                         .unwrap_or(&e.name)
                         .to_string();
-                    let langs: std::collections::HashSet<String> = e
-                        .sources
+                    let all_sources: Vec<PbSource> = if !e.sources.is_empty() {
+                        e.sources
+                    } else {
+                        e.anime_sources
+                    };
+                    let langs: std::collections::HashSet<String> = all_sources
                         .iter()
                         .map(|s| canonicalize_lang(&s.language))
                         .collect();
@@ -292,8 +298,7 @@ fn pb_store_to_extensions(
                         Some(r) => (r.apk_url, r.icon_url),
                         None => (String::new(), String::new()),
                     };
-                    let sources = e
-                        .sources
+                    let sources = all_sources
                         .into_iter()
                         .map(|s| RepoSource {
                             id: s.id.to_string(),
