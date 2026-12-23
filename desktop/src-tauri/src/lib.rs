@@ -50,8 +50,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{RunEvent, State};
+#[cfg(target_os = "windows")]
+use tauri::Manager;
+use tauri::{Emitter, RunEvent, State};
+
+const DEFAULT_UPDATE_MANIFEST_URL: &str =
+    "https://github.com/ProjectNox-org/project-nox-app/releases/latest/download/latest.json";
 
 struct AppState {
     db: AppDb,
@@ -61,6 +67,7 @@ struct AppState {
     ocr: Arc<DesktopOcrService>,
     tdlib: Arc<telegram::TdlibClient>,
     torrent: Arc<nox_core_torrent::TorrentSessionManager>,
+    update_cancel: Arc<AtomicBool>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
 }
@@ -1009,18 +1016,36 @@ fn mpv_get_frame(state: State<'_, AppState>) -> tauri::ipc::Response {
 }
 
 #[tauri::command]
+fn cancel_update_download(state: State<'_, AppState>) {
+    state.update_cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn relaunch_after_update(app: tauri::AppHandle) {
+    app.restart();
+}
+
+#[tauri::command]
 async fn download_and_apply_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     manifest_url: String,
     pubkey_b64: String,
     allow_prerelease: bool,
     target_override: Option<String>,
 ) -> Result<Value, String> {
+    state.update_cancel.store(false, Ordering::SeqCst);
+    let url = if manifest_url.trim().is_empty() {
+        std::env::var("NOX_UPDATE_MANIFEST_URL").unwrap_or_else(|_| DEFAULT_UPDATE_MANIFEST_URL.into())
+    } else {
+        manifest_url
+    };
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
+        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
-        .get(&manifest_url)
+        .get(&url)
         .send()
         .await
         .map_err(|e| format!("Falha de rede verificando atualização: {e}"))?;
@@ -1037,7 +1062,7 @@ async fn download_and_apply_update(
         return Err(check.status);
     }
     let asset = check.asset.ok_or("Sem pacote compatível para esta plataforma")?;
-    let bin_resp = client
+    let mut bin_resp = client
         .get(&asset.url)
         .send()
         .await
@@ -1045,31 +1070,59 @@ async fn download_and_apply_update(
     if !bin_resp.status().is_success() {
         return Err(format!("Falha no download (HTTP {})", bin_resp.status().as_u16()));
     }
-    let bytes = bin_resp
-        .bytes()
+    let total = bin_resp.content_length().or(asset.size_bytes).unwrap_or(0);
+    let mut buf: Vec<u8> = Vec::with_capacity((total as usize).min(256 * 1024 * 1024));
+    while let Some(chunk) = bin_resp
+        .chunk()
         .await
-        .map_err(|e| format!("Download interrompido: {e}"))?;
+        .map_err(|e| format!("Download interrompido: {e}"))?
+    {
+        if state.update_cancel.load(Ordering::SeqCst) {
+            return Err("Atualização cancelada pelo usuário.".into());
+        }
+        buf.extend_from_slice(&chunk);
+        let pct = if total > 0 {
+            ((buf.len() as f64 / total as f64) * 100.0).min(100.0)
+        } else {
+            0.0
+        };
+        let _ = app.emit("update-progress", json!({ "downloaded": buf.len(), "total": total, "percent": pct }));
+    }
 
+    let is_windows_installer = cfg!(target_os = "windows") && asset.url.to_lowercase().ends_with(".exe");
     let target_path = if let Some(ov) = target_override.filter(|s| !s.trim().is_empty()) {
         PathBuf::from(ov)
+    } else if is_windows_installer {
+        state.data_root.join("updates").join("Project-Nox-Setup.exe")
     } else if let Ok(appimage) = std::env::var("APPIMAGE") {
         PathBuf::from(appimage)
     } else {
         std::env::current_exe().map_err(|e| e.to_string())?
     };
+    if let Some(parent) = target_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
 
     let sha = crate::updater::apply_verified_update_atomic(
         &target_path,
-        &bytes,
+        &buf,
         &asset,
         &pubkey_b64,
     )?;
+
+    #[cfg(target_os = "windows")]
+    if is_windows_installer {
+        // Silent full-bundle NSIS upgrade updating exe, jre/, bridge JAR, libmpv-2.dll, tdjson.dll, ocr/
+        let _ = std::process::Command::new(&target_path).arg("/S").spawn();
+    }
+
     Ok(json!({
         "applied": true,
         "newVersion": check.latest_version,
         "sha256": sha,
         "targetPath": target_path.to_string_lossy(),
-        "sizeBytes": bytes.len(),
+        "sizeBytes": buf.len(),
+        "fullBundleInstaller": is_windows_installer,
     }))
 }
 
@@ -1211,6 +1264,35 @@ fn nox_sync_revoke_peer(state: State<'_, AppState>, device_id: String) -> Result
 }
 
 #[tauri::command]
+async fn nox_sync_pair_peer(
+    state: State<'_, AppState>,
+    host: String,
+    port: u16,
+    code: String,
+) -> Result<crate::sync_service::NoxSyncPeerDto, String> {
+    state.sync.pair_peer(&host, port, &code).await
+}
+
+#[tauri::command]
+fn nox_sync_submit_first_choice(
+    state: State<'_, AppState>,
+    local_choice: String,
+    remote_choice: String,
+) -> Result<Value, String> {
+    state.sync.evaluate_first_choice(&local_choice, &remote_choice)
+}
+
+#[tauri::command]
+fn nox_sync_list_snapshots(state: State<'_, AppState>) -> Vec<crate::sync_service::NoxSyncSnapshotDto> {
+    state.sync.list_snapshots()
+}
+
+#[tauri::command]
+fn nox_sync_restore_snapshot(state: State<'_, AppState>, snapshot_id: String) -> Result<(), String> {
+    state.sync.restore_snapshot(&snapshot_id)
+}
+
+#[tauri::command]
 async fn check_for_updates(manifest_url: String, allow_prerelease: bool) -> Result<UpdateCheckResult, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
@@ -1257,6 +1339,8 @@ pub fn run() {
     let db_path = data_root.join("nox_desktop.db");
     let db = AppDb::open(&db_path).expect("Falha ao inicializar SQLite local");
     let sync = Arc::new(DesktopSyncService::open(&data_root).expect("Falha ao inicializar Nox Sync"));
+    let sync_for_setup = sync.clone();
+    let sync_for_exit = sync.clone();
     let resources = resolve_resources().ok();
     let bridge = Arc::new(BridgeManager::new(data_root.clone(), resources));
     let bridge_for_exit = bridge.clone();
@@ -1265,10 +1349,30 @@ pub fn run() {
     let tdlib = Arc::new(telegram::TdlibClient::new(data_root.join("tdlib_session")));
     let torrent = Arc::new(nox_core_torrent::TorrentSessionManager::new(data_root.join("torrent_cache")));
     let torrent_for_exit = torrent.clone();
+    let update_cancel = Arc::new(AtomicBool::new(false));
     let mpv_for_proto = mpv.clone();
     let mpv_for_exit = mpv.clone();
 
     tauri::Builder::default()
+        .setup(move |app| {
+            sync_for_setup.start_background();
+            #[cfg(target_os = "windows")]
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(hwnd) = win.hwnd() {
+                    let dark: i32 = 1;
+                    unsafe {
+                        let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                            hwnd.0 as _,
+                            20, // DWMWA_USE_IMMERSIVE_DARK_MODE
+                            (&dark as *const i32) as *const _,
+                            std::mem::size_of::<i32>() as u32,
+                        );
+                    }
+                }
+            }
+            let _ = app;
+            Ok(())
+        })
         .register_uri_scheme_protocol("noxvideo", move |_ctx, _req| {
             let (w, h, rgba) = mpv_for_proto.snapshot_frame();
             if w == 0 || h == 0 || rgba.is_empty() {
@@ -1296,6 +1400,7 @@ pub fn run() {
             ocr,
             tdlib,
             torrent,
+            update_cancel,
             data_root,
             _instance_guard: instance_guard,
         })
@@ -1359,6 +1464,8 @@ pub fn run() {
             mpv_command_action,
             mpv_get_frame,
             download_and_apply_update,
+            cancel_update_download,
+            relaunch_after_update,
             detect_language_smart,
             list_ai_providers,
             save_api_secret,
@@ -1380,6 +1487,10 @@ pub fn run() {
             nox_sync_renew_code,
             nox_sync_scan_lan,
             nox_sync_revoke_peer,
+            nox_sync_pair_peer,
+            nox_sync_submit_first_choice,
+            nox_sync_list_snapshots,
+            nox_sync_restore_snapshot,
             check_for_updates,
             get_app_setting,
             set_app_setting,
@@ -1393,7 +1504,9 @@ pub fn run() {
                 let b = bridge_for_exit.clone();
                 let m = mpv_for_exit.clone();
                 let tor = torrent_for_exit.clone();
+                let sy = sync_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
+                    sy.stop_background();
                     m.shutdown();
                     tor.stop_all().await;
                     b.shutdown_all().await;

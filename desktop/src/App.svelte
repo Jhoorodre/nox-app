@@ -149,6 +149,15 @@
   // Nox Sync (loaded lazily when Sync opens)
   let syncInfo = $state<SyncOverview | null>(null);
   let lanPeers = $state<any[]>([]);
+  let pairHost = $state('');
+  let pairPort = $state('49210');
+  let pairInputCode = $state('');
+  let syncSnapshots = $state<Array<{ snapshotId: string; fileName: string; sizeBytes: number }>>([]);
+  let syncModalOpen = $state(false);
+  let syncLocalChoice = $state<'local' | 'remote' | 'merge'>('merge');
+  let syncRemoteChoice = $state<'local' | 'remote' | 'merge'>('merge');
+  let syncDecisionMsg = $state('');
+  let updateProgressPct = $state(0);
 
   // OCR & Translation (loaded lazily)
   let sampleLangText = $state('Bom dia! Você está pronto para ler este capítulo agora?');
@@ -1663,14 +1672,77 @@
                     <div style="font-size:22px;font-weight:700;margin-top:4px">{syncInfo.pendingOutbox}</div>
                   </div>
                 </div>
-                <div style="display:flex;gap:10px;align-items:center">
+                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
                   <button class="btn btn-primary" onclick={async () => {
                     lanPeers = await invoke<any[]>('nox_sync_scan_lan').catch(() => []);
                   }}>
                     <Icon name="search" size={16} /> <span>{t.scanLan}</span>
                   </button>
+                  <button class="btn btn-tonal" onclick={async () => {
+                    syncSnapshots = await invoke<typeof syncSnapshots>('nox_sync_list_snapshots').catch(() => []);
+                  }}>Snapshots ({syncSnapshots.length})</button>
+                  <button class="btn btn-tonal" onclick={() => (syncModalOpen = !syncModalOpen)}>
+                    1ª Sincronização Bilateral
+                  </button>
                   <span style="font-size:13px;color:var(--text-dim)">{lanPeers.length} encontrados</span>
                 </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                  <input class="nox-input" placeholder="IP (ex: 192.168.1.50)" bind:value={pairHost} style="flex:2;min-width:140px" />
+                  <input class="nox-input" placeholder="Porta" bind:value={pairPort} style="width:90px" />
+                  <input class="nox-input" placeholder="Código (6 dígitos)" bind:value={pairInputCode} style="width:140px" />
+                  <button class="btn btn-accent btn-sm" onclick={async () => {
+                    try {
+                      await invoke('nox_sync_pair_peer', { host: pairHost.trim(), port: parseInt(pairPort, 10) || 49210, code: pairInputCode.trim() });
+                      syncInfo = await invoke<SyncOverview>('nox_sync_overview');
+                      notify('Dispositivo pareado com sucesso (PAKE + Ed25519)!');
+                    } catch (e) { notify(typeof e === 'string' ? e : 'Erro no pareamento.', 'err'); }
+                  }}>Parear IP</button>
+                </div>
+                {#if syncModalOpen}
+                  <div class="surface-card" style="padding:14px;border:1px solid var(--accent);display:flex;flex-direction:column;gap:10px">
+                    <strong>Decisão bilateral da 1ª sincronização (trava contra divergência)</strong>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                      <label style="font-size:13px">Este PC:
+                        <select class="nox-select" bind:value={syncLocalChoice}>
+                          <option value="local">Manter este PC</option>
+                          <option value="remote">Usar o outro dispositivo</option>
+                          <option value="merge">Unificar ambos</option>
+                        </select>
+                      </label>
+                      <label style="font-size:13px">Par remoto:
+                        <select class="nox-select" bind:value={syncRemoteChoice}>
+                          <option value="local">Usar este PC</option>
+                          <option value="remote">Manter o outro dispositivo</option>
+                          <option value="merge">Unificar ambos</option>
+                        </select>
+                      </label>
+                      <button class="btn btn-primary btn-sm" onclick={async () => {
+                        try {
+                          const r = await invoke<any>('nox_sync_submit_first_choice', { localChoice: syncLocalChoice, remoteChoice: syncRemoteChoice });
+                          syncDecisionMsg = r.agreed
+                            ? `Acordo confirmado (${r.resolution})! Snapshot pré-sync: ${r.snapshotId}`
+                            : `TRAVADO POR DIVERGÊNCIA: os dois lados escolheram opções diferentes. Snapshot salvo: ${r.snapshotId}`;
+                        } catch (e) { syncDecisionMsg = String(e); }
+                      }}>Validar acordo</button>
+                    </div>
+                    {#if syncDecisionMsg}
+                      <div style="font-size:13px;color:var(--accent)">{syncDecisionMsg}</div>
+                    {/if}
+                  </div>
+                {/if}
+                {#if syncSnapshots.length > 0}
+                  <div class="chapter-list">
+                    {#each syncSnapshots as sn}
+                      <div class="chapter-row">
+                        <span style="font-size:13px">{sn.snapshotId} ({Math.round(sn.sizeBytes / 1024)} KB)</span>
+                        <button class="btn btn-tonal btn-sm" onclick={async () => {
+                          await invoke('nox_sync_restore_snapshot', { snapshotId: sn.snapshotId });
+                          notify(`Snapshot ${sn.snapshotId} restaurado!`);
+                        }}>Restaurar</button>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
                 <div class="section-heading"><span>{t.pairedDevices}</span></div>
                 {#if syncInfo.trustedPeers.length === 0}
                   <p style="margin:0;color:var(--text-dim);font-size:13.5px">{t.noPairedDevices}</p>
@@ -2101,28 +2173,41 @@
                     {#if updateResult.notes}<p style="margin:0;font-size:13px;color:var(--text-dim)">{updateResult.notes}</p>{/if}
                     {#if updateResult.updateAvailable}
                       <input class="nox-input" placeholder="Chave pública de verificação (Ed25519 base64)" bind:value={updatePubkeyB64} />
-                      <button class="btn btn-accent" disabled={busy || !updatePubkeyB64.trim()} onclick={async () => {
-                        busy = true;
-                        try {
-                          updateApplied = await invoke('download_and_apply_update', {
-                            manifestUrl: updateManifestUrl.trim(),
-                            pubkeyB64: updatePubkeyB64.trim(),
-                            allowPrerelease: false,
-                            targetOverride: null,
-                          });
-                          notify(`Atualização aplicada (${updateApplied.newVersion}). Reinicie para usar!`);
-                        } catch (e) {
-                          notify(typeof e === 'string' ? e : 'Falha aplicando atualização.', 'err');
-                        } finally { busy = false; }
-                      }}>
-                        <Icon name="download" size={16} /> <span>Baixar e aplicar atualização</span>
-                      </button>
+                      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                        <button class="btn btn-accent" disabled={busy || !updatePubkeyB64.trim()} onclick={async () => {
+                          busy = true;
+                          updateProgressPct = 5;
+                          try {
+                            updateApplied = await invoke('download_and_apply_update', {
+                              manifestUrl: updateManifestUrl.trim(),
+                              pubkeyB64: updatePubkeyB64.trim(),
+                              allowPrerelease: false,
+                              targetOverride: null,
+                            });
+                            updateProgressPct = 100;
+                            notify(`Atualização aplicada (${updateApplied.newVersion}). Reinicie para usar!`);
+                          } catch (e) {
+                            notify(typeof e === 'string' ? e : 'Falha aplicando atualização.', 'err');
+                          } finally { busy = false; }
+                        }}>
+                          <Icon name="download" size={16} /> <span>Baixar e aplicar atualização</span>
+                        </button>
+                        {#if busy}
+                          <button class="btn btn-danger btn-sm" onclick={() => invoke('cancel_update_download').catch(() => {})}>Cancelar</button>
+                        {/if}
+                      </div>
+                      {#if busy || updateProgressPct > 0}
+                        <div style="height:6px;background:rgba(255,255,255,0.1);border-radius:4px;overflow:hidden">
+                          <div style="height:100%;width:{updateProgressPct}%;background:var(--accent);transition:width 150ms ease"></div>
+                        </div>
+                      {/if}
                     {/if}
                   </div>
                 {/if}
                 {#if updateApplied}
-                  <div class="surface-card" style="padding:12px;border-color:var(--ok)">
+                  <div class="surface-card" style="padding:12px;border-color:var(--ok);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                     <strong>Atualização verificada e instalada: v{updateApplied.newVersion}</strong>
+                    <button class="btn btn-primary btn-sm" onclick={() => invoke('relaunch_after_update').catch(() => {})}>Reiniciar agora</button>
                   </div>
                 {/if}
               </div>
