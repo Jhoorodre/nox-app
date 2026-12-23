@@ -2514,6 +2514,8 @@
     <string name="pref_hide_novels_summary">Oculta la pestaña Novelas en Biblioteca y Explorar</string>
     <string name="pref_hide_feed_tab">Ocultar pestaña Feed</string>
     <string name="pref_hide_feed_tab_summary">Oculta la pestaña Feed en Explorar</string>
+    <string name="pref_feed_show_saved_searches">Mostrar búsquedas anteriores</string>
+    <string name="pref_feed_show_saved_searches_summary">Muestra búsquedas guardadas en el Feed sin borrarlas al desactivar</string>
     <string name="pref_move_history_to_more">Mover Historial a Más</string>
     <string name="pref_move_history_to_more_summary">Oculta el Historial de la barra inferior y lo muestra en Más</string>
     <string name="pref_image_levels_title">Niveles y blanqueo de papel</string>

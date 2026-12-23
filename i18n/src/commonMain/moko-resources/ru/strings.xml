@@ -2512,6 +2512,8 @@
     <string name="pref_hide_novels_summary">Убирает вкладку ранобэ из Библиотеки и Обзора</string>
     <string name="pref_hide_feed_tab">Скрыть вкладку Лента</string>
     <string name="pref_hide_feed_tab_summary">Убирает вкладку Лента из Обзора</string>
+    <string name="pref_feed_show_saved_searches">Показывать прошлые поиски</string>
+    <string name="pref_feed_show_saved_searches_summary">Отображать сохранённые поиски в ленте без удаления</string>
     <string name="pref_move_history_to_more">Перенести Историю в Ещё</string>
     <string name="pref_move_history_to_more_summary">Скрывает Историю с нижней панели и переносит в Ещё</string>
     <string name="pref_image_levels_title">Уровни и отбеливание бумаги</string>

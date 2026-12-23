@@ -206,7 +206,10 @@ class FeedViewModel(
 
     fun load(media: String, popular: Boolean = false, forceRefresh: Boolean = false) {
         val key = media to popular
-        val configured = feedPreferences.sections().filter { it.media == media }
+        val showSaved = feedPreferences.showSavedSearches.get()
+        val configured = feedPreferences.sections()
+            .filter { it.media == media }
+            .filter { showSaved || it.kind != FeedSectionKind.SAVED_SEARCH }
         val signatureMatches = loadedSectionsSignature[key] == configured
         if (!forceRefresh && signatureMatches && lastKey == key && _state.value is State.Success) {
             val cached = cache[key]
@@ -459,10 +462,16 @@ class FeedViewModel(
         isLoadingMore: Boolean,
     ) {
         val query = _searchQuery.value
-        val filteredRows = if (query.isNullOrBlank()) {
+        val showSaved = feedPreferences.showSavedSearches.get()
+        val visibleRows = if (showSaved) {
             cached.rows
         } else {
-            cached.rows.filter { row ->
+            cached.rows.filterNot { it.section?.kind == FeedSectionKind.SAVED_SEARCH }
+        }
+        val filteredRows = if (query.isNullOrBlank()) {
+            visibleRows
+        } else {
+            visibleRows.filter { row ->
                 SourceSearchMatcher.matches(query, row.sourceName, row.sourceLang) ||
                     row.entries.any { SourceSearchMatcher.matches(query, it.title) }
             }
@@ -777,6 +786,18 @@ class FeedViewModel(
 
     /** Raw stored sections, observed by the manager sheet so edits show up immediately. */
     val rawSections get() = feedPreferences.rawSections
+
+    /** Controls whether saved-search sections appear in the Feed tab (non-destructive). */
+    val showSavedSearches get() = feedPreferences.showSavedSearches
+
+    fun refreshVisibility(media: String, popular: Boolean) {
+        val key = media to popular
+        val cached = cache[key]
+        if (cached != null) {
+            emitSuccess(cached, isRefreshing = false, isLoadingMore = false)
+        }
+        load(media, popular, forceRefresh = false)
+    }
 
     /** Loads the source list shown by the feed manager, for the given media. */
     fun refreshSources(media: String) {

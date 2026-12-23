@@ -2512,6 +2512,8 @@
     <string name="pref_hide_novels_summary">Retire l’onglet Romans de la Bibliothèque et de Parcourir</string>
     <string name="pref_hide_feed_tab">Masquer l’onglet Flux</string>
     <string name="pref_hide_feed_tab_summary">Retire l’onglet Flux de Parcourir</string>
+    <string name="pref_feed_show_saved_searches">Afficher les recherches précédentes</string>
+    <string name="pref_feed_show_saved_searches_summary">Affiche les recherches enregistrées dans le Feed sans les supprimer</string>
     <string name="pref_move_history_to_more">Déplacer l’historique dans Plus</string>
     <string name="pref_move_history_to_more_summary">Masque l’historique de la barre inférieure et le place dans Plus</string>
     <string name="pref_image_levels_title">Niveaux et blanchiment du papier</string>

@@ -2512,6 +2512,8 @@
     <string name="pref_hide_novels_summary">Entfernt den Novels-Tab aus Bibliothek und Stöbern</string>
     <string name="pref_hide_feed_tab">Feed-Tab ausblenden</string>
     <string name="pref_hide_feed_tab_summary">Entfernt den Feed-Tab aus Stöbern</string>
+    <string name="pref_feed_show_saved_searches">Vorherige Suchen anzeigen</string>
+    <string name="pref_feed_show_saved_searches_summary">Gespeicherte Suchen im Feed anzeigen, ohne sie beim Ausblenden zu löschen</string>
     <string name="pref_move_history_to_more">Verlauf nach Mehr verschieben</string>
     <string name="pref_move_history_to_more_summary">Blendet Verlauf unten aus und öffnet ihn über Mehr</string>
     <string name="pref_image_levels_title">Tonwerte &amp; Papieraufhellung</string>

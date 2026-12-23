@@ -2512,6 +2512,8 @@
     <string name="pref_hide_novels_summary">Rimuove la scheda Novel da Libreria e Sfoglia</string>
     <string name="pref_hide_feed_tab">Nascondi scheda Feed</string>
     <string name="pref_hide_feed_tab_summary">Rimuove la scheda Feed da Sfoglia</string>
+    <string name="pref_feed_show_saved_searches">Mostra ricerche precedenti</string>
+    <string name="pref_feed_show_saved_searches_summary">Mostra le ricerche salvate nel Feed senza eliminarle</string>
     <string name="pref_move_history_to_more">Sposta Cronologia in Altro</string>
     <string name="pref_move_history_to_more_summary">Nasconde Cronologia dalla barra inferiore e la sposta in Altro</string>
     <string name="pref_image_levels_title">Livelli e sbiancamento carta</string>

@@ -2518,6 +2518,8 @@
     <string name="pref_hide_novels_summary">Remove o separador Novels da Biblioteca e de Explorar</string>
     <string name="pref_hide_feed_tab">Ocultar separador Feed</string>
     <string name="pref_hide_feed_tab_summary">Remove o separador Feed de Explorar</string>
+    <string name="pref_feed_show_saved_searches">Mostrar pesquisas anteriores</string>
+    <string name="pref_feed_show_saved_searches_summary">Apresenta pesquisas guardadas no Feed sem as apagar ao desativar</string>
     <string name="pref_move_history_to_more">Mover Histórico para Mais</string>
     <string name="pref_move_history_to_more_summary">Oculta o Histórico da barra inferior e acede-lhe em Mais</string>
     <string name="pref_image_levels_title">Níveis e branqueamento de papel</string>

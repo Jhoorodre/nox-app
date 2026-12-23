@@ -2508,6 +2508,8 @@
     <string name="pref_hide_novels_summary">Прибирає вкладку новел із Бібліотеки та Огляду</string>
     <string name="pref_hide_feed_tab">Сховати вкладку Стрічка</string>
     <string name="pref_hide_feed_tab_summary">Прибирає вкладку Стрічка з Огляду</string>
+    <string name="pref_feed_show_saved_searches">Показувати попередні пошуки</string>
+    <string name="pref_feed_show_saved_searches_summary">Відображати збережені пошуки у стрічці без видалення</string>
     <string name="pref_move_history_to_more">Перенести Історію в Більше</string>
     <string name="pref_move_history_to_more_summary">Ховає Історію з нижньої панелі та переносить у Більше</string>
     <string name="pref_image_levels_title">Рівні та відбілювання паперу</string>

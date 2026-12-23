@@ -84,7 +84,8 @@ fun TabbedScreen(
         modifier = if (nestedScrollConnection != null) Modifier.nestedScroll(nestedScrollConnection) else Modifier,
         containerColor = if (bgActive) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
-            val tab = tabs[state.currentPage]
+            val safePage = state.currentPage.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+            val tab = tabs[safePage]
             val searchEnabled = tab.searchEnabled
 
             Surface(
@@ -229,10 +230,12 @@ fun TabbedScreen(
                 state = state,
                 verticalAlignment = Alignment.Top,
             ) { page ->
-                tabs[page].content(
-                    PaddingValues(bottom = resolvedBottomPadding),
-                    snackbarHostState,
-                )
+                if (page in tabs.indices) {
+                    tabs[page].content(
+                        PaddingValues(bottom = resolvedBottomPadding),
+                        snackbarHostState,
+                    )
+                }
             }
         }
     }

@@ -411,6 +411,27 @@ impl BridgeManager {
             .await
     }
 
+    pub async fn unload_worker(&self, trust_origin: &str) {
+        let origin_hash = Self::origin_hash(trust_origin);
+        let removed = {
+            let mut map = self.workers.lock().await;
+            map.remove(&origin_hash)
+        };
+        if let Some(w_arc) = removed {
+            let mut w = w_arc.lock().await;
+            let _ = w
+                .stdin
+                .write_all(b"{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n")
+                .await;
+            let _ = w.stdin.flush().await;
+            let waited = tokio::time::timeout(Duration::from_secs(2), w.child.wait_brief()).await;
+            if waited.is_err() {
+                w.child.kill_proc().await;
+                let _ = w.child.wait_brief().await;
+            }
+        }
+    }
+
     pub async fn shutdown_all(&self) {
         let entries: Vec<(String, Arc<Mutex<WorkerHandle>>)> = {
             let mut map = self.workers.lock().await;

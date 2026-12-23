@@ -2512,6 +2512,8 @@
     <string name="pref_hide_novels_summary">Hapus tab Novel dari Perpustakaan dan Jelajahi</string>
     <string name="pref_hide_feed_tab">Sembunyikan tab Feed</string>
     <string name="pref_hide_feed_tab_summary">Hapus tab Feed dari Jelajahi</string>
+    <string name="pref_feed_show_saved_searches">Tampilkan pencarian sebelumnya</string>
+    <string name="pref_feed_show_saved_searches_summary">Tampilkan pencarian tersimpan di Feed tanpa menghapusnya</string>
     <string name="pref_move_history_to_more">Pindahkan Riwayat ke Lainnya</string>
     <string name="pref_move_history_to_more_summary">Sembunyikan Riwayat dari bilah bawah dan akses dari Lainnya</string>
     <string name="pref_image_levels_title">Level &amp; pemutihan kertas</string>

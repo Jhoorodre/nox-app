@@ -18,7 +18,7 @@ mod webview;
 mod win_appcontainer;
 
 use crate::bridge::BridgeManager;
-use crate::db::{AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto};
+use crate::db::{AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
 use crate::integrations::{
     load_local_secret, save_local_secret, send_discord_ipc_if_available,
     validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
@@ -170,11 +170,377 @@ fn get_cached_repo_catalogs(
     let raw_list = state.db.load_repo_catalog_caches(media_type.as_deref())?;
     let mut out = Vec::new();
     for raw in raw_list {
-        if let Ok(cat) = serde_json::from_str::<RepoCatalog>(&raw) {
+        if let Ok(mut cat) = serde_json::from_str::<RepoCatalog>(&raw) {
+            // Safeguard against legacy caches created before content_warning==3 fix:
+            // never keep NSFW entries falsely flagged as private.
+            let is_private_repo = cat.name.to_lowercase().contains("schicksal")
+                || cat.name.to_lowercase().contains("privad");
+            if !is_private_repo {
+                for e in &mut cat.extensions {
+                    if e.is_private && e.is_nsfw {
+                        e.is_private = false;
+                    }
+                }
+            }
             out.push(cat);
         }
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionUpdateDto {
+    pkg_name: String,
+    name: String,
+    installed_version_name: String,
+    installed_version_code: i64,
+    available_version_name: String,
+    available_version_code: i64,
+    repo_url: String,
+    entry: RepoExtension,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchUpdateResultDto {
+    updated: Vec<String>,
+    failed: Vec<(String, String)>,
+}
+
+async fn perform_safe_extension_update(
+    state: &AppState,
+    repo_url: String,
+    entry: RepoExtension,
+) -> Result<InstalledExtension, String> {
+    if !state.bridge.sandbox.available {
+        return Err(format!(
+            "Execução de extensões bloqueada (fail-closed): {}",
+            state.bridge.sandbox.detail
+        ));
+    }
+    let res = state
+        .bridge
+        .resources
+        .as_ref()
+        .ok_or("Recursos JRE/bridge não encontrados.")?;
+
+    let trust_origin = trust_origin_for(&repo_url, &entry.pkg_name);
+    let origin_hash = BridgeManager::origin_hash(&trust_origin);
+    let tmp_dir = state.data_root.join("tmp").join(&origin_hash);
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Erro criando tmp: {e}"))?;
+
+    let apk_path = tmp_dir.join("update.apk");
+    let timeout = std::env::var("NOX_HTTP_TIMEOUT_SEC")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(45);
+    let apk_sha = download_apk_to_file(&entry.apk_url, &apk_path, timeout).await?;
+
+    let ext_dir = state.bridge.ext_jars_dir(&origin_hash);
+    std::fs::create_dir_all(&ext_dir).map_err(|e| format!("Erro criando dir ext: {e}"))?;
+    let safe_pkg = entry
+        .pkg_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect::<String>();
+
+    let staging_jar_name = format!("{safe_pkg}.staging.jar");
+    let staging_meta_name = format!("{safe_pkg}.staging.meta.json");
+    let final_jar_name = format!("{safe_pkg}.jar");
+    let final_meta_name = format!("{safe_pkg}.meta.json");
+    let backup_jar_name = format!("{safe_pkg}.bak.jar");
+
+    // 1. Convert inside sandbox into staging files (leaves currently installed JAR untouched!)
+    #[cfg(target_os = "windows")]
+    {
+        let res_c = res.clone();
+        let apk_c = apk_path.clone();
+        let ext_c = ext_dir.clone();
+        let jn = staging_jar_name.clone();
+        let mn = staging_meta_name.clone();
+        let conv = tokio::task::spawn_blocking(move || {
+            crate::win_appcontainer::run_convert_in_appcontainer(&res_c, &apk_c, &ext_c, &jn, &mn)
+        })
+        .await
+        .map_err(|e| format!("Falha thread conversão AppContainer: {e}"))?;
+        let _ = std::fs::remove_file(&apk_path);
+        conv?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = build_convert_command(
+            res,
+            &state.bridge.sandbox,
+            &apk_path,
+            &ext_dir,
+            &staging_jar_name,
+            &staging_meta_name,
+        )?;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| format!("Falha ao executar conversor DEX→JAR isolado: {e}"))?;
+        let _ = std::fs::remove_file(&apk_path);
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let _ = std::fs::remove_file(ext_dir.join(&staging_jar_name));
+            let _ = std::fs::remove_file(ext_dir.join(&staging_meta_name));
+            return Err(format!(
+                "Conversão DEX→JAR falhou (rollback preservado, exit {:?}): {}",
+                out.status.code(),
+                stderr.chars().take(360).collect::<String>()
+            ));
+        }
+    }
+
+    let staging_jar = ext_dir.join(&staging_jar_name);
+    let staging_meta = ext_dir.join(&staging_meta_name);
+    let final_jar = ext_dir.join(&final_jar_name);
+    let final_meta = ext_dir.join(&final_meta_name);
+    let backup_jar = ext_dir.join(&backup_jar_name);
+
+    let meta_raw = std::fs::read_to_string(&staging_meta).map_err(|e| {
+        let _ = std::fs::remove_file(&staging_jar);
+        let _ = std::fs::remove_file(&staging_meta);
+        format!("Erro lendo metadados staging: {e}")
+    })?;
+    let meta: ConvertedMeta = serde_json::from_str(&meta_raw).map_err(|e| {
+        let _ = std::fs::remove_file(&staging_jar);
+        let _ = std::fs::remove_file(&staging_meta);
+        format!("Metadados staging inválidos: {e}")
+    })?;
+
+    // 2. Verify new version loads cleanly under strict JDK 21 `-Xverify:all` BEFORE swapping!
+    let verify_origin = format!("{trust_origin}:verify-staging");
+    let verify_dir = state.bridge.ext_jars_dir(&BridgeManager::origin_hash(&verify_origin));
+    let _ = std::fs::create_dir_all(&verify_dir);
+    let verify_jar_name = format!("{safe_pkg}.verify.jar");
+    let verify_jar_path = verify_dir.join(&verify_jar_name);
+    std::fs::copy(&staging_jar, &verify_jar_path).map_err(|e| format!("Erro preparando staging verify: {e}"))?;
+    let load_check = state
+        .bridge
+        .ensure_loaded_and_call(
+            &verify_origin,
+            &verify_jar_name,
+            &meta.package_name,
+            &meta.extension_class,
+            "ping",
+            json!({}),
+        )
+        .await;
+    state.bridge.unload_worker(&verify_origin).await;
+    let _ = std::fs::remove_file(&verify_jar_path);
+    if let Err(e) = load_check {
+        let _ = std::fs::remove_file(&staging_jar);
+        let _ = std::fs::remove_file(&staging_meta);
+        return Err(format!("Verificação estrita da nova versão falhou (versão anterior mantida): {e}"));
+    }
+
+    // 3. Unload running worker for this origin so swap never hits file locks (esp. Windows),
+    //    backup old JAR, atomically swap, and rollback if rename fails.
+    state.bridge.unload_worker(&trust_origin).await;
+    let had_backup = if final_jar.is_file() {
+        let _ = std::fs::remove_file(&backup_jar);
+        std::fs::rename(&final_jar, &backup_jar).is_ok()
+    } else {
+        false
+    };
+    if let Err(e) = std::fs::rename(&staging_jar, &final_jar) {
+        if had_backup {
+            let _ = std::fs::rename(&backup_jar, &final_jar);
+        }
+        let _ = std::fs::remove_file(&staging_meta);
+        return Err(format!("Swap atômico falhou (rollback restaurado): {e}"));
+    }
+    let _ = std::fs::rename(&staging_meta, &final_meta);
+    let _ = std::fs::remove_file(&backup_jar);
+
+    // 4. Refresh persisted icon (preserving preferences/cookies/library/history in sandbox data_dir & SQLite!)
+    let icons_dir = state.data_root.join("icons");
+    let _ = std::fs::create_dir_all(&icons_dir);
+    let existing = state.db.get_extension(&meta.package_name).ok();
+    let mut persisted_icon_path = existing.as_ref().map(|e| e.icon_path.clone()).unwrap_or_default();
+    if let Some(ref extracted) = meta.icon_path {
+        let mapped = if let Some(rel) = extracted.strip_prefix("/out/") {
+            ext_dir.join(rel)
+        } else {
+            PathBuf::from(extracted)
+        };
+        if mapped.is_file() {
+            let ext_suffix = mapped.extension().and_then(|e| e.to_str()).unwrap_or("png");
+            let dest = icons_dir.join(format!("{safe_pkg}.{ext_suffix}"));
+            if std::fs::copy(&mapped, &dest).is_ok() {
+                persisted_icon_path = dest.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    let sources: Vec<RepoSource> = if !entry.sources.is_empty() {
+        entry.sources
+    } else {
+        existing.map(|e| e.sources).unwrap_or_default()
+    };
+
+    let installed = InstalledExtension {
+        pkg_name: meta.package_name,
+        name: entry.name,
+        version_name: if meta.version_name.is_empty() { entry.version_name } else { meta.version_name },
+        version_code: if meta.version_code == 0 { entry.version_code } else { meta.version_code },
+        apk_sha256: if meta.apk_sha256.is_empty() { apk_sha } else { meta.apk_sha256 },
+        trust_origin,
+        jar_path: final_jar.to_string_lossy().to_string(),
+        ext_class: meta.extension_class,
+        repo_url,
+        icon_url: entry.icon_url,
+        icon_path: persisted_icon_path,
+        sources,
+        installed_at: chrono::Utc::now().to_rfc3339(),
+    };
+    state.db.upsert_extension(&installed)?;
+    Ok(installed)
+}
+
+#[tauri::command]
+async fn check_extension_updates(
+    state: State<'_, AppState>,
+    refresh_repos: bool,
+) -> Result<Vec<ExtensionUpdateDto>, String> {
+    if refresh_repos {
+        let repos = state.db.list_repos(None)?;
+        let timeout = std::env::var("NOX_HTTP_TIMEOUT_SEC")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(20);
+        for r in repos {
+            if let Ok(cat) = fetch_catalog_for_media(&r.url, &r.media_type, timeout).await {
+                let _ = state.db.upsert_repo_full(
+                    &cat.repo_url,
+                    &cat.name,
+                    &cat.format,
+                    &cat.signing_key,
+                    &r.media_type,
+                    cat.extension_count,
+                );
+                if let Ok(js) = serde_json::to_string(&cat) {
+                    let _ = state.db.save_repo_catalog_cache(&cat.repo_url, &r.media_type, &js);
+                }
+            }
+        }
+    }
+    let installed = state.db.list_extensions()?;
+    let catalogs_raw = state.db.load_repo_catalog_caches(None)?;
+    let mut best_by_pkg: std::collections::HashMap<String, (String, RepoExtension)> =
+        std::collections::HashMap::new();
+    for raw in catalogs_raw {
+        if let Ok(cat) = serde_json::from_str::<RepoCatalog>(&raw) {
+            for ext in cat.extensions {
+                let replace = best_by_pkg
+                    .get(&ext.pkg_name)
+                    .map(|(_, cur)| ext.version_code > cur.version_code)
+                    .unwrap_or(true);
+                if replace {
+                    best_by_pkg.insert(ext.pkg_name.clone(), (cat.repo_url.clone(), ext));
+                }
+            }
+        }
+    }
+    let mut updates = Vec::new();
+    for inst in installed {
+        if let Some((repo_url, avail)) = best_by_pkg.get(&inst.pkg_name) {
+            if avail.version_code > inst.version_code {
+                updates.push(ExtensionUpdateDto {
+                    pkg_name: inst.pkg_name,
+                    name: inst.name,
+                    installed_version_name: inst.version_name,
+                    installed_version_code: inst.version_code,
+                    available_version_name: avail.version_name.clone(),
+                    available_version_code: avail.version_code,
+                    repo_url: repo_url.clone(),
+                    entry: avail.clone(),
+                });
+            }
+        }
+    }
+    Ok(updates)
+}
+
+#[tauri::command]
+async fn update_extension(
+    state: State<'_, AppState>,
+    repo_url: String,
+    entry: RepoExtension,
+) -> Result<InstalledExtension, String> {
+    perform_safe_extension_update(&state, repo_url, entry).await
+}
+
+#[tauri::command]
+async fn update_all_extensions(
+    state: State<'_, AppState>,
+) -> Result<BatchUpdateResultDto, String> {
+    let pending = check_extension_updates(state.clone(), false).await?;
+    let mut updated = Vec::new();
+    let mut failed = Vec::new();
+    for upd in pending {
+        match perform_safe_extension_update(&state, upd.repo_url, upd.entry).await {
+            Ok(ext) => updated.push(ext.pkg_name),
+            Err(err) => failed.push((upd.pkg_name, err)),
+        }
+    }
+    Ok(BatchUpdateResultDto { updated, failed })
+}
+
+#[tauri::command]
+fn list_tracker_accounts(state: State<'_, AppState>) -> Result<Vec<TrackerAccountDto>, String> {
+    state.db.list_tracker_accounts()
+}
+
+#[tauri::command]
+fn save_tracker_account(
+    state: State<'_, AppState>,
+    service_id: String,
+    service_name: String,
+    username: String,
+    token: Option<String>,
+) -> Result<(), String> {
+    if let Some(tok) = token {
+        if !tok.trim().is_empty() {
+            save_local_secret(&state.data_root, &format!("tracker_{service_id}_token"), tok.trim())?;
+        }
+    }
+    state.db.upsert_tracker_account(&service_id, &service_name, username.trim(), true)
+}
+
+#[tauri::command]
+fn disconnect_tracker_account(state: State<'_, AppState>, service_id: String) -> Result<(), String> {
+    let _ = save_local_secret(&state.data_root, &format!("tracker_{service_id}_token"), "");
+    state.db.delete_tracker_account(&service_id)
+}
+
+#[tauri::command]
+fn list_work_trackers(
+    state: State<'_, AppState>,
+    work_key: String,
+) -> Result<Vec<WorkTrackerDto>, String> {
+    state.db.list_work_trackers(&work_key)
+}
+
+#[tauri::command]
+fn upsert_work_tracker(
+    state: State<'_, AppState>,
+    item: WorkTrackerDto,
+) -> Result<(), String> {
+    state.db.upsert_work_tracker(&item)
+}
+
+#[tauri::command]
+fn remove_work_tracker(
+    state: State<'_, AppState>,
+    work_key: String,
+    service_id: String,
+) -> Result<(), String> {
+    state.db.delete_work_tracker(&work_key, &service_id)
 }
 
 #[tauri::command]
@@ -1668,6 +2034,15 @@ pub fn run() {
             list_installed_extensions,
             install_extension,
             remove_extension,
+            check_extension_updates,
+            update_extension,
+            update_all_extensions,
+            list_tracker_accounts,
+            save_tracker_account,
+            disconnect_tracker_account,
+            list_work_trackers,
+            upsert_work_tracker,
+            remove_work_tracker,
             search_manga,
             get_manga_details,
             get_chapter_list,

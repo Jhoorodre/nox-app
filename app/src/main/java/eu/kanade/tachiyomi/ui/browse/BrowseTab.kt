@@ -173,9 +173,9 @@ data object BrowseTab : Tab {
 
         val tabsCount = if (hideFeedTab) 3 else 4
         val state = rememberPagerState { tabsCount }
-        LaunchedEffect(tabsCount) {
+        LaunchedEffect(hideFeedTab, tabsCount) {
             if (state.currentPage >= tabsCount) {
-                state.scrollToPage((tabsCount - 1).coerceAtLeast(0))
+                state.scrollToPage(0)
             }
         }
 

@@ -2516,6 +2516,8 @@
     <string name="pref_hide_novels_summary">Usuwa kartę Powieści z Biblioteki i Przeglądaj</string>
     <string name="pref_hide_feed_tab">Ukryj kartę Kanał</string>
     <string name="pref_hide_feed_tab_summary">Usuwa kartę Kanał z Przeglądaj</string>
+    <string name="pref_feed_show_saved_searches">Pokaż poprzednie wyszukiwania</string>
+    <string name="pref_feed_show_saved_searches_summary">Wyświetla zapisane wyszukiwania w Feed bez ich usuwania</string>
     <string name="pref_move_history_to_more">Przenieś Historię do Więcej</string>
     <string name="pref_move_history_to_more_summary">Ukrywa Historię na dolnym pasku i umieszcza ją w Więcej</string>
     <string name="pref_image_levels_title">Poziomy i wybielanie papieru</string>

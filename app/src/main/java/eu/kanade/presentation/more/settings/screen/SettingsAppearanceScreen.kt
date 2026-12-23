@@ -113,7 +113,10 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import kotlin.time.Clock
+import eu.kanade.domain.feed.FeedPreferences
 import tachiyomi.i18n.pref_category_navigation_visibility
+import tachiyomi.i18n.pref_feed_show_saved_searches
+import tachiyomi.i18n.pref_feed_show_saved_searches_summary
 import tachiyomi.i18n.pref_hide_feed_tab
 import tachiyomi.i18n.pref_hide_feed_tab_summary
 import tachiyomi.i18n.pref_hide_novels
@@ -142,6 +145,7 @@ object SettingsAppearanceScreen : SearchableSettings {
     private fun getNavigationVisibilityGroup(
         uiPreferences: UiPreferences,
     ): Preference.PreferenceGroup {
+        val feedPreferences = remember { Injekt.get<FeedPreferences>() }
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_navigation_visibility),
             preferenceItems = listOf(
@@ -154,6 +158,11 @@ object SettingsAppearanceScreen : SearchableSettings {
                     preference = uiPreferences.hideFeedTab,
                     title = stringResource(MR.strings.pref_hide_feed_tab),
                     subtitle = stringResource(MR.strings.pref_hide_feed_tab_summary),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = feedPreferences.showSavedSearches,
+                    title = stringResource(MR.strings.pref_feed_show_saved_searches),
+                    subtitle = stringResource(MR.strings.pref_feed_show_saved_searches_summary),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.moveHistoryToMore,

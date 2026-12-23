@@ -2506,6 +2506,8 @@
     <string name="pref_hide_novels_summary">إزالة تبويب الروايات من المكتبة والتصفح</string>
     <string name="pref_hide_feed_tab">إخفاء تبويب الخلاصة</string>
     <string name="pref_hide_feed_tab_summary">إزالة تبويب الخلاصة من التصفح</string>
+    <string name="pref_feed_show_saved_searches">عرض عمليات البحث السابقة</string>
+    <string name="pref_feed_show_saved_searches_summary">عرض عمليات البحث المحفوظة في الخلاصة دون حذفها عند إيقافها</string>
     <string name="pref_move_history_to_more">نقل السجل إلى المزيد</string>
     <string name="pref_move_history_to_more_summary">إخفاء السجل من الشريط السفلي والوصول إليه داخل المزيد</string>
     <string name="pref_image_levels_title">المستويات وتبييض الورق</string>

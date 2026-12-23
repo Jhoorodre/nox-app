@@ -2511,6 +2511,8 @@
     <string name="pref_hide_novels_summary">從書櫃與瀏覽中移除輕小說分頁</string>
     <string name="pref_hide_feed_tab">隱藏動態分頁</string>
     <string name="pref_hide_feed_tab_summary">從瀏覽中移除動態分頁</string>
+    <string name="pref_feed_show_saved_searches">顯示先前的搜尋</string>
+    <string name="pref_feed_show_saved_searches_summary">關閉時不刪除已儲存的搜尋，僅在動態中隱藏</string>
     <string name="pref_move_history_to_more">將紀錄移至「更多」</string>
     <string name="pref_move_history_to_more_summary">隱藏底欄紀錄入口並移入「更多」頁面</string>
     <string name="pref_image_levels_title">色階與紙張增白</string>

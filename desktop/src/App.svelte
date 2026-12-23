@@ -12,6 +12,7 @@
     BrowseSubTab,
     DownloadTask,
     ExtensionRepoMeta,
+    ExtensionUpdateDto,
     ExternalRepo,
     HistoryEntry,
     IndexedDownloadDto,
@@ -28,6 +29,7 @@
     ReaderMode,
     RepoCatalog,
     RepoExtension,
+    SettingsCategory,
     StorageStatusDto,
     SyncOverview,
     ThemeMode,
@@ -43,6 +45,8 @@
   import SourceSettingsModal from './components/SourceSettingsModal.svelte';
   import MangaReader from './components/MangaReader.svelte';
   import StoragePanel from './components/StoragePanel.svelte';
+  import SettingsView from './components/SettingsView.svelte';
+  import TrackerModal from './components/TrackerModal.svelte';
 
   // Core UI state (clean-install defaults strictly match Android v0.4.0/0.4.1)
   let activeTab = $state<NavTab>('library');
@@ -65,6 +69,9 @@
   let hideNovels = $state(false);
   let showSyncHelp = $state(false);
   let showTrackerModal = $state(false);
+  let settingsCategory = $state<SettingsCategory>('main');
+  let autoCheckExtUpdates = $state(true);
+  let extUpdatesList = $state<ExtensionUpdateDto[]>([]);
   let keiyoushiInfo = $state<any | null>(null);
   let navHistory: Array<{ activeTab: NavTab; browseTab: BrowseSubTab; moreSection: MoreSection; activeSourceId: string; selectedWork: any | null; scrollTop: number }> = [];
   let navForward: typeof navHistory = [];
@@ -525,6 +532,10 @@
     if (playerOpenUrl) { playerOpenUrl = ''; playerOpenTitle = ''; return; }
     if (selectedWork) { navForward.push(snapshotNav()); selectedWork = null; return; }
     if (activeSourceId) { navForward.push(snapshotNav()); activeSourceId = ''; return; }
+    if (activeTab === 'more' && moreSection === 'settings' && settingsCategory !== 'main') {
+      settingsCategory = 'main';
+      return;
+    }
     if (activeTab === 'more' && moreSection !== 'root') { navForward.push(snapshotNav()); moreSection = 'root'; return; }
     const prev = navHistory.pop();
     if (prev) {
@@ -649,10 +660,12 @@
     loadSetting('reader.widthPct', (v) => { if (typeof v === 'number' && v >= 35 && v <= 100) readerWidthPct = v; });
     loadSetting('ext.enabledLangs', (v) => { if (Array.isArray(v) && v.length > 0) enabledExtLangs = v; });
     loadSetting('ext.showNsfw', (v) => { if (typeof v === 'boolean') showNsfw = v; });
+    loadSetting('ext.autoCheckUpdates', (v) => { if (typeof v === 'boolean') autoCheckExtUpdates = v; });
     loadSetting('lib.skipDuplicates', (v) => { if (typeof v === 'boolean') skipDuplicates = v; });
 
     invoke<LibraryItem[]>('list_library', { contentType: null }).then((v) => (libraryItems = v)).catch(() => {});
     invoke<InstalledExt[]>('list_installed_extensions').then((v) => (installed = v)).catch(() => {});
+    invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).then((v) => (extUpdatesList = v)).catch(() => {});
     invoke<any>('get_app_info').then((v) => (appInfo = v)).catch(() => {});
     refreshStorage(true);
   });
@@ -835,6 +848,62 @@
       notify('Repositórios atualizados.');
     } catch (e) {
       notify(typeof e === 'string' ? e : 'Falha ao atualizar.', 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function checkExtUpdatesNow(refreshRepos = true) {
+    busy = true;
+    try {
+      const found = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos });
+      extUpdatesList = found;
+      if (refreshRepos) {
+        cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
+        savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
+      }
+      notify(found.length > 0 ? `${found.length} atualização(ões) de extensão disponível(is)!` : 'Todas as extensões estão atualizadas.');
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro verificando atualizações de extensões.', 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function updateSingleExtensionSafe(ext: RepoExtension) {
+    busy = true;
+    const taskId = `ext-upd:${ext.pkgName}`;
+    downloads = [
+      { id: taskId, title: `Atualizar ${ext.name}`, subtitle: `v${ext.versionName}`, progress: 30, status: 'running' },
+      ...downloads.filter((d) => d.id !== taskId),
+    ];
+    try {
+      await invoke<InstalledExt>('update_extension', {
+        repoUrl: ext.repoUrl || cachedCatalogs[0]?.repoUrl || '',
+        entry: ext,
+      });
+      installed = await invoke<InstalledExt[]>('list_installed_extensions');
+      extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => []);
+      downloads = downloads.map((d) => (d.id === taskId ? { ...d, progress: 100, status: 'done' } : d));
+      notify(`${ext.name} atualizada para v${ext.versionName} (preferências preservadas)!`);
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : 'Falha ao atualizar extensão (versão anterior mantida).';
+      downloads = downloads.map((d) => (d.id === taskId ? { ...d, status: 'error', error: msg } : d));
+      notify(msg, 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function updateAllExtensionsSafe() {
+    busy = true;
+    try {
+      const res = await invoke<{ updated: string[]; failed: [string, string][] }>('update_all_extensions');
+      installed = await invoke<InstalledExt[]>('list_installed_extensions');
+      extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => []);
+      notify(`Atualização em lote: ${res.updated.length} atualizada(s), ${res.failed.length} falha(s).`, res.failed.length > 0 ? 'err' : 'ok');
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro na atualização em lote.', 'err');
     } finally {
       busy = false;
     }
@@ -1703,7 +1772,12 @@
             </div>
           {:else}
             {#if updatesExtensionsFiltered.length > 0}
-              <div class="section-heading"><span>{t.update} ({updatesExtensionsFiltered.length})</span></div>
+              <div class="section-heading" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                <span>{t.update} ({updatesExtensionsFiltered.length})</span>
+                <button class="btn btn-accent btn-sm" disabled={busy} onclick={updateAllExtensionsSafe}>
+                  Atualizar todas ({updatesExtensionsFiltered.length})
+                </button>
+              </div>
               <div class="ext-grid">
                 {#each updatesExtensionsFiltered as ext (ext.repoUrl + ext.pkgName)}
                   <ExtensionCard
@@ -1714,7 +1788,7 @@
                     installLabel={t.install}
                     updateLabel={t.update}
                     removeLabel={t.uninstall}
-                    onInstall={installSingleExtension}
+                    onInstall={updateSingleExtensionSafe}
                     onRemove={removeSingleExtension}
                   />
                 {/each}
@@ -1872,7 +1946,7 @@
                 <span class="pref-icon"><Icon name="stats" size={24} /></span>
                 <span class="pref-copy"><span class="pref-title">{t.stats}</span></span>
               </button>
-              <button class="pref-row" onclick={() => { openMoreSection('settings'); settingsOpenTab = 'data'; }}>
+              <button class="pref-row" onclick={() => { openMoreSection('settings'); settingsCategory = 'data'; }}>
                 <span class="pref-icon"><Icon name="storage" size={24} /></span>
                 <span class="pref-copy">
                   <span class="pref-title">Dados e armazenamento</span>
@@ -2157,378 +2231,57 @@
             </div>
 
           {:else if moreSection === 'settings'}
-            <div class="subtabs-bar">
-              <button class="subtab" class:active={settingsOpenTab === 'appearance'} onclick={() => (settingsOpenTab = 'appearance')}>{t.appearance}</button>
-              <button class="subtab" class:active={settingsOpenTab === 'library'} onclick={() => (settingsOpenTab = 'library')}>{t.library}</button>
-              <button class="subtab" class:active={settingsOpenTab === 'reader'} onclick={() => (settingsOpenTab = 'reader')}>Leitor &amp; Player</button>
-              <button class="subtab" class:active={settingsOpenTab === 'telegram'} onclick={() => { settingsOpenTab = 'telegram'; invoke<any>('telegram_status').then((v) => (telegramInfo = v)).catch(() => {}); }}>Telegram</button>
-              <button class="subtab" class:active={settingsOpenTab === 'translation'} onclick={() => { settingsOpenTab = 'translation'; if (aiProviders.length === 0) invoke<any[]>('list_ai_providers').then((v) => (aiProviders = v)).catch(() => {}); }}>Traduções</button>
-              <button class="subtab" class:active={settingsOpenTab === 'data'} onclick={() => { settingsOpenTab = 'data'; invoke<LocalItem[]>('scan_local_folder', { customPath: null }).then((v) => (localItems = v)).catch(() => {}); }}>Dados</button>
-              <button class="subtab" class:active={settingsOpenTab === 'updates'} onclick={() => (settingsOpenTab = 'updates')}>Atualizações</button>
-              <button class="subtab" class:active={settingsOpenTab === 'advanced'} onclick={() => (settingsOpenTab = 'advanced')}>{t.diagnostics}</button>
-            </div>
-
-            {#if settingsOpenTab === 'appearance'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:18px;padding:20px">
-                <div>
-                  <div style="font-weight:700;margin-bottom:8px">{t.theme}</div>
-                  <div class="chip-row">
-                    <button class="chip" class:active={theme === 'amoled'} onclick={() => { theme = 'amoled'; saveSetting('ui.theme', theme); }}>{t.amoledBlack} (Padrão)</button>
-                    <button class="chip" class:active={theme === 'obsidian'} onclick={() => { theme = 'obsidian'; saveSetting('ui.theme', theme); }}>{t.obsidianPurple}</button>
-                    <button class="chip" class:active={theme === 'light'} onclick={() => { theme = 'light'; saveSetting('ui.theme', theme); }}>{t.lightTheme}</button>
-                  </div>
-                </div>
-                <div>
-                  <div style="font-weight:700;margin-bottom:8px">Posição da barra de navegação (exclusivo deste dispositivo)</div>
-                  <div class="chip-row">
-                    {#each [
-                      ['bottom_floating', 'Inferior flutuante (Padrão)'],
-                      ['top', 'Superior'],
-                      ['left', 'Lateral esquerda'],
-                      ['right', 'Lateral direita'],
-                    ] as [pos, lbl]}
-                      <button class="chip" class:active={navPosition === pos} onclick={() => { navPosition = pos as NavPosition; navHidden = false; saveSetting('ui.navPosition', navPosition); }}>{lbl}</button>
-                    {/each}
-                  </div>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                  <span>Ocultar barra automaticamente ao rolar para baixo</span>
-                  <button aria-label="Ocultação automática da barra" class="nox-switch" class:on={navAutoHide} onclick={() => { navAutoHide = !navAutoHide; if (!navAutoHide) navHidden = false; saveSetting('ui.navAutoHide', navAutoHide); }}></button>
-                </div>
-                <div>
-                  <div style="font-weight:700;margin-bottom:8px">Escala da interface ({Math.round(effectiveUiScale * 100)}%)</div>
-                  <div class="chip-row">
-                    {#each ['auto', '100', '110', '125', '150', '175', '200'] as sc}
-                      <button class="chip" class:active={uiScaleMode === sc} onclick={() => { uiScaleMode = sc as UiScaleMode; saveSetting('ui.scaleMode', uiScaleMode); }}>{sc === 'auto' ? 'Automático' : `${sc}%`}</button>
-                    {/each}
-                  </div>
-                </div>
-                <div>
-                  <div style="font-weight:700;margin-bottom:8px">{t.layout}</div>
-                  <div class="chip-row">
-                    {#each ['Nox', 'Yōkai', 'Tadami', 'Komikku', 'Mihon'] as LayoutStyle[] as ly}
-                      <button class="chip" class:active={layout === ly} onclick={() => { layout = ly; saveSetting('ui.layout', ly); }}>{ly}</button>
-                    {/each}
-                  </div>
-                </div>
-                <div>
-                  <div style="font-weight:700;margin-bottom:8px">{t.language}</div>
-                  <select class="nox-select" bind:value={locale} onchange={() => saveSetting('ui.locale', locale)}>
-                    {#each LOCALE_LIST as loc}
-                      <option value={loc.code}>{loc.label}</option>
-                    {/each}
-                  </select>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <span>Mover Histórico para Mais</span>
-                  <button aria-label="Mover Histórico para Mais" class="nox-switch" class:on={moveHistoryToMore} onclick={() => { moveHistoryToMore = !moveHistoryToMore; saveSetting('ui.moveHistoryToMore', moveHistoryToMore); }}></button>
-                </div>
-              </div>
-
-            {:else if settingsOpenTab === 'telegram'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px;padding:20px">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-                  <h3 style="margin:0">{t.telegram}</h3>
-                  <span class="count-pill">{telegramInfo?.libraryLoaded ? `TDLib ${telegramInfo.tdlibVersion}` : 'TDLib indisponível'}</span>
-                </div>
-                <p style="margin:0;color:var(--text-muted);font-size:0.94rem">
-                  {telegramInfo?.detail ?? 'Configure a integração TDLib oficial para Telegram Nuvem e Telegram Extensão.'}
-                </p>
-                <div style="display:grid;grid-template-columns:1fr 2fr;gap:10px">
-                  <input class="nox-input" placeholder="API ID" bind:value={tgApiId} />
-                  <input class="nox-input" type="password" placeholder="API Hash" bind:value={tgApiHash} />
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <button class="btn btn-primary btn-sm" onclick={async () => {
-                    const idNum = parseInt(tgApiId, 10);
-                    if (!Number.isFinite(idNum) || !tgApiHash.trim()) {
-                      tgStatusMsg = 'Informe API ID numérico e API Hash.';
-                      return;
-                    }
-                    try {
-                      await invoke('save_api_secret', { key: 'telegram_api_id', value: String(idNum) });
-                      await invoke('save_api_secret', { key: 'telegram_api_hash', value: tgApiHash.trim() });
-                      await invoke('telegram_start_session', { apiId: idNum, apiHash: tgApiHash.trim() });
-                      telegramInfo = await invoke<any>('telegram_status');
-                      tgStatusMsg = 'Sessão TDLib inicializada localmente.';
-                    } catch (e) {
-                      tgStatusMsg = typeof e === 'string' ? e : 'Erro iniciando TDLib.';
-                    }
-                  }}>Conectar TDLib</button>
-                  <button class="btn btn-tonal btn-sm" onclick={async () => {
-                    try {
-                      await invoke('telegram_send', { request: { '@type': 'requestQrCodeAuthentication', other_user_ids: [] } });
-                      const ev = await invoke<any>('telegram_poll', { timeoutMs: 1200 });
-                      tgStatusMsg = ev ? `Evento TDLib: ${ev['@type']}` : 'Aguardando resposta QR do Telegram.';
-                    } catch (e) { tgStatusMsg = typeof e === 'string' ? e : 'Erro no fluxo QR.'; }
-                  }}>Login via QR</button>
-                  <select class="nox-select" bind:value={tgUploadMode}>
-                    <option value="original">Upload: Original</option>
-                    <option value="translated">Upload: Traduzido</option>
-                    <option value="both">Upload: Ambos</option>
-                    <option value="translatedWhenAuto">Upload: Traduzido quando Auto</option>
-                  </select>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <input class="nox-input" placeholder="+55..." bind:value={tgPhone} style="max-width:170px" />
-                  <button class="btn btn-tonal btn-sm" onclick={async () => {
-                    try { await invoke('telegram_send', { request: { '@type': 'setAuthenticationPhoneNumber', phone_number: tgPhone.trim() } }); tgStatusMsg = 'Telefone enviado à TDLib.'; } catch (e) { tgStatusMsg = String(e); }
-                  }}>Enviar telefone</button>
-                  <input class="nox-input" placeholder="Código" bind:value={tgCode} style="max-width:120px" />
-                  <button class="btn btn-tonal btn-sm" onclick={async () => {
-                    try { await invoke('telegram_send', { request: { '@type': 'checkAuthenticationCode', code: tgCode.trim() } }); tgStatusMsg = 'Código enviado.'; } catch (e) { tgStatusMsg = String(e); }
-                  }}>Validar código</button>
-                  <input class="nox-input" type="password" placeholder="Senha 2FA" bind:value={tgPassword} style="max-width:150px" />
-                  <button class="btn btn-tonal btn-sm" onclick={async () => {
-                    try { await invoke('telegram_send', { request: { '@type': 'checkAuthenticationPassword', password: tgPassword } }); tgStatusMsg = 'Senha 2FA enviada.'; } catch (e) { tgStatusMsg = String(e); }
-                  }}>Confirmar 2FA</button>
-                </div>
-                {#if tgStatusMsg}
-                  <div style="font-size:0.86rem;color:var(--accent)">{tgStatusMsg}</div>
-                {/if}
-              </div>
-
-            {:else if settingsOpenTab === 'translation'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px;padding:20px">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-                  <h3 style="margin:0">{t.translation}</h3>
-                  <button class="btn btn-tonal btn-sm" onclick={async () => { ocrProbe = await invoke('ocr_probe'); }}>
-                    Verificar PP-OCRv6
-                  </button>
-                </div>
-                {#if ocrProbe}
-                  <div class="surface-card" style="padding:10px;border-color:{ocrProbe.ready ? 'var(--ok)' : 'var(--err)'}">
-                    <strong>{ocrProbe.backend}</strong>
-                    <div style="font-size:0.82rem;color:var(--text-dim)">{ocrProbe.detail}</div>
-                  </div>
-                {/if}
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                  <select class="nox-select" bind:value={trApiProvider}>
-                    {#each aiProviders as p}
-                      <option value={p.id}>{p.name}</option>
-                    {/each}
-                    {#if aiProviders.length === 0}
-                      <option value="openai">OpenAI</option>
-                      <option value="openrouter">OpenRouter</option>
-                      <option value="gemini">Google Gemini</option>
-                      <option value="anthropic">Anthropic</option>
-                    {/if}
-                  </select>
-                  <input class="nox-input" type="password" placeholder="API Key (salva localmente no cofre seguro)" bind:value={trApiKeyInput} style="flex:1;min-width:200px" />
-                  <button class="btn btn-primary btn-sm" onclick={async () => {
-                    if (!trApiKeyInput.trim()) return;
-                    await invoke('save_api_secret', { key: `tr_${trApiProvider}_key`, value: trApiKeyInput.trim() });
-                    trApiKeyInput = '';
-                    notify(`Chave salva localmente para ${trApiProvider}.`);
-                  }}>Salvar chave</button>
-                </div>
-                <div>
-                  <div style="font-size:0.85rem;color:var(--text-dim);margin-bottom:4px">Glossário de termos (JSON)</div>
-                  <textarea class="nox-textarea" rows="2" bind:value={trGlossaryJson}></textarea>
-                </div>
-                <p style="margin:0;color:var(--text-muted);font-size:0.92rem">{t.smartLangTitle}</p>
-                <textarea class="nox-textarea" rows="3" bind:value={sampleLangText}></textarea>
-                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-                  <select class="nox-select" bind:value={targetLangCode}>
-                    {#each LOCALE_LIST as loc}
-                      <option value={loc.code}>{loc.label}</option>
-                    {/each}
-                  </select>
-                  <button class="btn btn-primary" onclick={async () => {
-                    langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode });
-                  }}>
-                    <Icon name="translate" size={16} /> <span>{t.smartLangCheck}</span>
-                  </button>
-                </div>
-                {#if langVerdict}
-                  {@const skipped = langVerdict.decision === 'SKIPPED_SAME_LANGUAGE'}
-                  <div class="surface-card" style="padding:12px;border-color:{skipped ? 'var(--ok)' : 'var(--accent)'}">
-                    <strong>{skipped ? t.skippedSameLang : t.shouldTranslate}</strong>
-                    <div style="font-size:0.84rem;color:var(--text-dim);margin-top:4px">
-                      Idioma detectado: {langVerdict.detectedLang} (confiança {Math.round((langVerdict.confidence ?? 0) * 100)}%)
-                    </div>
-                  </div>
-                {/if}
-              </div>
-
-            {:else if settingsOpenTab === 'data'}
-              <StoragePanel
-                status={storageStatus}
-                indexed={indexedDownloads}
-                onRefresh={() => refreshStorage(false)}
-                onOpenOffline={openOfflineItem}
-                onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
-              />
-              <div class="surface-card" style="padding:18px;margin-top:14px">
-                <h3 style="margin:0 0 4px">{t.backup}</h3>
-                <p style="margin:0;color:var(--text-muted);font-size:0.9rem">Compatível com backups .tachibk do Project Nox Android.</p>
-              </div>
-
-            {:else if settingsOpenTab === 'library'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px">
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <span>{t.hideDuplicates}</span>
-                  <button aria-label={t.hideDuplicates} class="nox-switch" class:on={skipDuplicates} onclick={() => { skipDuplicates = !skipDuplicates; saveSetting('lib.skipDuplicates', skipDuplicates); }}></button>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <span>{t.showNsfw}</span>
-                  <button aria-label={t.showNsfw} class="nox-switch" class:on={showNsfw} onclick={() => { showNsfw = !showNsfw; saveSetting('ext.showNsfw', showNsfw); }}></button>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <span>{t.nsfwShield}</span>
-                  <button aria-label={t.nsfwShield} class="nox-switch" class:on={discordShieldNsfw} onclick={() => (discordShieldNsfw = !discordShieldNsfw)}></button>
-                </div>
-                <div class="pref-divider"></div>
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <div>
-                    <span>Ocultar aba Feed</span>
-                    <div style="font-size:0.8rem;color:var(--text-dim)">Remove a aba Feed de Explorar sem apagar pesquisas salvas.</div>
-                  </div>
-                  <button aria-label="Ocultar aba Feed" class="nox-switch" class:on={hideFeedTab} onclick={() => { hideFeedTab = !hideFeedTab; if (hideFeedTab && browseTab === 'feed') browseTab = 'sources'; saveSetting('ui.hideFeedTab', hideFeedTab); }}></button>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <div>
-                    <span>Exibir pesquisas anteriores</span>
-                    <div style="font-size:0.8rem;color:var(--text-dim)">Mostra as pesquisas salvas anteriormente no Feed de Extensões.</div>
-                  </div>
-                  <button aria-label="Exibir pesquisas anteriores" class="nox-switch" class:on={showSavedSearches} onclick={() => { showSavedSearches = !showSavedSearches; saveSetting('feed.showSavedSearches', showSavedSearches); }}></button>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <div>
-                    <span>Ocultar categoria Light Novels</span>
-                    <div style="font-size:0.8rem;color:var(--text-dim)">Esconde a aba Light Novel dos seletores principais.</div>
-                  </div>
-                  <button aria-label="Ocultar categoria Light Novels" class="nox-switch" class:on={hideNovels} onclick={() => { hideNovels = !hideNovels; if (hideNovels && mediaTab === 'novel') mediaTab = 'manga'; saveSetting('ui.hideNovels', hideNovels); }}></button>
-                </div>
-              </div>
-
-            {:else if settingsOpenTab === 'reader'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:16px;padding:18px">
-                <VideoPlayer sourceUrl={playerOpenUrl} title={playerOpenTitle} />
-                <div class="pref-divider"></div>
-                <div style="display:flex;flex-direction:column;gap:10px">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-                    <div>
-                      <strong>Streaming P2P / BitTorrent (Opcional)</strong>
-                      <div style="font-size:0.84rem;color:var(--text-dim)">Desativado por padrão. Ativar conecta-se à rede P2P e pode expor seu IP aos peers.</div>
-                    </div>
-                    <button
-                      aria-label="Ativar streaming BitTorrent P2P"
-                      class="nox-switch"
-                      class:on={p2pEnabled}
-                      onclick={async () => {
-                        const next = !p2pEnabled;
-                        if (next && !p2pAck) {
-                          p2pMsg = 'Confirme o aviso de privacidade P2P abaixo antes de ativar.';
-                          return;
-                        }
-                        try {
-                          await invoke('torrent_set_policy', {
-                            policy: {
-                              p2pEnabled: next,
-                              privacyAcknowledged: p2pAck,
-                              maxConnections: 40,
-                              maxDownloadKbps: 0,
-                              maxUploadKbps: 256,
-                              maxCacheMb: 2048,
-                            },
-                          });
-                          p2pEnabled = next;
-                          p2pMsg = next ? 'Motor BitTorrent (librqbit loopback) habilitado.' : 'Motor BitTorrent desativado e sessões encerradas.';
-                        } catch (e) {
-                          p2pMsg = typeof e === 'string' ? e : 'Erro configurando política P2P.';
-                        }
-                      }}
-                    ></button>
-                  </div>
-                  <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;color:var(--text-muted)">
-                    <input type="checkbox" bind:checked={p2pAck} />
-                    <span>Entendo que o tráfego BitTorrent é ponto-a-ponto e pode expor meu endereço IP.</span>
-                  </label>
-                  {#if p2pMsg}
-                    <div style="font-size:0.84rem;color:var(--accent)">{p2pMsg}</div>
-                  {/if}
-                </div>
-              </div>
-
-            {:else if settingsOpenTab === 'updates'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:12px">
-                <div style="display:flex;gap:8px">
-                  <input class="nox-input" placeholder="URL do manifesto de atualização (latest.json)" bind:value={updateManifestUrl} />
-                  <button class="btn btn-primary" onclick={async () => {
-                    try {
-                      updateResult = await invoke('check_for_updates', { manifestUrl: updateManifestUrl.trim(), allowPrerelease: false });
-                    } catch (e) { notify(typeof e === 'string' ? e : 'Erro verificando atualização.', 'err'); }
-                  }}>{t.checkUpdates}</button>
-                </div>
-                {#if updateResult}
-                  <div class="surface-card" style="padding:12px;display:flex;flex-direction:column;gap:8px">
-                    <strong>{updateResult.status}</strong>
-                    {#if updateResult.notes}<p style="margin:0;font-size:13px;color:var(--text-dim)">{updateResult.notes}</p>{/if}
-                    {#if updateResult.updateAvailable}
-                      <input class="nox-input" placeholder="Chave pública de verificação (Ed25519 base64)" bind:value={updatePubkeyB64} />
-                      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                        <button class="btn btn-accent" disabled={busy || !updatePubkeyB64.trim()} onclick={async () => {
-                          busy = true;
-                          updateProgressPct = 5;
-                          try {
-                            updateApplied = await invoke('download_and_apply_update', {
-                              manifestUrl: updateManifestUrl.trim(),
-                              pubkeyB64: updatePubkeyB64.trim(),
-                              allowPrerelease: false,
-                              targetOverride: null,
-                            });
-                            updateProgressPct = 100;
-                            notify(`Atualização aplicada (${updateApplied.newVersion}). Reinicie para usar!`);
-                          } catch (e) {
-                            notify(typeof e === 'string' ? e : 'Falha aplicando atualização.', 'err');
-                          } finally { busy = false; }
-                        }}>
-                          <Icon name="download" size={16} /> <span>Baixar e aplicar atualização</span>
-                        </button>
-                        {#if busy}
-                          <button class="btn btn-danger btn-sm" onclick={() => invoke('cancel_update_download').catch(() => {})}>Cancelar</button>
-                        {/if}
-                      </div>
-                      {#if busy || updateProgressPct > 0}
-                        <div style="height:6px;background:rgba(255,255,255,0.1);border-radius:4px;overflow:hidden">
-                          <div style="height:100%;width:{updateProgressPct}%;background:var(--accent);transition:width 150ms ease"></div>
-                        </div>
-                      {/if}
-                    {/if}
-                  </div>
-                {/if}
-                {#if updateApplied}
-                  <div class="surface-card" style="padding:12px;border-color:var(--ok);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-                    <strong>Atualização verificada e instalada: v{updateApplied.newVersion}</strong>
-                    <button class="btn btn-primary btn-sm" onclick={() => invoke('relaunch_after_update').catch(() => {})}>Reiniciar agora</button>
-                  </div>
-                {/if}
-              </div>
-
-            {:else if settingsOpenTab === 'advanced'}
-              <div class="surface-card" style="font-size:13.5px;color:var(--text-muted);display:flex;flex-direction:column;gap:10px;padding:18px">
-                <div><strong>Versão:</strong> Project Nox v{appInfo.version}</div>
-                <div><strong>Isolamento de extensões:</strong> {bridgeInfo?.sandboxAvailable ? 'Ativo (fail-closed)' : 'Indisponível'}</div>
-                <div><strong>Workers ativos:</strong> {bridgeInfo?.activeWorkers?.length ?? 0}</div>
-                <div class="pref-divider"></div>
-                <div>
-                  <strong>Keiyoushi Runtime</strong>
-                  <div style="font-size:12.5px;color:var(--ok);margin-top:2px">Integrado ao Project Nox • Status: Funcionando corretamente</div>
-                  <div style="font-size:12px;color:var(--text-dim)">
-                    Versão: {keiyoushiInfo?.versionName ?? '1.0.0-embedded-nox'} • Módulo: {keiyoushiInfo?.module ?? 'webviewpatch (api 1-2)'} • Licença: Apache-2.0
-                  </div>
-                </div>
-                <div class="pref-divider"></div>
-                <div>
-                  <strong>Atalhos de teclado e mouse</strong>
-                  <div style="font-size:12px;color:var(--text-dim);margin-top:4px;line-height:1.6">
-                    ESC / Botão lateral Voltar / Alt+←: voltar contextual • Botão lateral Avançar / Alt+→: avançar<br />
-                    Ctrl+F: pesquisar • Ctrl+R / F5: atualizar • Ctrl++ / Ctrl+- / Ctrl+0: escala • F11: tela cheia
-                  </div>
-                </div>
-              </div>
-            {/if}
+            <SettingsView
+              {t}
+              category={settingsCategory}
+              onCategoryChange={(c) => (settingsCategory = c)}
+              {theme}
+              onThemeChange={(v) => { theme = v; saveSetting('ui.theme', v); }}
+              {navPosition}
+              onNavPositionChange={(v) => { navPosition = v; navHidden = false; saveSetting('ui.navPosition', v); }}
+              {navAutoHide}
+              onNavAutoHideChange={(v) => { navAutoHide = v; if (!v) navHidden = false; saveSetting('ui.navAutoHide', v); }}
+              {uiScaleMode}
+              {effectiveUiScale}
+              onUiScaleChange={(v) => { uiScaleMode = v; saveSetting('ui.scaleMode', v); }}
+              {layout}
+              onLayoutChange={(v) => { layout = v; saveSetting('ui.layout', v); }}
+              {locale}
+              onLocaleChange={(v) => { locale = v; saveSetting('ui.locale', v); }}
+              {moveHistoryToMore}
+              onMoveHistoryChange={(v) => { moveHistoryToMore = v; saveSetting('ui.moveHistoryToMore', v); }}
+              {hideFeedTab}
+              onHideFeedChange={(v) => { hideFeedTab = v; if (v && browseTab === 'feed') browseTab = 'sources'; saveSetting('ui.hideFeedTab', v); }}
+              {showSavedSearches}
+              onShowSavedSearchesChange={(v) => { showSavedSearches = v; saveSetting('feed.showSavedSearches', v); }}
+              {hideNovels}
+              onHideNovelsChange={(v) => { hideNovels = v; if (v && mediaTab === 'novel') mediaTab = 'manga'; saveSetting('ui.hideNovels', v); }}
+              {skipDuplicates}
+              onSkipDuplicatesChange={(v) => { skipDuplicates = v; saveSetting('lib.skipDuplicates', v); }}
+              {showNsfw}
+              onShowNsfwChange={(v) => { showNsfw = v; saveSetting('ext.showNsfw', v); }}
+              {autoCheckExtUpdates}
+              onAutoCheckExtUpdatesChange={(v) => { autoCheckExtUpdates = v; saveSetting('ext.autoCheckUpdates', v); }}
+              onCheckExtUpdatesNow={() => checkExtUpdatesNow(true)}
+              {discordShieldNsfw}
+              onDiscordShieldChange={(v) => (discordShieldNsfw = v)}
+              {playerOpenUrl}
+              {playerOpenTitle}
+              {storageStatus}
+              {indexedDownloads}
+              onRefreshStorage={() => refreshStorage(false)}
+              onOpenOffline={openOfflineItem}
+              {telegramInfo}
+              onRefreshTelegram={() => { invoke<any>('telegram_status').then((v) => (telegramInfo = v)).catch(() => {}); }}
+              {aiProviders}
+              onLoadAiProviders={() => { invoke<any[]>('list_ai_providers').then((v) => (aiProviders = v)).catch(() => {}); }}
+              {bridgeInfo}
+              {keiyoushiInfo}
+              {appInfo}
+              onOpenSync={() => openMoreSection('sync')}
+              onOpenSupport={openSupportLivePix}
+              onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+            />
 
           {:else if moreSection === 'about'}
             <div class="more-header">
@@ -2549,7 +2302,7 @@
   </main>
 
   <!-- Inline Video Player Modal (when launched from Anime/Local!) -->
-  {#if playerOpenUrl && !(activeTab === 'more' && moreSection === 'settings' && settingsOpenTab === 'reader')}
+  {#if playerOpenUrl && !(activeTab === 'more' && moreSection === 'settings' && settingsCategory === 'player')}
     <div class="modal-backdrop">
       <div class="modal-card" style="max-width:960px;padding:12px">
         <VideoPlayer
@@ -2849,21 +2602,15 @@
   {/if}
 
   {#if showTrackerModal && selectedWork}
-    <div class="modal-backdrop" role="dialog" aria-modal="true">
-      <div class="modal-card" style="max-width:520px">
-        <div class="modal-head">
-          <h2>Trackers — {selectedWork.title}</h2>
-          <button class="icon-btn" onclick={() => (showTrackerModal = false)}><Icon name="close" /></button>
-        </div>
-        <p style="margin:0;font-size:0.88rem;color:var(--text-muted)">
-          Compatível com MyAnimeList, AniList, Kitsu, Shikimori, Bangumi, MangaUpdates, RanobeDB, NovelList e NovelUpdates. Configure suas contas autorizadas em Configurações → Rastreamento.
-        </p>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <span style="font-size:0.84rem;color:var(--text-dim)">Capítulos detectados: {workChapters.length} • Intervalo: {computedUpdateIntervalLabel}</span>
-          <button class="btn btn-primary btn-sm" onclick={() => (showTrackerModal = false)}>Fechar</button>
-        </div>
-      </div>
-    </div>
+    <TrackerModal
+      workKey={`${activeSourceId || 'local'}:${selectedWork.url || selectedWork.title}`}
+      workTitle={selectedWork.title}
+      {mediaTab}
+      totalUnits={workChapters.length}
+      intervalLabel={computedUpdateIntervalLabel}
+      onClose={() => (showTrackerModal = false)}
+      onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+    />
   {/if}
 
   {#if toastMsg}

@@ -2679,6 +2679,8 @@
     <string name="pref_hide_novels_summary">Remove the Novels tab from Library and Browse</string>
     <string name="pref_hide_feed_tab">Hide Feed tab</string>
     <string name="pref_hide_feed_tab_summary">Remove the Feed tab from Browse</string>
+    <string name="pref_feed_show_saved_searches">Show previous searches</string>
+    <string name="pref_feed_show_saved_searches_summary">Display saved searches in the Feed without deleting them when turned off</string>
     <string name="pref_move_history_to_more">Move History to More</string>
     <string name="pref_move_history_to_more_summary">Hide History from the bottom bar and access it inside More</string>
     <string name="pref_image_levels_title">Levels &amp; paper whitening</string>

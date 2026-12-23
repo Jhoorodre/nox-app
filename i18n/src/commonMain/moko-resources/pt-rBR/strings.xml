@@ -2533,6 +2533,8 @@
     <string name="pref_hide_novels_summary">Remove a aba Novels da Biblioteca e de Explorar</string>
     <string name="pref_hide_feed_tab">Ocultar aba Feed</string>
     <string name="pref_hide_feed_tab_summary">Remove a aba Feed de Explorar</string>
+    <string name="pref_feed_show_saved_searches">Exibir pesquisas anteriores</string>
+    <string name="pref_feed_show_saved_searches_summary">Mostra pesquisas salvas no Feed sem apagá-las ao desativar</string>
     <string name="pref_move_history_to_more">Mover Histórico para Mais</string>
     <string name="pref_move_history_to_more_summary">Oculta o Histórico da barra inferior e move o acesso para a aba Mais</string>
     <string name="pref_image_levels_title">Níveis e clareamento de papel</string>

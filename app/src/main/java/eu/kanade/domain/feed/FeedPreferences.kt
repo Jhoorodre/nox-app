@@ -41,6 +41,12 @@ class FeedPreferences(
 
     val rawSections: Preference<String> = preferenceStore.getString(KEY, "")
 
+    /**
+     * Controls whether saved-search rows are displayed in the Feed tab.
+     * Turning this off hides them visually without deleting stored searches.
+     */
+    val showSavedSearches: Preference<Boolean> = preferenceStore.getBoolean(KEY_SHOW_SAVED_SEARCHES, true)
+
     fun sections(): List<FeedSection> {
         val raw = rawSections.get()
         if (raw.isBlank()) return emptyList()
@@ -78,6 +84,7 @@ class FeedPreferences(
 
     companion object {
         private const val KEY = "pref_feed_sections"
+        private const val KEY_SHOW_SAVED_SEARCHES = "pref_feed_show_saved_searches"
 
         private val json = Json {
             ignoreUnknownKeys = true

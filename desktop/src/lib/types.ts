@@ -113,6 +113,40 @@ export interface InstalledExt {
   installedAt: string;
 }
 
+export interface ExtensionUpdateDto {
+  pkgName: string;
+  name: string;
+  installedVersionName: string;
+  installedVersionCode: number;
+  availableVersionName: string;
+  availableVersionCode: number;
+  repoUrl: string;
+  entry: RepoExtension;
+}
+
+export interface TrackerAccountDto {
+  serviceId: string;
+  serviceName: string;
+  username: string;
+  connected: boolean;
+  updatedAt: string;
+}
+
+export interface WorkTrackerDto {
+  id: string;
+  workKey: string;
+  serviceId: string;
+  remoteTitle: string;
+  remoteId: string;
+  status: string;
+  progress: number;
+  totalUnits: number;
+  score: number;
+  startedAt: string;
+  finishedAt: string;
+  updatedAt: string;
+}
+
 export interface LibraryItem {
   stableId: string;
   contentType: string;

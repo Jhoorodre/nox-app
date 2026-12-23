@@ -2505,6 +2505,8 @@
     <string name="pref_hide_novels_summary">ライブラリと閲覧から小説タブを削除</string>
     <string name="pref_hide_feed_tab">フィードタブを非表示</string>
     <string name="pref_hide_feed_tab_summary">閲覧からフィードタブを削除</string>
+    <string name="pref_feed_show_saved_searches">以前の検索を表示</string>
+    <string name="pref_feed_show_saved_searches_summary">オフにしても削除せずにフィードに保存済み検索を表示</string>
     <string name="pref_move_history_to_more">履歴を「その他」へ移動</string>
     <string name="pref_move_history_to_more_summary">下部バーから履歴を隠し「その他」内で表示</string>
     <string name="pref_image_levels_title">レベル補正・用紙ホワイトニング</string>

@@ -2512,6 +2512,8 @@
     <string name="pref_hide_novels_summary">보관함 및 탐색에서 소설 탭 제거</string>
     <string name="pref_hide_feed_tab">피드 탭 숨기기</string>
     <string name="pref_hide_feed_tab_summary">탐색에서 피드 탭 제거</string>
+    <string name="pref_feed_show_saved_searches">이전 검색 표시</string>
+    <string name="pref_feed_show_saved_searches_summary">꺼도 삭제하지 않고 피드에 저장된 검색 표시</string>
     <string name="pref_move_history_to_more">기록을 더보기로 이동</string>
     <string name="pref_move_history_to_more_summary">하단 바에서 기록을 숨기고 더보기에서 열기</string>
     <string name="pref_image_levels_title">레벨 및 종이 미백</string>

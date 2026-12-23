@@ -570,6 +570,13 @@ object SettingsAdvancedScreen : SearchableSettings {
             title = stringResource(MR.strings.label_extensions),
             preferenceItems = listOf(
                 Preference.PreferenceItem.TextPreference(
+                    title = "Keiyoushi Runtime",
+                    subtitle = eu.kanade.tachiyomi.extension.KeiyoushiRuntimeHost.statusSummary(),
+                    onClick = {
+                        context.toast(eu.kanade.tachiyomi.extension.KeiyoushiRuntimeHost.statusSummary())
+                    },
+                ),
+                Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.ext_revoke_trust),
                     onClick = {
                         trustExtension.revokeAll()

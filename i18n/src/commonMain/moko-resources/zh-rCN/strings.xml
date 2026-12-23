@@ -2519,6 +2519,8 @@
     <string name="pref_hide_novels_summary">从书架和浏览中移除轻小说标签</string>
     <string name="pref_hide_feed_tab">隐藏订阅标签</string>
     <string name="pref_hide_feed_tab_summary">从浏览中移除订阅标签</string>
+    <string name="pref_feed_show_saved_searches">显示之前的搜索</string>
+    <string name="pref_feed_show_saved_searches_summary">关闭时不删除已保存的搜索，仅在信息流中隐藏</string>
     <string name="pref_move_history_to_more">将历史移至“更多”</string>
     <string name="pref_move_history_to_more_summary">隐藏底栏历史入口并移入“更多”页面</string>
     <string name="pref_image_levels_title">色阶与纸张增白</string>

@@ -108,6 +108,28 @@ impl AppDb {
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tracker_accounts (
+                service_id TEXT PRIMARY KEY,
+                service_name TEXT NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                connected INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS work_trackers (
+                id TEXT PRIMARY KEY,
+                work_key TEXT NOT NULL,
+                service_id TEXT NOT NULL,
+                remote_title TEXT NOT NULL,
+                remote_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'reading',
+                progress INTEGER NOT NULL DEFAULT 0,
+                total_units INTEGER NOT NULL DEFAULT 0,
+                score REAL NOT NULL DEFAULT 0,
+                started_at TEXT NOT NULL DEFAULT '',
+                finished_at TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                UNIQUE(work_key, service_id)
             );",
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
@@ -512,6 +534,130 @@ impl AppDb {
             Err(e) => Err(e.to_string()),
         }
     }
+
+    pub fn list_tracker_accounts(&self) -> Result<Vec<TrackerAccountDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn
+            .prepare("SELECT service_id, service_name, username, connected, updated_at FROM tracker_accounts ORDER BY service_name ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(TrackerAccountDto {
+                    service_id: r.get(0)?,
+                    service_name: r.get(1)?,
+                    username: r.get(2)?,
+                    connected: r.get::<_, i64>(3)? != 0,
+                    updated_at: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        Ok(out)
+    }
+
+    pub fn upsert_tracker_account(&self, service_id: &str, service_name: &str, username: &str, connected: bool) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO tracker_accounts (service_id, service_name, username, connected, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(service_id) DO UPDATE SET service_name=?2, username=?3, connected=?4, updated_at=?5",
+            params![service_id, service_name, username, connected as i64, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_tracker_account(&self, service_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM tracker_accounts WHERE service_id=?1", params![service_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_work_trackers(&self, work_key: &str) -> Result<Vec<WorkTrackerDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn
+            .prepare("SELECT id, work_key, service_id, remote_title, remote_id, status, progress, total_units, score, started_at, finished_at, updated_at FROM work_trackers WHERE work_key=?1 ORDER BY service_id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![work_key], |r| {
+                Ok(WorkTrackerDto {
+                    id: r.get(0)?,
+                    work_key: r.get(1)?,
+                    service_id: r.get(2)?,
+                    remote_title: r.get(3)?,
+                    remote_id: r.get(4)?,
+                    status: r.get(5)?,
+                    progress: r.get(6)?,
+                    total_units: r.get(7)?,
+                    score: r.get(8)?,
+                    started_at: r.get(9)?,
+                    finished_at: r.get(10)?,
+                    updated_at: r.get(11)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        Ok(out)
+    }
+
+    pub fn upsert_work_tracker(&self, item: &WorkTrackerDto) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO work_trackers (id, work_key, service_id, remote_title, remote_id, status, progress, total_units, score, started_at, finished_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(work_key, service_id) DO UPDATE SET
+               remote_title=?4, remote_id=?5, status=?6, progress=?7, total_units=?8, score=?9, started_at=?10, finished_at=?11, updated_at=?12",
+            params![
+                item.id, item.work_key, item.service_id, item.remote_title, item.remote_id,
+                item.status, item.progress, item.total_units, item.score,
+                item.started_at, item.finished_at, now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_work_tracker(&self, work_key: &str, service_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "DELETE FROM work_trackers WHERE work_key=?1 AND service_id=?2",
+            params![work_key, service_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerAccountDto {
+    pub service_id: String,
+    pub service_name: String,
+    pub username: String,
+    pub connected: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTrackerDto {
+    pub id: String,
+    pub work_key: String,
+    pub service_id: String,
+    pub remote_title: String,
+    pub remote_id: String,
+    pub status: String,
+    pub progress: i64,
+    pub total_units: i64,
+    pub score: f64,
+    pub started_at: String,
+    pub finished_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

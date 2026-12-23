@@ -2512,6 +2512,8 @@
     <string name="pref_hide_novels_summary">Romanlar sekmesini Kütüphane ve Göz At’tan kaldırır</string>
     <string name="pref_hide_feed_tab">Akış sekmesini gizle</string>
     <string name="pref_hide_feed_tab_summary">Akış sekmesini Göz At’tan kaldırır</string>
+    <string name="pref_feed_show_saved_searches">Önceki aramaları göster</string>
+    <string name="pref_feed_show_saved_searches_summary">Kaydedilen aramaları silmeden Feed içinde göster</string>
     <string name="pref_move_history_to_more">Geçmişi Daha Fazla’ya taşı</string>
     <string name="pref_move_history_to_more_summary">Geçmişi alt çubuktan gizler ve Daha Fazla’ya taşır</string>
     <string name="pref_image_levels_title">Seviyeler ve kağıt beyazlatma</string>

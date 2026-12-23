@@ -2509,6 +2509,8 @@
     <string name="pref_hide_novels_summary">Ẩn mục Tiểu thuyết khỏi Thư viện và Khám phá</string>
     <string name="pref_hide_feed_tab">Ẩn tab Nguồn cấp</string>
     <string name="pref_hide_feed_tab_summary">Ẩn tab Nguồn cấp khỏi Khám phá</string>
+    <string name="pref_feed_show_saved_searches">Hiện tìm kiếm trước đó</string>
+    <string name="pref_feed_show_saved_searches_summary">Hiển thị tìm kiếm đã lưu trong Feed mà không xóa chúng</string>
     <string name="pref_move_history_to_more">Chuyển Lịch sử vào Thêm</string>
     <string name="pref_move_history_to_more_summary">Ẩn Lịch sử khỏi thanh dưới và truy cập trong mục Thêm</string>
     <string name="pref_image_levels_title">Mức sáng &amp; làm trắng giấy</string>
