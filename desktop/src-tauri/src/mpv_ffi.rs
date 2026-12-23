@@ -269,6 +269,9 @@ impl EmbeddedMpvController {
             set_opt("terminal", "no");
             set_opt("msg-level", "all=error");
             set_opt("sub-auto", "fuzzy");
+            set_opt("sub-visibility", "yes");
+            set_opt("slang", "pt-BR,por,pt,en,eng");
+            set_opt("alang", "jpn,ja,pt-BR,por,pt,en,eng");
             set_opt("sid", "auto");
             set_opt("aid", "auto");
             set_opt("osd-level", "0");
