@@ -162,6 +162,22 @@ class TranslationPreferences(
     fun customOpenAiEndpoint() = preferenceStore.getString("custom_openai_endpoint", "https://api.openai.com/v1/chat/completions")
     fun customOpenAiModel() = preferenceStore.getString("custom_openai_model", "gpt-4o-mini")
 
+    // OpenRouter (OAuth 2.0 PKCE + API Key shared across OCR, Manga Translation & Novels)
+    fun openRouterAuthMethod() = preferenceStore.getString("nox_openrouter_auth_method", "none")
+    fun openRouterApiKey() = preferenceStore.getString("nox_openrouter_api_key_enc", "")
+    fun openRouterAccountLabel() = preferenceStore.getString("nox_openrouter_account_label", "")
+    fun openRouterModel() = preferenceStore.getString("nox_openrouter_model", "google/gemini-2.5-flash")
+    fun openRouterVisionModel() = preferenceStore.getString("nox_openrouter_vision_model", "google/gemini-2.5-flash")
+
+    // OpenAI (API Key shared across OCR, Manga Translation & Novels)
+    fun openAiApiKey() = preferenceStore.getString("nox_openai_api_key_enc", "")
+    fun openAiModel() = preferenceStore.getString("nox_openai_model", "gpt-4.1-mini")
+    fun openAiVisionModel() = preferenceStore.getString("nox_openai_vision_model", "gpt-4.1-mini")
+
+    // Anthropic Claude (API Key for Manga Translation & Novels)
+    fun anthropicApiKey() = preferenceStore.getString("nox_anthropic_api_key_enc", "")
+    fun anthropicModel() = preferenceStore.getString("nox_anthropic_model", "claude-3-5-haiku-latest")
+
     // Multi-credential profiles & performance profiles
     fun apiCredentialProfilesJson() = preferenceStore.getString("nox_api_credential_profiles_v1", "[]")
     fun ocrPerformanceProfile() = preferenceStore.getInt("nox_ocr_performance_profile", 0) // 0=AUTO, 1=LIGHT, 2=MAX_QUALITY

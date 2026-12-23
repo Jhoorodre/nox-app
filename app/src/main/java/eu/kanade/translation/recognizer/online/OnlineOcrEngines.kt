@@ -498,3 +498,103 @@ class CustomVisionOcrEngine(
         OcrPage(encoded.width, encoded.height, blocks, OcrPerformanceMetrics(0L, ms, ms))
     }
 }
+
+internal suspend fun recognizeWithOpenAiCompatibleVision(
+    image: OcrImage,
+    endpoint: String,
+    apiKey: String,
+    model: String,
+    providerLabel: String,
+    extraHeaders: Map<String, String> = emptyMap(),
+    client: okhttp3.OkHttpClient = TranslationNetworkHelper.sharedClient,
+): OcrPage = withContext(Dispatchers.IO) {
+    require(apiKey.isNotBlank()) { "$providerLabel API Key não configurada." }
+    require(endpoint.startsWith("http")) { "$providerLabel Endpoint inválido." }
+    val t0 = System.nanoTime()
+    val encoded = OnlineOcrBitmapEncoder.encode(image)
+    val b64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
+
+    val userContent = JSONArray()
+        .put(
+            JSONObject().put("type", "text").put(
+                "text",
+                "Extract all comic dialogue/narration boxes in reading order. Reply ONLY JSON array [{text,x,y,w,h}] in 0..1000 coords.",
+            ),
+        )
+        .put(
+            JSONObject().put("type", "image_url").put(
+                "image_url",
+                JSONObject().put("url", "data:${encoded.mimeType};base64,$b64"),
+            ),
+        )
+    val payload = JSONObject()
+        .put("model", model)
+        .put("temperature", 0.0)
+        .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userContent)))
+
+    val reqBuilder = Request.Builder()
+        .url(endpoint)
+        .header("Authorization", "Bearer $apiKey")
+        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+    extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+
+    val bodyStr = client.newCall(reqBuilder.build()).await().use { res ->
+        val s = res.body.string()
+        check(res.isSuccessful) { "$providerLabel HTTP ${res.code}" }
+        s
+    }
+    val content = JSONObject(bodyStr)
+        .optJSONArray("choices")?.optJSONObject(0)
+        ?.optJSONObject("message")?.optString("content", "")
+        .orEmpty()
+    val blocks = OnlineOcrBitmapEncoder.parseLlmJsonBlocks(content, encoded.width, encoded.height)
+    val ms = (System.nanoTime() - t0) / 1_000_000L
+    OcrPage(encoded.width, encoded.height, blocks, OcrPerformanceMetrics(0L, ms, ms))
+}
+
+class OpenRouterVisionOcrEngine(
+    override val language: TextRecognizerLanguage,
+    private val preferences: TranslationPreferences,
+    private val baseUrl: String = eu.kanade.translation.api.OpenRouterOAuthManager.DEFAULT_BASE_URL,
+) : OcrEngine {
+    override val type = OcrEngineType.OPENROUTER_VISION
+
+    override suspend fun release() = Unit
+
+    override suspend fun recognize(image: OcrImage): OcrPage {
+        val key = eu.kanade.translation.api.OpenRouterOAuthManager.resolveSharedApiKey(preferences)
+        val model = preferences.openRouterVisionModel().get().trim()
+            .ifBlank { eu.kanade.translation.api.OpenRouterOAuthManager.DEFAULT_VISION_MODEL }
+        return recognizeWithOpenAiCompatibleVision(
+            image = image,
+            endpoint = "${baseUrl.trimEnd('/')}/api/v1/chat/completions",
+            apiKey = key,
+            model = model,
+            providerLabel = "OpenRouter Vision",
+            extraHeaders = mapOf("X-Title" to "Project Nox"),
+        )
+    }
+}
+
+class OpenAiVisionOcrEngine(
+    override val language: TextRecognizerLanguage,
+    private val preferences: TranslationPreferences,
+    private val endpointUrl: String = "https://api.openai.com/v1/chat/completions",
+) : OcrEngine {
+    override val type = OcrEngineType.OPENAI_VISION
+
+    override suspend fun release() = Unit
+
+    override suspend fun recognize(image: OcrImage): OcrPage {
+        val raw = preferences.openAiApiKey().get().trim()
+        val key = runCatching { eu.kanade.translation.api.ApiSecretCipher.decrypt(raw) }.getOrDefault(raw).trim()
+        val model = preferences.openAiVisionModel().get().trim().ifBlank { "gpt-4.1-mini" }
+        return recognizeWithOpenAiCompatibleVision(
+            image = image,
+            endpoint = endpointUrl,
+            apiKey = key,
+            model = model,
+            providerLabel = "OpenAI Vision",
+        )
+    }
+}

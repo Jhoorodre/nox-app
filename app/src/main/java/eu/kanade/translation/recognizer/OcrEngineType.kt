@@ -24,6 +24,8 @@ enum class OcrEngineType(
     CUSTOM_VISION_API(8, OcrEngineCategory.ONLINE_API, requiresApiKey = true),
     MEGA_OCR(9, OcrEngineCategory.LOCAL_OFFLINE),
     PC_SERVER(10, OcrEngineCategory.LAN_SERVER, requiresApiKey = false),
+    OPENROUTER_VISION(11, OcrEngineCategory.ONLINE_API, requiresApiKey = true),
+    OPENAI_VISION(12, OcrEngineCategory.ONLINE_API, requiresApiKey = true),
     ;
 
     fun supports(language: TextRecognizerLanguage): Boolean = true

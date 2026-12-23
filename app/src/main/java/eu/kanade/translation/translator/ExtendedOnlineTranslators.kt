@@ -111,6 +111,8 @@ internal abstract class BatchStringTextTranslator(
                     resolved[index] = cached
                 } else if (source.none(Char::isLetter)) {
                     resolved[index] = source
+                } else if (eu.kanade.translation.language.ChapterLanguageDetector.isBlockAlreadyInTargetLanguage(source, toLang.code)) {
+                    resolved[index] = source
                 } else {
                     val prepared = TranslationGlossary.prepare(source, context)
                     uniqueMissingKeys.getOrPut(prepared.textForTranslation) { mutableListOf() }
@@ -454,3 +456,165 @@ internal fun CustomOpenAiTextTranslator(
     legacyEndpoint = { preferences.customOpenAiEndpoint().get() },
     legacyModel = { preferences.customOpenAiModel().get() },
 )
+
+internal fun OpenRouterTextTranslator(
+    fromLang: TextRecognizerLanguage,
+    toLang: TextTranslatorLanguage,
+    preferences: TranslationPreferences,
+    endpointUrl: String = "https://openrouter.ai/api/v1/chat/completions",
+): TextTranslator = OpenAiCompatibleComicTranslator(
+    fromLang = fromLang,
+    toLang = toLang,
+    preferences = preferences,
+    providerId = TranslationProviderId.OPENROUTER,
+    providerKeyId = ApiProviderMetadata.PROVIDER_TRANS_OPENROUTER,
+    defaultEndpoint = endpointUrl,
+    defaultModel = eu.kanade.translation.api.OpenRouterOAuthManager.DEFAULT_TRANSLATION_MODEL,
+    requireKey = true,
+    legacyKey = { eu.kanade.translation.api.OpenRouterOAuthManager.resolveSharedApiKey(preferences) },
+    legacyEndpoint = { endpointUrl },
+    legacyModel = { preferences.openRouterModel().get() },
+)
+
+internal fun OpenAiTextTranslator(
+    fromLang: TextRecognizerLanguage,
+    toLang: TextTranslatorLanguage,
+    preferences: TranslationPreferences,
+    endpointUrl: String = "https://api.openai.com/v1/chat/completions",
+): TextTranslator = OpenAiCompatibleComicTranslator(
+    fromLang = fromLang,
+    toLang = toLang,
+    preferences = preferences,
+    providerId = TranslationProviderId.OPENAI,
+    providerKeyId = ApiProviderMetadata.PROVIDER_TRANS_OPENAI,
+    defaultEndpoint = endpointUrl,
+    defaultModel = "gpt-4.1-mini",
+    requireKey = true,
+    legacyKey = {
+        val raw = preferences.openAiApiKey().get().trim()
+        runCatching { eu.kanade.translation.api.ApiSecretCipher.decrypt(raw) }.getOrDefault(raw)
+    },
+    legacyEndpoint = { endpointUrl },
+    legacyModel = { preferences.openAiModel().get() },
+)
+
+internal class AnthropicMessagesComicTranslator(
+    override val fromLang: TextRecognizerLanguage,
+    override val toLang: TextTranslatorLanguage,
+    private val preferences: TranslationPreferences,
+    private val endpointUrl: String = "https://api.anthropic.com/v1/messages",
+) : TextTranslator {
+
+    override fun close() = Unit
+
+    override suspend fun translate(
+        pages: MutableMap<String, PageTranslation>,
+        context: ComicTranslationContext,
+    ) {
+        val rawKey = preferences.anthropicApiKey().get().trim()
+        val key = ApiCredentialsStore.sanitizeSecret(
+            runCatching { eu.kanade.translation.api.ApiSecretCipher.decrypt(rawKey) }.getOrDefault(rawKey),
+        )
+        if (key.isBlank()) {
+            throw TranslationProviderFailureMapper.missingKey(TranslationProviderId.ANTHROPIC)
+        }
+        val model = preferences.anthropicModel().get().trim().ifBlank { "claude-3-5-haiku-latest" }
+        val allPages = pages.entries.toList()
+        if (allPages.isEmpty()) return
+
+        for (chunk in allPages.chunked(2)) {
+            val uncachedByPage = LinkedHashMap<String, MutableList<Pair<Int, eu.kanade.translation.model.TranslationBlock>>>()
+            val preparedBlocks = LinkedHashMap<String, List<PreparedGlossaryText>>()
+            val payloadJson = JSONObject()
+
+            for ((pageKey, page) in chunk) {
+                val preps = page.blocks.map { TranslationGlossary.prepare(normalizeOcrText(it.text), context) }
+                preparedBlocks[pageKey] = preps
+                val pendingArr = JSONArray()
+                val pendingPairs = mutableListOf<Pair<Int, eu.kanade.translation.model.TranslationBlock>>()
+                page.blocks.forEachIndexed { idx, block ->
+                    val src = normalizeOcrText(block.text)
+                    val cached = TranslationCache.get(context, fromLang, toLang, src)
+                    if (cached != null) {
+                        block.translation = cached
+                    } else if (src.none(Char::isLetter) ||
+                        eu.kanade.translation.language.ChapterLanguageDetector.isBlockAlreadyInTargetLanguage(src, toLang.code)
+                    ) {
+                        block.translation = src
+                    } else {
+                        pendingArr.put(preps[idx].textForTranslation)
+                        pendingPairs.add(idx to block)
+                    }
+                }
+                if (pendingPairs.isNotEmpty()) {
+                    payloadJson.put(pageKey, pendingArr)
+                    uncachedByPage[pageKey] = pendingPairs
+                }
+            }
+
+            if (uncachedByPage.isEmpty()) continue
+            val systemPrompt = buildComicTranslationPrompt(fromLang, toLang)
+            val userPrompt = payloadJson.toString()
+            val body = JSONObject()
+                .put("model", model)
+                .put("max_tokens", 4096)
+                .put("temperature", 0.3)
+                .put("system", systemPrompt)
+                .put(
+                    "messages",
+                    JSONArray().put(JSONObject().put("role", "user").put("content", userPrompt)),
+                )
+            val req = Request.Builder()
+                .url(endpointUrl)
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+                .post(body.toString().toRequestBody(JSON_MEDIA))
+                .build()
+
+            val responseJson = TranslationNetworkHelper.sharedClient.newCall(req).await().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw TranslationProviderFailureMapper.fromHttp(
+                        TranslationProviderId.ANTHROPIC,
+                        resp.code,
+                        raw,
+                        resp.header("Retry-After"),
+                    )
+                }
+                val content = JSONObject(raw)
+                    .optJSONArray("content")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    .orEmpty()
+                parseComicTranslationResponse(content)
+            }
+
+            val keys = uncachedByPage.keys.toList()
+            keys.forEachIndexed { idx, keyName ->
+                val sentPairs = uncachedByPage.getValue(keyName)
+                val hasSubsequent = keys.drop(idx + 1).any { responseJson.has(it) }
+                val aligned = extractAlignedPageTranslations(
+                    resJson = responseJson,
+                    pageKey = keyName,
+                    expectedCount = sentPairs.size,
+                    hasSubsequentReturnedPages = hasSubsequent,
+                )
+                val preps = preparedBlocks.getValue(keyName)
+                sentPairs.forEachIndexed { sentIdx, (origBlockIdx, block) ->
+                    val rawOut = aligned.getOrElse(sentIdx) { "" }
+                    val resolved = if (rawOut.isBlank()) {
+                        ""
+                    } else {
+                        val edited = postEditMachineTranslation(block.text, rawOut, toLang)
+                        TranslationGlossary.resolve(preps[origBlockIdx], edited, context)
+                    }
+                    block.translation = resolved
+                    if (resolved.isNotBlank()) {
+                        TranslationCache.put(context, fromLang, toLang, normalizeOcrText(block.text), resolved)
+                    }
+                }
+            }
+        }
+        TranslationCache.flush()
+    }
+}

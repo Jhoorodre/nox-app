@@ -117,6 +117,14 @@ import tachiyomi.i18n.at.pref_group_layout_inpaint
 import tachiyomi.i18n.at.pref_group_ocr
 import tachiyomi.i18n.at.pref_group_offline_fallback
 import tachiyomi.i18n.at.pref_group_setup
+import tachiyomi.i18n.at.openrouter_model_label
+import tachiyomi.i18n.at.openrouter_privacy_note
+import tachiyomi.i18n.at.openrouter_status_apikey
+import tachiyomi.i18n.at.openrouter_status_disconnected
+import tachiyomi.i18n.at.openrouter_status_oauth
+import tachiyomi.i18n.at.openai_api_key_label
+import tachiyomi.i18n.at.openai_api_key_sub
+import tachiyomi.i18n.at.openai_model_label
 import tachiyomi.i18n.at.pref_hybrid_inpainting
 import tachiyomi.i18n.at.pref_hybrid_inpainting_sub
 import tachiyomi.i18n.at.pref_inpainter_aot_sub
@@ -1041,6 +1049,49 @@ object SettingsMangaAdvancedTranslationScreen : SearchableSettings {
                         Preference.PreferenceItem.EditTextPreference(
                             preference = translationPreferences.ocrAzureVisionApiKey(),
                             title = stringResource(ATMR.strings.pref_ocr_azure_key),
+                        ),
+                    )
+                }
+                OcrEngineType.OPENROUTER_VISION -> {
+                    val ctx = LocalContext.current
+                    val connected = eu.kanade.translation.api.OpenRouterOAuthManager.resolveSharedApiKey(translationPreferences).isNotBlank()
+                    val authMethod = translationPreferences.openRouterAuthMethod().get()
+                    add(
+                        Preference.PreferenceItem.TextPreference(
+                            title = if (connected) {
+                                if (authMethod == eu.kanade.translation.api.OpenRouterOAuthManager.AUTH_METHOD_OAUTH_PKCE) {
+                                    stringResource(ATMR.strings.openrouter_status_oauth)
+                                } else {
+                                    stringResource(ATMR.strings.openrouter_status_apikey)
+                                }
+                            } else {
+                                stringResource(ATMR.strings.openrouter_status_disconnected)
+                            },
+                            subtitle = stringResource(ATMR.strings.openrouter_privacy_note),
+                            onClick = {
+                                eu.kanade.translation.api.OpenRouterOAuthManager.launchAuthorizationInBrowser(ctx)
+                            },
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.EditTextPreference(
+                            preference = translationPreferences.openRouterVisionModel(),
+                            title = stringResource(ATMR.strings.openrouter_model_label),
+                        ),
+                    )
+                }
+                OcrEngineType.OPENAI_VISION -> {
+                    add(
+                        Preference.PreferenceItem.EditTextPreference(
+                            preference = translationPreferences.openAiApiKey(),
+                            title = stringResource(ATMR.strings.openai_api_key_label),
+                            subtitle = stringResource(ATMR.strings.openai_api_key_sub),
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.EditTextPreference(
+                            preference = translationPreferences.openAiVisionModel(),
+                            title = stringResource(ATMR.strings.openai_model_label),
                         ),
                     )
                 }

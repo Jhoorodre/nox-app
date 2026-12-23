@@ -88,6 +88,8 @@ internal fun ocrTypeToProviderId(type: OcrEngineType): String? = when (type) {
     OcrEngineType.GOOGLE_CLOUD_VISION -> ApiProviderMetadata.PROVIDER_OCR_GOOGLE_VISION
     OcrEngineType.AZURE_AI_VISION -> ApiProviderMetadata.PROVIDER_OCR_AZURE_VISION
     OcrEngineType.CUSTOM_VISION_API -> ApiProviderMetadata.PROVIDER_OCR_CUSTOM_VISION
+    OcrEngineType.OPENROUTER_VISION -> ApiProviderMetadata.PROVIDER_OCR_OPENROUTER
+    OcrEngineType.OPENAI_VISION -> ApiProviderMetadata.PROVIDER_OCR_OPENAI
     else -> null
 }
 
@@ -172,6 +174,11 @@ fun OcrEngineSelectorDialog(
                 )
                 onlineEngines.forEach { info ->
                     val guide = ocrTypeToProviderId(info.type)?.let(ApiProviderMetadata::get)
+                    val badge = when (info.type) {
+                        OcrEngineType.OPENROUTER_VISION -> "OAuth / API Key"
+                        OcrEngineType.PC_SERVER -> "LAN"
+                        else -> stringResource(ATMR.strings.dialog_badge_api_key)
+                    }
                     CompactEngineChoiceRow(
                         title = localizedOcrEngineLabel(info.type),
                         subtitle = if (info.overallScore != null) {
@@ -179,7 +186,7 @@ fun OcrEngineSelectorDialog(
                         } else {
                             stringResource(ATMR.strings.translation_status_not_validated)
                         },
-                        badge = stringResource(ATMR.strings.dialog_badge_api_key),
+                        badge = badge,
                         selected = info.type == selectedType,
                         onSelect = {
                             onSelect(info.type)
@@ -319,10 +326,10 @@ fun TranslatorEngineSelectorDialog(
                     val engineEnum = TextTranslators.entries.getOrNull(info.ordinalId) ?: TextTranslators.GOOGLE
                     val guide = translatorToProviderId(engineEnum)?.let(ApiProviderMetadata::get)
                     val onlineTag = stringResource(ATMR.strings.dialog_badge_online)
-                    val freeOrKeyTag = if (info.requiresApiKey) {
-                        stringResource(ATMR.strings.dialog_badge_api_key)
-                    } else {
-                        stringResource(ATMR.strings.dialog_badge_free)
+                    val freeOrKeyTag = when {
+                        info.id == "openrouter" -> "OAuth / API Key"
+                        info.requiresApiKey -> stringResource(ATMR.strings.dialog_badge_api_key)
+                        else -> stringResource(ATMR.strings.dialog_badge_free)
                     }
                     val badge = buildString {
                         append(onlineTag).append(" · ").append(freeOrKeyTag)

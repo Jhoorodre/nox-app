@@ -471,4 +471,26 @@
     <string name="translator_pricing_online_free">Безкоштовно онлайн — Без ключа API</string>
     <string name="translator_pricing_online_api_key">Онлайн API — Потрібен ключ API</string>
     <string name="translator_pricing_self_hosted">Безкоштовний власний сервер (LAN/PC) або ключ API</string>
+    <string name="translator_openrouter">OpenRouter [OAuth / API KEY]</string>
+    <string name="translator_openai">OpenAI [API KEY]</string>
+    <string name="translator_anthropic">Anthropic Claude [API KEY]</string>
+    <string name="ocr_openrouter_vision_api">OpenRouter Vision [OAuth / API KEY]</string>
+    <string name="ocr_openai_vision_api">OpenAI Vision [API KEY]</string>
+    <string name="openrouter_status_disconnected">OpenRouter: Not connected</string>
+    <string name="openrouter_status_oauth">OpenRouter: Connected (OAuth PKCE)</string>
+    <string name="openrouter_status_apikey">OpenRouter: Connected (API Key)</string>
+    <string name="openrouter_privacy_note">Shared with Ultra OCR &amp; Translation. Stored locally only (never synced via Nox Sync).</string>
+    <string name="openrouter_action_oauth_login">Sign in with OpenRouter (OAuth PKCE)</string>
+    <string name="openrouter_action_oauth_sub">Opens your browser safely without asking for your password.</string>
+    <string name="openrouter_action_apikey">OpenRouter API Key</string>
+    <string name="openrouter_action_apikey_sub">Or paste an sk-or-v1-... key manually.</string>
+    <string name="openrouter_model_label">OpenRouter model</string>
+    <string name="openrouter_action_disconnect">Disconnect OpenRouter</string>
+    <string name="ai_provider_test_connection">Test connection</string>
+    <string name="openai_api_key_label">OpenAI API Key</string>
+    <string name="openai_api_key_sub">Pay-as-you-go Platform key (separate from ChatGPT Plus/Pro).</string>
+    <string name="openai_model_label">OpenAI model</string>
+    <string name="anthropic_api_key_label">Anthropic Claude API Key</string>
+    <string name="anthropic_api_key_sub">Pay-as-you-go Console key (Claude Pro login is not permitted for third-party apps).</string>
+    <string name="anthropic_model_label">Anthropic model</string>
 </resources>

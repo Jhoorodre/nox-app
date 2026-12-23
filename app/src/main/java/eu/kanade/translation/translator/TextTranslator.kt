@@ -52,6 +52,9 @@ enum class TextTranslators(
     MYMEMORY("MyMemory [Online Gratuito]"),
     MEGA("Ultra Tradução [Recomendado • Híbrido Gratuito]"),
     GROK("Grok (xAI) [API KEY]", TranslationLlmProvider.GROK),
+    OPENROUTER("OpenRouter [OAuth / API KEY]"),
+    OPENAI("OpenAI [API KEY]"),
+    ANTHROPIC("Anthropic Claude [API KEY]"),
     ;
 
     val isLocalOffline: Boolean
@@ -179,6 +182,9 @@ enum class TextTranslators(
             DEEPSEEK -> DeepSeekTextTranslator(fromLang, toLang, pref)
             LIBRE_TRANSLATE -> LibreTranslateTextTranslator(fromLang, toLang, pref)
             CUSTOM_OPENAI -> CustomOpenAiTextTranslator(fromLang, toLang, pref)
+            OPENROUTER -> OpenRouterTextTranslator(fromLang, toLang, pref)
+            OPENAI -> OpenAiTextTranslator(fromLang, toLang, pref)
+            ANTHROPIC -> AnthropicMessagesComicTranslator(fromLang, toLang, pref)
             MYMEMORY -> MyMemoryTranslator(fromLang, toLang, contactEmail = pref.myMemoryEmail().get())
             MEGA -> MegaTranslator(
                 fromLang = fromLang,

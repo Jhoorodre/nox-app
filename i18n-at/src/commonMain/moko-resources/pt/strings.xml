@@ -471,4 +471,26 @@ Auto: %2$s</string>
     <string name="translator_pricing_online_free">Gratuito online — Sem chave de API</string>
     <string name="translator_pricing_online_api_key">API online — Requer chave de API</string>
     <string name="translator_pricing_self_hosted">Gratuito auto-hospedado (LAN/PC) ou chave de API</string>
+    <string name="translator_openrouter">OpenRouter [OAuth / API KEY]</string>
+    <string name="translator_openai">OpenAI [API KEY]</string>
+    <string name="translator_anthropic">Anthropic Claude [API KEY]</string>
+    <string name="ocr_openrouter_vision_api">OpenRouter Vision [OAuth / API KEY]</string>
+    <string name="ocr_openai_vision_api">OpenAI Vision [API KEY]</string>
+    <string name="openrouter_status_disconnected">OpenRouter: Não ligado</string>
+    <string name="openrouter_status_oauth">OpenRouter: Ligado (OAuth PKCE)</string>
+    <string name="openrouter_status_apikey">OpenRouter: Ligado (API Key)</string>
+    <string name="openrouter_privacy_note">Sessão partilhada entre Ultra OCR e Tradução. Guardada apenas localmente (fora do Nox Sync).</string>
+    <string name="openrouter_action_oauth_login">Iniciar sessão com OpenRouter (OAuth PKCE)</string>
+    <string name="openrouter_action_oauth_sub">Abre o navegador em segurança sem pedir palavra-passe.</string>
+    <string name="openrouter_action_apikey">API Key do OpenRouter</string>
+    <string name="openrouter_action_apikey_sub">Ou cole uma chave sk-or-v1-... manualmente.</string>
+    <string name="openrouter_model_label">Modelo OpenRouter</string>
+    <string name="openrouter_action_disconnect">Desligar OpenRouter</string>
+    <string name="ai_provider_test_connection">Testar ligação</string>
+    <string name="openai_api_key_label">API Key da OpenAI</string>
+    <string name="openai_api_key_sub">Chave paga da OpenAI Platform (separada do ChatGPT Plus/Pro).</string>
+    <string name="openai_model_label">Modelo OpenAI</string>
+    <string name="anthropic_api_key_label">API Key da Anthropic Claude</string>
+    <string name="anthropic_api_key_sub">Chave paga da Consola (login Claude Pro não é permitido em apps de terceiros).</string>
+    <string name="anthropic_model_label">Modelo Anthropic</string>
 </resources>

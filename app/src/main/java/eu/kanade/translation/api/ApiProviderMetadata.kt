@@ -34,6 +34,8 @@ object ApiProviderMetadata {
     const val PROVIDER_OCR_GOOGLE_VISION = "ocr_google_vision"
     const val PROVIDER_OCR_AZURE_VISION = "ocr_azure_vision"
     const val PROVIDER_OCR_CUSTOM_VISION = "ocr_custom_vision"
+    const val PROVIDER_OCR_OPENROUTER = "ocr_openrouter"
+    const val PROVIDER_OCR_OPENAI = "ocr_openai"
 
     const val PROVIDER_TRANS_GEMINI = "trans_gemini"
     const val PROVIDER_TRANS_GROQ = "trans_groq"
@@ -43,6 +45,9 @@ object ApiProviderMetadata {
     const val PROVIDER_TRANS_DEEPSEEK = "trans_deepseek"
     const val PROVIDER_TRANS_LIBRE = "trans_libretranslate"
     const val PROVIDER_TRANS_CUSTOM_OPENAI = "trans_custom_openai"
+    const val PROVIDER_TRANS_OPENROUTER = "trans_openrouter"
+    const val PROVIDER_TRANS_OPENAI = "trans_openai"
+    const val PROVIDER_TRANS_ANTHROPIC = "trans_anthropic"
     const val PROVIDER_TRANS_MYMEMORY = "trans_mymemory"
 
     val all: List<ApiProviderGuide> = listOf(
@@ -288,6 +293,97 @@ object ApiProviderMetadata {
             ),
             troubleshootingTips = listOf(
                 "Always include the complete '/chat/completions' or '/v1/chat/completions' path in the URL.",
+            ),
+        ),
+        ApiProviderGuide(
+            providerId = PROVIDER_TRANS_OPENROUTER,
+            title = "OpenRouter (OAuth PKCE / API Key)",
+            kind = ApiProviderKind.TRANSLATOR,
+            portalUrl = "https://openrouter.ai/keys",
+            freeTierSummary = "Supports free-tier (:free) models and pay-as-you-go credits across OpenAI, Google, Anthropic, and open weights.",
+            privacyAndCostNote = "Sends text only when selected. OAuth PKCE mints a user-controlled API key stored locally (never synced via Nox Sync).",
+            supportsModelSelection = true,
+            defaultEndpoint = "https://openrouter.ai/api/v1/chat/completions",
+            defaultModel = "google/gemini-2.5-flash",
+            tutorialSteps = listOf(
+                "Tap 'Sign in with OpenRouter' to authorize via official OAuth 2.0 PKCE, OR paste a manual 'sk-or-v1-...' API key.",
+                "The same session is shared between Ultra OCR (Vision) and Ultra Translation.",
+                "Use 'Test connection' before translating chapters and 'Disconnect' anytime to clear local credentials.",
+            ),
+            troubleshootingTips = listOf(
+                "HTTP 402: selected paid model requires credits on your OpenRouter account (or pick a free-tier (:free) model).",
+            ),
+        ),
+        ApiProviderGuide(
+            providerId = PROVIDER_OCR_OPENROUTER,
+            title = "OpenRouter Vision OCR",
+            kind = ApiProviderKind.OCR,
+            portalUrl = "https://openrouter.ai/keys",
+            freeTierSummary = "Uses the same OpenRouter OAuth PKCE session or API key as translation.",
+            privacyAndCostNote = "Sends page images to the selected multimodal model on OpenRouter.",
+            supportsModelSelection = true,
+            defaultEndpoint = "https://openrouter.ai/api/v1/chat/completions",
+            defaultModel = "google/gemini-2.5-flash",
+            tutorialSteps = listOf(
+                "Connect with OpenRouter (OAuth PKCE) or paste your API key in Translation or OCR settings.",
+                "Pick a vision-capable model (such as google/gemini-2.5-flash or openai/gpt-4.1-mini).",
+            ),
+            troubleshootingTips = listOf(
+                "Text-only models cannot process page images — select a multimodal/vision model.",
+            ),
+        ),
+        ApiProviderGuide(
+            providerId = PROVIDER_TRANS_OPENAI,
+            title = "OpenAI API (API Key)",
+            kind = ApiProviderKind.TRANSLATOR,
+            portalUrl = "https://platform.openai.com/api-keys",
+            freeTierSummary = "Pay-as-you-go API billed by OpenAI Platform (separate from ChatGPT Plus/Pro).",
+            privacyAndCostNote = "Sends text directly to api.openai.com. Sign in with ChatGPT (SIWC) is unavailable without an approved OpenAI client_id.",
+            supportsModelSelection = true,
+            defaultEndpoint = "https://api.openai.com/v1/chat/completions",
+            defaultModel = "gpt-4.1-mini",
+            tutorialSteps = listOf(
+                "Open platform.openai.com/api-keys and generate an API key ('sk-...').",
+                "Paste it in Project Nox; the key is shared between OpenAI Vision OCR and OpenAI Translation.",
+            ),
+            troubleshootingTips = listOf(
+                "HTTP 429/401: verify credits and billing limits in OpenAI Platform.",
+            ),
+        ),
+        ApiProviderGuide(
+            providerId = PROVIDER_OCR_OPENAI,
+            title = "OpenAI Vision OCR (API Key)",
+            kind = ApiProviderKind.OCR,
+            portalUrl = "https://platform.openai.com/api-keys",
+            freeTierSummary = "Uses the same OpenAI API key as translation (pay-as-you-go).",
+            privacyAndCostNote = "Sends page images directly to api.openai.com.",
+            supportsModelSelection = true,
+            defaultEndpoint = "https://api.openai.com/v1/chat/completions",
+            defaultModel = "gpt-4.1-mini",
+            tutorialSteps = listOf(
+                "Paste your OpenAI Platform API key ('sk-...').",
+                "Select a vision-capable model such as gpt-4.1-mini or gpt-4o-mini.",
+            ),
+            troubleshootingTips = listOf(
+                "ChatGPT Plus/Pro subscriptions do not grant API access without an approved SIWC client_id.",
+            ),
+        ),
+        ApiProviderGuide(
+            providerId = PROVIDER_TRANS_ANTHROPIC,
+            title = "Anthropic Claude (API Key)",
+            kind = ApiProviderKind.TRANSLATOR,
+            portalUrl = "https://console.anthropic.com/settings/keys",
+            freeTierSummary = "Pay-as-you-go Anthropic Console API (Claude Pro/Max subscriptions are restricted to official Anthropic apps).",
+            privacyAndCostNote = "Sends text directly to api.anthropic.com/v1/messages.",
+            supportsModelSelection = true,
+            defaultEndpoint = "https://api.anthropic.com/v1/messages",
+            defaultModel = "claude-3-5-haiku-latest",
+            tutorialSteps = listOf(
+                "Open console.anthropic.com/settings/keys and create an API key ('sk-ant-...').",
+                "Paste it into Project Nox and choose claude-3-5-haiku-latest (fast/low cost) or claude-sonnet-4-20250514 (high quality).",
+            ),
+            troubleshootingTips = listOf(
+                "Do not attempt to use Claude.ai consumer session tokens; Anthropic Terms forbid third-party subscription routing.",
             ),
         ),
         ApiProviderGuide(

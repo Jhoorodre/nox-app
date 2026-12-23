@@ -961,6 +961,22 @@ class MainActivity : BaseActivity() {
                         navigator.popUntilRoot()
                         navigator.push(ExtensionStoresScreen(repoUrl))
                     }
+                } else if (intent.data?.scheme == "nox" && intent.data?.host == "openrouter-callback") {
+                    val rawUri = intent.data?.toString()
+                    lifecycleScope.launchIO {
+                        val transPrefs = uy.kohesive.injekt.Injekt.get<tachiyomi.domain.translation.TranslationPreferences>()
+                        val res = eu.kanade.translation.api.OpenRouterOAuthManager.handleCallbackAndConnect(
+                            rawUri = rawUri,
+                            preferences = transPrefs,
+                        )
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            if (res.isSuccess) {
+                                toast("OpenRouter conectado com sucesso.")
+                            } else {
+                                toast(res.exceptionOrNull()?.message ?: "Falha ao conectar OpenRouter.")
+                            }
+                        }
+                    }
                 } else if (intent.data?.scheme == "nox-discord") {
                     val session = eu.kanade.tachiyomi.data.discord.DiscordOAuthClient.pendingSession
                     val code = eu.kanade.tachiyomi.data.discord.DiscordOAuthClient.extractCallbackCode(

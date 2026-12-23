@@ -230,6 +230,37 @@ object ApiCredentialsStore {
                 if (primary.endpoint.isNotBlank()) preferences.customOpenAiEndpoint().set(primary.endpoint)
                 if (primary.model.isNotBlank()) preferences.customOpenAiModel().set(primary.model)
             }
+            ApiProviderMetadata.PROVIDER_TRANS_OPENROUTER,
+            ApiProviderMetadata.PROVIDER_OCR_OPENROUTER,
+            -> {
+                val enc = if (primary.apiKey.isBlank()) "" else ApiSecretCipher.encrypt(primary.apiKey.trim())
+                preferences.openRouterApiKey().set(enc)
+                if (primary.model.isNotBlank()) {
+                    if (providerId == ApiProviderMetadata.PROVIDER_OCR_OPENROUTER) {
+                        preferences.openRouterVisionModel().set(primary.model)
+                    } else {
+                        preferences.openRouterModel().set(primary.model)
+                    }
+                }
+            }
+            ApiProviderMetadata.PROVIDER_TRANS_OPENAI,
+            ApiProviderMetadata.PROVIDER_OCR_OPENAI,
+            -> {
+                val enc = if (primary.apiKey.isBlank()) "" else ApiSecretCipher.encrypt(primary.apiKey.trim())
+                preferences.openAiApiKey().set(enc)
+                if (primary.model.isNotBlank()) {
+                    if (providerId == ApiProviderMetadata.PROVIDER_OCR_OPENAI) {
+                        preferences.openAiVisionModel().set(primary.model)
+                    } else {
+                        preferences.openAiModel().set(primary.model)
+                    }
+                }
+            }
+            ApiProviderMetadata.PROVIDER_TRANS_ANTHROPIC -> {
+                val enc = if (primary.apiKey.isBlank()) "" else ApiSecretCipher.encrypt(primary.apiKey.trim())
+                preferences.anthropicApiKey().set(enc)
+                if (primary.model.isNotBlank()) preferences.anthropicModel().set(primary.model)
+            }
         }
     }
 
@@ -285,6 +316,32 @@ object ApiCredentialsStore {
                     Request.Builder()
                         .url("https://api.deepseek.com/models")
                         .header("Authorization", "Bearer $key")
+                        .get()
+                        .build()
+                }
+                ApiProviderMetadata.PROVIDER_TRANS_OPENROUTER,
+                ApiProviderMetadata.PROVIDER_OCR_OPENROUTER,
+                -> {
+                    Request.Builder()
+                        .url("https://openrouter.ai/api/v1/key")
+                        .header("Authorization", "Bearer $key")
+                        .get()
+                        .build()
+                }
+                ApiProviderMetadata.PROVIDER_TRANS_OPENAI,
+                ApiProviderMetadata.PROVIDER_OCR_OPENAI,
+                -> {
+                    Request.Builder()
+                        .url("https://api.openai.com/v1/models")
+                        .header("Authorization", "Bearer $key")
+                        .get()
+                        .build()
+                }
+                ApiProviderMetadata.PROVIDER_TRANS_ANTHROPIC -> {
+                    Request.Builder()
+                        .url("https://api.anthropic.com/v1/models")
+                        .header("x-api-key", key)
+                        .header("anthropic-version", "2023-06-01")
                         .get()
                         .build()
                 }

@@ -473,4 +473,26 @@
     <string name="translator_pricing_online_free">مجاني عبر الإنترنت — بدون مفتاح API</string>
     <string name="translator_pricing_online_api_key">API عبر الإنترنت — يتطلب مفتاح API</string>
     <string name="translator_pricing_self_hosted">مجاني مستضاف ذاتياً (LAN/PC) أو مفتاح API</string>
+    <string name="translator_openrouter">OpenRouter [OAuth / API KEY]</string>
+    <string name="translator_openai">OpenAI [API KEY]</string>
+    <string name="translator_anthropic">Anthropic Claude [API KEY]</string>
+    <string name="ocr_openrouter_vision_api">OpenRouter Vision [OAuth / API KEY]</string>
+    <string name="ocr_openai_vision_api">OpenAI Vision [API KEY]</string>
+    <string name="openrouter_status_disconnected">OpenRouter: غير متصل</string>
+    <string name="openrouter_status_oauth">OpenRouter: متصل (OAuth PKCE)</string>
+    <string name="openrouter_status_apikey">OpenRouter: متصل (مفتاح API)</string>
+    <string name="openrouter_privacy_note">مشترك مع Ultra OCR والترجمة. يُحفظ محلياً فقط (خارج Nox Sync).</string>
+    <string name="openrouter_action_oauth_login">تسجيل الدخول عبر OpenRouter (OAuth PKCE)</string>
+    <string name="openrouter_action_oauth_sub">يفتح المتصفح بأمان دون طلب كلمة المرور.</string>
+    <string name="openrouter_action_apikey">مفتاح OpenRouter API</string>
+    <string name="openrouter_action_apikey_sub">أو الصق مفتاح sk-or-v1-... يدوياً.</string>
+    <string name="openrouter_model_label">نموذج OpenRouter</string>
+    <string name="openrouter_action_disconnect">قطع اتصال OpenRouter</string>
+    <string name="ai_provider_test_connection">اختبار الاتصال</string>
+    <string name="openai_api_key_label">مفتاح OpenAI API</string>
+    <string name="openai_api_key_sub">مفتاح مدفوع من منصة OpenAI (منفصل عن ChatGPT Plus/Pro).</string>
+    <string name="openai_model_label">نموذج OpenAI</string>
+    <string name="anthropic_api_key_label">مفتاح Anthropic Claude API</string>
+    <string name="anthropic_api_key_sub">مفتاح مدفوع من Console (تسجيل دخول Claude Pro غير مسموح به).</string>
+    <string name="anthropic_model_label">نموذج Anthropic</string>
 </resources>

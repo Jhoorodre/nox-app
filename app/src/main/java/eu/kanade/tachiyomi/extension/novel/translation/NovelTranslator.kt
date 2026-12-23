@@ -163,15 +163,32 @@ object NovelTranslator {
         sourceLangHint: String? = null,
         targetContext: Context? = null,
         targetLangOverride: String = "",
+        forceTranslate: Boolean = false,
     ): Boolean {
-        val prefSource = resolveSourceLanguageCode("auto")
+        if (forceTranslate) return false
         val targetCode = targetLangOverride.ifBlank { resolveTargetLanguageCode("pt", targetContext) }
-        val detectedSource = if (prefSource == "auto") {
-            NovelLanguageDetector.detectChapterLanguage(chapterId, rawText, sourceLangHint)
-        } else {
-            prefSource
-        }
+        val detectedSource = NovelLanguageDetector.detectChapterLanguage(
+            chapterId = chapterId,
+            rawText = rawText,
+            sourceHint = sourceLangHint ?: resolveSourceLanguageCode("auto"),
+        )
         return NovelLanguageDetector.isSameLanguage(detectedSource, targetCode)
+    }
+
+    internal fun resolveEffectiveSourceLanguageCode(
+        chapterId: Long,
+        rawText: String,
+        sourceLangHint: String? = null,
+    ): String {
+        val prefSource = resolveSourceLanguageCode("auto")
+        val det = eu.kanade.translation.language.ChapterLanguageDetector.detectFromText(
+            rawText = rawText,
+            sourceHint = sourceLangHint ?: prefSource,
+        )
+        if (!det.isInconclusive && det.confidence >= 0.68f && det.langCode.isNotEmpty()) {
+            return det.langCode
+        }
+        return if (prefSource != "auto") prefSource else det.langCode.ifEmpty { "auto" }
     }
 
     private fun isDeviceOnline(): Boolean = runCatching {
@@ -856,6 +873,43 @@ object NovelTranslator {
             TextTranslators.DEEPSEEK -> translateWithDeepSeek(text, tl, defaultClient)
             TextTranslators.LIBRE_TRANSLATE -> translateWithLibreTranslate(text, sl, tl, defaultClient)
             TextTranslators.CUSTOM_OPENAI -> translateWithCustomEndpoint(text, tl, defaultClient)
+            TextTranslators.OPENROUTER -> translateWithOpenAiEndpoint(
+                text = text,
+                tl = tl,
+                config = NovelHttpProviderConfig(
+                    endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                    apiKey = eu.kanade.translation.api.OpenRouterOAuthManager.resolveSharedApiKey(translationPreferences),
+                    model = translationPreferences.openRouterModel().get().trim()
+                        .ifBlank { eu.kanade.translation.api.OpenRouterOAuthManager.DEFAULT_TRANSLATION_MODEL },
+                ),
+                requireKey = true,
+                httpClient = defaultClient,
+            )
+            TextTranslators.OPENAI -> translateWithOpenAiEndpoint(
+                text = text,
+                tl = tl,
+                config = NovelHttpProviderConfig(
+                    endpoint = "https://api.openai.com/v1/chat/completions",
+                    apiKey = runCatching {
+                        eu.kanade.translation.api.ApiSecretCipher.decrypt(translationPreferences.openAiApiKey().get().trim())
+                    }.getOrDefault(translationPreferences.openAiApiKey().get().trim()),
+                    model = translationPreferences.openAiModel().get().trim().ifBlank { "gpt-4.1-mini" },
+                ),
+                requireKey = true,
+                httpClient = defaultClient,
+            )
+            TextTranslators.ANTHROPIC -> translateWithClaudeEndpoint(
+                text = text,
+                tl = tl,
+                config = NovelHttpProviderConfig(
+                    endpoint = "https://api.anthropic.com/v1/messages",
+                    apiKey = runCatching {
+                        eu.kanade.translation.api.ApiSecretCipher.decrypt(translationPreferences.anthropicApiKey().get().trim())
+                    }.getOrDefault(translationPreferences.anthropicApiKey().get().trim()),
+                    model = translationPreferences.anthropicModel().get().trim().ifBlank { "claude-3-5-haiku-latest" },
+                ),
+                httpClient = defaultClient,
+            )
             TextTranslators.MLKIT -> throw NovelTranslationAttemptException(
                 NovelTranslationFailure(NovelTranslationFailureKind.CONFIGURATION, "Unexpected MLKIT route"),
             )

@@ -7,6 +7,8 @@ import eu.kanade.translation.recognizer.online.CustomVisionOcrEngine
 import eu.kanade.translation.recognizer.online.GeminiVisionOcrEngine
 import eu.kanade.translation.recognizer.online.GoogleCloudVisionOcrEngine
 import eu.kanade.translation.recognizer.online.OcrSpaceEngine
+import eu.kanade.translation.recognizer.online.OpenAiVisionOcrEngine
+import eu.kanade.translation.recognizer.online.OpenRouterVisionOcrEngine
 import eu.kanade.translation.recognizer.online.PcServerOcrEngine
 import tachiyomi.domain.translation.TranslationPreferences
 import uy.kohesive.injekt.Injekt
@@ -38,6 +40,8 @@ object OcrEngineFactory {
             OcrEngineType.PC_SERVER -> PcServerOcrEngine(context, language, preferences) {
                 MegaOcrEngine(context, language, preferences)
             }
+            OcrEngineType.OPENROUTER_VISION -> OpenRouterVisionOcrEngine(language, preferences)
+            OcrEngineType.OPENAI_VISION -> OpenAiVisionOcrEngine(language, preferences)
         }
     }
 }

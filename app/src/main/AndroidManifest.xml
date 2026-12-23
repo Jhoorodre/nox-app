@@ -144,6 +144,17 @@
                 <data android:host="oauth" />
             </intent-filter>
 
+            <!-- Authorized OpenRouter OAuth 2.0 PKCE callback -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="nox" />
+                <data android:host="openrouter-callback" />
+            </intent-filter>
+
             <!-- Open backup files -->
             <intent-filter android:label="@string/pref_restore_backup">
                 <action android:name="android.intent.action.VIEW" />

@@ -13,6 +13,9 @@ enum class TranslationProviderId(val label: String) {
     DEEPSEEK("DeepSeek"),
     LIBRE_TRANSLATE("LibreTranslate"),
     CUSTOM_OPENAI("Custom OpenAI"),
+    OPENROUTER("OpenRouter"),
+    OPENAI("OpenAI"),
+    ANTHROPIC("Anthropic Claude"),
     GOOGLE("Google Tradutor"),
     MYMEMORY("MyMemory"),
 }

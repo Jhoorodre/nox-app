@@ -7,6 +7,34 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tachiyomi.i18n.at.ai_provider_test_connection
+import tachiyomi.i18n.at.anthropic_api_key_label
+import tachiyomi.i18n.at.anthropic_api_key_sub
+import tachiyomi.i18n.at.anthropic_model_label
+import tachiyomi.i18n.at.ocr_openai_vision_api
+import tachiyomi.i18n.at.ocr_openrouter_vision_api
+import tachiyomi.i18n.at.openai_api_key_label
+import tachiyomi.i18n.at.openai_api_key_sub
+import tachiyomi.i18n.at.openai_model_label
+import tachiyomi.i18n.at.openrouter_action_apikey
+import tachiyomi.i18n.at.openrouter_action_apikey_sub
+import tachiyomi.i18n.at.openrouter_action_disconnect
+import tachiyomi.i18n.at.openrouter_action_oauth_login
+import tachiyomi.i18n.at.openrouter_action_oauth_sub
+import tachiyomi.i18n.at.openrouter_model_label
+import tachiyomi.i18n.at.openrouter_privacy_note
+import tachiyomi.i18n.at.openrouter_status_apikey
+import tachiyomi.i18n.at.openrouter_status_disconnected
+import tachiyomi.i18n.at.openrouter_status_oauth
+import tachiyomi.i18n.at.translator_anthropic
+import tachiyomi.i18n.at.translator_openai
+import tachiyomi.i18n.at.translator_openrouter
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.translation.api.ApiProviderGuide
 import eu.kanade.translation.api.ApiProviderMetadata
@@ -125,6 +153,9 @@ internal fun translationEngineSettings(engine: TextTranslators): List<Translatio
         TextTranslators.DEEPSEEK,
         TextTranslators.LIBRE_TRANSLATE,
         TextTranslators.CUSTOM_OPENAI,
+        TextTranslators.OPENROUTER,
+        TextTranslators.OPENAI,
+        TextTranslators.ANTHROPIC,
         TextTranslators.MYMEMORY,
         TextTranslators.MEGA,
         -> emptyList()
@@ -140,6 +171,9 @@ internal fun translatorToProviderId(translator: TextTranslators): String? = when
     TextTranslators.DEEPSEEK -> ApiProviderMetadata.PROVIDER_TRANS_DEEPSEEK
     TextTranslators.LIBRE_TRANSLATE -> ApiProviderMetadata.PROVIDER_TRANS_LIBRE
     TextTranslators.CUSTOM_OPENAI -> ApiProviderMetadata.PROVIDER_TRANS_CUSTOM_OPENAI
+    TextTranslators.OPENROUTER -> ApiProviderMetadata.PROVIDER_TRANS_OPENROUTER
+    TextTranslators.OPENAI -> ApiProviderMetadata.PROVIDER_TRANS_OPENAI
+    TextTranslators.ANTHROPIC -> ApiProviderMetadata.PROVIDER_TRANS_ANTHROPIC
     TextTranslators.MYMEMORY -> ApiProviderMetadata.PROVIDER_TRANS_MYMEMORY
     else -> null
 }
@@ -270,6 +304,9 @@ internal fun localizedTranslatorLabel(translator: TextTranslators): String {
         TextTranslators.DEEPSEEK -> stringResource(ATMR.strings.translator_deepseek)
         TextTranslators.LIBRE_TRANSLATE -> stringResource(ATMR.strings.translator_libretranslate)
         TextTranslators.CUSTOM_OPENAI -> stringResource(ATMR.strings.translator_custom_openai)
+        TextTranslators.OPENROUTER -> stringResource(ATMR.strings.translator_openrouter)
+        TextTranslators.OPENAI -> stringResource(ATMR.strings.translator_openai)
+        TextTranslators.ANTHROPIC -> stringResource(ATMR.strings.translator_anthropic)
         TextTranslators.MYMEMORY -> stringResource(ATMR.strings.translator_mymemory)
         TextTranslators.MEGA -> stringResource(ATMR.strings.translator_mega)
     }
@@ -297,6 +334,8 @@ internal fun localizedOcrEngineLabel(engine: OcrEngineType): String {
         OcrEngineType.GOOGLE_CLOUD_VISION -> stringResource(ATMR.strings.ocr_google_vision_api)
         OcrEngineType.AZURE_AI_VISION -> stringResource(ATMR.strings.ocr_azure_vision_api)
         OcrEngineType.CUSTOM_VISION_API -> stringResource(ATMR.strings.ocr_custom_vision_api)
+        OcrEngineType.OPENROUTER_VISION -> stringResource(ATMR.strings.ocr_openrouter_vision_api)
+        OcrEngineType.OPENAI_VISION -> stringResource(ATMR.strings.ocr_openai_vision_api)
         OcrEngineType.MEGA_OCR -> stringResource(ATMR.strings.ocr_mega_local)
         OcrEngineType.PC_SERVER -> stringResource(ATMR.strings.ocr_pc_server)
     }
@@ -450,6 +489,111 @@ internal fun buildTranslatorCredentialPreferences(
                 ),
             )
         }
+        TextTranslators.OPENROUTER -> {
+            val transPrefs = translationPreferences
+            val authMethod = transPrefs.openRouterAuthMethod().get()
+            val connected = eu.kanade.translation.api.OpenRouterOAuthManager.resolveSharedApiKey(transPrefs).isNotBlank()
+            val scope = rememberCoroutineScope()
+            val ctx = LocalContext.current
+            items.add(
+                Preference.PreferenceItem.TextPreference(
+                    title = if (connected) {
+                        if (authMethod == eu.kanade.translation.api.OpenRouterOAuthManager.AUTH_METHOD_OAUTH_PKCE) {
+                            stringResource(ATMR.strings.openrouter_status_oauth)
+                        } else {
+                            stringResource(ATMR.strings.openrouter_status_apikey)
+                        }
+                    } else {
+                        stringResource(ATMR.strings.openrouter_status_disconnected)
+                    },
+                    subtitle = stringResource(ATMR.strings.openrouter_privacy_note),
+                    onClick = {
+                        eu.kanade.translation.api.OpenRouterOAuthManager.launchAuthorizationInBrowser(ctx)
+                    },
+                ),
+            )
+            items.add(
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(ATMR.strings.openrouter_action_oauth_login),
+                    subtitle = stringResource(ATMR.strings.openrouter_action_oauth_sub),
+                    onClick = {
+                        eu.kanade.translation.api.OpenRouterOAuthManager.launchAuthorizationInBrowser(ctx)
+                    },
+                ),
+            )
+            items.add(
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = transPrefs.openRouterApiKey(),
+                    title = stringResource(ATMR.strings.openrouter_action_apikey),
+                    subtitle = stringResource(ATMR.strings.openrouter_action_apikey_sub),
+                ),
+            )
+            items.add(
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = transPrefs.openRouterModel(),
+                    title = stringResource(ATMR.strings.openrouter_model_label),
+                ),
+            )
+            if (connected) {
+                items.add(
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(ATMR.strings.ai_provider_test_connection),
+                        onClick = {
+                            scope.launch {
+                                val res = eu.kanade.translation.api.OpenRouterOAuthManager.testConnection(
+                                    eu.kanade.translation.api.OpenRouterOAuthManager.resolveSharedApiKey(transPrefs),
+                                )
+                                val msg = when (res) {
+                                    is eu.kanade.translation.api.OpenRouterConnectionTestResult.Success ->
+                                        "OpenRouter OK${res.limitRemaining?.let { " ($it)" }.orEmpty()}"
+                                    is eu.kanade.translation.api.OpenRouterConnectionTestResult.Failure ->
+                                        "Falha: ${res.reason}"
+                                }
+                                withContext(Dispatchers.Main) { ctx.toast(msg) }
+                            }
+                        },
+                    ),
+                )
+                items.add(
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(ATMR.strings.openrouter_action_disconnect),
+                        onClick = {
+                            eu.kanade.translation.api.OpenRouterOAuthManager.disconnect(transPrefs)
+                        },
+                    ),
+                )
+            }
+        }
+        TextTranslators.OPENAI -> {
+            items.add(
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = translationPreferences.openAiApiKey(),
+                    title = stringResource(ATMR.strings.openai_api_key_label),
+                    subtitle = stringResource(ATMR.strings.openai_api_key_sub),
+                ),
+            )
+            items.add(
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = translationPreferences.openAiModel(),
+                    title = stringResource(ATMR.strings.openai_model_label),
+                ),
+            )
+        }
+        TextTranslators.ANTHROPIC -> {
+            items.add(
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = translationPreferences.anthropicApiKey(),
+                    title = stringResource(ATMR.strings.anthropic_api_key_label),
+                    subtitle = stringResource(ATMR.strings.anthropic_api_key_sub),
+                ),
+            )
+            items.add(
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = translationPreferences.anthropicModel(),
+                    title = stringResource(ATMR.strings.anthropic_model_label),
+                ),
+            )
+        }
         TextTranslators.MYMEMORY, TextTranslators.MEGA -> {
             items.add(
                 Preference.PreferenceItem.EditTextPreference(
@@ -474,6 +618,8 @@ internal fun localizedOcrCategoryLabel(type: OcrEngineType): String {
         OcrEngineType.GOOGLE_CLOUD_VISION,
         OcrEngineType.AZURE_AI_VISION,
         OcrEngineType.CUSTOM_VISION_API,
+        OcrEngineType.OPENROUTER_VISION,
+        OcrEngineType.OPENAI_VISION,
         -> stringResource(ATMR.strings.ocr_category_online_api)
         else -> stringResource(ATMR.strings.ocr_category_local_offline)
     }
