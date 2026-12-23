@@ -34,15 +34,10 @@ Terminal=false
 EOF
 cp -f "$APPDIR/project-nox-desktop.desktop" "$APPDIR/usr/share/applications/"
 
-# Simple valid SVG icon for proof package
-cat > "$APPDIR/project-nox-desktop.svg" <<'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="48" fill="#0d0a14"/>
-  <circle cx="128" cy="128" r="76" fill="none" stroke="#a855f7" stroke-width="18"/>
-  <path d="M96 170V86l64 84V86" fill="none" stroke="#facc15" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
-EOF
-cp -f "$APPDIR/project-nox-desktop.svg" "$APPDIR/.DirIcon"
+# Use PNG icon so appimagetool emits zero .DirIcon warnings
+cp -f "$WT/desktop/src-tauri/icons/icon.png" "$APPDIR/project-nox-desktop.png"
+cp -f "$APPDIR/project-nox-desktop.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/project-nox-desktop.png"
+cp -f "$APPDIR/project-nox-desktop.png" "$APPDIR/.DirIcon"
 
 # NO_STRIP=true avoids Arch ELF .relr.dyn stripping issues inside appimagetool
 ARCH=x86_64 NO_STRIP=true "$APPTOOL" "$APPDIR" "$APPIMAGE"

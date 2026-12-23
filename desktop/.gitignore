@@ -8,3 +8,4 @@ jvm-bridge/build/
 jvm-bridge/.gradle/
 *.AppImage
 *.sha256
+/target/

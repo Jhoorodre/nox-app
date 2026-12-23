@@ -11,6 +11,35 @@ public class Uri {
 
     public static Uri parse(String uriString) { return new Uri(uriString); }
 
+    public static String encode(String s) {
+        if (s == null) return null;
+        return URLEncoder.encode(s, StandardCharsets.UTF_8)
+            .replace("+", "%20")
+            .replace("%21", "!")
+            .replace("%27", "'")
+            .replace("%28", "(")
+            .replace("%29", ")")
+            .replace("%7E", "~");
+    }
+
+    public static String encode(String s, String allow) {
+        if (s == null) return null;
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || "_-!.~'()*".indexOf(c) >= 0 || (allow != null && allow.indexOf(c) >= 0);
+            if (safe) {
+                out.append(c);
+            } else {
+                for (byte b : String.valueOf(c).getBytes(StandardCharsets.UTF_8)) {
+                    out.append(String.format("%%%02X", b & 0xFF));
+                }
+            }
+        }
+        return out.toString();
+    }
+
     public String getHost() {
         try { return URI.create(raw).getHost(); } catch (Exception e) { return null; }
     }

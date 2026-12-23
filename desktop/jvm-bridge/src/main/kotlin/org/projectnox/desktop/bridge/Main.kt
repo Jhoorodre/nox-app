@@ -109,7 +109,7 @@ private fun serve(dataDir: File, idleSec: Long) {
         }, 10, 10, TimeUnit.SECONDS)
     }
 
-    val out = System.out
+    val out = java.io.PrintStream(System.out, true, Charsets.UTF_8)
     val reader = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
     while (true) {
         val line = reader.readLine() ?: break
@@ -167,6 +167,7 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     "chapter_list" -> chapterList(params)
     "page_list" -> pageList(params)
     "fetch_image" -> fetchImage(params)
+    "fetch_cover" -> fetchCover(params)
     "probe_read_file" -> probeReadFile(params)
     else -> throw IllegalArgumentException("Unknown method: $method")
 }
@@ -321,6 +322,44 @@ private fun fetchImage(params: JsonObject): JsonObject {
             put("mime", mime)
             put("size", bytes.size)
             put("imageUrl", page.imageUrl ?: "")
+            put("dataBase64", Base64.getEncoder().encodeToString(bytes))
+        }
+    }
+}
+
+private fun fetchCover(params: JsonObject): JsonObject {
+    val source = requireSource(params)
+    val coverUrl = params["url"]?.jsonPrimitive?.content?.trim().orEmpty()
+    require(coverUrl.startsWith("https://") || coverUrl.startsWith("http://")) { "Invalid cover URL" }
+    val maxCoverBytes = 5 * 1024 * 1024
+    val client = if (source is HttpSource) source.client else okhttp3.OkHttpClient()
+    val reqBuilder = okhttp3.Request.Builder().url(coverUrl)
+    if (source is HttpSource) {
+        reqBuilder.headers(source.headers)
+    }
+    client.newCall(reqBuilder.build()).execute().use { resp ->
+        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching cover")
+        val mime = resp.header("Content-Type")?.substringBefore(';')?.trim() ?: "image/jpeg"
+        val body = resp.body
+        val len = body.contentLength()
+        if (len > maxCoverBytes) throw IllegalArgumentException("Cover exceeds 5 MB safety limit")
+        val bytes = body.byteStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxCoverBytes) throw IllegalArgumentException("Cover stream exceeds 5 MB safety limit")
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+        return buildJsonObject {
+            put("mime", mime)
+            put("size", bytes.size)
+            put("imageUrl", coverUrl)
             put("dataBase64", Base64.getEncoder().encodeToString(bytes))
         }
     }

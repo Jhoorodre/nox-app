@@ -47,6 +47,13 @@ interface SManga : Serializable {
         it.memo = memo
     }
 
+    enum class ContentRating {
+        SAFE,
+        SUGGESTIVE,
+        EROTICA,
+        PORNOGRAPHIC,
+    }
+
     companion object {
         const val UNKNOWN = 0
         const val ONGOING = 1
@@ -166,7 +173,8 @@ sealed class Filter<T>(val name: String, var state: T) {
         fun isIncluded() = state == STATE_INCLUDE
         fun isExcluded() = state == STATE_EXCLUDE
 
-        companion object {
+        enum class ContentRatingPlaceholder { _X }
+    companion object {
             const val STATE_IGNORE = 0
             const val STATE_INCLUDE = 1
             const val STATE_EXCLUDE = 2

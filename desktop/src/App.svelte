@@ -101,6 +101,31 @@
   let currentPageIndex = $state(0);
   let currentImageSrc = $state('');
   let currentImageMeta = $state('');
+  let coverCache = $state<Record<string, string>>({});
+
+  async function resolveCover(url: string) {
+    if (!url || coverCache[url] || !selectedExt || !selectedSourceId) return;
+    try {
+      const img = await invoke<PageImagePayload>('fetch_cover_image', {
+        pkgName: selectedExt.pkgName,
+        sourceId: selectedSourceId,
+        url,
+      });
+      coverCache = { ...coverCache, [url]: `data:${img.mime};base64,${img.dataBase64}` };
+    } catch {
+      // Keep direct URL fallback silent if proxy fails
+    }
+  }
+
+  $effect(() => {
+    if (view === 'search' && searchResults.length > 0) {
+      for (const m of searchResults.slice(0, 12)) {
+        if (m.thumbnailUrl) void resolveCover(m.thumbnailUrl);
+      }
+    } else if (view === 'details' && selectedManga?.thumbnailUrl) {
+      void resolveCover(selectedManga.thumbnailUrl);
+    }
+  });
 
   let busy = $state(false);
   let busyLabel = $state('');
@@ -488,7 +513,7 @@
             {#each searchResults as m (m.url)}
               <button class="manga-card" onclick={() => openManga(m)} data-testid="manga-card">
                 {#if m.thumbnailUrl}
-                  <img class="manga-cover" src={m.thumbnailUrl} alt={m.title} loading="lazy" />
+                  <img class="manga-cover" src={coverCache[m.thumbnailUrl] ?? m.thumbnailUrl} alt={m.title} loading="lazy" />
                 {/if}
                 <strong style="font-size: 13px;">{m.title}</strong>
                 <span class="meta">{m.url}</span>
@@ -506,7 +531,7 @@
         <div class="details-layout">
           <div style="display: flex; flex-direction: column; gap: 8px; overflow-y: auto;">
             {#if selectedManga.thumbnailUrl}
-              <img class="manga-cover" src={selectedManga.thumbnailUrl} alt={selectedManga.title} />
+              <img class="manga-cover" src={coverCache[selectedManga.thumbnailUrl] ?? selectedManga.thumbnailUrl} alt={selectedManga.title} />
             {/if}
             <div class="meta"><strong>Autor:</strong> {selectedManga.author || '—'}</div>
             <div class="meta"><strong>Gêneros:</strong> {selectedManga.genre || '—'}</div>

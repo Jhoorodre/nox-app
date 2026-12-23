@@ -330,6 +330,31 @@ async fn fetch_page_image(
 }
 
 #[tauri::command]
+async fn fetch_cover_image(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    url: String,
+) -> Result<PageImageDto, String> {
+    let val = call_ext(
+        &state,
+        &pkg_name,
+        "fetch_cover",
+        json!({
+            "sourceId": source_id,
+            "url": url,
+        }),
+    )
+    .await?;
+    Ok(PageImageDto {
+        mime: val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").into(),
+        size: val.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+        image_url: val.get("imageUrl").and_then(|v| v.as_str()).unwrap_or("").into(),
+        data_base64: val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("").into(),
+    })
+}
+
+#[tauri::command]
 async fn get_bridge_status(state: State<'_, AppState>) -> Result<BridgeStatusDto, String> {
     let workers = state.bridge.active_workers().await;
     let (jre_path, bridge_jar_path) = match &state.bridge.resources {
@@ -384,6 +409,7 @@ pub fn run() {
             get_chapter_list,
             get_page_list,
             fetch_page_image,
+            fetch_cover_image,
             get_bridge_status,
             test_sandbox_sentinel,
         ])
