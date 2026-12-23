@@ -218,7 +218,7 @@ pub fn spawn_jvm_in_appcontainer(
             let mut cb = SECURITY_MAX_SID_SIZE as u32;
             let ok = CreateWellKnownSid(
                 WinCapabilityInternetClientSid,
-                std::ptr::null(),
+                std::ptr::null_mut(),
                 cap_buf.as_mut_ptr() as *mut _,
                 &mut cb,
             );
