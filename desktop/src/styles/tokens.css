@@ -2,9 +2,21 @@
  * Exact tokens derived from `NoxObsidianPurpleColorScheme.kt` & `AppLayoutStyle`.
  */
 
+@font-face {
+  font-family: "NoxCJK";
+  src: url("/fonts/biz_udp_gothic_regular.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "NoxArabic";
+  src: url("/fonts/noto_sans_arabic_bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
 :root {
   --ui-scale: 1;
-  --font-sans: "Inter", "Noto Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-sans: "Inter", "Noto Sans", "NoxArabic", "NoxCJK", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --radius-xs: 6px;
   --radius-sm: 10px;
@@ -458,7 +470,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
-  padding: 6px 28px 152px;
+  padding: 6px 28px 180px;
 }
 .app.navpos-top .content-scroll {
   padding-bottom: 42px;
@@ -519,22 +531,24 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-color: rgba(251, 191, 36, 0.58);
 }
 
-/* === Search & Filters === */
+/* === Search & Filters (globally centered across all tabs & sources!) === */
 .toolbar-row {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  max-width: 1120px;
+  margin: 0 auto 20px;
 }
 
 .search-box {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1;
+  flex: 1 1 320px;
   min-width: 240px;
-  max-width: 540px;
+  max-width: 560px;
   background: var(--surface-glass);
   border: 1px solid var(--outline-variant);
   border-radius: var(--radius-pill);
@@ -709,8 +723,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .ext-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   gap: 14px;
+  max-width: 1280px;
+  margin-inline: auto;
 }
 
 /* Responsive Media Cover Grid */
@@ -718,6 +734,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
   gap: 18px;
+  max-width: 1280px;
+  margin-inline: auto;
 }
 
 .media-card {
@@ -791,14 +809,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-weight: 700;
 }
 
-/* === Empty State (centered gracefully, never crammed at top!) === */
+/* === Empty State (vertically & horizontally centered on all monitors!) === */
 .empty-state {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  min-height: 360px;
+  min-height: clamp(300px, calc(100vh - 300px), 680px);
+  max-width: 640px;
+  margin: 0 auto;
   padding: 40px 24px;
   gap: 12px;
 }

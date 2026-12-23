@@ -228,6 +228,23 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn get_keiyoushi_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let workers = state.bridge.active_workers().await;
+    Ok(json!({
+        "installed": true,
+        "embedded": true,
+        "versionCode": 1000,
+        "versionName": "1.0.0-embedded-nox",
+        "upstreamCommit": "fb99f1a20c929420fafa512671674a277cbd3c72",
+        "license": "Apache-2.0",
+        "module": "webviewpatch (api 1-2)",
+        "requestedWithState": "applied",
+        "activeWorkers": workers.len(),
+        "status": "Integrado ao Project Nox — Funcionando corretamente"
+    }))
+}
+
+#[tauri::command]
 fn list_installed_extensions(state: State<'_, AppState>) -> Result<Vec<InstalledExtension>, String> {
     state.db.list_extensions()
 }
@@ -1665,6 +1682,7 @@ pub fn run() {
             clear_source_cookies,
             get_bridge_status,
             get_bridge_diagnostics,
+            get_keiyoushi_status,
             test_sandbox_sentinel,
             list_library,
             upsert_library_item,

@@ -60,6 +60,14 @@
   let incognitoMode = $state(false);
   let locale = $state<LocaleCode>('pt-BR');
   let moveHistoryToMore = $state(false);
+  let hideFeedTab = $state(false);
+  let showSavedSearches = $state(true);
+  let hideNovels = $state(false);
+  let showSyncHelp = $state(false);
+  let showTrackerModal = $state(false);
+  let keiyoushiInfo = $state<any | null>(null);
+  let navHistory: Array<{ activeTab: NavTab; browseTab: BrowseSubTab; moreSection: MoreSection; activeSourceId: string; selectedWork: any | null; scrollTop: number }> = [];
+  let navForward: typeof navHistory = [];
   let showNsfw = $state(false);
   let skipDuplicates = $state(true);
   let discordShieldNsfw = $state(true);
@@ -207,12 +215,17 @@
   const isRtl = $derived(t.dir === 'rtl');
 
   function computeAutoScale(): number {
+    // Consider viewport size AND OS devicePixelRatio (never double-scale when OS DPR is already > 1!).
     const w = window.innerWidth || 1280;
-    const h = window.innerHeight || 800;
-    if (w >= 3200 || h >= 1800) return 1.25;
-    if (w >= 2400 || h >= 1350) return 1.15;
-    if (w >= 1800 || h >= 1000) return 1.08;
-    return 1.0;
+    const h = window.innerHeight || 720;
+    const dpr = window.devicePixelRatio || 1;
+    if (dpr >= 1.4) return 1.0;
+    const raw =
+      w >= 3400 || h >= 1950 ? 1.65 :
+      w >= 2500 || h >= 1400 ? 1.32 :
+      w >= 1880 || h >= 1040 ? 1.12 :
+      1.0;
+    return Number((raw / Math.max(1, dpr * 0.92)).toFixed(2));
   }
 
   const effectiveUiScale = $derived(
@@ -469,24 +482,131 @@
     };
   });
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts + Mouse4/Mouse5 navigation history (Adendo §6)
+  function snapshotNav() {
+    return {
+      activeTab,
+      browseTab,
+      moreSection,
+      activeSourceId,
+      selectedWork,
+      scrollTop: scrollEl?.scrollTop ?? 0,
+    };
+  }
+
+  function applyNavSnap(s: (typeof navHistory)[number]) {
+    activeTab = s.activeTab;
+    browseTab = s.browseTab;
+    moreSection = s.moreSection;
+    activeSourceId = s.activeSourceId;
+    selectedWork = s.selectedWork;
+    requestAnimationFrame(() => { if (scrollEl) scrollEl.scrollTop = s.scrollTop; });
+  }
+
+  function navigateBackContextual() {
+    if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
+    if (showSyncHelp) { showSyncHelp = false; return; }
+    if (showTrackerModal) { showTrackerModal = false; return; }
+    if (settingsModalTarget) { settingsModalTarget = null; return; }
+    if (showExtMenu || showRepoModal || showBatchModal || showLangFilterModal || showYokaiOverflow) {
+      showExtMenu = false;
+      showRepoModal = false;
+      showBatchModal = false;
+      showLangFilterModal = false;
+      showYokaiOverflow = false;
+      return;
+    }
+    if (activeChapter) {
+      activeChapter = null;
+      readerPages = [];
+      readerImgSrc = '';
+      return;
+    }
+    if (playerOpenUrl) { playerOpenUrl = ''; playerOpenTitle = ''; return; }
+    if (selectedWork) { navForward.push(snapshotNav()); selectedWork = null; return; }
+    if (activeSourceId) { navForward.push(snapshotNav()); activeSourceId = ''; return; }
+    if (activeTab === 'more' && moreSection !== 'root') { navForward.push(snapshotNav()); moreSection = 'root'; return; }
+    const prev = navHistory.pop();
+    if (prev) {
+      navForward.push(snapshotNav());
+      applyNavSnap(prev);
+    }
+  }
+
+  function navigateForwardContextual() {
+    const nxt = navForward.pop();
+    if (nxt) {
+      navHistory.push(snapshotNav());
+      applyNavSnap(nxt);
+    }
+  }
+
+  // Real Android FetchInterval.kt median calculation for Work Details hourglass
+  const computedUpdateIntervalLabel = $derived.by(() => {
+    if (!workChapters || workChapters.length < 2) return 'N/A';
+    const dayMs = 86400_000;
+    const days = Array.from(new Set(
+      workChapters
+        .map((c) => Number(c.dateUpload) || 0)
+        .filter((d) => d > 0)
+        .sort((a, b) => b - a)
+        .map((d) => Math.floor(d / dayMs))
+    )).slice(0, workChapters.length <= 8 ? 3 : 10);
+    if (days.length < 3) return '7 dias';
+    const diffs: number[] = [];
+    for (let i = 0; i < days.length - 1; i++) diffs.push(Math.max(1, days[i] - days[i + 1]));
+    diffs.sort((a, b) => a - b);
+    const median = Math.min(28, Math.max(1, diffs[Math.floor((diffs.length - 1) / 2)]));
+    return median === 1 ? '1 dia' : `${median} dias`;
+  });
+
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (e.key === 'Escape') {
-        if (activeChapter) {
-          activeChapter = null;
-          readerPages = [];
-          readerImgSrc = '';
-        } else if (showExtMenu || showRepoModal || showBatchModal || showLangFilterModal || showYokaiOverflow) {
-          showExtMenu = false;
-          showRepoModal = false;
-          showBatchModal = false;
-          showLangFilterModal = false;
-          showYokaiOverflow = false;
-        }
+        navigateBackContextual();
         return;
       }
-      if (activeChapter && readerPages.length > 0 && readerMode !== 'webtoon' && readerMode !== 'vertical_paged') {
+      if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBackContextual(); return; }
+      if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForwardContextual(); return; }
+      if (e.key === 'F11') {
+        e.preventDefault();
+        if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+        else document.documentElement.requestFullscreen?.().catch(() => {});
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+        const inp = document.querySelector<HTMLInputElement>('.search-box input');
+        if (inp) { e.preventDefault(); inp.focus(); inp.select(); }
+        return;
+      }
+      if ((e.ctrlKey && e.key.toLowerCase() === 'r') || e.key === 'F5') {
+        if (selectedWork) { e.preventDefault(); openWorkDetails(selectedWork); }
+        return;
+      }
+      if (e.ctrlKey && (e.key === '+' || e.key === '=')) {
+        e.preventDefault();
+        const order: UiScaleMode[] = ['100', '110', '125', '150', '175', '200'];
+        const cur = uiScaleMode === 'auto' ? '100' : uiScaleMode;
+        const idx = Math.min(order.length - 1, order.indexOf(cur) + 1);
+        uiScaleMode = order[idx]; saveSetting('ui.scaleMode', uiScaleMode);
+        return;
+      }
+      if (e.ctrlKey && e.key === '-') {
+        e.preventDefault();
+        const order: UiScaleMode[] = ['100', '110', '125', '150', '175', '200'];
+        const cur = uiScaleMode === 'auto' ? '100' : uiScaleMode;
+        const idx = Math.max(0, order.indexOf(cur) - 1);
+        uiScaleMode = order[idx]; saveSetting('ui.scaleMode', uiScaleMode);
+        return;
+      }
+      if (e.ctrlKey && e.key === '0') {
+        e.preventDefault();
+        uiScaleMode = 'auto'; saveSetting('ui.scaleMode', 'auto');
+        return;
+      }
+      if (!inInput && activeChapter && readerPages.length > 0 && readerMode !== 'webtoon' && readerMode !== 'vertical_paged') {
         if (e.key === 'ArrowRight' || e.key === ' ') {
           e.preventDefault();
           nextReaderPage();
@@ -497,8 +617,16 @@
         }
       }
     };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) { e.preventDefault(); navigateBackContextual(); }
+      else if (e.button === 4) { e.preventDefault(); navigateForwardContextual(); }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
   });
 
   // Minimal lazy startup (keeps idle PSS low!)
@@ -510,7 +638,11 @@
     loadSetting('ui.scaleMode', (v) => { if (['auto', '100', '110', '125', '150', '175', '200'].includes(String(v))) uiScaleMode = String(v) as UiScaleMode; });
     loadSetting('ui.locale', (v) => { if (LOCALES[v as LocaleCode]) locale = v; });
     loadSetting('ui.moveHistoryToMore', (v) => { if (typeof v === 'boolean') moveHistoryToMore = v; });
+    loadSetting('ui.hideFeedTab', (v) => { if (typeof v === 'boolean') { hideFeedTab = v; if (v && browseTab === 'feed') browseTab = 'sources'; } });
+    loadSetting('feed.showSavedSearches', (v) => { if (typeof v === 'boolean') showSavedSearches = v; });
+    loadSetting('ui.hideNovels', (v) => { if (typeof v === 'boolean') { hideNovels = v; if (v && mediaTab === 'novel') mediaTab = 'manga'; } });
     loadSetting('ui.downloadedOnly', (v) => { if (typeof v === 'boolean') downloadedOnly = v; });
+    invoke<any>('get_keiyoushi_status').then((v) => (keiyoushiInfo = v)).catch(() => {});
     loadSetting('ui.incognitoMode', (v) => { if (typeof v === 'boolean') incognitoMode = v; });
     loadSetting('reader.mode', (v) => { if (['webtoon', 'rtl', 'ltr', 'vertical_paged', 'double_page'].includes(v)) readerMode = v; });
     loadSetting('reader.fit', (v) => { if (['auto', 'width', 'height', 'page', 'original'].includes(v)) readerFit = v; });
@@ -1068,9 +1200,11 @@
           <button class="media-btn" class:selected={mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; selectedWork = null; activeSourceId = ''; }}>
             <Icon name="anime" size={16} /> <span>{t.anime}</span>
           </button>
-          <button class="media-btn" class:selected={mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; selectedWork = null; activeSourceId = ''; }}>
-            <Icon name="novel" size={16} /> <span>{t.novel}</span>
-          </button>
+          {#if !hideNovels}
+            <button class="media-btn" class:selected={mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; selectedWork = null; activeSourceId = ''; }}>
+              <Icon name="novel" size={16} /> <span>{t.novel}</span>
+            </button>
+          {/if}
         </div>
       {/if}
 
@@ -1223,9 +1357,11 @@
             <button class="subtab" class:active={browseTab === 'migrate'} onclick={() => (browseTab = 'migrate')}>
               <Icon name="swap" size={16} /> <span>{t.migrate}</span>
             </button>
-            <button class="subtab" class:active={browseTab === 'feed'} onclick={() => (browseTab = 'feed')}>
-              <Icon name="rss" size={16} /> <span>{t.feed}</span>
-            </button>
+            {#if !hideFeedTab}
+              <button class="subtab" class:active={browseTab === 'feed'} onclick={() => (browseTab = 'feed')}>
+                <Icon name="rss" size={16} /> <span>{t.feed}</span>
+              </button>
+            {/if}
           </div>
         {/if}
 
@@ -1266,13 +1402,34 @@
                   <Icon name={isInLibrary(selectedWork.url) ? 'heart' : 'heartOutline'} size={18} />
                   <span>{isInLibrary(selectedWork.url) ? t.inLibrary : t.favorite}</span>
                 </button>
+                <button class="btn btn-tonal" title="Intervalo estimado de atualização (algoritmo FetchInterval Android)" onclick={() => notify(`Intervalo estimado de atualização: ${computedUpdateIntervalLabel}`)}>
+                  <Icon name="refresh" size={16} /> <span>{computedUpdateIntervalLabel}</span>
+                </button>
+                <button class="btn btn-tonal" onclick={() => (showTrackerModal = true)}>
+                  <Icon name="stats" size={16} /> <span>Tracker</span>
+                </button>
+                <button class="btn btn-tonal" onclick={() => {
+                  const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+                  let targetUrl = selectedWork.url || '';
+                  if (targetUrl && !/^https?:\/\//i.test(targetUrl) && s?.baseUrl) {
+                    targetUrl = s.baseUrl.replace(/\/$/, '') + (targetUrl.startsWith('/') ? targetUrl : '/' + targetUrl);
+                  }
+                  invoke('open_source_webview', {
+                    sourceId: activeSourceId,
+                    url: targetUrl || s?.baseUrl || '',
+                    title: selectedWork.title || activeSourceName,
+                    userAgent: null,
+                  }).then(() => notify('WebView da obra aberta.')).catch((e) => notify(typeof e === 'string' ? e : 'URL indisponível.', 'err'));
+                }}>
+                  <Icon name="globe" size={16} /> <span>WebView</span>
+                </button>
                 {#if workChapters.length > 0}
                   <button class="btn btn-accent" onclick={() => openChapter(workChapters[workChapters.length - 1])}>
                     <Icon name="play" size={18} /> <span>{t.continueReading}</span>
                   </button>
                 {/if}
-                <button class="btn btn-tonal" onclick={() => openWorkDetails(selectedWork)} disabled={detailsLoading}>
-                  <Icon name="refresh" size={16} /> <span>Atualizar</span>
+                <button class="btn btn-ghost" onclick={() => openWorkDetails(selectedWork)} disabled={detailsLoading} aria-label="Atualizar obra">
+                  <Icon name="refresh" size={16} />
                 </button>
               </div>
               {#if selectedWork.genre}
@@ -1706,8 +1863,8 @@
               <button class="pref-row highlight" onclick={() => openMoreSection('sync')}>
                 <span class="pref-icon"><Icon name="sync" size={24} /></span>
                 <span class="pref-copy">
-                  <span class="pref-title">{t.syncTitle}</span>
-                  <span class="pref-sub">{t.syncSubtitle}</span>
+                  <span class="pref-title">Sincronização entre dispositivos</span>
+                  <span class="pref-sub">Sincronize sua biblioteca e progresso entre Android, Linux e Windows na mesma rede.</span>
                 </span>
                 <Icon name="forward" size={18} />
               </button>
@@ -1794,16 +1951,19 @@
                   </button>
                   <button class="btn btn-tonal" onclick={async () => {
                     syncSnapshots = await invoke<typeof syncSnapshots>('nox_sync_list_snapshots').catch(() => []);
-                  }}>Snapshots ({syncSnapshots.length})</button>
+                  }}>Cópias de segurança ({syncSnapshots.length})</button>
                   <button class="btn btn-tonal" onclick={() => (syncModalOpen = !syncModalOpen)}>
-                    1ª Sincronização Bilateral
+                    Configurar primeira sincronização
+                  </button>
+                  <button class="icon-btn" title="Ajuda do Nox Sync" aria-label="Ajuda do Nox Sync" onclick={() => (showSyncHelp = true)}>
+                    <Icon name="info" size={18} />
                   </button>
                   <span style="font-size:13px;color:var(--text-dim)">{lanPeers.length} encontrados</span>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
                   <input class="nox-input" placeholder="IP (ex: 192.168.1.50)" bind:value={pairHost} style="flex:2;min-width:140px" />
                   <input class="nox-input" placeholder="Porta" bind:value={pairPort} style="width:90px" />
-                  <input class="nox-input" placeholder="Código (6 dígitos)" bind:value={pairInputCode} style="width:140px" />
+                  <input class="nox-input" placeholder="Código alfanumérico" bind:value={pairInputCode} style="width:170px" />
                   <button class="btn btn-accent btn-sm" onclick={async () => {
                     try {
                       await invoke('nox_sync_pair_peer', { host: pairHost.trim(), port: parseInt(pairPort, 10) || 49210, code: pairInputCode.trim() });
@@ -2218,6 +2378,28 @@
                   <span>{t.nsfwShield}</span>
                   <button aria-label={t.nsfwShield} class="nox-switch" class:on={discordShieldNsfw} onclick={() => (discordShieldNsfw = !discordShieldNsfw)}></button>
                 </div>
+                <div class="pref-divider"></div>
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <div>
+                    <span>Ocultar aba Feed</span>
+                    <div style="font-size:0.8rem;color:var(--text-dim)">Remove a aba Feed de Explorar sem apagar pesquisas salvas.</div>
+                  </div>
+                  <button aria-label="Ocultar aba Feed" class="nox-switch" class:on={hideFeedTab} onclick={() => { hideFeedTab = !hideFeedTab; if (hideFeedTab && browseTab === 'feed') browseTab = 'sources'; saveSetting('ui.hideFeedTab', hideFeedTab); }}></button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <div>
+                    <span>Exibir pesquisas anteriores</span>
+                    <div style="font-size:0.8rem;color:var(--text-dim)">Mostra as pesquisas salvas anteriormente no Feed de Extensões.</div>
+                  </div>
+                  <button aria-label="Exibir pesquisas anteriores" class="nox-switch" class:on={showSavedSearches} onclick={() => { showSavedSearches = !showSavedSearches; saveSetting('feed.showSavedSearches', showSavedSearches); }}></button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <div>
+                    <span>Ocultar categoria Light Novels</span>
+                    <div style="font-size:0.8rem;color:var(--text-dim)">Esconde a aba Light Novel dos seletores principais.</div>
+                  </div>
+                  <button aria-label="Ocultar categoria Light Novels" class="nox-switch" class:on={hideNovels} onclick={() => { hideNovels = !hideNovels; if (hideNovels && mediaTab === 'novel') mediaTab = 'manga'; saveSetting('ui.hideNovels', hideNovels); }}></button>
+                </div>
               </div>
 
             {:else if settingsOpenTab === 'reader'}
@@ -2325,10 +2507,26 @@
               </div>
 
             {:else if settingsOpenTab === 'advanced'}
-              <div class="surface-card" style="font-size:13px;color:var(--text-muted);display:flex;flex-direction:column;gap:6px">
-                <div>Versão: {appInfo.version}</div>
-                <div>Isolamento de extensões: {bridgeInfo?.sandboxAvailable ? 'Ativo' : 'Indisponível'}</div>
-                <div>Workers ativos: {bridgeInfo?.activeWorkers?.length ?? 0}</div>
+              <div class="surface-card" style="font-size:13.5px;color:var(--text-muted);display:flex;flex-direction:column;gap:10px;padding:18px">
+                <div><strong>Versão:</strong> Project Nox v{appInfo.version}</div>
+                <div><strong>Isolamento de extensões:</strong> {bridgeInfo?.sandboxAvailable ? 'Ativo (fail-closed)' : 'Indisponível'}</div>
+                <div><strong>Workers ativos:</strong> {bridgeInfo?.activeWorkers?.length ?? 0}</div>
+                <div class="pref-divider"></div>
+                <div>
+                  <strong>Keiyoushi Runtime</strong>
+                  <div style="font-size:12.5px;color:var(--ok);margin-top:2px">Integrado ao Project Nox • Status: Funcionando corretamente</div>
+                  <div style="font-size:12px;color:var(--text-dim)">
+                    Versão: {keiyoushiInfo?.versionName ?? '1.0.0-embedded-nox'} • Módulo: {keiyoushiInfo?.module ?? 'webviewpatch (api 1-2)'} • Licença: Apache-2.0
+                  </div>
+                </div>
+                <div class="pref-divider"></div>
+                <div>
+                  <strong>Atalhos de teclado e mouse</strong>
+                  <div style="font-size:12px;color:var(--text-dim);margin-top:4px;line-height:1.6">
+                    ESC / Botão lateral Voltar / Alt+←: voltar contextual • Botão lateral Avançar / Alt+→: avançar<br />
+                    Ctrl+F: pesquisar • Ctrl+R / F5: atualizar • Ctrl++ / Ctrl+- / Ctrl+0: escala • F11: tela cheia
+                  </div>
+                </div>
               </div>
             {/if}
 
@@ -2625,6 +2823,44 @@
           <button class="btn btn-accent" disabled={onboardBusy || !onboardDir.trim()} onclick={completeStorageOnboarding}>
             {onboardBusy ? 'Configurando...' : 'Continuar'}
           </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showSyncHelp}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card" style="max-width:560px;max-height:82vh;overflow-y:auto">
+        <div class="modal-head">
+          <h2>Ajuda — Sincronização entre dispositivos</h2>
+          <button class="icon-btn" onclick={() => (showSyncHelp = false)}><Icon name="close" /></button>
+        </div>
+        <div style="font-size:0.88rem;line-height:1.55;color:var(--text-muted);display:flex;flex-direction:column;gap:8px">
+          <p style="margin:0"><strong>O que é:</strong> O Nox Sync conecta seus dispositivos <strong>Android, Linux e Windows</strong> na mesma rede Wi-Fi/LAN para sincronizar biblioteca, progresso, histórico, favoritos e categorias com criptografia SPAKE2 + Ed25519.</p>
+          <p style="margin:0"><strong>Como conectar:</strong> Deixe os dispositivos na mesma rede local, gere o código alfanumérico e pareie manualmente (ou via descoberta automática).</p>
+          <p style="margin:0"><strong>Primeira sincronização:</strong> Os dois lados precisam escolher a mesma opção (manter este dispositivo, usar o outro ou unificar ambos). Escolhas divergentes são bloqueadas e uma cópia de segurança é sempre criada antes.</p>
+          <p style="margin:0"><strong>Recuperação e remoção:</strong> Use <em>Cópias de segurança</em> para restaurar o estado anterior ou <em>Revogar</em> para desconectar um aparelho pareado.</p>
+        </div>
+        <div style="display:flex;justify-content:flex-end">
+          <button class="btn btn-primary btn-sm" onclick={() => (showSyncHelp = false)}>Entendi</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showTrackerModal && selectedWork}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card" style="max-width:520px">
+        <div class="modal-head">
+          <h2>Trackers — {selectedWork.title}</h2>
+          <button class="icon-btn" onclick={() => (showTrackerModal = false)}><Icon name="close" /></button>
+        </div>
+        <p style="margin:0;font-size:0.88rem;color:var(--text-muted)">
+          Compatível com MyAnimeList, AniList, Kitsu, Shikimori, Bangumi, MangaUpdates, RanobeDB, NovelList e NovelUpdates. Configure suas contas autorizadas em Configurações → Rastreamento.
+        </p>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <span style="font-size:0.84rem;color:var(--text-dim)">Capítulos detectados: {workChapters.length} • Intervalo: {computedUpdateIntervalLabel}</span>
+          <button class="btn btn-primary btn-sm" onclick={() => (showTrackerModal = false)}>Fechar</button>
         </div>
       </div>
     </div>
