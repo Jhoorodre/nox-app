@@ -531,7 +531,7 @@ class Downloader(
             val autoUploadEnabled = telegramPreferences.isWorkAutoSyncEnabled(download.manga.id)
             val deferCloudUntilTranslated = chapterFile != null &&
                 autoUploadEnabled &&
-                translationManager.willAutoTranslateOnDownload(download.manga)
+                translationManager.willAutoTranslateOnDownload(download.manga, download.chapter)
 
             if (deferCloudUntilTranslated && chapterFile != null) {
                 telegramCloudManager.enqueueDeferredPostTranslationUpload(download.manga, download.chapter, chapterFile)

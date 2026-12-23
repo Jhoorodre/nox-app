@@ -321,7 +321,12 @@ class TelegramCloudManager(
         managerScope.launch {
             eu.kanade.translation.TranslationManager.chapterCompletionEvents.collect { event ->
                 runCatching {
-                    handlePostTranslationUpload(event.manga, event.chapter, event.succeeded)
+                    handlePostTranslationUpload(
+                        event.manga,
+                        event.chapter,
+                        event.succeeded,
+                        event.skippedSameLanguage,
+                    )
                 }.onFailure { err ->
                     logcat(LogPriority.ERROR, err) { "Erro no upload sequencial pós-tradução" }
                 }
@@ -1635,6 +1640,7 @@ class TelegramCloudManager(
         manga: Manga,
         chapter: Chapter,
         translationSucceeded: Boolean,
+        skippedSameLanguage: Boolean = false,
     ) {
         val inMemory = deferredTranslationUploads.remove(manga.id to chapter.id)
         val persistedUri = runCatching { deferredPrefs.getString(deferredKey(manga.id, chapter.id), null) }.getOrNull()
@@ -1647,6 +1653,32 @@ class TelegramCloudManager(
         if (!preferences.isWorkAutoSyncEnabled(manga.id)) return
         val mode = TelegramTranslationUploadMode.fromPref(preferences.cloudTranslationUploadMode.get())
         val chapterTag = "${manga.title} - ${chapter.name}"
+
+        // When the chapter was legitimately skipped because it is already in the target language,
+        // never fail, never duplicate uploads in BOTH mode, and preserve the original safely.
+        if (skippedSameLanguage) {
+            awaitingOriginalForBoth.remove(manga.id to chapter.id)
+            uploadChapter(
+                manga = manga,
+                chapter = chapter,
+                cbzFile = deferred.originalFile,
+                allowDeleteLocal = true,
+                isTranslated = false,
+            )
+            recordTransferHistory(
+                CloudTransferRecord(
+                    id = "tr_skip_lang_${manga.id}_${chapter.id}_${System.currentTimeMillis()}",
+                    title = manga.title,
+                    chapterName = chapter.name,
+                    status = "SKIPPED_SAME_LANGUAGE",
+                    sizeBytes = deferred.originalFile.length().coerceAtLeast(0L),
+                    localPreserved = !preferences.deleteLocalAfterUpload.get(),
+                    errorReason = "Original já no idioma de destino; enviado sem retradução.",
+                    artifactKind = "ORIGINAL",
+                ),
+            )
+            return
+        }
 
         when (mode) {
             TelegramTranslationUploadMode.ORIGINAL -> {

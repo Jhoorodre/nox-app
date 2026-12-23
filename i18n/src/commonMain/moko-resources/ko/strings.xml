@@ -2549,4 +2549,15 @@
     <string name="support_us_donation_platform_livepix">LivePix로 후원하기</string>
     <string name="support_us_livepix_card_subtitle">LivePix(PIX)로 빠르고 직접적인 후원</string>
     <string name="support_us_free_forever_note">후원은 완전히 선택 사항입니다 — Project Nox는 언제나 모두에게 무료 오픈 소스로 유지됩니다.</string>
+    <string name="ext_batch_install_menu">확장 프로그램 일괄 설치</string>
+    <string name="ext_batch_install_sheet_title">언어별 일괄 설치</string>
+    <string name="ext_batch_install_sheet_subtitle">현재 카탈로그에서 설치되지 않은 확장 프로그램을 언어별로 선택하세요.</string>
+    <string name="ext_batch_install_all_languages">활성화된 모든 언어</string>
+    <string name="ext_batch_install_lang_count">%1$d개 사용 가능</string>
+    <string name="ext_batch_install_selected_action">설치 (%1$d)</string>
+    <string name="ext_batch_install_empty">설치할 수 있는 확장 프로그램이 없습니다.</string>
+    <string name="ext_batch_install_retry">실패 항목 다시 시도</string>
+    <string name="translation_skipped_same_lang">이미 대상 언어입니다 (건너뜀)</string>
+    <string name="translation_action_force">번역 강제 실행</string>
+    <string name="translation_action_reset_lang">언어 감지 초기화</string>
 </resources>

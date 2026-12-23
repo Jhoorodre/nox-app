@@ -6,10 +6,12 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import eu.kanade.translation.language.ChapterLanguageDetector
 import tachiyomi.domain.translation.TranslationPreferences
 
 enum class AutoTranslateDecisionReason {
     USER_REQUESTED,
+    USER_FORCED,
     SAME_LANGUAGE_SKIPPED,
     MANGA_RULE_NEVER,
     SOURCE_RULE_NEVER,
@@ -31,8 +33,9 @@ data class AutoTranslateDecision(
 
 /**
  * Policy governing automatic chapter translation after downloads finish, reconciling
- * source/target language normalization (never auto-translating when equal), per-manga and
- * per-source overrides, global toggle, and Wi-Fi/charging constraints.
+ * real chapter/source language metadata against target language (never auto-translating when equal
+ * unless explicitly forced), per-manga and per-source overrides, global toggle, and Wi-Fi/charging
+ * constraints. Multi/unknown sources proceed to content-based triage before full OCR.
  */
 object AutoTranslateDownloadPolicy {
 
@@ -40,35 +43,10 @@ object AutoTranslateDownloadPolicy {
     const val RULE_ALWAYS = 1
     const val RULE_NEVER = 2
 
-    fun normalizeLanguageCode(raw: String?): String {
-        val clean = raw?.trim().orEmpty().lowercase().replace('_', '-')
-        if (clean.isEmpty() || clean == "all" || clean == "multi" || clean == "other" || clean == "auto") return ""
-        return when {
-            clean == "portuguese" || clean.startsWith("pt") -> "pt"
-            clean == "english" || clean.startsWith("en") -> "en"
-            clean == "japanese" || clean.startsWith("ja") || clean == "jp" -> "ja"
-            clean == "korean" || clean.startsWith("ko") || clean == "kr" -> "ko"
-            clean == "chinese" || clean.startsWith("zh") -> "zh"
-            clean == "spanish" || clean.startsWith("es") -> "es"
-            clean == "french" || clean.startsWith("fr") -> "fr"
-            clean == "german" || clean.startsWith("de") -> "de"
-            clean == "italian" || clean.startsWith("it") -> "it"
-            clean == "russian" || clean.startsWith("ru") -> "ru"
-            clean == "indonesian" || clean.startsWith("id") || clean == "in" -> "id"
-            clean == "vietnamese" || clean.startsWith("vi") -> "vi"
-            clean == "thai" || clean.startsWith("th") -> "th"
-            clean == "turkish" || clean.startsWith("tr") -> "tr"
-            clean == "polish" || clean.startsWith("pl") -> "pl"
-            clean == "dutch" || clean.startsWith("nl") -> "nl"
-            clean == "hindi" || clean.startsWith("hi") -> "hi"
-            else -> clean.substringBefore('-')
-        }
-    }
+    fun normalizeLanguageCode(raw: String?): String = ChapterLanguageDetector.normalizeCode(raw)
 
     fun isSameLanguage(sourceLang: String?, targetLang: String?): Boolean {
-        val src = normalizeLanguageCode(sourceLang)
-        val dst = normalizeLanguageCode(targetLang)
-        return src.isNotEmpty() && dst.isNotEmpty() && src == dst
+        return ChapterLanguageDetector.isSameLanguage(sourceLang, targetLang)
     }
 
     fun evaluate(
@@ -85,42 +63,54 @@ object AutoTranslateDownloadPolicy {
         isWifiConnected: Boolean,
         isCharging: Boolean,
         explicitSourceLangRaw: String? = null,
+        chapterName: String? = null,
+        chapterScanlator: String? = null,
+        forceTranslate: Boolean = false,
     ): AutoTranslateDecision {
         val normSrc = normalizeLanguageCode(sourceLangRaw)
         val normDst = normalizeLanguageCode(targetLangRaw)
-        val normExplicitSrc = normalizeLanguageCode(explicitSourceLangRaw)
-        val hasExplicitDifferentPair = normExplicitSrc.isNotEmpty() && normDst.isNotEmpty() && normExplicitSrc != normDst
+        val chapterTagLang = ChapterLanguageDetector.extractMetadataLanguageHint(
+            chapterName = chapterName,
+            chapterScanlator = chapterScanlator,
+            sourceLang = null,
+        )
+        val effectiveMetaLang = chapterTagLang ?: normSrc
 
-        if (origin == TranslationRequestOrigin.USER_ACTION) {
-            return AutoTranslateDecision(true, AutoTranslateDecisionReason.USER_REQUESTED, normSrc, normDst)
+        if (forceTranslate || origin == TranslationRequestOrigin.USER_ACTION_FORCE) {
+            return AutoTranslateDecision(true, AutoTranslateDecisionReason.USER_FORCED, effectiveMetaLang, normDst)
         }
 
-        // Never auto-translate chapters already in the reader's configured target language,
-        // unless the user explicitly configured a different source language (e.g., EN -> PT on a PT/multi extension, or PT -> EN).
-        if (!hasExplicitDifferentPair && normSrc.isNotEmpty() && normDst.isNotEmpty() && normSrc == normDst) {
-            return AutoTranslateDecision(false, AutoTranslateDecisionReason.SAME_LANGUAGE_SKIPPED, normSrc, normDst)
+        // Skip immediately when reliable metadata (explicit chapter tag or monolingual source)
+        // confirms the chapter is already in the configured target language — regardless of
+        // whether `translateFromLanguage` was explicitly set to a different language (e.g., EN -> PT).
+        if (effectiveMetaLang.isNotEmpty() && normDst.isNotEmpty() && effectiveMetaLang == normDst) {
+            return AutoTranslateDecision(false, AutoTranslateDecisionReason.SAME_LANGUAGE_SKIPPED, effectiveMetaLang, normDst)
+        }
+
+        if (origin == TranslationRequestOrigin.USER_ACTION) {
+            return AutoTranslateDecision(true, AutoTranslateDecisionReason.USER_REQUESTED, effectiveMetaLang, normDst)
         }
 
         if (perMangaRule == RULE_NEVER) {
-            return AutoTranslateDecision(false, AutoTranslateDecisionReason.MANGA_RULE_NEVER, normSrc, normDst)
+            return AutoTranslateDecision(false, AutoTranslateDecisionReason.MANGA_RULE_NEVER, effectiveMetaLang, normDst)
         }
         val allowReason: AutoTranslateDecisionReason? = when {
             perMangaRule == RULE_ALWAYS || legacyPerMangaEnabled ->
                 AutoTranslateDecisionReason.ALLOWED_BY_MANGA_RULE
             perSourceRule == RULE_NEVER ->
-                return AutoTranslateDecision(false, AutoTranslateDecisionReason.SOURCE_RULE_NEVER, normSrc, normDst)
+                return AutoTranslateDecision(false, AutoTranslateDecisionReason.SOURCE_RULE_NEVER, effectiveMetaLang, normDst)
             perSourceRule == RULE_ALWAYS ->
                 AutoTranslateDecisionReason.ALLOWED_BY_SOURCE_RULE
             !globalEnabled ->
-                return AutoTranslateDecision(false, AutoTranslateDecisionReason.GLOBAL_DISABLED, normSrc, normDst)
+                return AutoTranslateDecision(false, AutoTranslateDecisionReason.GLOBAL_DISABLED, effectiveMetaLang, normDst)
             else -> {
                 val normalizedAllowed = allowedSourceLanguages.map(::normalizeLanguageCode).filter { it.isNotEmpty() }.toSet()
-                val matchesLang = hasExplicitDifferentPair || normalizedAllowed.isEmpty() || normSrc.isEmpty() || normSrc in normalizedAllowed
+                val matchesLang = normalizedAllowed.isEmpty() || effectiveMetaLang.isEmpty() || effectiveMetaLang in normalizedAllowed
                 if (!matchesLang) {
                     return AutoTranslateDecision(
                         false,
                         AutoTranslateDecisionReason.SOURCE_LANGUAGE_FILTERED,
-                        normSrc,
+                        effectiveMetaLang,
                         normDst,
                     )
                 }
@@ -129,13 +119,13 @@ object AutoTranslateDownloadPolicy {
         }
 
         if (onlyWifi && !isWifiConnected) {
-            return AutoTranslateDecision(false, AutoTranslateDecisionReason.WAITING_FOR_WIFI, normSrc, normDst)
+            return AutoTranslateDecision(false, AutoTranslateDecisionReason.WAITING_FOR_WIFI, effectiveMetaLang, normDst)
         }
         if (onlyCharging && !isCharging) {
-            return AutoTranslateDecision(false, AutoTranslateDecisionReason.WAITING_FOR_CHARGING, normSrc, normDst)
+            return AutoTranslateDecision(false, AutoTranslateDecisionReason.WAITING_FOR_CHARGING, effectiveMetaLang, normDst)
         }
 
-        return AutoTranslateDecision(true, allowReason!!, normSrc, normDst)
+        return AutoTranslateDecision(true, allowReason!!, effectiveMetaLang, normDst)
     }
 
     fun evaluateForDevice(
@@ -145,6 +135,9 @@ object AutoTranslateDownloadPolicy {
         sourceLangRaw: String?,
         sourceId: Long,
         mangaId: Long,
+        chapterName: String? = null,
+        chapterScanlator: String? = null,
+        forceTranslate: Boolean = false,
     ): AutoTranslateDecision {
         return evaluate(
             origin = origin,
@@ -160,6 +153,9 @@ object AutoTranslateDownloadPolicy {
             isWifiConnected = isOnUnmeteredWifi(context),
             isCharging = isDeviceCharging(context),
             explicitSourceLangRaw = preferences.translateFromLanguage().get(),
+            chapterName = chapterName,
+            chapterScanlator = chapterScanlator,
+            forceTranslate = forceTranslate,
         )
     }
 

@@ -2549,4 +2549,15 @@
     <string name="support_us_donation_platform_livepix">Dukung via LivePix</string>
     <string name="support_us_livepix_card_subtitle">Kontribusi cepat &amp; langsung via LivePix (PIX)</string>
     <string name="support_us_free_forever_note">Dukungan sepenuhnya opsional — Project Nox akan selalu gratis dan sumber terbuka untuk semua.</string>
+    <string name="ext_batch_install_menu">Instal massal ekstensi</string>
+    <string name="ext_batch_install_sheet_title">Instal massal berdasarkan bahasa</string>
+    <string name="ext_batch_install_sheet_subtitle">Pilih bahasa untuk menginstal ekstensi yang belum terpasang dari katalog saat ini.</string>
+    <string name="ext_batch_install_all_languages">Semua bahasa aktif</string>
+    <string name="ext_batch_install_lang_count">%1$d tersedia</string>
+    <string name="ext_batch_install_selected_action">Instal (%1$d)</string>
+    <string name="ext_batch_install_empty">Tidak ada ekstensi yang tersedia untuk diinstal.</string>
+    <string name="ext_batch_install_retry">Coba lagi yang gagal</string>
+    <string name="translation_skipped_same_lang">Sudah dalam bahasa tujuan (dilewati)</string>
+    <string name="translation_action_force">Paksa terjemahan</string>
+    <string name="translation_action_reset_lang">Atur ulang deteksi bahasa</string>
 </resources>

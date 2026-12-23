@@ -932,6 +932,11 @@ class NovelReaderActivity : ComponentActivity() {
                             targetContext = this@NovelReaderActivity,
                             targetLangOverride = resolvedTargetLang,
                         )
+                        val effectiveSourceLang = NovelTranslator.resolveEffectiveSourceLanguageCode(
+                            chapterId = state.chapter.id,
+                            rawText = cleanText,
+                            sourceLangHint = sourceLangHint,
+                        )
 
                         // Check cached translation BEFORE clearing isLoading so translated chapters never flash original text or reset scroll
                         val cached = if (skipSameLang) {
@@ -965,7 +970,7 @@ class NovelReaderActivity : ComponentActivity() {
                                 val translated = NovelTranslator.translate(
                                     chapterId = state.chapter.id,
                                     text = cleanText,
-                                    sourceLang = NovelTranslator.resolveSourceLanguageCode(),
+                                    sourceLang = effectiveSourceLang,
                                     targetLang = resolvedTargetLang,
                                     seriesTitle = seriesTitle,
                                     sourceLangHint = sourceLangHint,

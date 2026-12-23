@@ -130,16 +130,38 @@ class LiveReaderTranslator(
         if (downloaded && !forced) return
         if (downloaded && forced) liveTranslateCallsForDownloadedChapters.incrementAndGet()
 
+        val sourceObj = sourceManager.get(manga.source)
         val sourceLang = TextRecognizerLanguage.fromPref(
             preferences.translateFromLanguage(),
-            sourceLangCode = sourceManager.get(manga.source)?.lang,
+            sourceLangCode = sourceObj?.lang,
         )
         val targetLang = TextTranslatorLanguage.fromPref(preferences.translateToLanguage())
-        val rawFromPref = preferences.translateFromLanguage().get().trim()
-        val hasExplicitDifferentFrom = rawFromPref.isNotEmpty() &&
-            !rawFromPref.equals(TextRecognizerLanguage.AUTO_PREF_VALUE, ignoreCase = true) &&
-            !sourceLang.code.equals(targetLang.code, ignoreCase = true)
-        if (!hasExplicitDifferentFrom && sourceLang.code.equals(targetLang.code, ignoreCase = true)) return
+        val langCache = eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context)
+        val targetNorm = eu.kanade.translation.language.ChapterLanguageDetector.normalizeCode(targetLang.code)
+        val metaHint = eu.kanade.translation.language.ChapterLanguageDetector.extractMetadataLanguageHint(
+            chapterName = readerChapter.chapter.name,
+            chapterScanlator = readerChapter.chapter.scanlator,
+            sourceLang = sourceObj?.lang,
+        )
+        if (!forced) {
+            if (langCache.isSkippedSameLanguage(chapterId, targetNorm)) return
+            if (metaHint != null && eu.kanade.translation.language.ChapterLanguageDetector.isSameLanguage(metaHint, targetNorm)) {
+                langCache.put(
+                    eu.kanade.translation.language.ChapterLanguageCacheEntry(
+                        chapterId = chapterId,
+                        contentFingerprint = "${pages.size}",
+                        targetLangCode = targetNorm,
+                        detectedLangCode = metaHint,
+                        confidence = 1f,
+                        decision = eu.kanade.translation.language.ChapterLanguageCacheDecision.SKIPPED_SAME_LANGUAGE,
+                        forcedOverride = false,
+                    ),
+                )
+                return
+            }
+        } else {
+            langCache.markForceTranslate(chapterId, targetNorm, "${pages.size}")
+        }
         // Async pre-warm configured OCR engine while page 0 downloads over HTTP.
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -160,6 +182,7 @@ class LiveReaderTranslator(
             aheadWindow = aheadWindow,
             behindWindow = behindWindow,
             wholeChapter = wholeChapter,
+            forced = forced,
         )
         session = newSession
         newSession.start()
@@ -213,6 +236,7 @@ class LiveReaderTranslator(
         private val aheadWindow: Int,
         private val behindWindow: Int,
         private var wholeChapter: Boolean,
+        private val forced: Boolean = false,
     ) {
         private val focus = MutableStateFlow(readerChapter.requestedPage.coerceIn(0, pages.lastIndex))
         private val lock = Any()
@@ -226,6 +250,7 @@ class LiveReaderTranslator(
         private val sentBefore = HashMap<Int, MutableSet<Int>>()
         private val activePageJobs = ConcurrentHashMap<Int, Job>()
         private val focusWake = Channel<Unit>(Channel.CONFLATED)
+        private val triageEvaluated = AtomicBoolean(false)
         private var job: Job? = null
         private var saveJob: Job? = null
         private var waitSkipped = false
@@ -518,6 +543,45 @@ class LiveReaderTranslator(
                                 basePage.mangaId = manga.id
                                 basePage.pageIndex = page.index
                                 settledResult = basePage
+                                if (!forced && !triageEvaluated.get() && results.size >= 1) {
+                                    val sampledTexts = (results.values + basePage)
+                                        .flatMap { it.blocks }
+                                        .map { it.text }
+                                    val targetNorm = eu.kanade.translation.language.ChapterLanguageDetector.normalizeCode(toLang.code)
+                                    val verdict = eu.kanade.translation.language.ChapterLanguageDetector.classifySampledBlocks(
+                                        rawBlocks = sampledTexts,
+                                        targetLangRaw = targetNorm,
+                                        metadataHint = sourceManager.get(manga.source)?.lang,
+                                    )
+                                    if (verdict.kind == eu.kanade.translation.language.ChapterLanguageVerdictKind.ALREADY_IN_TARGET &&
+                                        triageEvaluated.compareAndSet(false, true)
+                                    ) {
+                                        eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context).put(
+                                            eu.kanade.translation.language.ChapterLanguageCacheEntry(
+                                                chapterId = chapterId,
+                                                contentFingerprint = "${pages.size}",
+                                                targetLangCode = targetNorm,
+                                                detectedLangCode = verdict.detectedLangCode,
+                                                confidence = verdict.confidence,
+                                                decision = eu.kanade.translation.language.ChapterLanguageCacheDecision.SKIPPED_SAME_LANGUAGE,
+                                                forcedOverride = false,
+                                            ),
+                                        )
+                                        pages.forEach { p ->
+                                            p.translation = null
+                                            p.preparedLiveOverlay = null
+                                            onPageTranslated(p)
+                                        }
+                                        _waitingPage.value = null
+                                        _isActive.value = false
+                                        cancel()
+                                        return@launch
+                                    } else if (verdict.kind == eu.kanade.translation.language.ChapterLanguageVerdictKind.NEEDS_TRANSLATION &&
+                                        results.size >= 2
+                                    ) {
+                                        triageEvaluated.set(true)
+                                    }
+                                }
                                 own[page.index] = basePage
                                 val stitched = translated.stitch
                                 val spills = if (stitched != null) spillsOf(page.index, basePage, stitched) else emptyMap()

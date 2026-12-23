@@ -2549,4 +2549,15 @@
     <string name="support_us_donation_platform_livepix">LivePix ile destekle</string>
     <string name="support_us_livepix_card_subtitle">LivePix (PIX) ile hızlı ve doğrudan katkı</string>
     <string name="support_us_free_forever_note">Destek tamamen isteğe bağlıdır — Project Nox herkes için her zaman ücretsiz ve açık kaynak kalacaktır.</string>
+    <string name="ext_batch_install_menu">Uzantıları toplu yükle</string>
+    <string name="ext_batch_install_sheet_title">Dile göre toplu yükleme</string>
+    <string name="ext_batch_install_sheet_subtitle">Mevcut katalogdan eksik uzantıları yüklemek için dilleri seçin.</string>
+    <string name="ext_batch_install_all_languages">Tüm etkin diller</string>
+    <string name="ext_batch_install_lang_count">%1$d kullanılabilir</string>
+    <string name="ext_batch_install_selected_action">Yükle (%1$d)</string>
+    <string name="ext_batch_install_empty">Bu görünümde yüklenecek uzantı yok.</string>
+    <string name="ext_batch_install_retry">Başarısızları yeniden dene</string>
+    <string name="translation_skipped_same_lang">Zaten hedef dilde (atlandı)</string>
+    <string name="translation_action_force">Çeviriyi zorla</string>
+    <string name="translation_action_reset_lang">Dil algılamayı sıfırla</string>
 </resources>

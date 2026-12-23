@@ -2546,4 +2546,15 @@
     <string name="support_us_donation_platform_livepix">Ủng hộ qua LivePix</string>
     <string name="support_us_livepix_card_subtitle">Đóng góp nhanh chóng và trực tiếp qua LivePix (PIX)</string>
     <string name="support_us_free_forever_note">Ủng hộ hoàn toàn tự nguyện — Project Nox sẽ luôn miễn phí và mã nguồn mở cho mọi người.</string>
+    <string name="ext_batch_install_menu">Cài đặt hàng loạt tiện ích</string>
+    <string name="ext_batch_install_sheet_title">Cài đặt hàng loạt theo ngôn ngữ</string>
+    <string name="ext_batch_install_sheet_subtitle">Chọn ngôn ngữ để cài đặt các tiện ích còn thiếu từ danh mục hiện tại.</string>
+    <string name="ext_batch_install_all_languages">Tất cả ngôn ngữ đã bật</string>
+    <string name="ext_batch_install_lang_count">%1$d khả dụng</string>
+    <string name="ext_batch_install_selected_action">Cài đặt (%1$d)</string>
+    <string name="ext_batch_install_empty">Không có tiện ích nào khả dụng để cài đặt.</string>
+    <string name="ext_batch_install_retry">Thử lại các mục lỗi</string>
+    <string name="translation_skipped_same_lang">Đã ở ngôn ngữ đích (bỏ qua)</string>
+    <string name="translation_action_force">Buộc dịch</string>
+    <string name="translation_action_reset_lang">Đặt lại phát hiện ngôn ngữ</string>
 </resources>

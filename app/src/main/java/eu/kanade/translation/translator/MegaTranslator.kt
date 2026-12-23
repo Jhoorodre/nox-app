@@ -77,6 +77,9 @@ internal object MegaTranslatorConsensus {
         if (clean.isEmpty()) return true
         if (clean.none(Char::isLetter)) return true
         if (fromLang.code.equals(toLang.code, ignoreCase = true)) return true
+        if (eu.kanade.translation.language.ChapterLanguageDetector.isBlockAlreadyInTargetLanguage(clean, toLang.code)) {
+            return true
+        }
         if (toLang == TextTranslatorLanguage.ARABIC) {
             val hasArabic = TranslationScriptHelper.containsArabicOrRtl(clean)
             val hasLatinOrCjk = clean.any { it in 'A'..'Z' || it in 'a'..'z' || TranslationScriptHelper.containsCjk(it.toString()) }

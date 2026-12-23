@@ -2556,4 +2556,15 @@
     <string name="support_us_donation_platform_livepix">通过 LivePix 支持</string>
     <string name="support_us_livepix_card_subtitle">通过 LivePix (PIX) 快速直接支持</string>
     <string name="support_us_free_forever_note">支持完全自愿 — Project Nox 将永远对所有人保持免费和开源。</string>
+    <string name="ext_batch_install_menu">批量安装扩展</string>
+    <string name="ext_batch_install_sheet_title">按语言批量安装</string>
+    <string name="ext_batch_install_sheet_subtitle">选择语言以安装当前目录中尚未安装的扩展。</string>
+    <string name="ext_batch_install_all_languages">所有已启用语言</string>
+    <string name="ext_batch_install_lang_count">%1$d 个可用</string>
+    <string name="ext_batch_install_selected_action">安装 (%1$d)</string>
+    <string name="ext_batch_install_empty">当前列表中没有可安装的扩展。</string>
+    <string name="ext_batch_install_retry">重试失败项</string>
+    <string name="translation_skipped_same_lang">已是目标语言（已跳过）</string>
+    <string name="translation_action_force">强制翻译</string>
+    <string name="translation_action_reset_lang">重置语言检测</string>
 </resources>

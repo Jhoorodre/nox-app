@@ -2543,4 +2543,15 @@
     <string name="support_us_donation_platform_livepix">الدعم عبر LivePix</string>
     <string name="support_us_livepix_card_subtitle">مساهمة سريعة ومباشرة عبر LivePix</string>
     <string name="support_us_free_forever_note">الدعم اختياري تماماً — سيبقى Project Nox دائماً مجانياً ومفتوح المصدر للجميع.</string>
+    <string name="ext_batch_install_menu">تثبيت الإضافات بالجملة</string>
+    <string name="ext_batch_install_sheet_title">التثبيت بالجملة حسب اللغة</string>
+    <string name="ext_batch_install_sheet_subtitle">اختر اللغات لتثبيت الإضافات غير المثبتة من الفهرس الحالي.</string>
+    <string name="ext_batch_install_all_languages">جميع اللغات المفعّلة</string>
+    <string name="ext_batch_install_lang_count">%1$d متاحة</string>
+    <string name="ext_batch_install_selected_action">تثبيت (%1$d)</string>
+    <string name="ext_batch_install_empty">لا توجد إضافات متاحة للتثبيت في هذه القائمة.</string>
+    <string name="ext_batch_install_retry">إعادة محاولة الفاشلة</string>
+    <string name="translation_skipped_same_lang">بالفعل باللغة المستهدفة (تم التخطي)</string>
+    <string name="translation_action_force">فرض الترجمة</string>
+    <string name="translation_action_reset_lang">إعادة تعيين اكتشاف اللغة</string>
 </resources>

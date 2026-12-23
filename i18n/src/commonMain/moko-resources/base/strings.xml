@@ -2716,4 +2716,15 @@
     <string name="support_us_donation_platform_livepix">Support via LivePix</string>
     <string name="support_us_livepix_card_subtitle">Fast &amp; direct contribution via LivePix (PIX)</string>
     <string name="support_us_free_forever_note">Supporting is completely optional — Project Nox will always remain free and open-source for everyone.</string>
+    <string name="ext_batch_install_menu">Bulk install extensions</string>
+    <string name="ext_batch_install_sheet_title">Bulk install by language</string>
+    <string name="ext_batch_install_sheet_subtitle">Select languages to install missing extensions from the current catalog.</string>
+    <string name="ext_batch_install_all_languages">All enabled languages</string>
+    <string name="ext_batch_install_lang_count">%1$d available</string>
+    <string name="ext_batch_install_selected_action">Install (%1$d)</string>
+    <string name="ext_batch_install_empty">No extensions available to install in this view.</string>
+    <string name="ext_batch_install_retry">Retry failed</string>
+    <string name="translation_skipped_same_lang">Already in target language (skipped)</string>
+    <string name="translation_action_force">Force translation</string>
+    <string name="translation_action_reset_lang">Reset language detection</string>
 </resources>

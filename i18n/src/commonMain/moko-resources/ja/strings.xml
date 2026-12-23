@@ -2542,4 +2542,15 @@
     <string name="support_us_donation_platform_livepix">LivePix で支援する</string>
     <string name="support_us_livepix_card_subtitle">LivePix（PIX）で素早く直接支援できます</string>
     <string name="support_us_free_forever_note">支援は完全に任意です — Project Nox はこれからもずっと無料でオープンソースです。</string>
+    <string name="ext_batch_install_menu">拡張機能を一括インストール</string>
+    <string name="ext_batch_install_sheet_title">言語別に一括インストール</string>
+    <string name="ext_batch_install_sheet_subtitle">現在のカタログから未インストールの拡張機能を言語別に選択します。</string>
+    <string name="ext_batch_install_all_languages">有効なすべての言語</string>
+    <string name="ext_batch_install_lang_count">%1$d 件利用可能</string>
+    <string name="ext_batch_install_selected_action">インストール (%1$d)</string>
+    <string name="ext_batch_install_empty">インストール可能な拡張機能はありません。</string>
+    <string name="ext_batch_install_retry">失敗した項目を再試行</string>
+    <string name="translation_skipped_same_lang">すでに翻訳先の言語です（スキップ）</string>
+    <string name="translation_action_force">翻訳を強制する</string>
+    <string name="translation_action_reset_lang">言語検出をリセット</string>
 </resources>

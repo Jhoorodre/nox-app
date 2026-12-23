@@ -28,6 +28,7 @@ enum class TranslationStage {
     WAITING_TRANSLATOR,
     PAUSED,
     COMPLETED,
+    SKIPPED_SAME_LANGUAGE,
     FAILED,
 }
 
@@ -58,7 +59,9 @@ data class TranslationProgress(
             previousPercent: Int? = null,
         ): Int? = when (stage) {
             TranslationStage.IDLE, TranslationStage.QUEUED -> null
-            TranslationStage.COMPLETED -> 100
+            TranslationStage.COMPLETED,
+            TranslationStage.SKIPPED_SAME_LANGUAGE,
+            -> 100
             TranslationStage.RECOGNIZING_TEXT -> {
                 if (totalPages <= 0) null
                 else ((completedPages.coerceIn(0, totalPages) * 45) / totalPages).coerceIn(0, 45)
@@ -135,7 +138,10 @@ data class Translation(
             completedPages.coerceAtLeast(0)
         }
         val normalizedPercent = when (stage) {
-            TranslationStage.COMPLETED -> 100
+            TranslationStage.COMPLETED,
+            TranslationStage.SKIPPED_SAME_LANGUAGE,
+            -> 100
+            TranslationStage.SKIPPED_SAME_LANGUAGE -> 100
             else -> progressPercent?.coerceIn(0, 99)
         }
         _progressFlow.value = TranslationProgress(
@@ -154,6 +160,7 @@ data class Translation(
         TRANSLATING(2),
         TRANSLATED(3),
         ERROR(4),
+        SKIPPED_SAME_LANGUAGE(5),
     }
 
     companion object {

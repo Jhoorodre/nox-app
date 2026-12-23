@@ -196,7 +196,7 @@ class ChapterTranslator(
     private val sourceManager: SourceManager = Injekt.get(),
     private val translationPreferences: TranslationPreferences = Injekt.get(),
     private val fileMutex: Mutex = Mutex(),
-    private val onChapterCompleted: ((Manga, Chapter, Boolean) -> Unit)? = null,
+    private val onChapterCompleted: ((Manga, Chapter, Boolean, Boolean) -> Unit)? = null,
 ) {
 
     private val _queueState = MutableStateFlow<List<Translation>>(emptyList())
@@ -502,6 +502,7 @@ class ChapterTranslator(
                 PersistedTranslationState.PAUSED -> TranslationStage.PAUSED
                 PersistedTranslationState.FAILED -> TranslationStage.FAILED
                 PersistedTranslationState.COMPLETED -> TranslationStage.COMPLETED
+                PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> TranslationStage.SKIPPED_SAME_LANGUAGE
                 PersistedTranslationState.CANCELLED -> TranslationStage.IDLE
             }
             val item = Translation(source, manga, chapter, fromLang, toLang, origin).apply {
@@ -543,6 +544,7 @@ class ChapterTranslator(
             val (completed, total, resumeAt) = counts
             val pct = when (stage) {
                 TranslationStage.COMPLETED -> 100
+                TranslationStage.SKIPPED_SAME_LANGUAGE -> 100
                 TranslationStage.WAITING_TRANSLATOR,
                 TranslationStage.WAITING_NETWORK,
                 TranslationStage.PAUSED,
@@ -569,6 +571,7 @@ class ChapterTranslator(
                 TranslationStage.WAITING_NETWORK -> PersistedTranslationState.WAITING_NETWORK
                 TranslationStage.PAUSED -> PersistedTranslationState.PAUSED
                 TranslationStage.COMPLETED -> PersistedTranslationState.COMPLETED
+                TranslationStage.SKIPPED_SAME_LANGUAGE -> PersistedTranslationState.SKIPPED_SAME_LANGUAGE
                 TranslationStage.FAILED -> PersistedTranslationState.FAILED
                 TranslationStage.IDLE -> PersistedTranslationState.CANCELLED
             }
@@ -664,6 +667,17 @@ class ChapterTranslator(
         translationJob = null
     }
 
+    fun clearSkippedState(chapterId: Long) {
+        queueStore.findJob(chapterId)?.let { job ->
+            if (job.state == PersistedTranslationState.SKIPPED_SAME_LANGUAGE) {
+                queueStore.remove(chapterId)
+            }
+        }
+        synchronized(queueLock) {
+            _queueState.update { list -> list.filterNot { it.chapter.id == chapterId && it.status == Translation.State.SKIPPED_SAME_LANGUAGE } }
+        }
+    }
+
     fun queueChapter(
         manga: Manga,
         chapter: Chapter,
@@ -672,11 +686,15 @@ class ChapterTranslator(
         val source = sourceManager.get(manga.source)
             ?.takeIf { it !is AnimeSource && it !is INovelSource }
             ?: return
+        val isForced = origin == TranslationRequestOrigin.USER_ACTION_FORCE
         synchronized(queueLock) {
-            if (provider.findTranslationFile(chapter.name, chapter.scanlator, manga.title, source) != null) return
+            if (!isForced && provider.findTranslationFile(chapter.name, chapter.scanlator, manga.title, source) != null) return
             val existing = queueState.value.find { it.chapter.id == chapter.id }
             if (existing != null) {
-                if (existing.status == Translation.State.ERROR) {
+                if (existing.status == Translation.State.ERROR ||
+                    existing.status == Translation.State.SKIPPED_SAME_LANGUAGE ||
+                    isForced
+                ) {
                     removeFromQueue(existing)
                 } else {
                     return
@@ -755,8 +773,10 @@ class ChapterTranslator(
         try {
             val chapterNumber = synchronized(sessionLock) { completedChaptersInSession + 1 }
             notifier.onPreparing(translation.manga, translation.chapter.name, chapterNumber, currentSessionTotal())
-            val translator = ensureTextTranslator(translation.fromLang, translation.toLang, translation.origin)
-            val glossarySeedJob = startGlossarySeeding(translation.manga.title, translation.fromLang, translation.toLang)
+            var effectiveFromLang = translation.fromLang
+            val isForcedTranslate = translation.origin == TranslationRequestOrigin.USER_ACTION_FORCE
+            val langCacheStore = eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context)
+            val targetCodeNorm = eu.kanade.translation.language.ChapterLanguageDetector.normalizeCode(translation.toLang.code)
             val strictOcrGrouping = effectiveOcrType == OcrEngineType.PADDLE_OCR ||
                 effectiveOcrType == OcrEngineType.AUTO_SMART ||
                 effectiveOcrType == OcrEngineType.MEGA_OCR ||
@@ -780,6 +800,48 @@ class ChapterTranslator(
             val analyzedKeys = Collections.synchronizedSet(mutableSetOf<String>())
             val chapterPages = getChapterPages(chapterPath)
             totalPageCount = chapterPages.pages.size
+            val contentFingerprint = "${totalPageCount}:${chapterPages.pages.firstOrNull()?.first.orEmpty()}:${chapterPages.pages.lastOrNull()?.first.orEmpty()}:${chapterPath.length()}"
+            val metadataLangHint = eu.kanade.translation.language.ChapterLanguageDetector.extractMetadataLanguageHint(
+                chapterName = translation.chapter.name,
+                chapterScanlator = translation.chapter.scanlator,
+                sourceLang = translation.source.lang,
+            )
+
+            // Fast-path cache check: skip entire chapter immediately if already confirmed to match target language.
+            if (!isForcedTranslate) {
+                val cachedLang = langCacheStore.get(translation.chapter.id, contentFingerprint, targetCodeNorm)
+                if (cachedLang != null &&
+                    !cachedLang.forcedOverride &&
+                    cachedLang.decision == eu.kanade.translation.language.ChapterLanguageCacheDecision.SKIPPED_SAME_LANGUAGE
+                ) {
+                    chapterPages.close()
+                    translation.updateProgress(
+                        stage = TranslationStage.SKIPPED_SAME_LANGUAGE,
+                        completedPages = 0,
+                        totalPages = totalPageCount,
+                        progressPercent = 100,
+                    )
+                    translation.status = Translation.State.SKIPPED_SAME_LANGUAGE
+                    queueStore.updateProgress(
+                        chapterId = translation.chapter.id,
+                        state = PersistedTranslationState.SKIPPED_SAME_LANGUAGE,
+                        completedStagePages = 0,
+                        totalPages = totalPageCount,
+                        progressPercent = 100,
+                        resumeAtMs = null,
+                        errorMessage = null,
+                    )
+                    onChapterCompleted?.invoke(translation.manga, translation.chapter, true, true)
+                    logcat(LogPriority.INFO) {
+                        "OCR chapter skipped (cached same lang=${cachedLang.detectedLangCode}) ch=${translation.chapter.name} ocrPages=0 totalMs=${elapsedMs(pipelineStart)}"
+                    }
+                    return
+                }
+            }
+
+            // Defer translator & glossary initialization until language triage confirms translation is needed.
+            var lazyTranslator: TextTranslator? = null
+            var glossarySeedJob: Job? = null
             val configuredParallel = runCatching {
                 translationPreferences.autoTranslateMaxParallelPages().get()
             }.getOrDefault(TranslationConcurrencyController.AUTO_PARALLEL_VALUE)
@@ -911,8 +973,136 @@ class ChapterTranslator(
                     }
                     val newlyAnalyzedCount = AtomicInteger(0)
                     var ocrFinishedCleanly = false
+                    var skippedDueToSameLanguage = false
                     try {
-                        val analyzedResults = withContext(Dispatchers.IO) {
+                        // Progressive content-based language triage on 2-3 representative internal pages before full OCR.
+                        // Reuses already-OCR'd sample pages directly if translation is still required.
+                        val needsContentTriage = !isForcedTranslate &&
+                            analyzedKeys.isEmpty() &&
+                            totalPageCount > 0 &&
+                            (
+                                eu.kanade.translation.language.ChapterLanguageDetector.isMultiOrUnknownSourceLang(translation.source.lang) ||
+                                    metadataLangHint == null ||
+                                    !eu.kanade.translation.language.ChapterLanguageDetector.isSameLanguage(metadataLangHint, effectiveFromLang.code)
+                                )
+                        if (needsContentTriage && pcServerEngine == null) {
+                            val sampleIndices = eu.kanade.translation.language.ChapterLanguageDetector.selectSamplePageIndices(totalPageCount, maxSamples = 3)
+                            val sampleTexts = mutableListOf<String>()
+                            val sampleDraftPages = mutableListOf<Triple<String, PageTranslation?, Int>>()
+                            for (sIdx in sampleIndices) {
+                                coroutineContext.ensureActive()
+                                val (sFileName, sStreamFn) = chapterPages.pages[sIdx]
+                                val sTmpFile = File(pageScratchDir, "sample-$sIdx.img")
+                                val sTmpUni = UniFile.fromFile(sTmpFile)!!
+                                try {
+                                    sStreamFn().use { sTmpFile.outputStream().use { out -> it.copyTo(out) } }
+                                    val sOcr = ocrEngineManager.withEngine(effectiveOcrType, effectiveFromLang) { recognizer ->
+                                        recognizer.recognize(OcrImage(sTmpUni.uri) { sTmpFile.inputStream() })
+                                    }
+                                    accumulatedOcrTimeMs += sOcr.metrics?.ocrTimeMs ?: 0L
+                                    val sBlocks = sOcr.blocks.map { blk ->
+                                        blk.copy(text = normalizeTranslationText(blk.text))
+                                    }.filter {
+                                        it.text.isNotBlank() &&
+                                            (it.text.any(Char::isLetterOrDigit) || it.text.any { ch -> ch in "?!…" }) &&
+                                            !TranslationRecoveryPolicy.isWatermarkOrCredit(it.text)
+                                    }
+                                    sBlocks.forEach { sampleTexts.add(it.text) }
+                                    val includeSfx = translationPreferences.translateSoundEffects().get()
+                                    val sPageTrans = if (sBlocks.isNotEmpty()) {
+                                        val pBarriers = HashSet<Pair<String, String>>()
+                                        analyzeAndConvertPage(
+                                            tmpFile = sTmpUni,
+                                            blocks = sBlocks,
+                                            width = sOcr.width,
+                                            height = sOcr.height,
+                                            includeSoundEffects = includeSfx,
+                                            strictOcrGrouping = strictOcrGrouping,
+                                            balloons = sOcr.balloons,
+                                            recordedBarriers = pBarriers,
+                                            fromLang = effectiveFromLang,
+                                        ).also {
+                                            applyServerLineStyles(it.blocks, sBlocks)
+                                            it.serverPatches = sOcr.patches
+                                            if (sOcr.balloons.isNotEmpty()) serverBalloonsByPage[sFileName] = sOcr.balloons
+                                            if (pBarriers.isNotEmpty()) panelBarriersByPage[sFileName] = pBarriers
+                                        }.takeIf { it.blocks.isNotEmpty() }
+                                    } else {
+                                        null
+                                    }
+                                    sampleDraftPages.add(Triple(sFileName, sPageTrans, sIdx))
+                                } finally {
+                                    sTmpFile.delete()
+                                }
+                            }
+                            val verdict = eu.kanade.translation.language.ChapterLanguageDetector.classifySampledBlocks(
+                                rawBlocks = sampleTexts,
+                                targetLangRaw = targetCodeNorm,
+                                metadataHint = metadataLangHint,
+                            )
+                            when (verdict.kind) {
+                                eu.kanade.translation.language.ChapterLanguageVerdictKind.ALREADY_IN_TARGET -> {
+                                    langCacheStore.put(
+                                        eu.kanade.translation.language.ChapterLanguageCacheEntry(
+                                            chapterId = translation.chapter.id,
+                                            contentFingerprint = contentFingerprint,
+                                            targetLangCode = targetCodeNorm,
+                                            detectedLangCode = verdict.detectedLangCode,
+                                            confidence = verdict.confidence,
+                                            decision = eu.kanade.translation.language.ChapterLanguageCacheDecision.SKIPPED_SAME_LANGUAGE,
+                                            forcedOverride = false,
+                                        ),
+                                    )
+                                    skippedDueToSameLanguage = true
+                                    ocrFinishedCleanly = true
+                                    logcat(LogPriority.INFO) {
+                                        "OCR triage SKIPPED_SAME_LANGUAGE ch=${translation.chapter.name} detected=${verdict.detectedLangCode} conf=${verdict.confidence} sampledPages=${sampleIndices.size}/$totalPageCount ocrMs=$accumulatedOcrTimeMs"
+                                    }
+                                }
+                                eu.kanade.translation.language.ChapterLanguageVerdictKind.NEEDS_TRANSLATION -> {
+                                    langCacheStore.put(
+                                        eu.kanade.translation.language.ChapterLanguageCacheEntry(
+                                            chapterId = translation.chapter.id,
+                                            contentFingerprint = contentFingerprint,
+                                            targetLangCode = targetCodeNorm,
+                                            detectedLangCode = verdict.detectedLangCode,
+                                            confidence = verdict.confidence,
+                                            decision = eu.kanade.translation.language.ChapterLanguageCacheDecision.NEEDS_TRANSLATION,
+                                            forcedOverride = false,
+                                        ),
+                                    )
+                                    val detectedRecLang = eu.kanade.translation.language.ChapterLanguageDetector
+                                        .mapToRecognizerLanguage(verdict.detectedLangCode)
+                                    val mustResampleScript = detectedRecLang != null &&
+                                        eu.kanade.translation.language.ChapterLanguageDetector
+                                            .requiresDifferentOcrScript(effectiveFromLang, verdict.detectedLangCode)
+                                    if (detectedRecLang != null && detectedRecLang != effectiveFromLang && verdict.confidence >= 0.68f) {
+                                        effectiveFromLang = detectedRecLang
+                                        logcat(LogPriority.INFO) {
+                                            "OCR triage switched source lang -> ${effectiveFromLang.code} (conf=${verdict.confidence}, resample=$mustResampleScript)"
+                                        }
+                                    }
+                                    if (!mustResampleScript) {
+                                        sampleDraftPages.forEach { (sFileName, sPageTrans, _) ->
+                                            if (sPageTrans != null) pages[sFileName] = sPageTrans
+                                            analyzedKeys.add(sFileName)
+                                            processedPages++
+                                        }
+                                    }
+                                }
+                                eu.kanade.translation.language.ChapterLanguageVerdictKind.INCONCLUSIVE -> {
+                                    // Reuse already-OCR'd sample pages cleanly without extra cost.
+                                    sampleDraftPages.forEach { (sFileName, sPageTrans, _) ->
+                                        if (sPageTrans != null) pages[sFileName] = sPageTrans
+                                        analyzedKeys.add(sFileName)
+                                        processedPages++
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!skippedDueToSameLanguage) {
+                            val analyzedResults = withContext(Dispatchers.IO) {
                             queueStore.updateProgress(
                                 chapterId = translation.chapter.id,
                                 state = PersistedTranslationState.EXTRACTING_OCR,
@@ -997,7 +1187,7 @@ class ChapterTranslator(
                                             }
                                             val pageOcr = ocrEngineManager.withEngine(
                                                 effectiveOcrType,
-                                                translation.fromLang,
+                                                effectiveFromLang,
                                             ) { recognizer ->
                                                 recognizer.recognize(OcrImage(tmpUni.uri) { tmpPageFile.inputStream() })
                                             }
@@ -1046,7 +1236,7 @@ class ChapterTranslator(
                                                             strictOcrGrouping = strictOcrGrouping,
                                                             balloons = result.balloons,
                                                             recordedBarriers = pageBarriers,
-                                                            fromLang = translation.fromLang,
+                                                            fromLang = effectiveFromLang,
                                                         ).also {
                                                             applyServerLineStyles(it.blocks, blocks)
                                                             it.serverPatches = result.patches
@@ -1123,6 +1313,7 @@ class ChapterTranslator(
                             }
                         }
                         ocrFinishedCleanly = true
+                        } // end if (!skippedDueToSameLanguage)
                     } finally {
                         if (!ocrFinishedCleanly && analyzedKeys.isNotEmpty()) {
                             val snapshotPages = synchronized(pagesLock) { pages.toMap() }
@@ -1143,6 +1334,26 @@ class ChapterTranslator(
                     }
                     runCatching { pcServerEngine?.release() }
                     ocrEngineManager.releaseRescueCaches()
+                    if (skippedDueToSameLanguage) {
+                        translation.updateProgress(
+                            stage = TranslationStage.SKIPPED_SAME_LANGUAGE,
+                            completedPages = processedPages,
+                            totalPages = totalPageCount,
+                            progressPercent = 100,
+                        )
+                        translation.status = Translation.State.SKIPPED_SAME_LANGUAGE
+                        queueStore.updateProgress(
+                            chapterId = translation.chapter.id,
+                            state = PersistedTranslationState.SKIPPED_SAME_LANGUAGE,
+                            completedStagePages = processedPages,
+                            totalPages = totalPageCount,
+                            progressPercent = 100,
+                            resumeAtMs = null,
+                            errorMessage = null,
+                        )
+                        onChapterCompleted?.invoke(translation.manga, translation.chapter, true, true)
+                        return
+                    }
                     val memInfoNow = android.app.ActivityManager.MemoryInfo().also { info ->
                         (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.getMemoryInfo(info)
                     }
@@ -1162,6 +1373,11 @@ class ChapterTranslator(
                     )
                 }
 
+                val translator = lazyTranslator ?: ensureTextTranslator(effectiveFromLang, translation.toLang, translation.origin)
+                    .also { lazyTranslator = it }
+                if (glossarySeedJob == null) {
+                    glossarySeedJob = startGlossarySeeding(translation.manga.title, effectiveFromLang, translation.toLang)
+                }
                 val automaticPages = pages.filterKeys { it !in reusedLivePageKeys }
                     .mapValuesTo(mutableMapOf()) { (_, page) ->
                         PageTranslation(
@@ -1489,7 +1705,7 @@ class ChapterTranslator(
                 resumeAtMs = null,
                 errorMessage = null,
             )
-            onChapterCompleted?.invoke(translation.manga, translation.chapter, true)
+            onChapterCompleted?.invoke(translation.manga, translation.chapter, true, false)
             logcat(LogPriority.INFO) {
                 "OCR chapter engine=$selectedOcrType pages=$processedPages ocrMs=$accumulatedOcrTimeMs " +
                     "inpaintBlocks=$inpaintedBlocksTotal inpaintMs=$accumulatedInpaintTimeMs " +
@@ -1589,7 +1805,7 @@ class ChapterTranslator(
             errorMessage = error.message,
         )
         notifier.onError(translation.manga, translation.chapter.name, error)
-        onChapterCompleted?.invoke(translation.manga, translation.chapter, false)
+        onChapterCompleted?.invoke(translation.manga, translation.chapter, false, false)
     }
 
     private fun scheduleAutoResume(

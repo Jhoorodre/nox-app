@@ -1506,6 +1506,31 @@ class MangaViewModel(
                     },
                 )
             }
+            ChapterTranslationAction.FORCE_TRANSLATE -> {
+                if (item.downloadState != Download.State.DOWNLOADED) return
+                val manga = successState?.manga ?: return
+                viewModelScope.launchNonCancellable {
+                    val targetManga = resolveMangaFor(item.chapter.mangaId) ?: manga
+                    translationManager.forceTranslateChapter(targetManga, item.chapter)
+                }
+            }
+            ChapterTranslationAction.RESET_LANG_DETECTION -> {
+                viewModelScope.launchNonCancellable {
+                    translationManager.resetChapterLanguageDetection(item.chapter.id)
+                    updateSuccessState { currentState ->
+                        val modifiedIndex = currentState.chapters.indexOfFirst { it.id == item.chapter.id }
+                        if (modifiedIndex < 0) return@updateSuccessState currentState
+                        val newChapters = currentState.chapters.toMutableList().apply {
+                            val updated = removeAt(modifiedIndex).copy(
+                                translationState = Translation.State.NOT_TRANSLATED,
+                                translationProgress = eu.kanade.translation.model.TranslationProgress(),
+                            )
+                            add(modifiedIndex, updated)
+                        }
+                        currentState.copy(chapters = newChapters)
+                    }
+                }
+            }
             ChapterTranslationAction.EXPORT_CBZ -> {
                 exportTranslatedChaptersToCbz(listOf(item), shareAfter = false)
             }

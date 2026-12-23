@@ -2545,4 +2545,15 @@
     <string name="support_us_donation_platform_livepix">Підтримати через LivePix</string>
     <string name="support_us_livepix_card_subtitle">Швидкий і прямий внесок через LivePix (PIX)</string>
     <string name="support_us_free_forever_note">Підтримка повністю добровільна — Project Nox завжди залишатиметься безкоштовним і відкритим.</string>
+    <string name="ext_batch_install_menu">Масове встановлення розширень</string>
+    <string name="ext_batch_install_sheet_title">Масове встановлення за мовою</string>
+    <string name="ext_batch_install_sheet_subtitle">Виберіть мови для встановлення відсутніх розширень із поточного каталогу.</string>
+    <string name="ext_batch_install_all_languages">Усі увімкнені мови</string>
+    <string name="ext_batch_install_lang_count">%1$d доступно</string>
+    <string name="ext_batch_install_selected_action">Встановити (%1$d)</string>
+    <string name="ext_batch_install_empty">Немає доступних розширень для встановлення.</string>
+    <string name="ext_batch_install_retry">Повторити невдалі</string>
+    <string name="translation_skipped_same_lang">Уже цільовою мовою (пропущено)</string>
+    <string name="translation_action_force">Примусовий переклад</string>
+    <string name="translation_action_reset_lang">Скинути визначення мови</string>
 </resources>

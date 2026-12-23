@@ -73,6 +73,7 @@ import tachiyomi.i18n.action_filter_bookmarked
 import me.saket.swipe.SwipeableActionsBox
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.translation_skipped_same_lang
 import tachiyomi.i18n.at.ATMR
 import tachiyomi.presentation.core.components.material.DISABLED_ALPHA
 import tachiyomi.presentation.core.components.material.SECONDARY_ALPHA
@@ -269,6 +270,7 @@ fun MangaChapterListItem(
                         -> MaterialTheme.colorScheme.primary
                         TranslationStage.QUEUED,
                         TranslationStage.PAUSED,
+                        TranslationStage.SKIPPED_SAME_LANGUAGE,
                         -> LocalContentColor.current.copy(alpha = SECONDARY_ALPHA)
                         TranslationStage.IDLE -> LocalContentColor.current
                     }
@@ -366,6 +368,7 @@ private fun resolveTranslationProgressLabel(progress: TranslationProgress): Stri
                 null
             }
         }
+        TranslationStage.SKIPPED_SAME_LANGUAGE -> stringResource(tachiyomi.i18n.MR.strings.translation_skipped_same_lang)
         TranslationStage.WAITING_TRANSLATOR -> {
             val resumeAt = progress.resumeAtMs
             if (resumeAt != null && resumeAt > System.currentTimeMillis()) {

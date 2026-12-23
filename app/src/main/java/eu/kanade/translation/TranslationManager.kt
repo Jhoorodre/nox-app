@@ -74,8 +74,10 @@ class TranslationManager(
         context = context,
         provider = provider,
         fileMutex = translationFileMutex,
-        onChapterCompleted = { manga, chapter, succeeded ->
-            _chapterCompletionEvents.tryEmit(ChapterTranslationCompletionEvent(manga, chapter, succeeded))
+        onChapterCompleted = { manga, chapter, succeeded, skippedSameLanguage ->
+            _chapterCompletionEvents.tryEmit(
+                ChapterTranslationCompletionEvent(manga, chapter, succeeded, skippedSameLanguage),
+            )
         },
     )
     private val editorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -162,7 +164,7 @@ class TranslationManager(
         fastLive = fastLive,
     )
 
-    fun willAutoTranslateOnDownload(manga: Manga): Boolean {
+    fun willAutoTranslateOnDownload(manga: Manga, chapter: Chapter? = null): Boolean {
         val source = sourceManager.get(manga.source)
         if (source is AnimeSource || source is INovelSource) return false
         return AutoTranslateDownloadPolicy.evaluateForDevice(
@@ -172,6 +174,8 @@ class TranslationManager(
             sourceLangRaw = source?.lang,
             sourceId = manga.source,
             mangaId = manga.id,
+            chapterName = chapter?.name,
+            chapterScanlator = chapter?.scanlator,
         ).shouldTranslate
     }
 
@@ -211,23 +215,90 @@ class TranslationManager(
     ) {
         val source = sourceManager.get(manga.source)
         if (source is AnimeSource || source is INovelSource) return
-        val decision = AutoTranslateDownloadPolicy.evaluateForDevice(
-            context = context,
-            preferences = translationPreferences,
-            origin = origin,
-            sourceLangRaw = source?.lang,
-            sourceId = manga.source,
-            mangaId = manga.id,
+        val langCache = eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context)
+        val targetLangCode = eu.kanade.translation.language.ChapterLanguageDetector.normalizeCode(
+            translationPreferences.translateToLanguage().get(),
         )
-        if (!decision.shouldTranslate) {
-            android.util.Log.i(
-                "NoxAutoTranslate",
-                "Skipping chapter batch manga=${manga.title} origin=$origin reason=${decision.reason}",
+        val isForced = origin == TranslationRequestOrigin.USER_ACTION_FORCE
+        var queuedAny = false
+        chapters.forEach { chapter ->
+            if (!isForced && langCache.isSkippedSameLanguage(chapter.id, targetLangCode)) {
+                android.util.Log.i(
+                    "NoxAutoTranslate",
+                    "Skipping cached same-language chapter manga=${manga.title} ch=${chapter.name} target=$targetLangCode",
+                )
+                if (origin == TranslationRequestOrigin.DOWNLOAD_COMPLETION) {
+                    _chapterCompletionEvents.tryEmit(
+                        ChapterTranslationCompletionEvent(
+                            manga = manga,
+                            chapter = chapter,
+                            succeeded = true,
+                            skippedSameLanguage = true,
+                        ),
+                    )
+                }
+                return@forEach
+            }
+            val decision = AutoTranslateDownloadPolicy.evaluateForDevice(
+                context = context,
+                preferences = translationPreferences,
+                origin = origin,
+                sourceLangRaw = source?.lang,
+                sourceId = manga.source,
+                mangaId = manga.id,
+                chapterName = chapter.name,
+                chapterScanlator = chapter.scanlator,
+                forceTranslate = isForced,
             )
-            return
+            if (!decision.shouldTranslate) {
+                android.util.Log.i(
+                    "NoxAutoTranslate",
+                    "Skipping chapter manga=${manga.title} ch=${chapter.name} origin=$origin reason=${decision.reason}",
+                )
+                if (decision.reason == AutoTranslateDecisionReason.SAME_LANGUAGE_SKIPPED) {
+                    langCache.put(
+                        eu.kanade.translation.language.ChapterLanguageCacheEntry(
+                            chapterId = chapter.id,
+                            contentFingerprint = "",
+                            targetLangCode = targetLangCode,
+                            detectedLangCode = decision.normalizedSourceLang,
+                            confidence = 1f,
+                            decision = eu.kanade.translation.language.ChapterLanguageCacheDecision.SKIPPED_SAME_LANGUAGE,
+                            forcedOverride = false,
+                        ),
+                    )
+                    if (origin == TranslationRequestOrigin.DOWNLOAD_COMPLETION) {
+                        _chapterCompletionEvents.tryEmit(
+                            ChapterTranslationCompletionEvent(
+                                manga = manga,
+                                chapter = chapter,
+                                succeeded = true,
+                                skippedSameLanguage = true,
+                            ),
+                        )
+                    }
+                }
+                return@forEach
+            }
+            translator.queueChapter(manga, chapter, origin)
+            queuedAny = true
         }
-        chapters.forEach { chapter -> translator.queueChapter(manga, chapter, origin) }
-        startTranslation()
+        if (queuedAny) startTranslation()
+    }
+
+    fun forceTranslateChapter(manga: Manga, chapter: Chapter) {
+        val targetLangCode = eu.kanade.translation.language.ChapterLanguageDetector.normalizeCode(
+            translationPreferences.translateToLanguage().get(),
+        )
+        eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context)
+            .markForceTranslate(chapter.id, targetLangCode)
+        translateChapters(manga, listOf(chapter), TranslationRequestOrigin.USER_ACTION_FORCE)
+    }
+
+    fun resetChapterLanguageDetection(chapterId: Long) {
+        eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context)
+            .resetChapter(chapterId)
+        translator.clearSkippedState(chapterId)
     }
 
     fun getChapterTranslationStatus(
@@ -257,9 +328,18 @@ class TranslationManager(
                 PersistedTranslationState.PAUSED,
                 -> Translation.State.QUEUE
                 PersistedTranslationState.FAILED -> Translation.State.ERROR
+                PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> Translation.State.SKIPPED_SAME_LANGUAGE
                 PersistedTranslationState.COMPLETED -> Translation.State.NOT_TRANSLATED
                 PersistedTranslationState.CANCELLED -> Translation.State.NOT_TRANSLATED
             }
+        }
+        val targetLangCode = eu.kanade.translation.language.ChapterLanguageDetector.normalizeCode(
+            translationPreferences.translateToLanguage().get(),
+        )
+        if (eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context)
+                .isSkippedSameLanguage(chapterId, targetLangCode)
+        ) {
+            return Translation.State.SKIPPED_SAME_LANGUAGE
         }
         return Translation.State.NOT_TRANSLATED
     }
@@ -302,6 +382,7 @@ class TranslationManager(
             PersistedTranslationState.PAUSED -> TranslationStage.PAUSED
             PersistedTranslationState.FAILED -> TranslationStage.FAILED
             PersistedTranslationState.COMPLETED -> TranslationStage.COMPLETED
+            PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> TranslationStage.SKIPPED_SAME_LANGUAGE
             PersistedTranslationState.CANCELLED -> TranslationStage.IDLE
         }
         val completed = persisted.completedStagePages.takeIf { it > 0 } ?: persisted.completedPages.size
@@ -1290,6 +1371,7 @@ class TranslationManager(
             val manga: Manga,
             val chapter: Chapter,
             val succeeded: Boolean,
+            val skippedSameLanguage: Boolean = false,
         )
 
         private val _chapterCompletionEvents = MutableSharedFlow<ChapterTranslationCompletionEvent>(

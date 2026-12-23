@@ -18,6 +18,7 @@ enum class PersistedTranslationState {
     WAITING_TRANSLATOR,
     PAUSED,
     COMPLETED,
+    SKIPPED_SAME_LANGUAGE,
     FAILED,
     CANCELLED,
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.Schedule
@@ -52,11 +53,16 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.secondaryItemAlpha
 import tachiyomi.i18n.action_export_translated_cbz
 import tachiyomi.i18n.action_share_translated_cbz
+import tachiyomi.i18n.translation_action_force
+import tachiyomi.i18n.translation_action_reset_lang
+import tachiyomi.i18n.translation_skipped_same_lang
 
 enum class ChapterTranslationAction {
     START,
     RESUME,
     CANCEL,
+    FORCE_TRANSLATE,
+    RESET_LANG_DETECTION,
     EXPORT_CBZ,
     SHARE_CBZ,
     DELETE,
@@ -74,6 +80,14 @@ fun ChapterTranslationIndicator(
     val progress = translationProgressProvider()
 
     when {
+        translationState == Translation.State.SKIPPED_SAME_LANGUAGE ||
+            progress.stage == TranslationStage.SKIPPED_SAME_LANGUAGE -> {
+            SkippedSameLanguageIndicator(
+                enabled = enabled,
+                modifier = modifier,
+                onClick = onClick,
+            )
+        }
         translationState == Translation.State.TRANSLATED || progress.stage == TranslationStage.COMPLETED -> {
             TranslatedIndicator(
                 enabled = enabled,
@@ -303,6 +317,54 @@ private fun TranslatedIndicator(
                 text = { Text(text = stringResource(MR.strings.action_delete)) },
                 onClick = {
                     onClick(ChapterTranslationAction.DELETE)
+                    isMenuExpanded = false
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SkippedSameLanguageIndicator(
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (ChapterTranslationAction) -> Unit,
+) {
+    var isMenuExpanded by remember { mutableStateOf(false) }
+    Box(
+        modifier = modifier
+            .size(IconButtonTokens.StateLayerSize)
+            .commonClickable(
+                enabled = enabled,
+                hapticFeedback = LocalHapticFeedback.current,
+                onLongClick = { isMenuExpanded = true },
+                onClick = { isMenuExpanded = true },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.CheckCircleOutline,
+            contentDescription = stringResource(MR.strings.translation_skipped_same_lang),
+            modifier = Modifier.size(IndicatorSize),
+            tint = MaterialTheme.colorScheme.secondary.copy(alpha = 0.78f),
+        )
+        DropdownMenu(expanded = isMenuExpanded, onDismissRequest = { isMenuExpanded = false }) {
+            DropdownMenuItem(
+                text = { Text(text = stringResource(MR.strings.translation_skipped_same_lang)) },
+                enabled = false,
+                onClick = {},
+            )
+            DropdownMenuItem(
+                text = { Text(text = stringResource(MR.strings.translation_action_force)) },
+                onClick = {
+                    onClick(ChapterTranslationAction.FORCE_TRANSLATE)
+                    isMenuExpanded = false
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(text = stringResource(MR.strings.translation_action_reset_lang)) },
+                onClick = {
+                    onClick(ChapterTranslationAction.RESET_LANG_DETECTION)
                     isMenuExpanded = false
                 },
             )

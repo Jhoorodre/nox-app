@@ -2551,4 +2551,15 @@
     <string name="support_us_donation_platform_livepix">Apoyar vía LivePix</string>
     <string name="support_us_livepix_card_subtitle">Contribución rápida y directa vía LivePix (PIX)</string>
     <string name="support_us_free_forever_note">Apoyar es completamente opcional — Project Nox seguirá siendo siempre gratuito y de código abierto para todos.</string>
+    <string name="ext_batch_install_menu">Instalación masiva de extensiones</string>
+    <string name="ext_batch_install_sheet_title">Instalación masiva por idioma</string>
+    <string name="ext_batch_install_sheet_subtitle">Selecciona los idiomas para instalar las extensiones faltantes del catálogo actual.</string>
+    <string name="ext_batch_install_all_languages">Todos los idiomas habilitados</string>
+    <string name="ext_batch_install_lang_count">%1$d disponibles</string>
+    <string name="ext_batch_install_selected_action">Instalar (%1$d)</string>
+    <string name="ext_batch_install_empty">No hay extensiones disponibles para instalar en esta vista.</string>
+    <string name="ext_batch_install_retry">Reintentar fallidas</string>
+    <string name="translation_skipped_same_lang">Ya está en el idioma de destino (omitida)</string>
+    <string name="translation_action_force">Forzar traducción</string>
+    <string name="translation_action_reset_lang">Restablecer detección de idioma</string>
 </resources>
