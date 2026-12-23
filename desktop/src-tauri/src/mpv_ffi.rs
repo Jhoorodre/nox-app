@@ -270,6 +270,7 @@ impl EmbeddedMpvController {
             set_opt("msg-level", "all=error");
             set_opt("sub-auto", "fuzzy");
             set_opt("sub-visibility", "yes");
+            set_opt("sub-pos", "80");
             set_opt("slang", "pt-BR,por,pt,en,eng");
             set_opt("alang", "jpn,ja,pt-BR,por,pt,en,eng");
             set_opt("sid", "auto");
