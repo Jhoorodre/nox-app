@@ -152,8 +152,10 @@ fn find_libmpv_candidates() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         if let Ok(appdir) = std::env::var("APPDIR") {
-            out.push(PathBuf::from(&appdir).join("usr/lib/libmpv.so.2"));
-            out.push(PathBuf::from(&appdir).join("usr/lib/libmpv.so"));
+            let base = PathBuf::from(&appdir);
+            out.push(base.join("usr/lib/mpv/libmpv.so.2"));
+            out.push(base.join("usr/lib/libmpv.so.2"));
+            out.push(base.join("usr/lib/libmpv.so"));
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {

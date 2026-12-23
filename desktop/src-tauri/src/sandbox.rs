@@ -63,6 +63,22 @@ pub fn resolve_resources() -> Result<ResourcePaths, String> {
 #[cfg(target_os = "linux")]
 fn find_bwrap_binary() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    // Prefer host / NixOS wrapper bwrap first (avoids cross-distro libselinux/SELinux mismatch
+    // and respects distro suid/userns policy); fall back to bundled $APPDIR/usr/bin/bwrap.
+    for fixed in [
+        "/run/wrappers/bin/bwrap",
+        "/run/current-system/sw/bin/bwrap",
+    ] {
+        candidates.push(PathBuf::from(fixed));
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for p in std::env::split_paths(&path_var) {
+            candidates.push(p.join("bwrap"));
+        }
+    }
+    for fixed in ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"] {
+        candidates.push(PathBuf::from(fixed));
+    }
     if let Ok(appdir) = std::env::var("APPDIR") {
         candidates.push(PathBuf::from(appdir).join("usr/bin/bwrap"));
     }
@@ -70,20 +86,6 @@ fn find_bwrap_binary() -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("bwrap"));
         }
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        for p in std::env::split_paths(&path_var) {
-            candidates.push(p.join("bwrap"));
-        }
-    }
-    for fixed in [
-        "/run/wrappers/bin/bwrap",
-        "/run/current-system/sw/bin/bwrap",
-        "/usr/bin/bwrap",
-        "/bin/bwrap",
-        "/usr/local/bin/bwrap",
-    ] {
-        candidates.push(PathBuf::from(fixed));
     }
     candidates.into_iter().find(|p| p.is_file())
 }
