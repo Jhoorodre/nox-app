@@ -661,13 +661,13 @@
     readerImgSrc = '';
     busy = true;
     try {
-      const list: any[] = await invoke('get_page_list', {
+      const list: any = await invoke('get_page_list', {
         pkgName: activeExtPkg,
         sourceId: activeSourceId,
         chapterUrl: ch.url,
         chapterName: ch.name || '',
       });
-      readerPages = Array.isArray(list) ? list : [];
+      readerPages = Array.isArray(list) ? list : Array.isArray(list?.pages) ? list.pages : [];
       if (readerPages.length > 0) await loadReaderPage(0);
       invoke('record_reading_history', {
         item: {
@@ -1002,7 +1002,7 @@
               <div class="details-meta">
                 {#if selectedWork.author}<span>{selectedWork.author}</span><span>•</span>{/if}
                 <span>{activeSourceName}</span>
-                {#if selectedWork.status}<span>•</span><span>{selectedWork.status}</span>{/if}
+                {#if selectedWork.status}<span>•</span><span>{selectedWork.status === 1 ? 'Em andamento' : selectedWork.status === 2 ? 'Concluído' : selectedWork.status === 3 ? 'Licenciado' : selectedWork.status === 4 ? 'Encerrado' : selectedWork.status === 5 ? 'Cancelado' : selectedWork.status === 6 ? 'Hiato' : String(selectedWork.status)}</span>{/if}
               </div>
               <div class="details-actions">
                 <button class="btn {isInLibrary(selectedWork.url) ? 'btn-accent' : 'btn-primary'}" onclick={() => toggleFavorite(selectedWork)}>
