@@ -471,9 +471,9 @@ Auto : %2$s</string>
     <string name="translator_pricing_online_free">Gratuit en ligne — Sans clé API</string>
     <string name="translator_pricing_online_api_key">API en ligne — Clé API requise</string>
     <string name="translator_pricing_self_hosted">Gratuit auto-hébergé (LAN/PC) ou clé API</string>
-    <string name="translator_openrouter">OpenRouter [OAuth / API KEY]</string>
-    <string name="translator_openai">OpenAI [API KEY]</string>
-    <string name="translator_anthropic">Anthropic Claude [API KEY]</string>
+    <string name="translator_openrouter">OpenRouter</string>
+    <string name="translator_openai">OpenAI</string>
+    <string name="translator_anthropic">Anthropic Claude</string>
     <string name="ocr_openrouter_vision_api">OpenRouter Vision [OAuth / API KEY]</string>
     <string name="ocr_openai_vision_api">OpenAI Vision [API KEY]</string>
     <string name="openrouter_status_disconnected">OpenRouter: Not connected</string>

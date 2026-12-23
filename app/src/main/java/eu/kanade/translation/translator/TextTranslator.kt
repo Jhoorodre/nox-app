@@ -52,7 +52,7 @@ enum class TextTranslators(
     MYMEMORY("MyMemory [Online Gratuito]"),
     MEGA("Ultra Tradução [Recomendado • Híbrido Gratuito]"),
     GROK("Grok (xAI) [API KEY]", TranslationLlmProvider.GROK),
-    OPENROUTER("OpenRouter [OAuth / API KEY]"),
+    OPENROUTER("OpenRouter"),
     OPENAI("OpenAI [API KEY]"),
     ANTHROPIC("Anthropic Claude [API KEY]"),
     ;
