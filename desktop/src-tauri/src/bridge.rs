@@ -8,8 +8,69 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(not(target_os = "windows"))]
 use tokio::process::{Child, ChildStdin, ChildStdout};
+#[cfg(target_os = "windows")]
+use tokio::fs::File as TokioFile;
 use tokio::sync::Mutex;
+
+#[cfg(not(target_os = "windows"))]
+enum WorkerProc {
+    Tokio(Child),
+}
+#[cfg(target_os = "windows")]
+enum WorkerProc {
+    AppContainer(crate::win_appcontainer::AppContainerProcess),
+}
+
+impl WorkerProc {
+    fn is_alive(&mut self) -> bool {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            WorkerProc::Tokio(c) => matches!(c.try_wait(), Ok(None)),
+            #[cfg(target_os = "windows")]
+            WorkerProc::AppContainer(p) => p.is_alive(),
+        }
+    }
+    fn pid(&self) -> Option<u32> {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            WorkerProc::Tokio(c) => c.id(),
+            #[cfg(target_os = "windows")]
+            WorkerProc::AppContainer(p) => Some(p.pid),
+        }
+    }
+    async fn kill_proc(&mut self) {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            WorkerProc::Tokio(c) => {
+                let _ = c.kill().await;
+            }
+            #[cfg(target_os = "windows")]
+            WorkerProc::AppContainer(p) => p.kill(),
+        }
+    }
+    async fn wait_brief(&mut self) -> Result<(), String> {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            WorkerProc::Tokio(c) => c.wait().await.map(|_| ()).map_err(|e| e.to_string()),
+            #[cfg(target_os = "windows")]
+            WorkerProc::AppContainer(p) => {
+                let _ = p.wait_exit_code(2000)?;
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+type PipeIn = ChildStdin;
+#[cfg(not(target_os = "windows"))]
+type PipeOut = ChildStdout;
+#[cfg(target_os = "windows")]
+type PipeIn = TokioFile;
+#[cfg(target_os = "windows")]
+type PipeOut = TokioFile;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,9 +81,9 @@ pub struct WorkerInfo {
 }
 
 struct WorkerHandle {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    child: WorkerProc,
+    stdin: PipeIn,
+    stdout: BufReader<PipeOut>,
     next_id: u64,
     loaded_jars: HashSet<String>,
     stderr_tail: Arc<Mutex<std::collections::VecDeque<String>>>,
@@ -77,10 +138,10 @@ impl BridgeManager {
         let mut out = Vec::new();
         for (k, w_arc) in map.iter() {
             if let Ok(mut w) = w_arc.try_lock() {
-                let alive = matches!(w.child.try_wait(), Ok(None));
+                let alive = w.child.is_alive();
                 out.push(WorkerInfo {
                     origin_hash: k.clone(),
-                    pid: w.child.id(),
+                    pid: w.child.pid(),
                     alive,
                 });
             } else {
@@ -103,7 +164,7 @@ impl BridgeManager {
         if let Some(existing) = map.get(origin_hash) {
             let dead = {
                 let mut guard = existing.lock().await;
-                !matches!(guard.child.try_wait(), Ok(None))
+                !guard.child.is_alive()
             };
             if !dead {
                 return Ok(existing.clone());
@@ -113,39 +174,91 @@ impl BridgeManager {
 
         let origin_data = self.sandbox_data_dir(origin_hash);
         let ext_dir = self.ext_jars_dir(origin_hash);
-        let mut cmd = build_worker_command(res, &self.sandbox, &origin_data, &ext_dir, self.idle_sec)?;
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Falha ao iniciar processo JVM isolado: {e}"))?;
-        let stdin = child.stdin.take().ok_or("Falha ao abrir stdin do worker")?;
-        let stdout = child.stdout.take().ok_or("Falha ao abrir stdout do worker")?;
-        // Drain stderr continuously so the 64 KB pipe buffer can never deadlock the JVM worker.
-        // Keep a tiny sanitized ring buffer for optional diagnostics (never expose passwords/cookies).
         let stderr_tail: Arc<Mutex<std::collections::VecDeque<String>>> =
             Arc::new(Mutex::new(std::collections::VecDeque::with_capacity(40)));
-        if let Some(stderr) = child.stderr.take() {
-            let tail_clone = stderr_tail.clone();
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let lower = line.to_ascii_lowercase();
-                    if lower.contains("cookie") || lower.contains("password") || lower.contains("senha") || lower.contains("authorization") || lower.contains("token") {
-                        continue;
+
+        #[cfg(not(target_os = "windows"))]
+        let (child, stdin, stdout) = {
+            let mut cmd = build_worker_command(res, &self.sandbox, &origin_data, &ext_dir, self.idle_sec)?;
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let mut c = cmd
+                .spawn()
+                .map_err(|e| format!("Falha ao iniciar processo JVM isolado: {e}"))?;
+            let si = c.stdin.take().ok_or("Falha ao abrir stdin do worker")?;
+            let so = c.stdout.take().ok_or("Falha ao abrir stdout do worker")?;
+            if let Some(stderr) = c.stderr.take() {
+                let tail_clone = stderr_tail.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = reader.next_line().await {
+                        let lower = line.to_ascii_lowercase();
+                        if lower.contains("cookie") || lower.contains("password") || lower.contains("senha") || lower.contains("authorization") || lower.contains("token") {
+                            continue;
+                        }
+                        let clipped: String = line.chars().take(240).collect();
+                        let mut q = tail_clone.lock().await;
+                        if q.len() >= 40 {
+                            q.pop_front();
+                        }
+                        q.push_back(clipped);
                     }
-                    let clipped: String = line.chars().take(240).collect();
-                    let mut q = tail_clone.lock().await;
-                    if q.len() >= 40 {
-                        q.pop_front();
+                });
+            }
+            (WorkerProc::Tokio(c), si, so)
+        };
+
+        #[cfg(target_os = "windows")]
+        let (child, stdin, stdout) = {
+            std::fs::create_dir_all(&origin_data).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&ext_dir).map_err(|e| e.to_string())?;
+            let args = vec![
+                "-Dfile.encoding=UTF-8".into(),
+                "-Xmx256m".into(),
+                format!("-Duser.home={}", origin_data.display()),
+                "-jar".into(),
+                res.bridge_jar.to_string_lossy().into_owned(),
+                "--serve".into(),
+                "--data-dir".into(),
+                origin_data.to_string_lossy().into_owned(),
+                "--idle-sec".into(),
+                self.idle_sec.to_string(),
+            ];
+            let mut proc = crate::win_appcontainer::spawn_jvm_in_appcontainer(
+                "ProjectNox.ExtWorker",
+                "Project Nox Extension Worker",
+                true,
+                &[res.jre_dir.as_path(), res.bridge_dir.as_path(), ext_dir.as_path()],
+                &[origin_data.as_path()],
+                &res.jre_java,
+                &args,
+            )?;
+            let si = TokioFile::from_std(proc.stdin.take().ok_or("Falha abrindo stdin AppContainer")?);
+            let so = TokioFile::from_std(proc.stdout.take().ok_or("Falha abrindo stdout AppContainer")?);
+            if let Some(se) = proc.stderr.take() {
+                let se_async = TokioFile::from_std(se);
+                let tail_clone = stderr_tail.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(se_async).lines();
+                    while let Ok(Some(line)) = reader.next_line().await {
+                        let lower = line.to_ascii_lowercase();
+                        if lower.contains("cookie") || lower.contains("password") || lower.contains("senha") || lower.contains("authorization") || lower.contains("token") {
+                            continue;
+                        }
+                        let clipped: String = line.chars().take(240).collect();
+                        let mut q = tail_clone.lock().await;
+                        if q.len() >= 40 {
+                            q.pop_front();
+                        }
+                        q.push_back(clipped);
                     }
-                    q.push_back(clipped);
-                }
-            });
-        }
+                });
+            }
+            (WorkerProc::AppContainer(proc), si, so)
+        };
+
         let handle = Arc::new(Mutex::new(WorkerHandle {
             child,
             stdin,
@@ -202,13 +315,13 @@ impl BridgeManager {
             Ok(Ok(l)) => l,
             Ok(Err(e)) => {
                 // Drop dead worker so next call cleanly restarts it
-                let _ = w.child.kill().await;
+                w.child.kill_proc().await;
                 drop(w);
                 self.workers.lock().await.remove(origin_hash);
                 return Err(e);
             }
             Err(_) => {
-                let _ = w.child.kill().await;
+                w.child.kill_proc().await;
                 drop(w);
                 self.workers.lock().await.remove(origin_hash);
                 return Err(format!("Timeout ({}s) aguardando resposta do processo JVM auxiliar; worker reiniciado.", self.timeout_sec));
@@ -310,10 +423,10 @@ impl BridgeManager {
                 .write_all(b"{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n")
                 .await;
             let _ = w.stdin.flush().await;
-            let waited = tokio::time::timeout(Duration::from_secs(2), w.child.wait()).await;
+            let waited = tokio::time::timeout(Duration::from_secs(2), w.child.wait_brief()).await;
             if waited.is_err() {
-                let _ = w.child.kill().await;
-                let _ = w.child.wait().await;
+                w.child.kill_proc().await;
+                let _ = w.child.wait_brief().await;
             }
         }
     }

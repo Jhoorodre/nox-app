@@ -268,28 +268,46 @@ async fn install_extension(
     let jar_name = format!("{safe_pkg}.jar");
     let meta_name = format!("{safe_pkg}.meta.json");
 
-    // Offline sandboxed conversion (--unshare-net)
-    let mut cmd = build_convert_command(
-        res,
-        &state.bridge.sandbox,
-        &apk_path,
-        &ext_dir,
-        &jar_name,
-        &meta_name,
-    )?;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = cmd
-        .output()
+    // Offline sandboxed conversion (Linux bubblewrap --unshare-net; Windows AppContainer 0 capabilities)
+    #[cfg(target_os = "windows")]
+    {
+        let res_c = res.clone();
+        let apk_c = apk_path.clone();
+        let ext_c = ext_dir.clone();
+        let jn = jar_name.clone();
+        let mn = meta_name.clone();
+        let conv = tokio::task::spawn_blocking(move || {
+            crate::win_appcontainer::run_convert_in_appcontainer(&res_c, &apk_c, &ext_c, &jn, &mn)
+        })
         .await
-        .map_err(|e| format!("Falha ao executar conversor DEX→JAR isolado: {e}"))?;
-    let _ = std::fs::remove_file(&apk_path);
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "Conversão DEX→JAR falhou (exit {:?}): {}",
-            out.status.code(),
-            stderr.chars().take(400).collect::<String>()
-        ));
+        .map_err(|e| format!("Falha thread conversão AppContainer: {e}"))?;
+        let _ = std::fs::remove_file(&apk_path);
+        conv?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = build_convert_command(
+            res,
+            &state.bridge.sandbox,
+            &apk_path,
+            &ext_dir,
+            &jar_name,
+            &meta_name,
+        )?;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| format!("Falha ao executar conversor DEX→JAR isolado: {e}"))?;
+        let _ = std::fs::remove_file(&apk_path);
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(format!(
+                "Conversão DEX→JAR falhou (exit {:?}): {}",
+                out.status.code(),
+                stderr.chars().take(400).collect::<String>()
+            ));
+        }
     }
 
     let meta_path = ext_dir.join(&meta_name);
@@ -844,12 +862,26 @@ async fn cs3_load_plugin(
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let jar_name = "plugin.jar";
     let meta_name = "meta.json";
-    let mut cmd = build_convert_command(&res, &sandbox, &p, &out_dir, jar_name, meta_name)?;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let output = cmd.output().await.map_err(|e| format!("Falha convertendo .cs3: {e}"))?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Conversão .cs3 falhou: {}", err.chars().take(300).collect::<String>()));
+    #[cfg(target_os = "windows")]
+    {
+        let res_c = res.clone();
+        let p_c = p.clone();
+        let out_c = out_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::win_appcontainer::run_convert_in_appcontainer(&res_c, &p_c, &out_c, jar_name, meta_name)
+        })
+        .await
+        .map_err(|e| format!("Falha thread conversão .cs3 AppContainer: {e}"))??;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = build_convert_command(&res, &sandbox, &p, &out_dir, jar_name, meta_name)?;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let output = cmd.output().await.map_err(|e| format!("Falha convertendo .cs3: {e}"))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Conversão .cs3 falhou: {}", err.chars().take(300).collect::<String>()));
+        }
     }
     #[cfg(target_os = "linux")]
     let container_jar = format!("/ext/{jar_name}");

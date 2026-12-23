@@ -1,31 +1,33 @@
 //! Real Windows AppContainer + JobObject sandbox implementation (Fase 7).
 //!
 //! - Offline APK/CS3 conversion runs in `ProjectNox.ExtConvert` (0 capabilities: ZERO network,
-//!   explicit RX ACLs on JRE & bridge JAR, RW ACL ONLY on the scoped conversion `out_dir`).
-//! - Extension worker runs in `ProjectNox.ExtWorker` (`WinCapabilityInternetClientSid` only,
-//!   RX ACLs on JRE/bridge/`ext_jars_dir`, RW ACL ONLY on the scoped `origin_data_dir`).
+//!   explicit RX ACLs on JRE & bridge JAR, M ACL ONLY on the scoped conversion `out_dir`).
+//! - Extension worker runs in `ProjectNox.ExtWorker` (`WinCapabilityInternetClientSid` only
+//!   via `CreateWellKnownSid`, RX ACLs on JRE/bridge/`ext_jars_dir`, M ACL ONLY on `origin_data_dir`).
 //! - Every spawned JVM is assigned to a Win32 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
 //!   so zero orphaned child processes survive app exit or crash.
 
 #![cfg(target_os = "windows")]
 
+use crate::sandbox::ResourcePaths;
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 use std::process::Command as StdCommand;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, SetHandleInformation, ERROR_ALREADY_EXISTS, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, S_OK,
+    CloseHandle, GetLastError, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, S_OK, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    AllocateAndInitializeSid, FreeSid, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-    SID_AND_ATTRIBUTES, SID_IDENTIFIER_AUTHORITY, WinCapabilityInternetClientSid,
+    CreateWellKnownSid, WinCapabilityInternetClientSid, SECURITY_ATTRIBUTES,
+    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -34,17 +36,24 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
-    UpdateProcThreadAttribute, CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
     STARTUPINFOEXW,
 };
+
+const SECURITY_MAX_SID_SIZE: usize = 68;
+const INFINITE: u32 = 0xFFFF_FFFF;
 
 fn wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
-pub fn ensure_appcontainer_profile(profile_name: &str, display_name: &str) -> Result<(*mut core::ffi::c_void, String), String> {
+pub fn ensure_appcontainer_profile(
+    profile_name: &str,
+    display_name: &str,
+) -> Result<(*mut core::ffi::c_void, String), String> {
     unsafe {
         let wname = wide_null(profile_name);
         let wdisp = wide_null(display_name);
@@ -59,7 +68,6 @@ pub fn ensure_appcontainer_profile(profile_name: &str, display_name: &str) -> Re
             &mut sid,
         );
         if hr != S_OK || sid.is_null() {
-            // Profile may already exist — derive its SID deterministically.
             let hr2 = DeriveAppContainerSidFromAppContainerName(wname.as_ptr(), &mut sid);
             if hr2 != S_OK || sid.is_null() {
                 return Err(format!(
@@ -79,14 +87,14 @@ pub fn ensure_appcontainer_profile(profile_name: &str, display_name: &str) -> Re
         let slice = std::slice::from_raw_parts(sid_str_ptr, len);
         let sid_string = String::from_utf16_lossy(slice);
         windows_sys::Win32::Foundation::LocalFree(sid_str_ptr as _);
-        let _ = ERROR_ALREADY_EXISTS;
         Ok((sid, sid_string))
     }
 }
 
 pub fn grant_dir_acl(path: &Path, sid_string: &str, read_write: bool) -> Result<(), String> {
     if !path.exists() {
-        std::fs::create_dir_all(path).map_err(|e| format!("Erro criando dir ACL {}: {e}", path.display()))?;
+        std::fs::create_dir_all(path)
+            .map_err(|e| format!("Erro criando dir ACL {}: {e}", path.display()))?;
     }
     let perm = if read_write { "(OI)(CI)M" } else { "(OI)(CI)RX" };
     let grant_arg = format!("*{sid_string}:{perm}");
@@ -111,12 +119,42 @@ pub struct AppContainerProcess {
     pub pid: u32,
     pub process_handle: HANDLE,
     pub job_handle: HANDLE,
-    pub stdin: File,
-    pub stdout: File,
-    pub stderr: File,
+    pub stdin: Option<File>,
+    pub stdout: Option<File>,
+    pub stderr: Option<File>,
 }
 
 unsafe impl Send for AppContainerProcess {}
+
+impl AppContainerProcess {
+    pub fn is_alive(&self) -> bool {
+        if self.process_handle.is_null() || self.process_handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        unsafe { WaitForSingleObject(self.process_handle, 0) == WAIT_TIMEOUT }
+    }
+
+    pub fn kill(&mut self) {
+        if !self.process_handle.is_null() && self.process_handle != INVALID_HANDLE_VALUE {
+            unsafe {
+                TerminateProcess(self.process_handle, 1);
+            }
+        }
+    }
+
+    pub fn wait_exit_code(&self, timeout_ms: u32) -> Result<u32, String> {
+        unsafe {
+            let w = WaitForSingleObject(self.process_handle, timeout_ms);
+            if w == WAIT_TIMEOUT {
+                TerminateProcess(self.process_handle, 1);
+                return Err("Processo AppContainer excedeu o tempo limite".into());
+            }
+            let mut code: u32 = 1;
+            GetExitCodeProcess(self.process_handle, &mut code);
+            Ok(code)
+        }
+    }
+}
 
 impl Drop for AppContainerProcess {
     fn drop(&mut self) {
@@ -125,7 +163,6 @@ impl Drop for AppContainerProcess {
                 CloseHandle(self.process_handle);
             }
             if !self.job_handle.is_null() && self.job_handle != INVALID_HANDLE_VALUE {
-                // KILL_ON_JOB_CLOSE terminates the entire child process tree automatically.
                 CloseHandle(self.job_handle);
             }
         }
@@ -174,34 +211,24 @@ pub fn spawn_jvm_in_appcontainer(
     }
 
     unsafe {
-        // Optional single capability: internetClient (only for extension worker, NEVER converter)
-        let mut cap_sid: *mut core::ffi::c_void = std::ptr::null_mut();
+        // Exact S-1-15-3-1 capability via CreateWellKnownSid (no FreeSid needed; stack buffer).
+        let mut cap_buf = [0u8; SECURITY_MAX_SID_SIZE];
         let mut cap_arr: Vec<SID_AND_ATTRIBUTES> = Vec::new();
         if allow_internet {
-            let nt_auth = SID_IDENTIFIER_AUTHORITY {
-                Value: [0, 0, 0, 0, 0, 5],
-            };
-            let mut sub_auth = [0u32; 8];
-            sub_auth[0] = WinCapabilityInternetClientSid as u32;
-            let ok = AllocateAndInitializeSid(
-                &nt_auth,
-                2,
-                15, // SECURITY_APP_PACKAGE_BASE_RID
-                3,  // SECURITY_CAPABILITY_BASE_RID
-                sub_auth[0],
-                0,
-                0,
-                0,
-                0,
-                0,
-                &mut cap_sid,
+            let mut cb = SECURITY_MAX_SID_SIZE as u32;
+            let ok = CreateWellKnownSid(
+                WinCapabilityInternetClientSid,
+                std::ptr::null(),
+                cap_buf.as_mut_ptr() as *mut _,
+                &mut cb,
             );
-            if ok != 0 && !cap_sid.is_null() {
-                cap_arr.push(SID_AND_ATTRIBUTES {
-                    Sid: cap_sid,
-                    Attributes: 0x0000_0004, // SE_GROUP_ENABLED
-                });
+            if ok == 0 {
+                return Err(format!("CreateWellKnownSid(internetClient) falhou: {}", GetLastError()));
             }
+            cap_arr.push(SID_AND_ATTRIBUTES {
+                Sid: cap_buf.as_mut_ptr() as *mut _,
+                Attributes: 0x0000_0004, // SE_GROUP_ENABLED
+            });
         }
 
         let sec_caps = SECURITY_CAPABILITIES {
@@ -215,7 +242,6 @@ pub fn spawn_jvm_in_appcontainer(
             Reserved: 0,
         };
 
-        // Inheritable stdio pipes
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: std::ptr::null_mut(),
@@ -275,7 +301,7 @@ pub fn spawn_jvm_in_appcontainer(
             wcmd.as_mut_ptr(),
             std::ptr::null(),
             std::ptr::null(),
-            1, // inherit handles
+            1,
             EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
             std::ptr::null(),
             std::ptr::null(),
@@ -286,9 +312,6 @@ pub fn spawn_jvm_in_appcontainer(
         CloseHandle(in_r);
         CloseHandle(out_w);
         CloseHandle(err_w);
-        if !cap_sid.is_null() {
-            FreeSid(cap_sid);
-        }
         if created == 0 {
             let err = GetLastError();
             CloseHandle(in_w);
@@ -315,14 +338,63 @@ pub fn spawn_jvm_in_appcontainer(
             pid: pi.dwProcessId,
             process_handle: pi.hProcess,
             job_handle: job,
-            stdin: File::from_raw_handle(in_w as _),
-            stdout: File::from_raw_handle(out_r as _),
-            stderr: File::from_raw_handle(err_r as _),
+            stdin: Some(File::from_raw_handle(in_w as _)),
+            stdout: Some(File::from_raw_handle(out_r as _)),
+            stderr: Some(File::from_raw_handle(err_r as _)),
         })
     }
 }
 
+/// Runs APK/CS3 -> JAR conversion strictly offline inside `ProjectNox.ExtConvert` AppContainer.
+pub fn run_convert_in_appcontainer(
+    res: &ResourcePaths,
+    apk_path: &Path,
+    out_dir: &Path,
+    out_jar_name: &str,
+    out_meta_name: &str,
+) -> Result<(), String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("Erro criando dir conversão: {e}"))?;
+    let staged_apk = out_dir.join("_input.apk");
+    std::fs::copy(apk_path, &staged_apk).map_err(|e| format!("Erro copiando APK para sandbox: {e}"))?;
+    let out_jar = out_dir.join(out_jar_name);
+    let out_meta = out_dir.join(out_meta_name);
+    let args = vec![
+        "-Dfile.encoding=UTF-8".into(),
+        "-Xmx384m".into(),
+        "-jar".into(),
+        res.bridge_jar.to_string_lossy().into_owned(),
+        "--convert".into(),
+        staged_apk.to_string_lossy().into_owned(),
+        out_jar.to_string_lossy().into_owned(),
+        out_meta.to_string_lossy().into_owned(),
+    ];
+    let mut proc = spawn_jvm_in_appcontainer(
+        "ProjectNox.ExtConvert",
+        "Project Nox Extension Converter",
+        false,
+        &[res.jre_dir.as_path(), res.bridge_dir.as_path()],
+        &[out_dir],
+        &res.jre_java,
+        &args,
+    )?;
+    let mut stderr_buf = Vec::new();
+    if let Some(mut se) = proc.stderr.take() {
+        let _ = se.read_to_end(&mut stderr_buf);
+    }
+    let code = proc.wait_exit_code(120_000.min(INFINITE));
+    let _ = std::fs::remove_file(&staged_apk);
+    match code {
+        Ok(0) => Ok(()),
+        Ok(c) => Err(format!(
+            "Conversão AppContainer falhou (exit {c}): {}",
+            String::from_utf8_lossy(&stderr_buf).chars().take(320).collect::<String>()
+        )),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn probe_appcontainer() -> Result<String, String> {
-    let (_sid, sid_str) = ensure_appcontainer_profile("ProjectNox.ExtConvert", "Project Nox Extension Converter")?;
+    let (_sid, sid_str) =
+        ensure_appcontainer_profile("ProjectNox.ExtConvert", "Project Nox Extension Converter")?;
     Ok(format!("AppContainer ativo + JobObject KILL_ON_JOB_CLOSE (SID {sid_str})"))
 }
