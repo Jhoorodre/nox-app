@@ -65,14 +65,39 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
+import tachiyomi.i18n.nox_sync_code_too_short
+import tachiyomi.i18n.nox_sync_decision_unify_done
+import tachiyomi.i18n.nox_sync_decision_waiting_local
+import tachiyomi.i18n.nox_sync_decision_waiting_peer
+import tachiyomi.i18n.nox_sync_field_host
+import tachiyomi.i18n.nox_sync_field_port
+import tachiyomi.i18n.nox_sync_first_sync_body
+import tachiyomi.i18n.nox_sync_first_sync_title
+import tachiyomi.i18n.nox_sync_lan_devices
 import tachiyomi.i18n.nox_sync_manual_connect
+import tachiyomi.i18n.nox_sync_no_paired
 import tachiyomi.i18n.nox_sync_pair_code_hint
+import tachiyomi.i18n.nox_sync_pair_failed
 import tachiyomi.i18n.nox_sync_paired_devices
+import tachiyomi.i18n.nox_sync_paired_with
+import tachiyomi.i18n.nox_sync_prefer_peer
+import tachiyomi.i18n.nox_sync_prefer_this_device
 import tachiyomi.i18n.nox_sync_revoke
+import tachiyomi.i18n.nox_sync_revoked_badge
+import tachiyomi.i18n.nox_sync_snapshots_title
+import tachiyomi.i18n.nox_sync_status_blocked_divergence
 import tachiyomi.i18n.nox_sync_status_disabled
+import tachiyomi.i18n.nox_sync_status_error
+import tachiyomi.i18n.nox_sync_status_offline_pending
+import tachiyomi.i18n.nox_sync_status_paired
+import tachiyomi.i18n.nox_sync_status_paused
 import tachiyomi.i18n.nox_sync_status_searching
+import tachiyomi.i18n.nox_sync_status_syncing
+import tachiyomi.i18n.nox_sync_status_up_to_date
 import tachiyomi.i18n.nox_sync_subtitle
 import tachiyomi.i18n.nox_sync_title
+import tachiyomi.i18n.nox_sync_unify_recommended
+import tachiyomi.i18n.nox_sync_use_device
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 
@@ -110,16 +135,24 @@ class NoxSyncScreen : Screen() {
         var showFirstSyncModal by remember { mutableStateOf(false) }
         var pendingPeer by remember { mutableStateOf<TrustedSyncPeer?>(null) }
 
+        val codeTooShortMsg = stringResource(MR.strings.nox_sync_code_too_short)
+        val pairFailedMsg = stringResource(MR.strings.nox_sync_pair_failed)
+        val revokedLabel = stringResource(MR.strings.nox_sync_revoked_badge)
+        val unifyDoneMsg = stringResource(MR.strings.nox_sync_decision_unify_done)
+        val waitingLocalMsg = stringResource(MR.strings.nox_sync_decision_waiting_local)
         val statusLabel = when (status) {
             NoxSyncUiStatus.DISABLED -> stringResource(MR.strings.nox_sync_status_disabled)
             NoxSyncUiStatus.SEARCHING -> stringResource(MR.strings.nox_sync_status_searching)
-            NoxSyncUiStatus.PAIRED -> "Pareado"
-            NoxSyncUiStatus.SYNCING -> "Sincronizando..."
-            NoxSyncUiStatus.UP_TO_DATE -> "Atualizado"
-            NoxSyncUiStatus.OFFLINE_PENDING -> "Offline (${state.pendingOutboxCount} pendentes)"
-            NoxSyncUiStatus.PAUSED -> "Pausado"
-            NoxSyncUiStatus.BLOCKED_DIVERGENCE -> "Bloqueado por divergência"
-            NoxSyncUiStatus.ERROR -> lastError ?: "Erro"
+            NoxSyncUiStatus.PAIRED -> stringResource(MR.strings.nox_sync_status_paired)
+            NoxSyncUiStatus.SYNCING -> stringResource(MR.strings.nox_sync_status_syncing)
+            NoxSyncUiStatus.UP_TO_DATE -> stringResource(MR.strings.nox_sync_status_up_to_date)
+            NoxSyncUiStatus.OFFLINE_PENDING -> stringResource(
+                MR.strings.nox_sync_status_offline_pending,
+                state.pendingOutboxCount,
+            )
+            NoxSyncUiStatus.PAUSED -> stringResource(MR.strings.nox_sync_status_paused)
+            NoxSyncUiStatus.BLOCKED_DIVERGENCE -> stringResource(MR.strings.nox_sync_status_blocked_divergence)
+            NoxSyncUiStatus.ERROR -> lastError ?: stringResource(MR.strings.nox_sync_status_error)
         }
 
         Scaffold(
@@ -195,14 +228,14 @@ class NoxSyncScreen : Screen() {
                                 OutlinedTextField(
                                     value = manualHost,
                                     onValueChange = { manualHost = it },
-                                    label = { Text("IP / Host") },
+                                    label = { Text(stringResource(MR.strings.nox_sync_field_host)) },
                                     singleLine = true,
                                     modifier = Modifier.weight(1.6f),
                                 )
                                 OutlinedTextField(
                                     value = manualPort,
                                     onValueChange = { manualPort = it.filter(Char::isDigit) },
-                                    label = { Text("Port") },
+                                    label = { Text(stringResource(MR.strings.nox_sync_field_port)) },
                                     singleLine = true,
                                     modifier = Modifier.weight(0.9f),
                                 )
@@ -220,7 +253,7 @@ class NoxSyncScreen : Screen() {
                                     val code = pairingCode.trim()
                                     if (code.length < 6) {
                                         isError = true
-                                        feedback = "Código deve ter ao menos 6 caracteres."
+                                        feedback = codeTooShortMsg
                                         return@Button
                                     }
                                     isBusy = true
@@ -235,12 +268,13 @@ class NoxSyncScreen : Screen() {
                                             store.setStatus(NoxSyncUiStatus.PAIRED)
                                             pendingPeer = peer
                                             isError = false
-                                            feedback = "Pareado com ${peer.displayName} (${peer.platform})"
+                                            feedback = MR.strings.nox_sync_paired_with
+                                                .let { context.getString(it.resourceId, peer.displayName, peer.platform) }
                                             showFirstSyncModal = true
                                         }.onFailure { err ->
                                             store.setStatus(NoxSyncUiStatus.ERROR, err.message)
                                             isError = true
-                                            feedback = err.message ?: "Falha no pareamento"
+                                            feedback = err.message ?: pairFailedMsg
                                         }
                                     }
                                 },
@@ -272,7 +306,7 @@ class NoxSyncScreen : Screen() {
                 if (lanPeers.isNotEmpty()) {
                     item {
                         Text(
-                            text = "Dispositivos na LAN (${lanPeers.size})",
+                            text = stringResource(MR.strings.nox_sync_lan_devices, lanPeers.size),
                             style = MaterialTheme.typography.labelLarge,
                             color = SyncAccentYellow,
                         )
@@ -297,7 +331,7 @@ class NoxSyncScreen : Screen() {
                                     manualHost = peer.host
                                     manualPort = peer.port.toString()
                                 }) {
-                                    Text("Usar")
+                                    Text(stringResource(MR.strings.nox_sync_use_device))
                                 }
                             }
                         }
@@ -316,7 +350,7 @@ class NoxSyncScreen : Screen() {
                 if (state.peers.isEmpty()) {
                     item {
                         Text(
-                            text = "Nenhum dispositivo pareado ainda.",
+                            text = stringResource(MR.strings.nox_sync_no_paired),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -335,7 +369,7 @@ class NoxSyncScreen : Screen() {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(peer.displayName, fontWeight = FontWeight.Medium)
                                     Text(
-                                        text = "${peer.platform} • ${peer.lastHost}:${peer.lastPort}" + if (peer.revoked) " (Revogado)" else "",
+                                        text = "${peer.platform} • ${peer.lastHost}:${peer.lastPort}" + if (peer.revoked) " ($revokedLabel)" else "",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (peer.revoked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -354,7 +388,10 @@ class NoxSyncScreen : Screen() {
                 if (state.snapshots.isNotEmpty()) {
                     item {
                         HorizontalDivider()
-                        Text("Snapshots de segurança (${state.snapshots.size})", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            stringResource(MR.strings.nox_sync_snapshots_title, state.snapshots.size),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
                     }
                     items(state.snapshots, key = { it.snapshotId }) { snap ->
                         Row(
@@ -372,13 +409,14 @@ class NoxSyncScreen : Screen() {
 
         if (showFirstSyncModal && pendingPeer != null) {
             val peer = pendingPeer!!
+            val waitingPeerMsg = stringResource(MR.strings.nox_sync_decision_waiting_peer, peer.displayName)
             AlertDialog(
                 onDismissRequest = { showFirstSyncModal = false },
-                title = { Text("1ª Sincronização Bilateral") },
+                title = { Text(stringResource(MR.strings.nox_sync_first_sync_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Escolha a mesma opção nos dois dispositivos (${state.displayName} e ${peer.displayName}). Escolhas divergentes bloqueiam a sincronização automaticamente.",
+                            stringResource(MR.strings.nox_sync_first_sync_body, state.displayName, peer.displayName),
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Button(
@@ -387,27 +425,27 @@ class NoxSyncScreen : Screen() {
                                 store.createSafetySnapshot("pre_first_sync_unify", "{\"peer\":\"${peer.deviceId}\"}")
                                 store.markFirstSyncDone(peer.deviceId)
                                 store.setStatus(NoxSyncUiStatus.UP_TO_DATE)
-                                feedback = "Decisão selecionada: Unificar bibliotecas (snapshot criado)."
+                                feedback = unifyDoneMsg
                                 isError = false
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Unificar bibliotecas (Recomendado)") }
+                        ) { Text(stringResource(MR.strings.nox_sync_unify_recommended)) }
                         OutlinedButton(
                             onClick = {
                                 showFirstSyncModal = false
                                 store.createSafetySnapshot("pre_first_sync_prefer_a", "{\"peer\":\"${peer.deviceId}\"}")
-                                feedback = "Aguardando confirmação bilateral: Prevalecer este celular."
+                                feedback = waitingLocalMsg
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Prevalecer este celular") }
+                        ) { Text(stringResource(MR.strings.nox_sync_prefer_this_device)) }
                         OutlinedButton(
                             onClick = {
                                 showFirstSyncModal = false
                                 store.createSafetySnapshot("pre_first_sync_prefer_b", "{\"peer\":\"${peer.deviceId}\"}")
-                                feedback = "Aguardando confirmação bilateral: Prevalecer PC."
+                                feedback = waitingPeerMsg
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Prevalecer ${peer.displayName}") }
+                        ) { Text(stringResource(MR.strings.nox_sync_prefer_peer, peer.displayName)) }
                     }
                 },
                 confirmButton = {

@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -134,8 +137,13 @@ fun MoreScreen(
         },
         containerColor = if (bgActive) Color.Transparent else MaterialTheme.colorScheme.background,
     ) { contentPadding ->
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val extraBottomPadding = PaddingValues(
-            bottom = if (homeBottomBarPadding > 0.dp) homeBottomBarPadding + 24.dp else 24.dp,
+            bottom = if (homeBottomBarPadding > 0.dp) {
+                maxOf(homeBottomBarPadding, navBarBottom) + 28.dp
+            } else {
+                navBarBottom + 28.dp
+            },
         )
         ScrollbarLazyColumn(
             contentPadding = contentPadding + extraBottomPadding,
