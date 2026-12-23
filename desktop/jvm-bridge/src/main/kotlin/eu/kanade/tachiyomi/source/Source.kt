@@ -20,6 +20,7 @@ interface Source {
     val id: Long
     val name: String
     val lang: String get() = ""
+    val supportsLatest: Boolean get() = false
 
     suspend fun getSearchManga(page: Int, query: String, filters: FilterList): MangasPage
     suspend fun getMangaDetails(manga: SManga): SManga = getMangaUpdate(manga, emptyList(), true, false).manga
@@ -35,7 +36,7 @@ interface Source {
 
 interface CatalogueSource : Source {
     override val lang: String
-    val supportsLatest: Boolean
+    override val supportsLatest: Boolean
 
     override suspend fun getSearchManga(page: Int, query: String, filters: FilterList): MangasPage =
         fetchSearchManga(page, query, filters).awaitSingle()
