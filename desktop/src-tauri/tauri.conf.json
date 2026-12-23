@@ -10,7 +10,7 @@
   "app": {
     "windows": [
       {
-        "title": "Project Nox Desktop — Prova Vertical (Marco 1)",
+        "title": "Project Nox",
         "width": 1280,
         "height": 820,
         "minWidth": 900,
@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: https: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost noxvideo:"
     }
   },
   "bundle": {

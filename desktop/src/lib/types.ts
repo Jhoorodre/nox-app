@@ -1,0 +1,178 @@
+export type LocaleCode =
+  | 'pt-BR' | 'en' | 'pt' | 'ar' | 'de' | 'es' | 'fr' | 'id' | 'it'
+  | 'ja' | 'ko' | 'pl' | 'ru' | 'tr' | 'uk' | 'vi' | 'zh-CN' | 'zh-TW';
+
+export type NavTab = 'library' | 'updates' | 'history' | 'browse' | 'more';
+export type BrowseSubTab = 'sources' | 'extensions' | 'migrate' | 'feed';
+export type MediaTab = 'manga' | 'anime' | 'novel';
+export type LayoutStyle = 'Nox' | 'Yōkai' | 'Tadami' | 'Komikku' | 'Mihon';
+export type ThemeMode = 'obsidian' | 'amoled' | 'light';
+export type MoreSection =
+  | 'root'
+  | 'sync'
+  | 'downloads'
+  | 'categories'
+  | 'stats'
+  | 'local'
+  | 'telegram'
+  | 'translation'
+  | 'backup'
+  | 'settings'
+  | 'about';
+
+export interface RepoSource {
+  id: string;
+  name: string;
+  lang: string;
+  baseUrl: string;
+}
+
+export interface RepoExtension {
+  name: string;
+  pkgName: string;
+  apkUrl: string;
+  iconUrl: string;
+  versionName: string;
+  versionCode: number;
+  lang: string;
+  isNsfw: boolean;
+  isPrivate: boolean;
+  repoUrl: string;
+  repoName: string;
+  mediaType: string;
+  sources: RepoSource[];
+}
+
+export interface RepoCatalog {
+  repoUrl: string;
+  name: string;
+  format: string;
+  signingKey: string;
+  mediaType: string;
+  extensionCount: number;
+  extensions: RepoExtension[];
+}
+
+export interface ExtensionRepoMeta {
+  url: string;
+  name: string;
+  format: string;
+  signingKey: string;
+  mediaType: string;
+  extensionCount: number;
+  addedAt: string;
+}
+
+export interface InstalledExt {
+  pkgName: string;
+  name: string;
+  versionName: string;
+  versionCode: number;
+  apkSha256: string;
+  trustOrigin: string;
+  jarPath: string;
+  extClass: string;
+  repoUrl: string;
+  sources: RepoSource[];
+  installedAt: string;
+}
+
+export interface LibraryItem {
+  stableId: string;
+  contentType: string;
+  sourceId: number;
+  url: string;
+  title: string;
+  author?: string;
+  coverUrl?: string;
+  category: string;
+  favorite: boolean;
+  chaptersRead: number;
+  chaptersTotal: number;
+  updatedAt?: string;
+}
+
+export interface HistoryEntry {
+  contentType: string;
+  mangaTitle: string;
+  mangaUrl: string;
+  chapterName: string;
+  chapterUrl: string;
+  sourcePkg: string;
+  sourceId: string;
+  coverUrl?: string;
+  pageIndex: number;
+  readAt: string;
+}
+
+export interface ExternalRepo {
+  id: string;
+  name: string;
+  format: string;
+  url: string;
+  enabled: boolean;
+  itemCount: number;
+  addedAt?: string;
+}
+
+export interface LocalItem {
+  id: string;
+  title: string;
+  kind: string;
+  path: string;
+  format: string;
+  sizeBytes: number;
+}
+
+export interface SyncPeer {
+  deviceId: string;
+  displayName: string;
+  platform: string;
+  lastHost: string;
+  lastPort: number;
+  firstSyncDone: boolean;
+  revoked: boolean;
+}
+
+export interface SyncOverview {
+  deviceId: string;
+  fingerprintShort: string;
+  lanIps: string[];
+  pairingCode: string;
+  pairingExpiresAtMs: number;
+  qrUri: string;
+  pendingOutbox: number;
+  totalXp: number;
+  listenPort: number;
+  trustedPeers: SyncPeer[];
+}
+
+export interface PlayerStatus {
+  embeddedAvailable: boolean;
+  backendName: string;
+  playing: boolean;
+  paused: boolean;
+  title: string;
+  positionSec: number;
+  durationSec: number;
+  volume: number;
+  muted: boolean;
+  speed: number;
+  hwdecCurrent: string;
+  width: number;
+  height: number;
+  audioTracks: { id: number; title: string; lang: string }[];
+  subtitleTracks: { id: number; title: string; lang: string }[];
+  activeAudio: number;
+  activeSub: number;
+  error?: string;
+}
+
+export interface DownloadTask {
+  id: string;
+  title: string;
+  subtitle: string;
+  progress: number;
+  status: 'pending' | 'running' | 'done' | 'error';
+  error?: string;
+}

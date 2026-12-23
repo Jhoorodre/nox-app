@@ -1,666 +1,1863 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import { LOCALES, LOCALE_LIST, type LocaleCode } from './i18n';
+  import { LOCALES, LOCALE_LIST } from './lib/i18n';
+  import {
+    canonicalizeLang,
+    defaultEnabledExtLangs,
+    extMatchesEnabledLangs,
+    langBadge,
+    langDisplayName,
+  } from './lib/lang';
+  import type {
+    BrowseSubTab,
+    DownloadTask,
+    ExtensionRepoMeta,
+    ExternalRepo,
+    HistoryEntry,
+    InstalledExt,
+    LayoutStyle,
+    LibraryItem,
+    LocalItem,
+    LocaleCode,
+    MediaTab,
+    MoreSection,
+    NavTab,
+    RepoCatalog,
+    RepoExtension,
+    SyncOverview,
+    ThemeMode,
+  } from './lib/types';
+  import Icon from './components/Icon.svelte';
+  import CosmicBackground from './components/CosmicBackground.svelte';
+  import ExtensionCard from './components/ExtensionCard.svelte';
+  import VideoPlayer from './components/VideoPlayer.svelte';
 
-  type NavTab = 'library' | 'browse' | 'local' | 'sync' | 'translation' | 'player' | 'more';
-  type LayoutStyle = 'Nox' | 'Yōkai' | 'Tadami' | 'Komikku' | 'Mihon';
-  type ThemeMode = 'obsidian' | 'amoled' | 'light';
-  type MediaTab = 'manga' | 'anime' | 'novel';
-
-  interface RepoSource { id: string; name: string; lang: string; baseUrl: string; }
-  interface RepoExtension {
-    name: string; pkgName: string; apkName: string; apkUrl: string;
-    lang: string; versionName: string; versionCode: number; nsfw: number; sources: RepoSource[];
-  }
-  interface RepoCatalog { repoUrl: string; name: string; format: string; extensions: RepoExtension[]; }
-  interface InstalledExt { pkgName: string; name: string; versionName: string; trustOrigin: string; sources: RepoSource[]; }
-  interface LibraryItem {
-    stableId: string; contentType: string; sourceId: number; url: string; title: string;
-    author?: string; coverUrl?: string; category: string; favorite: boolean; chaptersRead: number; chaptersTotal: number;
-  }
-  interface ExternalRepo { id: string; name: string; format: string; url: string; enabled: boolean; itemCount: number; }
-  interface LocalItem { id: string; title: string; kind: string; path: string; format: string; sizeBytes: number; }
-  interface SyncOverview {
-    deviceId: string; fingerprintShort: string; lanIps: string[]; pairingCode: string;
-    pairingExpiresAtMs: number; qrUri: string; pendingOutbox: number; totalXp: number;
-    listenPort: number; trustedPeers: { deviceId: string; displayName: string; platform: string; lastHost: string; lastPort: number; revoked: boolean }[];
-  }
-
+  // Core UI state (persisted via SQLite app_settings)
   let activeTab = $state<NavTab>('library');
+  let browseTab = $state<BrowseSubTab>('sources');
   let mediaTab = $state<MediaTab>('manga');
+  let moreSection = $state<MoreSection>('root');
   let layout = $state<LayoutStyle>('Nox');
   let theme = $state<ThemeMode>('obsidian');
   let locale = $state<LocaleCode>('pt-BR');
-  let sidebarCollapsed = $state(false);
+  let railCollapsed = $state(false);
+  let moveHistoryToMore = $state(false);
+  let showNsfw = $state(false);
+  let skipDuplicates = $state(true);
+  let discordShieldNsfw = $state(true);
+  let enabledExtLangs = $state<string[]>(defaultEnabledExtLangs('pt-BR'));
   let motionPaused = $state(false);
-  let statusMsg = $state('');
-  let errorMsg = $state('');
+  let showYokaiOverflow = $state(false);
+
+  // Feedback toasts
+  let toastMsg = $state('');
+  let toastKind = $state<'ok' | 'err'>('ok');
+  let toastTimer: number | undefined;
   let busy = $state(false);
 
-  // Library state
+  // Library / History / Local
   let libraryItems = $state<LibraryItem[]>([]);
-  let libFilter = $state('');
-  let skipDupe = $state(true);
+  let libSearch = $state('');
+  let historyItems = $state<HistoryEntry[]>([]);
+  let localItems = $state<LocalItem[]>([]);
 
-  // Browse / Extensions state (preserves full Marco 1 proof flow)
-  let repoUrl = $state('');
-  let catalog = $state<RepoCatalog | null>(null);
+  // Extensions & Repositories
+  let savedRepos = $state<ExtensionRepoMeta[]>([]);
+  let cachedCatalogs = $state<RepoCatalog[]>([]);
   let installed = $state<InstalledExt[]>([]);
   let extSearch = $state('');
-  let extBatchLang = $state('all');
-  let showNsfw = $state(false);
-  let externalUrl = $state('');
-  let externalFormat = $state('');
-  let externalRepos = $state<ExternalRepo[]>([]);
+  let srcSearch = $state('');
+  let extVisibleLimit = $state(120);
+  let showExtMenu = $state(false);
+  let showRepoModal = $state(false);
+  let showBatchModal = $state(false);
+  let showLangFilterModal = $state(false);
+  let newRepoUrl = $state('');
+  let batchSelectedLangs = $state<Record<string, boolean>>({});
+  let batchRunning = $state(false);
+  let batchCancelRequested = false;
+  let batchProgress = $state<{ done: number; total: number; current: string; failed: number }>({
+    done: 0,
+    total: 0,
+    current: '',
+    failed: 0,
+  });
 
-  // Manga reader state
+  // External audiovisual repos (strictly inside Anime -> Extensions!)
+  let externalRepos = $state<ExternalRepo[]>([]);
+  let externalUrl = $state('');
+
+  // Manga Browse / Details / Reader
   let activeExtPkg = $state('');
   let activeSourceId = $state('');
-  let mangaQuery = $state('');
+  let activeSourceName = $state('');
+  let browseQuery = $state('');
   let searchResults = $state<any[]>([]);
   let coverCache = $state<Record<string, string>>({});
-  let selectedManga = $state<any | null>(null);
-  let chapters = $state<any[]>([]);
+  let selectedWork = $state<any | null>(null);
+  let workSynopsisExpanded = $state(false);
+  let workChapters = $state<any[]>([]);
   let activeChapter = $state<any | null>(null);
-  let pages = $state<any[]>([]);
-  let pageIdx = $state(0);
-  let pageImgData = $state('');
-  let readerMode = $state<'paginated' | 'double' | 'webtoon'>('paginated');
+  let readerPages = $state<any[]>([]);
+  let readerPageIdx = $state(0);
+  let readerImgSrc = $state('');
+  let readerMode = $state<'paginated' | 'webtoon'>('paginated');
   let readerBrightness = $state(100);
   let readerContrast = $state(100);
 
-  // Local folder
-  let localItems = $state<LocalItem[]>([]);
+  // Video Player
+  let playerOpenUrl = $state('');
+  let playerOpenTitle = $state('');
 
-  // Nox Sync
+  // Downloads queue (real session queue)
+  let downloads = $state<DownloadTask[]>([]);
+
+  // Nox Sync (loaded lazily when Sync opens)
   let syncInfo = $state<SyncOverview | null>(null);
   let lanPeers = $state<any[]>([]);
 
-  // Translation & OCR (Ponto 5 & 6)
-  let sampleLangText = $state('Bom dia! Você está pronto para nossa aventura hoje? Não podemos deixar os amigos esperando.');
+  // OCR & Translation (loaded lazily)
+  let sampleLangText = $state('Bom dia! Você está pronto para ler este capítulo agora?');
   let targetLangCode = $state('pt-BR');
   let langVerdict = $state<any | null>(null);
   let aiProviders = $state<any[]>([]);
 
-  // Player
-  let playerCaps = $state<any | null>(null);
-  let mediaInput = $state('');
-
-  // Auto-Update & Bridge info
-  let bridgeInfo = $state<any | null>(null);
-  let appInfo = $state<any | null>(null);
-  let updateManifestUrl = $state('');
-  let updateResult = $state<any | null>(null);
+  // Telegram / Updates / Diagnostics (lazy)
   let telegramInfo = $state<any | null>(null);
+  let bridgeInfo = $state<any | null>(null);
+  let appInfo = $state<any>({ version: '0.4.1', supportUrl: 'https://livepix.gg/projectnox' });
+  let updateManifestUrl = $state('');
+  let updatePubkeyB64 = $state('');
+  let updateResult = $state<any | null>(null);
+  let updateApplied = $state<any | null>(null);
+  let settingsOpenTab = $state<'appearance' | 'library' | 'reader' | 'updates' | 'advanced'>('appearance');
 
   const t = $derived(LOCALES[locale]);
   const isRtl = $derived(t.dir === 'rtl');
 
+  function notify(msg: string, kind: 'ok' | 'err' = 'ok') {
+    toastMsg = msg;
+    toastKind = kind;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastMsg = '';
+    }, kind === 'err' ? 5000 : 3200);
+  }
+
+  // Visible tabs depend on layout style & user preference
+  const visibleTabs = $derived.by(() => {
+    if (layout === 'Yōkai') {
+      return [
+        { id: 'library' as NavTab, label: t.library, icon: 'library' as const },
+        { id: 'updates' as NavTab, label: t.recents, icon: 'updates' as const },
+        { id: 'browse' as NavTab, label: t.browse, icon: 'browse' as const },
+      ];
+    }
+    const base: { id: NavTab; label: string; icon: 'library' | 'updates' | 'history' | 'browse' | 'more' }[] = [
+      { id: 'library', label: t.library, icon: 'library' },
+      { id: 'updates', label: t.updates, icon: 'updates' },
+    ];
+    if (!moveHistoryToMore) {
+      base.push({ id: 'history', label: t.history, icon: 'history' });
+    }
+    base.push({ id: 'browse', label: t.browse, icon: 'browse' });
+    base.push({ id: 'more', label: t.more, icon: 'more' });
+    return base;
+  });
+
+  // Filtered library by media tab + search
   const filteredLibrary = $derived(
     libraryItems
       .filter((it) => it.contentType === mediaTab)
-      .filter((it) => !libFilter.trim() || it.title.toLowerCase().includes(libFilter.toLowerCase()))
+      .filter((it) => !libSearch.trim() || it.title.toLowerCase().includes(libSearch.toLowerCase()))
   );
 
-  const filteredCatalog = $derived(
-    (catalog?.extensions ?? [])
-      .filter((e) => showNsfw || e.nsfw === 0)
-      .filter((e) => extBatchLang === 'all' || e.lang === extBatchLang)
-      .filter((e) => !extSearch.trim() || e.name.toLowerCase().includes(extSearch.toLowerCase()))
-      .slice(0, 80)
+  // Merge all cached catalogs for current mediaType cleanly
+  const allExtensionsForMedia = $derived.by(() => {
+    const out: RepoExtension[] = [];
+    const seen = new Set<string>();
+    for (const cat of cachedCatalogs) {
+      if ((cat.mediaType || 'manga') !== mediaTab) continue;
+      for (const e of cat.extensions) {
+        const key = `${cat.repoUrl}::${e.pkgName}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push({ ...e, repoName: e.repoName || cat.name, repoUrl: e.repoUrl || cat.repoUrl });
+        }
+      }
+    }
+    return out;
+  });
+
+  const installedByPkg = $derived.by(() => {
+    const map = new Map<string, InstalledExt>();
+    for (const ex of installed) map.set(ex.pkgName, ex);
+    return map;
+  });
+
+  const availableExtLangs = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const e of allExtensionsForMedia) {
+      if (!showNsfw && e.isNsfw) continue;
+      const code = canonicalizeLang(e.lang);
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([code, count]) => ({ code, count, label: langDisplayName(code) }))
+      .sort((a, b) => {
+        if (a.code === 'pt-BR') return -1;
+        if (b.code === 'pt-BR') return 1;
+        if (a.code === 'all') return -1;
+        if (b.code === 'all') return 1;
+        return b.count - a.count;
+      });
+  });
+
+  // FIXED CRITICAL BUG: uses `e.isNsfw` (boolean) instead of nonexistent `e.nsfw === 0`!
+  const filteredExtensions = $derived.by(() => {
+    const q = extSearch.trim().toLowerCase();
+    return allExtensionsForMedia.filter((e) => {
+      if (!showNsfw && e.isNsfw) return false;
+      if (!extMatchesEnabledLangs(e.lang, enabledExtLangs)) return false;
+      if (q && !e.name.toLowerCase().includes(q) && !e.pkgName.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  });
+
+  const installedExtensionsFiltered = $derived(
+    filteredExtensions.filter((e) => installedByPkg.has(e.pkgName))
   );
 
-  const availableLangs = $derived(
-    Array.from(new Set((catalog?.extensions ?? []).map((e) => e.lang))).sort()
+  const updatesExtensionsFiltered = $derived(
+    filteredExtensions.filter((e) => {
+      const inst = installedByPkg.get(e.pkgName);
+      return inst && e.versionCode > inst.versionCode;
+    })
   );
 
-  // Cosmic white snowflakes (paused on hidden tab or prefers-reduced-motion)
-  const flakes = Array.from({ length: 28 }, (_, i) => ({
-    x: (i * 37) % 100,
-    delay: (i * 0.7) % 14,
-    dur: 11 + (i % 7) * 2,
-    size: 1.5 + (i % 3) * 0.9,
-  }));
+  const availableExtensionsGrouped = $derived.by(() => {
+    const avail = filteredExtensions
+      .filter((e) => !installedByPkg.has(e.pkgName))
+      .slice(0, extVisibleLimit);
+    const groups = new Map<string, RepoExtension[]>();
+    for (const e of avail) {
+      const k = canonicalizeLang(e.lang);
+      const arr = groups.get(k) ?? [];
+      arr.push(e);
+      groups.set(k, arr);
+    }
+    return Array.from(groups.entries()).map(([lang, items]) => ({
+      lang,
+      label: langDisplayName(lang),
+      items,
+    }));
+  });
 
+  const totalAvailableUninstalled = $derived(
+    filteredExtensions.filter((e) => !installedByPkg.has(e.pkgName)).length
+  );
+
+  // Batch install dynamic counts (not yet installed, matching current media & NSFW setting)
+  const batchLangOptions = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const e of allExtensionsForMedia) {
+      if (!showNsfw && e.isNsfw) continue;
+      if (installedByPkg.has(e.pkgName)) continue;
+      const code = canonicalizeLang(e.lang);
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([code, count]) => ({ code, count, label: langDisplayName(code) }))
+      .sort((a, b) => {
+        if (a.code === 'pt-BR') return -1;
+        if (b.code === 'pt-BR') return 1;
+        return b.count - a.count;
+      });
+  });
+
+  const batchSelectedCount = $derived.by(() => {
+    let sum = 0;
+    for (const opt of batchLangOptions) {
+      if (batchSelectedLangs[opt.code]) sum += opt.count;
+    }
+    return sum;
+  });
+
+  const installedSourcesList = $derived.by(() => {
+    const q = srcSearch.trim().toLowerCase();
+    const rows: { pkgName: string; sourceId: string; name: string; lang: string; baseUrl: string }[] = [];
+    for (const ex of installed) {
+      for (const s of ex.sources) {
+        if (q && !s.name.toLowerCase().includes(q) && !ex.name.toLowerCase().includes(q)) continue;
+        rows.push({ pkgName: ex.pkgName, sourceId: s.id, name: s.name, lang: s.lang, baseUrl: s.baseUrl });
+      }
+    }
+    return rows;
+  });
+
+  // Visibility & reduced-motion guard
   $effect(() => {
-    const onVis = () => { motionPaused = document.hidden; };
+    const onVis = () => {
+      motionPaused = document.hidden;
+    };
     document.addEventListener('visibilitychange', onVis);
     const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     if (mq?.matches) motionPaused = true;
-    return () => document.removeEventListener('visibilitychange', onVis);
+    const onMq = (ev: MediaQueryListEvent) => (motionPaused = ev.matches);
+    mq?.addEventListener?.('change', onMq);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      mq?.removeEventListener?.('change', onMq);
+    };
   });
 
+  // Keyboard shortcuts
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (activeChapter && pages.length > 0) {
-        if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); nextPage(); }
-        if (e.key === 'ArrowLeft') { e.preventDefault(); prevPage(); }
-        if (e.key === 'Escape') { activeChapter = null; pages = []; pageImgData = ''; }
+      if (e.key === 'Escape') {
+        if (activeChapter) {
+          activeChapter = null;
+          readerPages = [];
+          readerImgSrc = '';
+        } else if (showExtMenu || showRepoModal || showBatchModal || showLangFilterModal || showYokaiOverflow) {
+          showExtMenu = false;
+          showRepoModal = false;
+          showBatchModal = false;
+          showLangFilterModal = false;
+          showYokaiOverflow = false;
+        }
+        return;
       }
-      if (e.ctrlKey && e.key >= '1' && e.key <= '7') {
-        const tabs: NavTab[] = ['library', 'browse', 'local', 'sync', 'translation', 'player', 'more'];
-        activeTab = tabs[Number(e.key) - 1];
+      if (activeChapter && readerPages.length > 0 && readerMode === 'paginated') {
+        if (e.key === 'ArrowRight' || e.key === ' ') {
+          e.preventDefault();
+          nextReaderPage();
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          prevReaderPage();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // Minimal lazy startup (keeps idle PSS low!)
   $effect(() => {
-    // Load initial real state once on mount
-    Promise.allSettled([
-      invoke<InstalledExt[]>('list_installed_extensions').then((v) => (installed = v)),
-      invoke<LibraryItem[]>('list_library', { contentType: null }).then((v) => (libraryItems = v)),
-      invoke<ExternalRepo[]>('list_external_repos').then((v) => (externalRepos = v)),
-      invoke<LocalItem[]>('scan_local_folder', { customPath: null }).then((v) => (localItems = v)),
-      invoke<any>('get_bridge_status').then((v) => (bridgeInfo = v)),
-      invoke<any>('get_app_info').then((v) => (appInfo = v)),
-      invoke<any>('get_player_capabilities').then((v) => (playerCaps = v)),
-      invoke<any[]>('list_ai_providers').then((v) => (aiProviders = v)),
-      invoke<any>('telegram_status').then((v) => (telegramInfo = v)),
-      invoke<SyncOverview>('nox_sync_overview').then((v) => (syncInfo = v)),
-    ]);
+    loadSetting('ui.theme', (v) => { if (v === 'obsidian' || v === 'amoled' || v === 'light') theme = v; });
+    loadSetting('ui.layout', (v) => { if (['Nox', 'Yōkai', 'Tadami', 'Komikku', 'Mihon'].includes(v)) layout = v; });
+    loadSetting('ui.locale', (v) => { if (LOCALES[v as LocaleCode]) locale = v; });
+    loadSetting('ui.moveHistoryToMore', (v) => { if (typeof v === 'boolean') moveHistoryToMore = v; });
+    loadSetting('ext.enabledLangs', (v) => { if (Array.isArray(v) && v.length > 0) enabledExtLangs = v; });
+    loadSetting('ext.showNsfw', (v) => { if (typeof v === 'boolean') showNsfw = v; });
+    loadSetting('lib.skipDuplicates', (v) => { if (typeof v === 'boolean') skipDuplicates = v; });
+
+    invoke<LibraryItem[]>('list_library', { contentType: null }).then((v) => (libraryItems = v)).catch(() => {});
+    invoke<InstalledExt[]>('list_installed_extensions').then((v) => (installed = v)).catch(() => {});
+    invoke<any>('get_app_info').then((v) => (appInfo = v)).catch(() => {});
   });
 
-  function setError(err: unknown) {
-    errorMsg = typeof err === 'string' ? err : JSON.stringify(err);
-    statusMsg = '';
+  function loadSetting(key: string, apply: (val: any) => void) {
+    invoke<string | null>('get_app_setting', { key })
+      .then((raw) => {
+        if (raw) {
+          try {
+            apply(JSON.parse(raw));
+          } catch {}
+        }
+      })
+      .catch(() => {});
   }
 
-  async function loadRepo() {
-    if (!repoUrl.trim()) return;
-    busy = true; errorMsg = '';
-    try {
-      catalog = await invoke<RepoCatalog>('add_or_fetch_repo', { url: repoUrl.trim() });
-      statusMsg = `${catalog.name} (${catalog.extensions.length})`;
-    } catch (e) { setError(e); } finally { busy = false; }
+  function saveSetting(key: string, val: any) {
+    invoke('set_app_setting', { key, valueJson: JSON.stringify(val) }).catch(() => {});
   }
 
-  async function installExt(ext: RepoExtension) {
-    if (!catalog) return;
-    busy = true; errorMsg = '';
+  // Lazy load per tab/section
+  $effect(() => {
+    if (activeTab === 'browse') {
+      invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null })
+        .then((v) => (savedRepos = v))
+        .catch(() => {});
+      invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null })
+        .then((v) => (cachedCatalogs = v))
+        .catch(() => {});
+      if (mediaTab === 'anime') {
+        invoke<ExternalRepo[]>('list_external_repos')
+          .then((v) => (externalRepos = v))
+          .catch(() => {});
+      }
+    } else if (activeTab === 'history' || (activeTab === 'updates' && layout === 'Yōkai')) {
+      invoke<HistoryEntry[]>('list_reading_history', { contentType: null })
+        .then((v) => (historyItems = v))
+        .catch(() => {});
+    }
+  });
+
+  function openMoreSection(sec: MoreSection) {
+    moreSection = sec;
+    if (sec === 'sync') {
+      invoke<SyncOverview>('nox_sync_overview').then((v) => (syncInfo = v)).catch(() => {});
+    } else if (sec === 'local') {
+      invoke<LocalItem[]>('scan_local_folder', { customPath: null }).then((v) => (localItems = v)).catch(() => {});
+    } else if (sec === 'translation' && aiProviders.length === 0) {
+      invoke<any[]>('list_ai_providers').then((v) => (aiProviders = v)).catch(() => {});
+    } else if (sec === 'telegram') {
+      invoke<any>('telegram_status').then((v) => (telegramInfo = v)).catch(() => {});
+    } else if (sec === 'settings') {
+      invoke<any>('get_bridge_status').then((v) => (bridgeInfo = v)).catch(() => {});
+    }
+  }
+
+  async function addRepository() {
+    const url = newRepoUrl.trim();
+    if (!url) return;
+    busy = true;
     try {
-      const rec = await invoke<InstalledExt>('install_extension', { repoUrl: catalog.repoUrl, entry: ext });
+      const cat = await invoke<RepoCatalog>('add_or_fetch_repo', { url, mediaType: mediaTab });
+      savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
+      cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
+      newRepoUrl = '';
+      showRepoModal = false;
+      browseTab = 'extensions';
+      notify(`${cat.name} (${cat.extensionCount} ${t.extensionsCount})`);
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro ao adicionar repositório.', 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function removeRepository(url: string) {
+    await invoke('remove_extension_repo', { url });
+    savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
+    cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
+    notify('Repositório removido.');
+  }
+
+  async function refreshAllRepos() {
+    if (savedRepos.length === 0) return;
+    busy = true;
+    try {
+      for (const r of savedRepos) {
+        await invoke('add_or_fetch_repo', { url: r.url, mediaType: r.mediaType || 'manga' });
+      }
+      cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
+      savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
+      notify('Repositórios atualizados.');
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Falha ao atualizar.', 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function installSingleExtension(ext: RepoExtension) {
+    busy = true;
+    const taskId = `ext:${ext.pkgName}`;
+    downloads = [
+      { id: taskId, title: ext.name, subtitle: `v${ext.versionName}`, progress: 30, status: 'running' },
+      ...downloads.filter((d) => d.id !== taskId),
+    ];
+    try {
+      await invoke<InstalledExt>('install_extension', {
+        repoUrl: ext.repoUrl || cachedCatalogs[0]?.repoUrl || '',
+        entry: ext,
+      });
       installed = await invoke<InstalledExt[]>('list_installed_extensions');
-      activeExtPkg = rec.pkgName;
-      activeSourceId = rec.sources[0]?.id ?? '';
-      statusMsg = `${rec.name} installed (strict JDK 21 verified)`;
-    } catch (e) { setError(e); } finally { busy = false; }
+      downloads = downloads.map((d) => (d.id === taskId ? { ...d, progress: 100, status: 'done' } : d));
+      notify(`${ext.name} instalada.`);
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : 'Falha ao instalar extensão.';
+      downloads = downloads.map((d) => (d.id === taskId ? { ...d, status: 'error', error: msg } : d));
+      notify(msg, 'err');
+    } finally {
+      busy = false;
+    }
   }
 
-  async function addExtRepoOptionC() {
+  async function removeSingleExtension(pkgName: string) {
+    try {
+      await invoke('remove_extension', { pkgName });
+      installed = await invoke<InstalledExt[]>('list_installed_extensions');
+      notify('Extensão removida.');
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Falha ao remover.', 'err');
+    }
+  }
+
+  async function runBatchInstall() {
+    const queue = allExtensionsForMedia.filter((e) => {
+      if (!showNsfw && e.isNsfw) return false;
+      if (installedByPkg.has(e.pkgName)) return false;
+      return !!batchSelectedLangs[canonicalizeLang(e.lang)];
+    });
+    if (queue.length === 0) return;
+    batchRunning = true;
+    batchCancelRequested = false;
+    batchProgress = { done: 0, total: queue.length, current: '', failed: 0 };
+    for (const ext of queue) {
+      if (batchCancelRequested) break;
+      batchProgress = { ...batchProgress, current: ext.name };
+      try {
+        await invoke<InstalledExt>('install_extension', {
+          repoUrl: ext.repoUrl || cachedCatalogs[0]?.repoUrl || '',
+          entry: ext,
+        });
+      } catch {
+        batchProgress = { ...batchProgress, failed: batchProgress.failed + 1 };
+      }
+      batchProgress = { ...batchProgress, done: batchProgress.done + 1 };
+    }
+    installed = await invoke<InstalledExt[]>('list_installed_extensions');
+    batchRunning = false;
+    showBatchModal = false;
+    notify(`Instalação em massa concluída (${batchProgress.done - batchProgress.failed}/${batchProgress.total}).`);
+  }
+
+  async function addExternalRepo() {
     if (!externalUrl.trim()) return;
-    busy = true; errorMsg = '';
+    busy = true;
     try {
       const added = await invoke<ExternalRepo>('add_external_repo', {
         url: externalUrl.trim(),
-        forcedFormat: externalFormat || null,
+        forcedFormat: null,
       });
       externalRepos = await invoke<ExternalRepo[]>('list_external_repos');
       externalUrl = '';
-      statusMsg = `${added.format}: ${added.name} (${added.itemCount})`;
-    } catch (e) { setError(e); } finally { busy = false; }
+      notify(`${added.format}: ${added.name}`);
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'URL de repositório inválida.', 'err');
+    } finally {
+      busy = false;
+    }
   }
 
-  async function doToggleExtRepo(id: string, enabled: boolean) {
-    await invoke('toggle_external_repo', { id, enabled });
-    externalRepos = await invoke<ExternalRepo[]>('list_external_repos');
+  function toggleEnabledLang(code: string) {
+    if (enabledExtLangs.includes(code)) {
+      if (enabledExtLangs.length === 1) return;
+      enabledExtLangs = enabledExtLangs.filter((l) => l !== code);
+    } else {
+      enabledExtLangs = [...enabledExtLangs, code];
+    }
+    saveSetting('ext.enabledLangs', enabledExtLangs);
   }
 
-  async function doRemoveExtRepo(id: string) {
-    await invoke('remove_external_repo', { id });
-    externalRepos = await invoke<ExternalRepo[]>('list_external_repos');
+  async function openSource(pkgName: string, sourceId: string, name: string) {
+    activeExtPkg = pkgName;
+    activeSourceId = sourceId;
+    activeSourceName = name;
+    selectedWork = null;
+    workChapters = [];
+    searchResults = [];
+    browseQuery = '';
+    await runSourceSearch();
   }
 
-  async function runMangaSearch() {
+  async function runSourceSearch() {
     if (!activeExtPkg || !activeSourceId) return;
-    busy = true; errorMsg = '';
+    busy = true;
     try {
       const res: any = await invoke('search_manga', {
-        pkgName: activeExtPkg, sourceId: activeSourceId, query: mangaQuery, page: 1,
+        pkgName: activeExtPkg,
+        sourceId: activeSourceId,
+        query: browseQuery,
+        page: 1,
       });
       searchResults = res?.mangas ?? [];
-      for (const m of searchResults.slice(0, 10)) {
+      for (const m of searchResults.slice(0, 12)) {
         if (m.thumbnailUrl && !coverCache[m.thumbnailUrl]) {
-          invoke<any>('fetch_cover_image', { pkgName: activeExtPkg, sourceId: activeSourceId, url: m.thumbnailUrl })
-            .then((img) => { if (img?.dataBase64) coverCache = { ...coverCache, [m.thumbnailUrl]: `data:${img.mime};base64,${img.dataBase64}` }; })
+          invoke<any>('fetch_cover_image', {
+            pkgName: activeExtPkg,
+            sourceId: activeSourceId,
+            url: m.thumbnailUrl,
+          })
+            .then((img) => {
+              if (img?.dataBase64) {
+                coverCache = {
+                  ...coverCache,
+                  [m.thumbnailUrl]: `data:${img.mime};base64,${img.dataBase64}`,
+                };
+              }
+            })
             .catch(() => {});
         }
       }
-    } catch (e) { setError(e); } finally { busy = false; }
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro na busca.', 'err');
+    } finally {
+      busy = false;
+    }
   }
 
-  async function openManga(m: any) {
-    selectedManga = m; busy = true; errorMsg = '';
+  async function openWorkDetails(work: any) {
+    selectedWork = work;
+    workSynopsisExpanded = false;
+    busy = true;
     try {
-      chapters = await invoke<any[]>('get_chapter_list', { pkgName: activeExtPkg, sourceId: activeSourceId, mangaUrl: m.url });
-    } catch (e) { setError(e); } finally { busy = false; }
+      const details: any = await invoke('get_manga_details', {
+        pkgName: activeExtPkg,
+        sourceId: activeSourceId,
+        mangaUrl: work.url,
+        title: work.title || '',
+      }).catch(() => null);
+      if (details) selectedWork = { ...work, ...details };
+      const chs: any[] = await invoke('get_chapter_list', {
+        pkgName: activeExtPkg,
+        sourceId: activeSourceId,
+        mangaUrl: work.url,
+        title: work.title || '',
+      });
+      workChapters = Array.isArray(chs) ? chs : [];
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro ao carregar capítulos.', 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  function isInLibrary(url: string): boolean {
+    return libraryItems.some((it) => it.url === url);
+  }
+
+  async function toggleFavorite(work: any) {
+    const stableId = `${mediaTab}:${activeSourceId}:${work.url}`;
+    if (isInLibrary(work.url)) {
+      await invoke('remove_library_item', { stableId }).catch(() => {});
+      libraryItems = await invoke<LibraryItem[]>('list_library', { contentType: null });
+      notify('Removido da biblioteca.');
+      return;
+    }
+    const item: LibraryItem = {
+      stableId,
+      contentType: mediaTab,
+      sourceId: Number(activeSourceId) || 0,
+      url: work.url,
+      title: work.title || 'Sem título',
+      author: work.author || null,
+      coverUrl: coverCache[work.thumbnailUrl] || work.thumbnailUrl || null,
+      category: 'Default',
+      favorite: true,
+      chaptersRead: 0,
+      chaptersTotal: workChapters.length,
+    };
+    await invoke('upsert_library_item', { item });
+    libraryItems = await invoke<LibraryItem[]>('list_library', { contentType: null });
+    notify('Adicionado à biblioteca!');
   }
 
   async function openChapter(ch: any) {
-    activeChapter = ch; pageIdx = 0; busy = true; errorMsg = '';
-    try {
-      pages = await invoke<any[]>('get_page_list', { pkgName: activeExtPkg, sourceId: activeSourceId, chapterUrl: ch.url });
-      if (pages.length > 0) await loadPage(0);
-    } catch (e) { setError(e); } finally { busy = false; }
-  }
-
-  async function loadPage(i: number) {
-    const p = pages[i];
-    if (!p) return;
-    pageIdx = i;
-    const img: any = await invoke('fetch_page_image', { pkgName: activeExtPkg, sourceId: activeSourceId, page: p });
-    pageImgData = `data:${img.mime};base64,${img.dataBase64}`;
-  }
-  async function nextPage() { if (pageIdx + 1 < pages.length) await loadPage(pageIdx + 1); }
-  async function prevPage() { if (pageIdx > 0) await loadPage(pageIdx - 1); }
-
-  async function testSmartLang() {
-    langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode });
-  }
-
-  async function refreshSync() {
-    syncInfo = await invoke<SyncOverview>('nox_sync_overview');
-  }
-  async function renewPairingCode() {
-    syncInfo = await invoke<SyncOverview>('nox_sync_renew_code');
-  }
-  async function scanSyncLan() {
+    activeChapter = ch;
+    readerPageIdx = 0;
+    readerImgSrc = '';
     busy = true;
-    try { lanPeers = await invoke<any[]>('nox_sync_scan_lan'); } catch (e) { setError(e); } finally { busy = false; }
-  }
-
-  async function checkUpdates() {
-    if (!updateManifestUrl.trim()) return;
-    busy = true; errorMsg = '';
     try {
-      updateResult = await invoke('check_for_updates', { manifestUrl: updateManifestUrl.trim(), allowPrerelease: false });
-    } catch (e) { setError(e); } finally { busy = false; }
-  }
-
-  async function playMpv() {
-    if (!mediaInput.trim()) return;
-    try {
-      const sock = await invoke<string>('play_with_mpv', {
-        req: { source: mediaInput.trim(), title: 'Project Nox Playback', startSeconds: 0, speed: 1.0, subtitlePaths: [], headers: {}, hwAccel: true },
+      const list: any[] = await invoke('get_page_list', {
+        pkgName: activeExtPkg,
+        sourceId: activeSourceId,
+        chapterUrl: ch.url,
+        chapterName: ch.name || '',
       });
-      statusMsg = `mpv launched (${sock})`;
-    } catch (e) { setError(e); }
+      readerPages = Array.isArray(list) ? list : [];
+      if (readerPages.length > 0) await loadReaderPage(0);
+      invoke('record_reading_history', {
+        item: {
+          contentType: mediaTab,
+          mangaTitle: selectedWork?.title || '',
+          mangaUrl: selectedWork?.url || '',
+          chapterName: ch.name || '',
+          chapterUrl: ch.url,
+          sourcePkg: activeExtPkg,
+          sourceId: activeSourceId,
+          coverUrl: coverCache[selectedWork?.thumbnailUrl] || null,
+          pageIndex: 0,
+          readAt: new Date().toISOString(),
+        },
+      }).catch(() => {});
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro ao abrir capítulo.', 'err');
+    } finally {
+      busy = false;
+    }
   }
 
-  async function refreshLocal() {
-    localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
+  async function loadReaderPage(i: number) {
+    const p = readerPages[i];
+    if (!p) return;
+    readerPageIdx = i;
+    const img: any = await invoke('fetch_page_image', {
+      pkgName: activeExtPkg,
+      sourceId: activeSourceId,
+      page: { index: p.index ?? i, url: p.url || '', imageUrl: p.imageUrl || '' },
+    });
+    readerImgSrc = `data:${img.mime};base64,${img.dataBase64}`;
   }
+
+  async function nextReaderPage() {
+    if (readerPageIdx + 1 < readerPages.length) await loadReaderPage(readerPageIdx + 1);
+  }
+  async function prevReaderPage() {
+    if (readerPageIdx > 0) await loadReaderPage(readerPageIdx - 1);
+  }
+
+  async function openSupportLivePix() {
+    try {
+      await invoke('open_external_url', { url: 'https://livepix.gg/projectnox' });
+    } catch (e) {
+      notify('Abra https://livepix.gg/projectnox no seu navegador.', 'err');
+    }
+  }
+
+  const pageTitle = $derived.by(() => {
+    if (activeTab === 'library') return t.library;
+    if (activeTab === 'updates') return layout === 'Yōkai' ? t.recents : t.updates;
+    if (activeTab === 'history') return t.history;
+    if (activeTab === 'browse') return t.browse;
+    if (moreSection === 'sync') return t.syncTitle;
+    if (moreSection === 'downloads') return t.downloads;
+    if (moreSection === 'categories') return t.categories;
+    if (moreSection === 'stats') return t.stats;
+    if (moreSection === 'local') return t.localFolder;
+    if (moreSection === 'telegram') return t.telegram;
+    if (moreSection === 'translation') return t.translation;
+    if (moreSection === 'backup') return t.backup;
+    if (moreSection === 'settings') return t.settings;
+    if (moreSection === 'about') return t.about;
+    return t.more;
+  });
 </script>
 
-<div class="app theme-{theme} layout-{layout.toLowerCase()}" dir={isRtl ? 'rtl' : 'ltr'}>
-  <!-- Cosmic white-flake background (pauses when hidden / reduced motion) -->
-  {#if theme !== 'light'}
-    <div class="cosmic-bg" class:paused={motionPaused} aria-hidden="true">
-      {#each flakes as f}
-        <span
-          class="flake"
-          style="left:{f.x}%;width:{f.size}px;height:{f.size}px;animation-delay:-{f.delay}s;animation-duration:{f.dur}s"
-        ></span>
-      {/each}
-    </div>
-  {/if}
+<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()}" dir={isRtl ? 'rtl' : 'ltr'}>
+  <CosmicBackground {theme} paused={motionPaused} />
 
-  <aside class="sidebar" class:collapsed={sidebarCollapsed}>
-    <div class="brand">
-      <button class="collapse-btn" onclick={() => (sidebarCollapsed = !sidebarCollapsed)} title="Toggle sidebar">
-        {sidebarCollapsed ? '»' : '«'}
-      </button>
-      {#if !sidebarCollapsed}
-        <span class="brand-name">Project Nox</span>
-        <span class="ver-pill">v{appInfo?.version ?? '0.4.1'}</span>
+  <!-- Adaptive Navigation Rail matching Android -->
+  <aside class="nav-rail" class:collapsed={railCollapsed && layout !== 'Yōkai'}>
+    <div class="brand-row">
+      <img src="/nox-logo.png" alt="Project Nox" class="brand-logo" />
+      {#if !railCollapsed && layout !== 'Yōkai'}
+        <div class="brand-text">
+          <span class="brand-title">Project Nox</span>
+          <span class="brand-ver">v{appInfo.version}</span>
+        </div>
       {/if}
+      <button
+        class="rail-toggle"
+        onclick={() => (railCollapsed = !railCollapsed)}
+        title={railCollapsed ? 'Expandir' : 'Recolher'}
+      >
+        <Icon name="panelLeft" size={18} />
+      </button>
     </div>
 
-    <nav>
-      <button class:active={activeTab === 'library'} onclick={() => (activeTab = 'library')}>📚 {#if !sidebarCollapsed}{t.library}{/if}</button>
-      <button class:active={activeTab === 'browse'} onclick={() => (activeTab = 'browse')}>🧭 {#if !sidebarCollapsed}{t.browse}{/if}</button>
-      <button class:active={activeTab === 'local'} onclick={() => (activeTab = 'local')}>📂 {#if !sidebarCollapsed}{t.localFolder}{/if}</button>
-      <button class:active={activeTab === 'sync'} onclick={() => { activeTab = 'sync'; refreshSync(); }}>🔄 {#if !sidebarCollapsed}{t.sync}{/if}</button>
-      <button class:active={activeTab === 'translation'} onclick={() => (activeTab = 'translation')}>🌐 {#if !sidebarCollapsed}{t.translation}{/if}</button>
-      <button class:active={activeTab === 'player'} onclick={() => (activeTab = 'player')}>🎬 {#if !sidebarCollapsed}{t.playerTitle}{/if}</button>
-      <button class:active={activeTab === 'more'} onclick={() => (activeTab = 'more')}>⚙️ {#if !sidebarCollapsed}{t.more}{/if}</button>
+    <nav class="rail-items" aria-label="Navegação principal">
+      {#each visibleTabs as item}
+        <button
+          class="rail-btn"
+          class:active={activeTab === item.id}
+          onclick={() => {
+            activeTab = item.id;
+            if (item.id === 'more') moreSection = 'root';
+          }}
+          title={railCollapsed ? item.label : undefined}
+        >
+          <Icon name={item.icon} size={22} />
+          {#if !railCollapsed || layout === 'Yōkai'}
+            <span>{item.label}</span>
+          {/if}
+          {#if item.id === 'browse' && updatesExtensionsFiltered.length > 0}
+            <span class="rail-badge">{updatesExtensionsFiltered.length}</span>
+          {/if}
+        </button>
+      {/each}
     </nav>
+
+    {#if layout !== 'Yōkai' && !railCollapsed}
+      <div class="rail-footer">
+        <button
+          class="rail-btn"
+          onclick={() => {
+            activeTab = 'more';
+            openMoreSection('sync');
+          }}
+        >
+          <Icon name="sync" size={20} />
+          <span>{t.syncTitle}</span>
+        </button>
+      </div>
+    {/if}
   </aside>
 
-  <main class="main">
+  <!-- Main column -->
+  <main class="main-col">
+    <!-- Transparent cosmic top bar -->
     <header class="topbar">
-      <div class="media-switch">
-        <button class:selected={mediaTab === 'manga'} onclick={() => (mediaTab = 'manga')}>{t.manga}</button>
-        <button class:selected={mediaTab === 'anime'} onclick={() => (mediaTab = 'anime')}>{t.anime}</button>
-        <button class:selected={mediaTab === 'novel'} onclick={() => (mediaTab = 'novel')}>{t.novel}</button>
+      <div class="topbar-left">
+        {#if activeTab === 'more' && moreSection !== 'root'}
+          <button class="icon-btn" onclick={() => (moreSection = 'root')} title="Voltar">
+            <Icon name="back" size={20} />
+          </button>
+        {/if}
+        <h1 class="page-title">{pageTitle}</h1>
+        {#if activeTab === 'library' && filteredLibrary.length > 0}
+          <span class="count-pill">{filteredLibrary.length}</span>
+        {/if}
+        {#if activeTab === 'browse' && browseTab === 'extensions' && filteredExtensions.length > 0}
+          <span class="count-pill">{filteredExtensions.length}</span>
+        {/if}
       </div>
-      <div class="topbar-meta">
-        <span class="badge-strict">JDK 21 Strict Verifier</span>
-        <span class="badge-layout">{layout}</span>
+
+      {#if activeTab === 'library' || activeTab === 'browse' || activeTab === 'updates' || activeTab === 'history'}
+        <div class="media-switch" role="tablist">
+          <button class="media-btn" class:selected={mediaTab === 'manga'} onclick={() => { mediaTab = 'manga'; selectedWork = null; activeSourceId = ''; }}>
+            <Icon name="manga" size={16} /> <span>{t.manga}</span>
+          </button>
+          <button class="media-btn" class:selected={mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; selectedWork = null; activeSourceId = ''; }}>
+            <Icon name="anime" size={16} /> <span>{t.anime}</span>
+          </button>
+          <button class="media-btn" class:selected={mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; selectedWork = null; activeSourceId = ''; }}>
+            <Icon name="novel" size={16} /> <span>{t.novel}</span>
+          </button>
+        </div>
+      {/if}
+
+      <div class="topbar-actions">
+        {#if activeTab === 'browse' && browseTab === 'extensions'}
+          <button class="icon-btn" onclick={() => (showLangFilterModal = true)} title={t.selectedLanguages}>
+            <Icon name="globe" size={20} />
+          </button>
+          <button class="icon-btn" onclick={() => (showExtMenu = !showExtMenu)} title="Opções">
+            <Icon name="dots" size={22} />
+          </button>
+          {#if showExtMenu}
+            <div class="dropdown-menu">
+              <button class="dropdown-item" onclick={() => { showExtMenu = false; showRepoModal = true; }}>
+                <Icon name="plus" size={18} /> <span>{t.manageRepos}</span>
+              </button>
+              <button class="dropdown-item" onclick={() => {
+                showExtMenu = false;
+                const init: Record<string, boolean> = {};
+                for (const opt of batchLangOptions) init[opt.code] = extMatchesEnabledLangs(opt.code, enabledExtLangs);
+                batchSelectedLangs = init;
+                showBatchModal = true;
+              }}>
+                <Icon name="download" size={18} /> <span>{t.batchInstall}</span>
+              </button>
+              <button class="dropdown-item" onclick={() => { showExtMenu = false; refreshAllRepos(); }}>
+                <Icon name="refresh" size={18} /> <span>{t.refresh}</span>
+              </button>
+            </div>
+          {/if}
+        {/if}
+        {#if layout === 'Yōkai'}
+          <button class="icon-btn" onclick={() => (showYokaiOverflow = true)} title={t.more}>
+            <Icon name="more" size={22} />
+          </button>
+        {/if}
       </div>
     </header>
 
-    {#if errorMsg}
-      <div class="banner error">{errorMsg} <button onclick={() => (errorMsg = '')}>×</button></div>
-    {/if}
-    {#if statusMsg}
-      <div class="banner ok">{statusMsg} <button onclick={() => (statusMsg = '')}>×</button></div>
-    {/if}
-
-    <section class="content">
-      {#if activeChapter}
-        <div class="reader">
-          <div class="reader-bar">
-            <button onclick={() => { activeChapter = null; pages = []; pageImgData = ''; }}>← Esc</button>
-            <span>{activeChapter.name} ({pageIdx + 1}/{pages.length})</span>
-            <select bind:value={readerMode}>
-              <option value="paginated">Paginated</option>
-              <option value="double">Double</option>
-              <option value="webtoon">Webtoon</option>
-            </select>
-            <label>B <input type="range" min="50" max="150" bind:value={readerBrightness} /></label>
-            <label>C <input type="range" min="50" max="150" bind:value={readerContrast} /></label>
-            <button onclick={prevPage} disabled={pageIdx <= 0}>◀</button>
-            <button onclick={nextPage} disabled={pageIdx + 1 >= pages.length}>▶</button>
+    <div class="content-scroll">
+      <!-- === LIBRARY === -->
+      {#if activeTab === 'library'}
+        <div class="toolbar-row">
+          <div class="search-box">
+            <Icon name="search" size={18} />
+            <input type="text" placeholder={t.search} bind:value={libSearch} />
+            {#if libSearch}
+              <button class="icon-btn" style="width:28px;height:28px" onclick={() => (libSearch = '')}>
+                <Icon name="close" size={15} />
+              </button>
+            {/if}
           </div>
-          {#if pageImgData}
-            <img
-              class="page-img"
-              src={pageImgData}
-              alt="Page {pageIdx + 1}"
-              style="filter: brightness({readerBrightness}%) contrast({readerContrast}%)"
-            />
+          {#if filteredLibrary.length > 0}
+            <button class="btn btn-tonal" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
+              <Icon name="folder" size={16} /> <span>{t.localFolder}</span>
+            </button>
           {/if}
         </div>
-      {:else if activeTab === 'library'}
-        <div class="row-gap">
-          <input class="input" placeholder={t.search} bind:value={libFilter} />
-          <label class="chk"><input type="checkbox" bind:checked={skipDupe} /> skipDupe</label>
-        </div>
+
         {#if filteredLibrary.length === 0}
-          <div class="empty">{t.noItems}</div>
+          <div class="empty-state">
+            <div class="empty-icon-ring"><Icon name="library" size={34} /></div>
+            <h3>{t.noLibraryTitle}</h3>
+            <p>{t.noLibraryDesc}</p>
+            <div style="display:flex;gap:10px;margin-top:8px;">
+              <button class="btn btn-primary" onclick={() => { activeTab = 'browse'; browseTab = 'extensions'; }}>
+                <Icon name="browse" size={16} /> <span>{t.browse}</span>
+              </button>
+              <button class="btn btn-tonal" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
+                <Icon name="folder" size={16} /> <span>{t.localFolder}</span>
+              </button>
+            </div>
+          </div>
         {:else}
-          <div class="grid">
-            {#each filteredLibrary as item (item.stableId)}
-              <div class="card">
-                <div class="card-title">{item.title}</div>
-                <div class="card-sub">{item.category} • {item.chaptersRead}/{item.chaptersTotal}</div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-      {:else if activeTab === 'browse'}
-        <h2>{t.extensions}</h2>
-        <div class="row-gap">
-          <input class="input grow" placeholder="https://.../index.min.json or index.pb" bind:value={repoUrl} />
-          <button class="btn primary" onclick={loadRepo} disabled={busy}>{t.addRepo}</button>
-        </div>
-        {#if catalog}
-          <div class="row-gap">
-            <input class="input" placeholder={t.search} bind:value={extSearch} />
-            <select bind:value={extBatchLang}>
-              <option value="all">All ({catalog.extensions.length})</option>
-              {#each availableLangs as l}<option value={l}>{l}</option>{/each}
-            </select>
-            <label class="chk"><input type="checkbox" bind:checked={showNsfw} /> +18</label>
-          </div>
-          <div class="list">
-            {#each filteredCatalog as ext (ext.pkgName)}
-              <div class="list-row">
-                <div><strong>{ext.name}</strong> <span class="muted">{ext.lang} • v{ext.versionName}</span></div>
-                <button class="btn" onclick={() => installExt(ext)} disabled={busy}>Install</button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        {#if installed.length > 0}
-          <h3>Installed ({installed.length})</h3>
-          <div class="row-gap">
-            <select bind:value={activeExtPkg} onchange={() => { activeSourceId = installed.find((i) => i.pkgName === activeExtPkg)?.sources[0]?.id ?? ''; }}>
-              {#each installed as i}<option value={i.pkgName}>{i.name} (v{i.versionName})</option>{/each}
-            </select>
-            <input class="input grow" placeholder="Search title..." bind:value={mangaQuery} />
-            <button class="btn primary" onclick={runMangaSearch} disabled={busy}>{t.search}</button>
-          </div>
-          <div class="grid">
-            {#each searchResults as m}
-              <button class="card manga-card" onclick={() => openManga(m)}>
-                {#if coverCache[m.thumbnailUrl]}<img src={coverCache[m.thumbnailUrl]} alt={m.title} />{/if}
-                <div class="card-title">{m.title}</div>
+          <div class="media-grid">
+            {#each filteredLibrary as item}
+              <button class="media-card" onclick={() => { selectedWork = item; activeTab = 'browse'; }}>
+                <div class="cover-wrap">
+                  {#if item.coverUrl}
+                    <img src={item.coverUrl} alt={item.title} loading="lazy" />
+                  {:else}
+                    <div class="cover-fallback">{item.title.slice(0, 1).toUpperCase()}</div>
+                  {/if}
+                  {#if item.chaptersTotal > item.chaptersRead}
+                    <span class="unread-badge">{item.chaptersTotal - item.chaptersRead}</span>
+                  {/if}
+                  <div class="cover-scrim">
+                    <span class="cover-title">{item.title}</span>
+                  </div>
+                </div>
               </button>
             {/each}
           </div>
-          {#if selectedManga}
-            <div class="detail-box">
-              <h3>{selectedManga.title}</h3>
-              <p class="muted">{selectedManga.author ?? ''}</p>
-              <div class="list">
-                {#each chapters as ch}
-                  <div class="list-row">
-                    <span>{ch.name}</span>
-                    <button class="btn" onclick={() => openChapter(ch)}>Read</button>
+        {/if}
+
+      <!-- === UPDATES (or Recents in Yōkai) === -->
+      {:else if activeTab === 'updates'}
+        {#if layout === 'Yōkai' && historyItems.length > 0}
+          <div class="chapter-list">
+            {#each historyItems as h}
+              <div class="chapter-row">
+                <div>
+                  <strong>{h.mangaTitle}</strong>
+                  <div style="font-size:12px;color:var(--text-dim)">{h.chapterName}</div>
+                </div>
+                <span style="font-size:12px;color:var(--text-dim)">{new Date(h.readAt).toLocaleDateString()}</span>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <div class="empty-state">
+            <div class="empty-icon-ring"><Icon name="updates" size={34} /></div>
+            <h3>{t.noUpdatesTitle}</h3>
+            <p>Quando seus favoritos receberem novos capítulos ou episódios, eles aparecerão aqui.</p>
+          </div>
+        {/if}
+
+      <!-- === HISTORY === -->
+      {:else if activeTab === 'history'}
+        {#if historyItems.length === 0}
+          <div class="empty-state">
+            <div class="empty-icon-ring"><Icon name="history" size={34} /></div>
+            <h3>{t.noHistoryTitle}</h3>
+            <p>Suas leituras e episódios assistidos aparecerão automaticamente aqui.</p>
+          </div>
+        {:else}
+          <div class="chapter-list">
+            {#each historyItems as h}
+              <div class="chapter-row">
+                <div>
+                  <strong style="font-size:14px">{h.mangaTitle}</strong>
+                  <div style="font-size:12.5px;color:var(--text-dim)">{h.chapterName}</div>
+                </div>
+                <span style="font-size:12px;color:var(--text-dim)">{new Date(h.readAt).toLocaleString()}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+      <!-- === BROWSE === -->
+      {:else if activeTab === 'browse'}
+        {#if !activeSourceId}
+          <div class="subtabs-bar" role="tablist">
+            <button class="subtab" class:active={browseTab === 'sources'} onclick={() => (browseTab = 'sources')}>
+              <Icon name="globe" size={16} /> <span>{t.sources}</span>
+            </button>
+            <button class="subtab" class:active={browseTab === 'extensions'} onclick={() => (browseTab = 'extensions')}>
+              <Icon name="ext" size={16} /> <span>{t.extensions}</span>
+            </button>
+            <button class="subtab" class:active={browseTab === 'migrate'} onclick={() => (browseTab = 'migrate')}>
+              <Icon name="swap" size={16} /> <span>{t.migrate}</span>
+            </button>
+            <button class="subtab" class:active={browseTab === 'feed'} onclick={() => (browseTab = 'feed')}>
+              <Icon name="rss" size={16} /> <span>{t.feed}</span>
+            </button>
+          </div>
+        {/if}
+
+        {#if activeSourceId && selectedWork}
+          <!-- Work Details (Addendum 1 #4 redesign) -->
+          <div style="margin-bottom:12px">
+            <button class="btn btn-ghost btn-sm" onclick={() => (selectedWork = null)}>
+              <Icon name="back" size={16} /> <span>Voltar</span>
+            </button>
+          </div>
+          <div class="details-hero">
+            {#if coverCache[selectedWork.thumbnailUrl]}
+              <img class="details-cover" src={coverCache[selectedWork.thumbnailUrl]} alt={selectedWork.title} />
+            {:else}
+              <div class="details-cover cover-fallback">{(selectedWork.title || '?').slice(0, 1)}</div>
+            {/if}
+            <div class="details-info">
+              <h2 class="details-title">{selectedWork.title}</h2>
+              <div class="details-meta">
+                {#if selectedWork.author}<span>{selectedWork.author}</span>{/if}
+                <span>• {activeSourceName}</span>
+                {#if selectedWork.status}<span>• {selectedWork.status}</span>{/if}
+              </div>
+              <div class="details-actions">
+                <button class="btn {isInLibrary(selectedWork.url) ? 'btn-accent' : 'btn-primary'}" onclick={() => toggleFavorite(selectedWork)}>
+                  <Icon name={isInLibrary(selectedWork.url) ? 'heart' : 'heartOutline'} size={16} />
+                  <span>{isInLibrary(selectedWork.url) ? t.inLibrary : t.favorite}</span>
+                </button>
+                {#if workChapters.length > 0}
+                  <button class="btn btn-accent" onclick={() => openChapter(workChapters[workChapters.length - 1])}>
+                    <Icon name="play" size={16} /> <span>{t.continueReading}</span>
+                  </button>
+                {/if}
+              </div>
+              {#if selectedWork.description}
+                <p class="details-synopsis">
+                  {workSynopsisExpanded ? selectedWork.description : selectedWork.description.slice(0, 260) + (selectedWork.description.length > 260 ? '…' : '')}
+                </p>
+                {#if selectedWork.description.length > 260}
+                  <button class="btn btn-ghost btn-sm" style="align-self:flex-start" onclick={() => (workSynopsisExpanded = !workSynopsisExpanded)}>
+                    {workSynopsisExpanded ? t.showLess : t.showMore}
+                  </button>
+                {/if}
+              {/if}
+            </div>
+          </div>
+
+          <div class="section-heading">
+            <span>{mediaTab === 'anime' ? t.episodes : t.chapters} ({workChapters.length})</span>
+          </div>
+          <div class="chapter-list">
+            {#each workChapters as ch}
+              <button class="chapter-row" onclick={() => openChapter(ch)}>
+                <span style="font-weight:500">{ch.name}</span>
+                <span style="font-size:12px;color:var(--text-dim)">{ch.scanlator || ''}</span>
+              </button>
+            {/each}
+          </div>
+
+        {:else if activeSourceId}
+          <!-- Source search results -->
+          <div class="toolbar-row">
+            <button class="btn btn-ghost btn-sm" onclick={() => (activeSourceId = '')}>
+              <Icon name="back" size={16} /> <span>{activeSourceName}</span>
+            </button>
+            <div class="search-box">
+              <Icon name="search" size={18} />
+              <input
+                type="text"
+                placeholder={t.search}
+                bind:value={browseQuery}
+                onkeydown={(e) => e.key === 'Enter' && runSourceSearch()}
+              />
+            </div>
+            <button class="btn btn-primary" onclick={runSourceSearch} disabled={busy}>
+              <Icon name="search" size={16} /> <span>{t.search}</span>
+            </button>
+          </div>
+          <div class="media-grid">
+            {#each searchResults as m}
+              <button class="media-card" onclick={() => openWorkDetails(m)}>
+                <div class="cover-wrap">
+                  {#if coverCache[m.thumbnailUrl]}
+                    <img src={coverCache[m.thumbnailUrl]} alt={m.title} loading="lazy" />
+                  {:else}
+                    <div class="cover-fallback">{(m.title || '?').slice(0, 1).toUpperCase()}</div>
+                  {/if}
+                  <div class="cover-scrim">
+                    <span class="cover-title">{m.title}</span>
+                  </div>
+                </div>
+              </button>
+            {/each}
+          </div>
+
+        {:else if browseTab === 'sources'}
+          <div class="toolbar-row">
+            <div class="search-box">
+              <Icon name="search" size={18} />
+              <input type="text" placeholder={t.searchSources} bind:value={srcSearch} />
+            </div>
+          </div>
+
+          {#if installedSourcesList.length === 0 && !srcSearch.trim()}
+            <div class="ext-grid" style="margin-bottom:14px">
+              <button class="surface-card" style="display:flex;align-items:center;gap:12px;text-align:start;cursor:pointer" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
+                <div class="empty-icon-ring" style="width:42px;height:42px;margin:0">
+                  <Icon name="folder" size={20} />
+                </div>
+                <div style="flex:1;min-width:0">
+                  <div style="font-weight:600;font-size:14.5px">{t.localFolder}</div>
+                  <div style="font-size:12px;color:var(--text-dim)">{t.manga}, {t.anime}, {t.novel}</div>
+                </div>
+                <Icon name="forward" size={18} />
+              </button>
+            </div>
+            <div class="empty-state" style="min-height:240px">
+              <div class="empty-icon-ring"><Icon name="globe" size={34} /></div>
+              <h3>{t.noSourcesTitle}</h3>
+              <p>{t.noSourcesDesc}</p>
+              <button class="btn btn-primary" onclick={() => (browseTab = 'extensions')}>
+                <Icon name="ext" size={16} /> <span>{t.extensions}</span>
+              </button>
+            </div>
+          {:else}
+            <div class="ext-grid">
+              {#each installedSourcesList as src}
+                <button class="surface-card" style="display:flex;align-items:center;gap:12px;text-align:start;cursor:pointer" onclick={() => openSource(src.pkgName, src.sourceId, src.name)}>
+                  <div class="empty-icon-ring" style="width:42px;height:42px;margin:0">
+                    <Icon name={mediaTab === 'anime' ? 'anime' : mediaTab === 'novel' ? 'novel' : 'manga'} size={20} />
+                  </div>
+                  <div style="flex:1;min-width:0">
+                    <div style="font-weight:600;font-size:14.5px">{src.name}</div>
+                    <div style="font-size:12px;color:var(--text-dim)">{langDisplayName(src.lang)}</div>
+                  </div>
+                  <Icon name="forward" size={18} />
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+        {:else if browseTab === 'extensions'}
+          <div class="toolbar-row">
+            <div class="search-box">
+              <Icon name="search" size={18} />
+              <input type="text" placeholder={t.searchExtensions} bind:value={extSearch} />
+              {#if extSearch}
+                <button class="icon-btn" style="width:28px;height:28px" onclick={() => (extSearch = '')}>
+                  <Icon name="close" size={15} />
+                </button>
+              {/if}
+            </div>
+            <button class="btn btn-tonal" onclick={() => (showLangFilterModal = true)}>
+              <Icon name="globe" size={16} />
+              <span>{enabledExtLangs.map(langBadge).join(' · ')}</span>
+            </button>
+            {#if allExtensionsForMedia.length > 0 || installed.length > 0}
+              <button class="btn btn-primary" onclick={() => (showRepoModal = true)}>
+                <Icon name="plus" size={16} /> <span>{t.addRepo}</span>
+              </button>
+            {/if}
+          </div>
+
+          <!-- External audiovisual ecosystems (strictly inside Anime -> Extensions, clean & discreet!) -->
+          {#if mediaTab === 'anime' && externalRepos.length > 0}
+            <div class="section-heading"><span>Add-ons externos ({externalRepos.length})</span></div>
+            <div class="ext-grid" style="margin-bottom:14px">
+              {#each externalRepos as er}
+                <div class="surface-card" style="display:flex;align-items:center;gap:12px;padding:12px 14px">
+                  <div style="flex:1;min-width:0">
+                    <div style="font-weight:600;font-size:14px">{er.name}</div>
+                    <div style="font-size:12px;color:var(--text-dim)">{er.format} • {er.itemCount} itens</div>
+                  </div>
+                  <button class="btn btn-danger btn-sm" onclick={async () => {
+                    await invoke('remove_external_repo', { id: er.id });
+                    externalRepos = await invoke<ExternalRepo[]>('list_external_repos');
+                  }}>{t.remove}</button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          {#if allExtensionsForMedia.length === 0 && installed.length === 0}
+            <div class="empty-state">
+              <div class="empty-icon-ring"><Icon name="ext" size={34} /></div>
+              <h3>{t.noReposTitle}</h3>
+              <p>{t.noReposDesc}</p>
+              <button class="btn btn-primary" onclick={() => (showRepoModal = true)}>
+                <Icon name="plus" size={16} /> <span>{t.addRepo}</span>
+              </button>
+            </div>
+          {:else}
+            {#if updatesExtensionsFiltered.length > 0}
+              <div class="section-heading"><span>{t.update} ({updatesExtensionsFiltered.length})</span></div>
+              <div class="ext-grid">
+                {#each updatesExtensionsFiltered as ext (ext.repoUrl + ext.pkgName)}
+                  <ExtensionCard
+                    {ext}
+                    isInstalled={true}
+                    hasUpdate={true}
+                    {busy}
+                    installLabel={t.install}
+                    updateLabel={t.update}
+                    removeLabel={t.uninstall}
+                    onInstall={installSingleExtension}
+                    onRemove={removeSingleExtension}
+                  />
+                {/each}
+              </div>
+            {/if}
+
+            {#if installedExtensionsFiltered.length > 0}
+              <div class="section-heading"><span>{t.installed} ({installedExtensionsFiltered.length})</span></div>
+              <div class="ext-grid">
+                {#each installedExtensionsFiltered as ext (ext.repoUrl + ext.pkgName)}
+                  <ExtensionCard
+                    {ext}
+                    isInstalled={true}
+                    {busy}
+                    installLabel={t.install}
+                    updateLabel={t.update}
+                    removeLabel={t.uninstall}
+                    onInstall={installSingleExtension}
+                    onRemove={removeSingleExtension}
+                  />
+                {/each}
+              </div>
+            {/if}
+
+            {#if availableExtensionsGrouped.length === 0 && installedExtensionsFiltered.length === 0}
+              <div class="empty-state">
+                <div class="empty-icon-ring"><Icon name="filter" size={30} /></div>
+                <h3>{t.emptyExtensionsMatch}</h3>
+                <button class="btn btn-tonal" onclick={() => (showLangFilterModal = true)}>
+                  <Icon name="globe" size={16} /> <span>{t.selectedLanguages}</span>
+                </button>
+              </div>
+            {:else}
+              {#each availableExtensionsGrouped as group}
+                <div class="section-heading">
+                  <span>{group.label} ({group.items.length})</span>
+                </div>
+                <div class="ext-grid">
+                  {#each group.items as ext (ext.repoUrl + ext.pkgName)}
+                    <ExtensionCard
+                      {ext}
+                      isInstalled={false}
+                      {busy}
+                      installLabel={t.install}
+                      updateLabel={t.update}
+                      removeLabel={t.uninstall}
+                      onInstall={installSingleExtension}
+                      onRemove={removeSingleExtension}
+                    />
+                  {/each}
+                </div>
+              {/each}
+              {#if totalAvailableUninstalled > extVisibleLimit}
+                <div style="display:flex;justify-content:center;margin-top:18px">
+                  <button class="btn btn-tonal" onclick={() => (extVisibleLimit += 120)}>
+                    Mostrar mais ({totalAvailableUninstalled - extVisibleLimit} restantes)
+                  </button>
+                </div>
+              {/if}
+            {/if}
+          {/if}
+
+        {:else if browseTab === 'migrate'}
+          <div class="empty-state">
+            <div class="empty-icon-ring"><Icon name="swap" size={32} /></div>
+            <h3>{t.migrate}</h3>
+            <p>Adicione obras à sua biblioteca para migrá-las entre fontes mantendo histórico e progresso.</p>
+          </div>
+
+        {:else if browseTab === 'feed'}
+          <div class="empty-state">
+            <div class="empty-icon-ring"><Icon name="rss" size={32} /></div>
+            <h3>{t.feed}</h3>
+            <p>Configure fontes salvas para acompanhar lançamentos recentes em um único lugar.</p>
+          </div>
+        {/if}
+
+      <!-- === MORE === -->
+      {:else if activeTab === 'more'}
+        <div class="more-wrap">
+          {#if moreSection === 'root'}
+            <div class="more-header">
+              <img src="/nox-logo.png" alt="Project Nox" class="more-logo" />
+              <div style="font-size:18px;font-weight:800">Project Nox</div>
+              <span class="more-ver-pill">v{appInfo.version}</span>
+            </div>
+
+            <div class="more-group-card">
+              <button class="pref-row highlight" onclick={() => openMoreSection('sync')}>
+                <span class="pref-icon"><Icon name="sync" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.syncTitle}</span>
+                  <span class="pref-sub">{t.syncSubtitle}</span>
+                </span>
+                <Icon name="forward" size={18} />
+              </button>
+              <button class="pref-row" onclick={() => openMoreSection('downloads')}>
+                <span class="pref-icon"><Icon name="download" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.downloads}</span>
+                  <span class="pref-sub">{downloads.length} itens na fila</span>
+                </span>
+              </button>
+              <button class="pref-row" onclick={() => openMoreSection('categories')}>
+                <span class="pref-icon"><Icon name="label" size={22} /></span>
+                <span class="pref-copy"><span class="pref-title">{t.categories}</span></span>
+              </button>
+              <button class="pref-row" onclick={() => openMoreSection('stats')}>
+                <span class="pref-icon"><Icon name="stats" size={22} /></span>
+                <span class="pref-copy"><span class="pref-title">{t.stats}</span></span>
+              </button>
+              <button class="pref-row" onclick={() => openMoreSection('local')}>
+                <span class="pref-icon"><Icon name="folder" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.localFolder}</span>
+                  <span class="pref-sub">Mangás, animes e light novels offline</span>
+                </span>
+              </button>
+            </div>
+
+            <div class="pref-divider"></div>
+
+            <div class="more-group-card">
+              <button class="pref-row" onclick={() => openMoreSection('telegram')}>
+                <span class="pref-icon"><Icon name="cloud" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.telegram}</span>
+                  <span class="pref-sub">Nuvem pessoal e extensão</span>
+                </span>
+              </button>
+              <button class="pref-row" onclick={() => openMoreSection('translation')}>
+                <span class="pref-icon"><Icon name="translate" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.translation}</span>
+                  <span class="pref-sub">Detecção inteligente de idioma e provedores</span>
+                </span>
+              </button>
+              <button class="pref-row" onclick={() => openMoreSection('backup')}>
+                <span class="pref-icon"><Icon name="storage" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.backup}</span>
+                  <span class="pref-sub">Compatível com backups .tachibk</span>
+                </span>
+              </button>
+            </div>
+
+            <div class="pref-divider"></div>
+
+            <div class="more-group-card">
+              <button class="pref-row" onclick={() => openMoreSection('settings')}>
+                <span class="pref-icon"><Icon name="settings" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.settings}</span>
+                  <span class="pref-sub">{t.appearance}, {t.layout.toLowerCase()}, {t.language.toLowerCase()}</span>
+                </span>
+                <Icon name="forward" size={16} />
+              </button>
+              <button class="pref-row highlight" onclick={openSupportLivePix}>
+                <span class="pref-icon"><Icon name="support" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.support}</span>
+                  <span class="pref-sub">{t.supportSubtitle}</span>
+                </span>
+                <Icon name="external" size={16} />
+              </button>
+              <button class="pref-row" onclick={() => openMoreSection('about')}>
+                <span class="pref-icon"><Icon name="info" size={22} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.about}</span>
+                  <span class="pref-sub">Project Nox v{appInfo.version}</span>
+                </span>
+              </button>
+            </div>
+
+          {:else if moreSection === 'sync'}
+            <div class="surface-card" style="display:flex;flex-direction:column;gap:14px">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+                <div>
+                  <div style="font-size:13.5px;color:var(--text-muted)">{t.syncSubtitle}</div>
+                </div>
+                <button class="btn btn-tonal" onclick={async () => {
+                  syncInfo = await invoke<SyncOverview>('nox_sync_renew_code');
+                }}>
+                  <Icon name="refresh" size={16} /> <span>{t.renewCode}</span>
+                </button>
+              </div>
+              {#if syncInfo}
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
+                  <div class="surface-card" style="padding:12px">
+                    <div style="font-size:12px;color:var(--text-dim)">{t.pairCode}</div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                      <div style="font-size:26px;font-weight:800;letter-spacing:0.14em;color:var(--accent)">{syncInfo.pairingCode}</div>
+                      <button class="btn btn-ghost btn-sm" onclick={() => { navigator.clipboard?.writeText(syncInfo!.pairingCode); notify('Código copiado!'); }}>Copiar</button>
+                    </div>
+                  </div>
+                  <div class="surface-card" style="padding:12px">
+                    <div style="font-size:12px;color:var(--text-dim)">Endereço na rede</div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px">
+                      <div style="font-size:14px;font-weight:600">{syncInfo.lanIps[0] ?? '127.0.0.1'}:{syncInfo.listenPort}</div>
+                      <button class="btn btn-ghost btn-sm" onclick={() => { navigator.clipboard?.writeText(`${syncInfo!.lanIps[0] ?? '127.0.0.1'}:${syncInfo!.listenPort}`); notify('Endereço copiado!'); }}>Copiar</button>
+                    </div>
+                  </div>
+                  <div class="surface-card" style="padding:12px">
+                    <div style="font-size:12px;color:var(--text-dim)">Alterações pendentes</div>
+                    <div style="font-size:22px;font-weight:700;margin-top:4px">{syncInfo.pendingOutbox}</div>
+                  </div>
+                </div>
+                <div style="display:flex;gap:10px;align-items:center">
+                  <button class="btn btn-primary" onclick={async () => {
+                    lanPeers = await invoke<any[]>('nox_sync_scan_lan').catch(() => []);
+                  }}>
+                    <Icon name="search" size={16} /> <span>{t.scanLan}</span>
+                  </button>
+                  <span style="font-size:13px;color:var(--text-dim)">{lanPeers.length} encontrados</span>
+                </div>
+                <div class="section-heading"><span>{t.pairedDevices}</span></div>
+                {#if syncInfo.trustedPeers.length === 0}
+                  <p style="margin:0;color:var(--text-dim);font-size:13.5px">{t.noPairedDevices}</p>
+                {:else}
+                  {#each syncInfo.trustedPeers as peer}
+                    <div class="chapter-row">
+                      <div>
+                        <strong>{peer.displayName}</strong>
+                        <div style="font-size:12px;color:var(--text-dim)">{peer.platform} • {peer.lastHost}:{peer.lastPort}</div>
+                      </div>
+                      {#if !peer.revoked}
+                        <button class="btn btn-danger btn-sm" onclick={async () => {
+                          await invoke('nox_sync_revoke_peer', { deviceId: peer.deviceId });
+                          syncInfo = await invoke<SyncOverview>('nox_sync_overview');
+                        }}>{t.revoke}</button>
+                      {/if}
+                    </div>
+                  {/each}
+                {/if}
+              {/if}
+            </div>
+
+          {:else if moreSection === 'downloads'}
+            {#if downloads.length === 0}
+              <div class="empty-state">
+                <div class="empty-icon-ring"><Icon name="download" size={32} /></div>
+                <h3>Fila vazia</h3>
+                <p>Extensões, capítulos e episódios em download aparecerão aqui.</p>
+              </div>
+            {:else}
+              <div class="chapter-list">
+                {#each downloads as d}
+                  <div class="chapter-row">
+                    <div>
+                      <strong>{d.title}</strong>
+                      <div style="font-size:12px;color:var(--text-dim)">{d.error || d.subtitle}</div>
+                    </div>
+                    <span class="count-pill">{d.status === 'done' ? 'Concluído' : d.status === 'error' ? 'Erro' : `${d.progress}%`}</span>
                   </div>
                 {/each}
               </div>
-            </div>
-          {/if}
-        {/if}
+            {/if}
 
-        <hr />
-        <h2>{t.externalRepos}</h2>
-        <div class="row-gap">
-          <input class="input grow" placeholder="Stremio manifest.json, Nuvio JS, CloudStream repo.json..." bind:value={externalUrl} />
-          <select bind:value={externalFormat}>
-            <option value="">Auto</option>
-            <option value="stremio">Stremio</option>
-            <option value="nuvio_js">Nuvio JS</option>
-            <option value="cloudstream">CloudStream</option>
-            <option value="aniyomi">Aniyomi</option>
-          </select>
-          <button class="btn primary" onclick={addExtRepoOptionC} disabled={busy}>{t.addRepo}</button>
-        </div>
-        <div class="list">
-          {#each externalRepos as r (r.id)}
-            <div class="list-row">
-              <div><strong>{r.name}</strong> <span class="pill">{r.format}</span> <span class="muted">({r.itemCount})</span></div>
-              <div class="row-gap">
-                <input type="checkbox" checked={r.enabled} onchange={(e) => doToggleExtRepo(r.id, (e.target as HTMLInputElement).checked)} />
-                <button class="btn danger" onclick={() => doRemoveExtRepo(r.id)}>×</button>
+          {:else if moreSection === 'categories'}
+            <div class="surface-card">
+              <h3 style="margin-top:0">{t.categories}</h3>
+              <div class="chapter-row"><span>Padrão</span><span class="count-pill">{libraryItems.length}</span></div>
+            </div>
+
+          {:else if moreSection === 'stats'}
+            <div class="ext-grid">
+              <div class="surface-card"><div style="font-size:12px;color:var(--text-dim)">Obras na biblioteca</div><div style="font-size:28px;font-weight:800;color:var(--accent)">{libraryItems.length}</div></div>
+              <div class="surface-card"><div style="font-size:12px;color:var(--text-dim)">Extensões instaladas</div><div style="font-size:28px;font-weight:800">{installed.length}</div></div>
+              <div class="surface-card"><div style="font-size:12px;color:var(--text-dim)">Itens no histórico</div><div style="font-size:28px;font-weight:800">{historyItems.length}</div></div>
+            </div>
+
+          {:else if moreSection === 'local'}
+            <div class="toolbar-row">
+              <button class="btn btn-primary" onclick={async () => {
+                localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
+                notify(`${localItems.length} arquivos locais encontrados.`);
+              }}>
+                <Icon name="refresh" size={16} /> <span>Atualizar pasta</span>
+              </button>
+            </div>
+            {#if localItems.length === 0}
+              <div class="empty-state">
+                <div class="empty-icon-ring"><Icon name="folder" size={32} /></div>
+                <h3>Pasta local vazia</h3>
+                <p>Coloque arquivos CBZ, EPUB, MP4 ou MKV na sua pasta local unificada.</p>
               </div>
-            </div>
-          {/each}
-        </div>
-
-      {:else if activeTab === 'local'}
-        <div class="row-gap">
-          <h2>{t.localFolder}</h2>
-          <button class="btn" onclick={refreshLocal}>↻</button>
-        </div>
-        <p class="muted">CBZ/CBR/ZIP • MP4/MKV/WEBM • EPUB/TXT/HTML/PDF (ZIP Slip, zip-bomb &amp; script protected)</p>
-        {#if localItems.length === 0}
-          <div class="empty">{t.noItems}</div>
-        {:else}
-          <div class="list">
-            {#each localItems as it (it.id)}
-              <div class="list-row">
-                <div><strong>{it.title}</strong> <span class="pill">{it.kind}</span> <span class="muted">.{it.format}</span></div>
-                <span class="muted">{(it.sizeBytes / 1024).toFixed(1)} KB</span>
+            {:else}
+              <div class="chapter-list">
+                {#each localItems as item}
+                  <div class="chapter-row">
+                    <div>
+                      <strong>{item.title}</strong>
+                      <div style="font-size:12px;color:var(--text-dim)">{item.kind} • {item.format.toUpperCase()}</div>
+                    </div>
+                    {#if item.format === 'mp4' || item.format === 'mkv' || item.format === 'webm'}
+                      <button class="btn btn-accent btn-sm" onclick={() => {
+                        playerOpenUrl = item.path;
+                        playerOpenTitle = item.title;
+                      }}>
+                        <Icon name="play" size={14} /> <span>Reproduzir</span>
+                      </button>
+                    {/if}
+                  </div>
+                {/each}
               </div>
-            {/each}
-          </div>
-        {/if}
+            {/if}
 
-      {:else if activeTab === 'sync'}
-        <h2>{t.sync}</h2>
-        {#if syncInfo}
-          <div class="card-panel">
-            <div><strong>ID:</strong> {syncInfo.deviceId} • <strong>FP:</strong> {syncInfo.fingerprintShort} • <strong>Port:</strong> {syncInfo.listenPort}</div>
-            <div class="pair-code">{syncInfo.pairingCode}</div>
-            <div class="muted">LAN IPs: {syncInfo.lanIps.join(', ') || '127.0.0.1'} • Outbox: {syncInfo.pendingOutbox} • XP: {syncInfo.totalXp}</div>
-            <div class="row-gap">
-              <button class="btn primary" onclick={renewPairingCode}>{t.renewCode}</button>
-              <button class="btn" onclick={scanSyncLan} disabled={busy}>{t.scanLan}</button>
+          {:else if moreSection === 'telegram'}
+            <div class="surface-card" style="display:flex;flex-direction:column;gap:10px">
+              <h3 style="margin:0">{t.telegram}</h3>
+              <p style="margin:0;color:var(--text-muted);font-size:14px">
+                {telegramInfo?.message ?? 'Conecte sua conta Telegram para backup automático em nuvem e acesso a canais.'}
+              </p>
             </div>
-          </div>
-          {#if lanPeers.length > 0}
-            <h3>LAN Peers ({lanPeers.length})</h3>
-            {#each lanPeers as p}
-              <div class="list-row"><span>{p.displayName} ({p.platform}) — {p.host}:{p.port}</span></div>
-            {/each}
-          {/if}
-        {/if}
 
-      {:else if activeTab === 'translation'}
-        <h2>{t.translation}</h2>
-        <div class="card-panel">
-          <textarea class="input" rows="3" bind:value={sampleLangText}></textarea>
-          <div class="row-gap">
-            <select bind:value={targetLangCode}>
-              <option value="pt-BR">Português (BR)</option>
-              <option value="en">English</option>
-              <option value="es">Español</option>
-              <option value="ja">日本語</option>
-              <option value="ko">한국어</option>
-            </select>
-            <button class="btn primary" onclick={testSmartLang}>Test Language Detection</button>
-          </div>
-          {#if langVerdict}
-            <div class="banner ok">
-              detected={langVerdict.detectedLang} • conf={langVerdict.confidence.toFixed(2)} •
-              <strong>{langVerdict.decision === 'SKIPPED_SAME_LANGUAGE' ? t.skippedSameLang : langVerdict.decision}</strong>
+          {:else if moreSection === 'translation'}
+            <div class="surface-card" style="display:flex;flex-direction:column;gap:12px">
+              <h3 style="margin:0">{t.smartLangTitle}</h3>
+              <textarea class="nox-textarea" rows="3" bind:value={sampleLangText}></textarea>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+                <select class="nox-select" bind:value={targetLangCode}>
+                  {#each LOCALE_LIST as loc}
+                    <option value={loc.code}>{loc.label}</option>
+                  {/each}
+                </select>
+                <button class="btn btn-primary" onclick={async () => {
+                  langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode });
+                }}>
+                  <Icon name="translate" size={16} /> <span>{t.smartLangCheck}</span>
+                </button>
+              </div>
+              {#if langVerdict}
+                <div class="surface-card" style="padding:12px;border-color:{langVerdict.shouldSkip ? 'var(--ok)' : 'var(--accent)'}">
+                  <strong>{langVerdict.shouldSkip ? t.skippedSameLang : t.shouldTranslate}</strong>
+                  <div style="font-size:12.5px;color:var(--text-dim);margin-top:4px">
+                    Idioma detectado: {langVerdict.detectedLang} (confiança {Math.round((langVerdict.confidence ?? 0) * 100)}%)
+                  </div>
+                </div>
+              {/if}
+            </div>
+
+          {:else if moreSection === 'backup'}
+            <div class="surface-card">
+              <h3 style="margin-top:0">{t.backup}</h3>
+              <p style="color:var(--text-muted);font-size:14px">Exporte e valide arquivos de backup compatíveis com Project Nox Android.</p>
+            </div>
+
+          {:else if moreSection === 'settings'}
+            <div class="subtabs-bar">
+              <button class="subtab" class:active={settingsOpenTab === 'appearance'} onclick={() => (settingsOpenTab = 'appearance')}>{t.appearance}</button>
+              <button class="subtab" class:active={settingsOpenTab === 'library'} onclick={() => (settingsOpenTab = 'library')}>{t.library}</button>
+              <button class="subtab" class:active={settingsOpenTab === 'reader'} onclick={() => (settingsOpenTab = 'reader')}>Leitor &amp; Player</button>
+              <button class="subtab" class:active={settingsOpenTab === 'updates'} onclick={() => (settingsOpenTab = 'updates')}>Atualizações</button>
+              <button class="subtab" class:active={settingsOpenTab === 'advanced'} onclick={() => (settingsOpenTab = 'advanced')}>{t.diagnostics}</button>
+            </div>
+
+            {#if settingsOpenTab === 'appearance'}
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:16px">
+                <div>
+                  <div style="font-weight:600;margin-bottom:8px">{t.theme}</div>
+                  <div class="chip-row">
+                    <button class="chip" class:active={theme === 'obsidian'} onclick={() => { theme = 'obsidian'; saveSetting('ui.theme', theme); }}>{t.obsidianPurple}</button>
+                    <button class="chip" class:active={theme === 'amoled'} onclick={() => { theme = 'amoled'; saveSetting('ui.theme', theme); }}>{t.amoledBlack}</button>
+                    <button class="chip" class:active={theme === 'light'} onclick={() => { theme = 'light'; saveSetting('ui.theme', theme); }}>{t.lightTheme}</button>
+                  </div>
+                </div>
+                <div>
+                  <div style="font-weight:600;margin-bottom:8px">{t.layout}</div>
+                  <div class="chip-row">
+                    {#each ['Nox', 'Yōkai', 'Tadami', 'Komikku', 'Mihon'] as LayoutStyle[] as ly}
+                      <button class="chip" class:active={layout === ly} onclick={() => { layout = ly; saveSetting('ui.layout', ly); }}>{ly}</button>
+                    {/each}
+                  </div>
+                </div>
+                <div>
+                  <div style="font-weight:600;margin-bottom:8px">{t.language}</div>
+                  <select class="nox-select" bind:value={locale} onchange={() => saveSetting('ui.locale', locale)}>
+                    {#each LOCALE_LIST as loc}
+                      <option value={loc.code}>{loc.label}</option>
+                    {/each}
+                  </select>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <span>Mover Histórico para Mais</span>
+                  <button aria-label="Mover Histórico para Mais" class="nox-switch" class:on={moveHistoryToMore} onclick={() => { moveHistoryToMore = !moveHistoryToMore; saveSetting('ui.moveHistoryToMore', moveHistoryToMore); }}></button>
+                </div>
+              </div>
+
+            {:else if settingsOpenTab === 'library'}
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px">
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <span>{t.hideDuplicates}</span>
+                  <button aria-label={t.hideDuplicates} class="nox-switch" class:on={skipDuplicates} onclick={() => { skipDuplicates = !skipDuplicates; saveSetting('lib.skipDuplicates', skipDuplicates); }}></button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <span>{t.showNsfw}</span>
+                  <button aria-label={t.showNsfw} class="nox-switch" class:on={showNsfw} onclick={() => { showNsfw = !showNsfw; saveSetting('ext.showNsfw', showNsfw); }}></button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <span>{t.nsfwShield}</span>
+                  <button aria-label={t.nsfwShield} class="nox-switch" class:on={discordShieldNsfw} onclick={() => (discordShieldNsfw = !discordShieldNsfw)}></button>
+                </div>
+              </div>
+
+            {:else if settingsOpenTab === 'reader'}
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px">
+                <VideoPlayer sourceUrl={playerOpenUrl} title={playerOpenTitle} />
+              </div>
+
+            {:else if settingsOpenTab === 'updates'}
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:12px">
+                <div style="display:flex;gap:8px">
+                  <input class="nox-input" placeholder="URL do manifesto de atualização (latest.json)" bind:value={updateManifestUrl} />
+                  <button class="btn btn-primary" onclick={async () => {
+                    try {
+                      updateResult = await invoke('check_for_updates', { manifestUrl: updateManifestUrl.trim(), allowPrerelease: false });
+                    } catch (e) { notify(typeof e === 'string' ? e : 'Erro verificando atualização.', 'err'); }
+                  }}>{t.checkUpdates}</button>
+                </div>
+                {#if updateResult}
+                  <div class="surface-card" style="padding:12px;display:flex;flex-direction:column;gap:8px">
+                    <strong>{updateResult.status}</strong>
+                    {#if updateResult.notes}<p style="margin:0;font-size:13px;color:var(--text-dim)">{updateResult.notes}</p>{/if}
+                    {#if updateResult.updateAvailable}
+                      <input class="nox-input" placeholder="Chave pública de verificação (Ed25519 base64)" bind:value={updatePubkeyB64} />
+                      <button class="btn btn-accent" disabled={busy || !updatePubkeyB64.trim()} onclick={async () => {
+                        busy = true;
+                        try {
+                          updateApplied = await invoke('download_and_apply_update', {
+                            manifestUrl: updateManifestUrl.trim(),
+                            pubkeyB64: updatePubkeyB64.trim(),
+                            allowPrerelease: false,
+                            targetOverride: null,
+                          });
+                          notify(`Atualização aplicada (${updateApplied.newVersion}). Reinicie para usar!`);
+                        } catch (e) {
+                          notify(typeof e === 'string' ? e : 'Falha aplicando atualização.', 'err');
+                        } finally { busy = false; }
+                      }}>
+                        <Icon name="download" size={16} /> <span>Baixar e aplicar atualização</span>
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
+                {#if updateApplied}
+                  <div class="surface-card" style="padding:12px;border-color:var(--ok)">
+                    <strong>Atualização verificada e instalada: v{updateApplied.newVersion}</strong>
+                  </div>
+                {/if}
+              </div>
+
+            {:else if settingsOpenTab === 'advanced'}
+              <div class="surface-card" style="font-size:13px;color:var(--text-muted);display:flex;flex-direction:column;gap:6px">
+                <div>Versão: {appInfo.version}</div>
+                <div>Isolamento de extensões: {bridgeInfo?.sandboxAvailable ? 'Ativo' : 'Indisponível'}</div>
+                <div>Workers ativos: {bridgeInfo?.activeWorkers?.length ?? 0}</div>
+              </div>
+            {/if}
+
+          {:else if moreSection === 'about'}
+            <div class="more-header">
+              <img src="/nox-logo.png" alt="Project Nox" class="more-logo" />
+              <div style="font-size:20px;font-weight:800">Project Nox Desktop</div>
+              <span class="more-ver-pill">v{appInfo.version}</span>
+              <p style="max-width:480px;text-align:center;color:var(--text-dim);font-size:14px">
+                Leitor e gerenciador unificado de Mangás, Animes e Light Novels para Linux e Windows.
+              </p>
+              <button class="btn btn-accent" onclick={openSupportLivePix}>
+                <Icon name="support" size={16} /> <span>{t.support}</span>
+              </button>
             </div>
           {/if}
-        </div>
-        <h3>AI Providers</h3>
-        <div class="list">
-          {#each aiProviders as p}
-            <div class="list-row">
-              <div><strong>{p.name}</strong> <span class="muted">{p.status}</span></div>
-              <span class="pill">{p.authModes.join(' / ')}</span>
-            </div>
-          {/each}
-        </div>
-
-      {:else if activeTab === 'player'}
-        <h2>{t.playerTitle}</h2>
-        <div class="card-panel">
-          <div>mpv: <strong>{playerCaps?.mpvAvailable ? 'OK' : 'Missing'}</strong> • hwdec: <code>{playerCaps?.preferredHwdec}</code></div>
-          <div class="row-gap">
-            <input class="input grow" placeholder="/path/to/episode.mp4 or https://..." bind:value={mediaInput} />
-            <button class="btn primary" onclick={playMpv}>▶ Play</button>
-          </div>
-        </div>
-
-      {:else if activeTab === 'more'}
-        <h2>{t.settings}</h2>
-        <div class="card-panel row-gap">
-          <label>{t.layout}:
-            <select bind:value={layout}>
-              <option>Nox</option><option>Yōkai</option><option>Tadami</option><option>Komikku</option><option>Mihon</option>
-            </select>
-          </label>
-          <label>{t.theme}:
-            <select bind:value={theme}>
-              <option value="obsidian">Obsidian Purple</option>
-              <option value="amoled">AMOLED #000000</option>
-              <option value="light">Light</option>
-            </select>
-          </label>
-          <label>{t.language}:
-            <select bind:value={locale}>
-              {#each LOCALE_LIST as lc}<option value={lc}>{lc}</option>{/each}
-            </select>
-          </label>
-        </div>
-
-        <div class="card-panel">
-          <h3>{t.checkUpdates}</h3>
-          <div class="row-gap">
-            <input class="input grow" placeholder="https://.../latest.json (Ed25519 + SHA-256 verified)" bind:value={updateManifestUrl} />
-            <button class="btn primary" onclick={checkUpdates} disabled={busy}>{t.checkUpdates}</button>
-          </div>
-          {#if updateResult}
-            <div class="muted">{updateResult.status}</div>
-          {/if}
-        </div>
-
-        <div class="card-panel">
-          <div><strong>Sandbox:</strong> {bridgeInfo?.sandboxAvailable ? 'Bubblewrap OK' : 'Unavailable'} — {bridgeInfo?.sandboxDetail}</div>
-          <div><strong>Telegram:</strong> {telegramInfo?.status} — {telegramInfo?.message}</div>
-          <div>
-            <a class="support-link" href="https://livepix.gg/projectnox" target="_blank" rel="noopener noreferrer">
-              💜 {t.support} (LivePix)
-            </a>
-          </div>
         </div>
       {/if}
-    </section>
+    </div>
   </main>
+
+  <!-- Inline Video Player Modal (when launched from Anime/Local!) -->
+  {#if playerOpenUrl && !(activeTab === 'more' && moreSection === 'settings' && settingsOpenTab === 'reader')}
+    <div class="modal-backdrop">
+      <div class="modal-card" style="max-width:960px;padding:12px">
+        <VideoPlayer
+          sourceUrl={playerOpenUrl}
+          title={playerOpenTitle}
+          onClose={() => { playerOpenUrl = ''; playerOpenTitle = ''; }}
+        />
+      </div>
+    </div>
+  {/if}
+
+  <!-- Manga Reader Overlay -->
+  {#if activeChapter}
+    <div class="reader-overlay">
+      <div class="reader-bar">
+        <button class="btn btn-ghost btn-sm" onclick={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; }}>
+          <Icon name="back" size={16} /> <span>Fechar</span>
+        </button>
+        <span style="font-weight:600;font-size:14px">{activeChapter.name} ({readerPageIdx + 1}/{readerPages.length})</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button class="chip" class:active={readerMode === 'paginated'} onclick={() => (readerMode = 'paginated')}>Paginado</button>
+          <button class="chip" class:active={readerMode === 'webtoon'} onclick={() => (readerMode = 'webtoon')}>Webtoon</button>
+          <input type="range" min="60" max="140" bind:value={readerBrightness} title="Brilho" style="width:70px;accent-color:var(--accent)" />
+          <input type="range" min="70" max="150" bind:value={readerContrast} title="Contraste" style="width:70px;accent-color:var(--accent)" />
+        </div>
+      </div>
+      <div class="reader-stage" class:webtoon={readerMode === 'webtoon'}>
+        {#if readerImgSrc}
+          <img
+            src={readerImgSrc}
+            alt="Página {readerPageIdx + 1}"
+            class="reader-page-img"
+            style="filter:brightness({readerBrightness}%) contrast({readerContrast}%)"
+          />
+        {:else}
+          <span style="color:var(--text-dim)">{t.loading}</span>
+        {/if}
+      </div>
+      {#if readerMode === 'paginated'}
+        <div class="reader-bar" style="justify-content:center">
+          <button class="btn btn-tonal btn-sm" onclick={prevReaderPage} disabled={readerPageIdx === 0}>Anterior</button>
+          <button class="btn btn-primary btn-sm" onclick={nextReaderPage} disabled={readerPageIdx + 1 >= readerPages.length}>Próxima</button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Modal: Manage Repositories -->
+  {#if showRepoModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>{t.manageRepos}</h2>
+          <button class="icon-btn" onclick={() => (showRepoModal = false)}><Icon name="close" /></button>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input
+            class="nox-input"
+            placeholder="https://.../index.pb ou index.min.json"
+            bind:value={newRepoUrl}
+            onkeydown={(e) => e.key === 'Enter' && addRepository()}
+          />
+          <button class="btn btn-primary" onclick={addRepository} disabled={busy || !newRepoUrl.trim()}>
+            <Icon name="plus" size={16} /> <span>{t.addRepo}</span>
+          </button>
+        </div>
+
+        {#if mediaTab === 'anime'}
+          <div style="border-top:1px solid var(--outline-variant);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+            <div style="font-size:13px;font-weight:600;color:var(--accent)">{t.externalReposTitle}</div>
+            <div style="display:flex;gap:8px">
+              <input class="nox-input" placeholder={t.externalReposHint} bind:value={externalUrl} />
+              <button class="btn btn-tonal" onclick={addExternalRepo} disabled={busy || !externalUrl.trim()}>{t.addRepo}</button>
+            </div>
+          </div>
+        {/if}
+
+        <div style="display:flex;flex-direction:column;gap:6px">
+          {#if savedRepos.length === 0}
+            <p style="margin:6px 0;color:var(--text-dim);font-size:13px">{t.noReposTitle}</p>
+          {:else}
+            {#each savedRepos as repo}
+              <div class="chapter-row">
+                <div style="min-width:0;flex:1">
+                  <div style="font-weight:600;font-size:14px">{repo.name}</div>
+                  <div style="font-size:11.5px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{repo.extensionCount} {t.extensionsCount} • {repo.url}</div>
+                </div>
+                <button class="btn btn-danger btn-sm" onclick={() => removeRepository(repo.url)}>{t.remove}</button>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Modal: Language Filter -->
+  {#if showLangFilterModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>{t.selectedLanguages}</h2>
+          <button class="icon-btn" onclick={() => (showLangFilterModal = false)}><Icon name="close" /></button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 2px">
+          <span style="font-size:14px">{t.showNsfw}</span>
+          <button aria-label={t.showNsfw} class="nox-switch" class:on={showNsfw} onclick={() => { showNsfw = !showNsfw; saveSetting('ext.showNsfw', showNsfw); }}></button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;max-height:360px;overflow-y:auto">
+          {#each availableExtLangs as opt}
+            <label class="chapter-row" style="cursor:pointer">
+              <span style="display:flex;align-items:center;gap:10px">
+                <input
+                  type="checkbox"
+                  checked={enabledExtLangs.includes(opt.code)}
+                  onchange={() => toggleEnabledLang(opt.code)}
+                />
+                <span>{opt.label}</span>
+              </span>
+              <span class="count-pill">{opt.count}</span>
+            </label>
+          {/each}
+        </div>
+        <div style="display:flex;justify-content:flex-end">
+          <button class="btn btn-primary" onclick={() => (showLangFilterModal = false)}>{t.close}</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Modal: Per-Language Batch Extension Install (Addendum 1 #2) -->
+  {#if showBatchModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>{t.batchInstallTitle}</h2>
+          <button class="icon-btn" onclick={() => { if (batchRunning) batchCancelRequested = true; else showBatchModal = false; }}>
+            <Icon name="close" />
+          </button>
+        </div>
+        {#if batchRunning}
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:14px">{batchProgress.current} ({batchProgress.done}/{batchProgress.total})</div>
+            <progress value={batchProgress.done} max={Math.max(1, batchProgress.total)} style="width:100%;accent-color:var(--accent)"></progress>
+            <button class="btn btn-danger btn-sm" onclick={() => (batchCancelRequested = true)}>{t.cancel}</button>
+          </div>
+        {:else}
+          <div style="display:flex;flex-direction:column;gap:4px;max-height:340px;overflow-y:auto">
+            {#each batchLangOptions as opt}
+              <label class="chapter-row" style="cursor:pointer">
+                <span style="display:flex;align-items:center;gap:10px">
+                  <input type="checkbox" bind:checked={batchSelectedLangs[opt.code]} />
+                  <span>{opt.label}</span>
+                </span>
+                <span class="count-pill">{opt.count}</span>
+              </label>
+            {/each}
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:13px;color:var(--text-dim)">{batchSelectedCount} {t.extensionsCount}</span>
+            <div style="display:flex;gap:8px">
+              <button class="btn btn-ghost" onclick={() => (showBatchModal = false)}>{t.cancel}</button>
+              <button class="btn btn-accent" disabled={batchSelectedCount === 0} onclick={runBatchInstall}>
+                {t.batchInstallConfirm} ({batchSelectedCount})
+              </button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- Yōkai quick overflow sheet -->
+  {#if showYokaiOverflow}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card" style="max-width:420px">
+        <div class="modal-head">
+          <h2>Project Nox</h2>
+          <button class="icon-btn" onclick={() => (showYokaiOverflow = false)}><Icon name="close" /></button>
+        </div>
+        <button class="pref-row highlight" onclick={() => { showYokaiOverflow = false; activeTab = 'more'; openMoreSection('sync'); }}>
+          <span class="pref-icon"><Icon name="sync" /></span><span class="pref-copy"><span class="pref-title">{t.syncTitle}</span></span>
+        </button>
+        <button class="pref-row" onclick={() => { showYokaiOverflow = false; activeTab = 'more'; openMoreSection('settings'); }}>
+          <span class="pref-icon"><Icon name="settings" /></span><span class="pref-copy"><span class="pref-title">{t.settings}</span></span>
+        </button>
+        <button class="pref-row" onclick={() => { showYokaiOverflow = false; openSupportLivePix(); }}>
+          <span class="pref-icon"><Icon name="support" /></span><span class="pref-copy"><span class="pref-title">{t.support}</span></span>
+        </button>
+        <button class="pref-row" onclick={() => { showYokaiOverflow = false; activeTab = 'more'; openMoreSection('about'); }}>
+          <span class="pref-icon"><Icon name="info" /></span><span class="pref-copy"><span class="pref-title">{t.about}</span></span>
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if toastMsg}
+    <div class="toast {toastKind}" role="status">
+      <Icon name={toastKind === 'ok' ? 'check' : 'alert'} size={18} />
+      <span>{toastMsg}</span>
+      <button class="icon-btn" style="width:24px;height:24px" onclick={() => (toastMsg = '')}><Icon name="close" size={14} /></button>
+    </div>
+  {/if}
 </div>
-
-<style>
-  :global(body) { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0d0a14; color: #f5f3ff; }
-  .app { display: flex; min-height: 100vh; position: relative; overflow: hidden; }
-  .theme-obsidian { --bg: #0d0a14; --panel: #191326; --border: #2e2445; --fg: #f5f3ff; --muted: #a79bc0; --accent: #facc15; --purple: #7c3aed; }
-  .theme-amoled { --bg: #000000; --panel: #0f0a1a; --border: #281b44; --fg: #ffffff; --muted: #a89fc2; --accent: #facc15; --purple: #9333ea; }
-  .theme-light { --bg: #f8f7fc; --panel: #ffffff; --border: #dcd5eb; --fg: #1f1635; --muted: #5b4d78; --accent: #ca8a04; --purple: #6d28d9; }
-  .app { background: var(--bg); color: var(--fg); }
-
-  .cosmic-bg { position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
-  .cosmic-bg.paused .flake { animation-play-state: paused; }
-  .flake { position: absolute; top: -10px; border-radius: 50%; background: #ffffff; opacity: 0.55; animation: fall linear infinite; }
-  @keyframes fall { from { transform: translateY(-10px); } to { transform: translateY(105vh); } }
-
-  .sidebar { width: 230px; background: color-mix(in srgb, var(--panel) 88%, transparent); border-inline-end: 1px solid var(--border); padding: 14px; display: flex; flex-direction: column; gap: 12px; z-index: 2; transition: width 0.18s ease; }
-  .sidebar.collapsed { width: 64px; }
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
-  .brand-name { flex: 1; }
-  .ver-pill { font-size: 11px; padding: 2px 6px; border-radius: 6px; background: rgba(250, 204, 21, 0.18); color: var(--accent); }
-  .collapse-btn { background: transparent; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; padding: 2px 8px; }
-  nav { display: flex; flex-direction: column; gap: 4px; }
-  nav button { text-align: start; background: transparent; border: none; color: var(--muted); padding: 10px 12px; border-radius: 10px; cursor: pointer; font-size: 14px; }
-  nav button:hover, nav button.active { background: color-mix(in srgb, var(--purple) 28%, transparent); color: var(--fg); }
-  nav button.active { border-inline-start: 3px solid var(--accent); font-weight: 600; }
-
-  .main { flex: 1; display: flex; flex-direction: column; z-index: 1; min-width: 0; }
-  .topbar { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--border); background: transparent; }
-  .media-switch { display: flex; gap: 8px; }
-  .media-switch button { background: transparent; border: 1px solid var(--border); color: var(--muted); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
-  .media-switch button.selected { background: var(--purple); color: #fff; border-color: var(--accent); }
-  .topbar-meta { display: flex; gap: 8px; font-size: 12px; }
-  .badge-strict { background: rgba(16, 185, 129, 0.18); color: #34d399; padding: 4px 8px; border-radius: 6px; }
-  .badge-layout { background: rgba(250, 204, 21, 0.15); color: var(--accent); padding: 4px 8px; border-radius: 6px; }
-
-  .content { padding: 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 14px; }
-  .row-gap { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .grow { flex: 1; min-width: 240px; }
-  .input { background: var(--panel); border: 1px solid var(--border); color: var(--fg); padding: 8px 12px; border-radius: 8px; font-size: 14px; }
-  .btn { background: var(--panel); border: 1px solid var(--border); color: var(--fg); padding: 8px 14px; border-radius: 8px; cursor: pointer; }
-  .btn.primary { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
-  .btn.danger { color: #f87171; }
-  .card-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px; text-align: start; color: var(--fg); }
-  .manga-card { cursor: pointer; }
-  .manga-card img { width: 100%; aspect-ratio: 2/3; object-fit: cover; border-radius: 8px; margin-bottom: 6px; }
-  .card-title { font-weight: 600; font-size: 14px; }
-  .card-sub, .muted { color: var(--muted); font-size: 12px; }
-  .list { display: flex; flex-direction: column; gap: 6px; }
-  .list-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
-  .pill { font-size: 11px; padding: 2px 6px; border-radius: 5px; background: rgba(250, 204, 21, 0.16); color: var(--accent); margin-inline-start: 6px; }
-  .pair-code { font-size: 32px; font-weight: 800; letter-spacing: 6px; color: var(--accent); }
-  .banner { margin: 8px 20px 0; padding: 10px 14px; border-radius: 10px; display: flex; justify-content: space-between; align-items: center; }
-  .banner.ok { background: rgba(250, 204, 21, 0.15); border: 1px solid var(--accent); }
-  .banner.error { background: rgba(239, 68, 68, 0.18); border: 1px solid #ef4444; }
-  .banner button { background: transparent; border: none; color: inherit; cursor: pointer; font-size: 16px; }
-  .reader { display: flex; flex-direction: column; gap: 10px; align-items: center; }
-  .reader-bar { width: 100%; display: flex; gap: 10px; align-items: center; background: var(--panel); padding: 8px 12px; border-radius: 10px; flex-wrap: wrap; }
-  .page-img { max-width: 100%; max-height: 78vh; border-radius: 6px; }
-  .empty { padding: 48px; text-align: center; color: var(--muted); }
-  .support-link { color: var(--accent); text-decoration: none; font-weight: 600; }
-  .layout-tadami .card-panel, .layout-tadami .card { border-radius: 18px; }
-  .layout-mihon .sidebar { border-inline-end-width: 2px; }
-</style>

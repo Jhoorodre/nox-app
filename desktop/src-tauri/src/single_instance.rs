@@ -58,10 +58,14 @@ impl SingleInstanceGuard {
         if let Some(parent) = lock_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.share_mode(0);
+        }
+        let file = opts
             .open(lock_path)
             .map_err(|e| format!("Falha criando lock de instância única: {e}"))?;
         #[cfg(unix)]

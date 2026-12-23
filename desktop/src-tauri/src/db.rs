@@ -31,12 +31,37 @@ impl AppDb {
         }
         let conn = Connection::open(path).map_err(|e| format!("Erro abrindo SQLite: {e}"))?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS extension_repos (
+            "PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA cache_size = -4000;
+            PRAGMA temp_store = MEMORY;
+            CREATE TABLE IF NOT EXISTS extension_repos (
                 url TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 format TEXT NOT NULL,
                 signing_key TEXT NOT NULL,
+                media_type TEXT NOT NULL DEFAULT 'manga',
+                extension_count INTEGER NOT NULL DEFAULT 0,
                 added_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS repo_catalog_cache (
+                repo_url TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL DEFAULT 'manga',
+                catalog_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reading_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_type TEXT NOT NULL,
+                manga_title TEXT NOT NULL,
+                manga_url TEXT NOT NULL,
+                chapter_name TEXT NOT NULL,
+                chapter_url TEXT NOT NULL,
+                source_pkg TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                cover_url TEXT,
+                page_index INTEGER NOT NULL DEFAULT 0,
+                read_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS installed_extensions (
                 pkg_name TEXT PRIMARY KEY,
@@ -80,6 +105,9 @@ impl AppDb {
             );",
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
+        // Safe schema migrations for existing Marco 1/3 databases
+        let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
+        let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0", []);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -92,15 +120,156 @@ impl AppDb {
         format: &str,
         signing_key: &str,
     ) -> Result<(), String> {
+        self.upsert_repo_full(url, name, format, signing_key, "manga", 0)
+    }
+
+    pub fn upsert_repo_full(
+        &self,
+        url: &str,
+        name: &str,
+        format: &str,
+        signing_key: &str,
+        media_type: &str,
+        extension_count: usize,
+    ) -> Result<(), String> {
         let now = chrono::Utc::now().to_rfc3339();
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         conn.execute(
-            "INSERT INTO extension_repos (url, name, format, signing_key, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(url) DO UPDATE SET name=?2, format=?3, signing_key=?4, added_at=?5",
-            params![url, name, format, signing_key, now],
+            "INSERT INTO extension_repos (url, name, format, signing_key, media_type, extension_count, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(url) DO UPDATE SET name=?2, format=?3, signing_key=?4, media_type=?5, extension_count=?6, added_at=?7",
+            params![url, name, format, signing_key, media_type, extension_count as i64, now],
         )
         .map_err(|e| format!("Erro salvando repositório: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_repos(&self, media_type: Option<&str>) -> Result<Vec<ExtensionRepoMeta>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mapper = |r: &rusqlite::Row<'_>| {
+            Ok(ExtensionRepoMeta {
+                url: r.get(0)?,
+                name: r.get(1)?,
+                format: r.get(2)?,
+                signing_key: r.get(3)?,
+                media_type: r.get(4)?,
+                extension_count: r.get(5)?,
+                added_at: r.get(6)?,
+            })
+        };
+        let mut out = Vec::new();
+        if let Some(mt) = media_type {
+            let mut stmt = conn
+                .prepare("SELECT url, name, format, signing_key, media_type, extension_count, added_at FROM extension_repos WHERE media_type=?1 ORDER BY name ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![mt], mapper).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        } else {
+            let mut stmt = conn
+                .prepare("SELECT url, name, format, signing_key, media_type, extension_count, added_at FROM extension_repos ORDER BY name ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], mapper).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        }
+        Ok(out)
+    }
+
+    pub fn remove_repo(&self, url: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM extension_repos WHERE url=?1", params![url]).map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM repo_catalog_cache WHERE repo_url=?1", params![url]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn save_repo_catalog_cache(&self, repo_url: &str, media_type: &str, catalog_json: &str) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO repo_catalog_cache (repo_url, media_type, catalog_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(repo_url) DO UPDATE SET media_type=?2, catalog_json=?3, updated_at=?4",
+            params![repo_url, media_type, catalog_json, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn load_repo_catalog_caches(&self, media_type: Option<&str>) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut out = Vec::new();
+        if let Some(mt) = media_type {
+            let mut stmt = conn
+                .prepare("SELECT catalog_json FROM repo_catalog_cache WHERE media_type=?1 ORDER BY updated_at DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![mt], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        } else {
+            let mut stmt = conn
+                .prepare("SELECT catalog_json FROM repo_catalog_cache ORDER BY updated_at DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        }
+        Ok(out)
+    }
+
+    pub fn record_history(&self, item: &HistoryEntryDto) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "DELETE FROM reading_history WHERE manga_url=?1 AND chapter_url=?2",
+            params![item.manga_url, item.chapter_url],
+        ).ok();
+        conn.execute(
+            "INSERT INTO reading_history (content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                item.content_type, item.manga_title, item.manga_url, item.chapter_name,
+                item.chapter_url, item.source_pkg, item.source_id, item.cover_url,
+                item.page_index, now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_history(&self, content_type: Option<&str>) -> Result<Vec<HistoryEntryDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mapper = |r: &rusqlite::Row<'_>| {
+            Ok(HistoryEntryDto {
+                content_type: r.get(0)?,
+                manga_title: r.get(1)?,
+                manga_url: r.get(2)?,
+                chapter_name: r.get(3)?,
+                chapter_url: r.get(4)?,
+                source_pkg: r.get(5)?,
+                source_id: r.get(6)?,
+                cover_url: r.get(7)?,
+                page_index: r.get(8)?,
+                read_at: r.get(9)?,
+            })
+        };
+        let mut out = Vec::new();
+        if let Some(ct) = content_type {
+            let mut stmt = conn
+                .prepare("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at FROM reading_history WHERE content_type=?1 ORDER BY read_at DESC LIMIT 200")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![ct], mapper).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        } else {
+            let mut stmt = conn
+                .prepare("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at FROM reading_history ORDER BY read_at DESC LIMIT 200")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], mapper).map_err(|e| e.to_string())?;
+            for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        }
+        Ok(out)
+    }
+
+    pub fn remove_library_item(&self, stable_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM library_items WHERE stable_id=?1", params![stable_id])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -358,4 +527,31 @@ pub struct ExternalRepoDto {
     pub enabled: bool,
     pub item_count: i64,
     pub added_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionRepoMeta {
+    pub url: String,
+    pub name: String,
+    pub format: String,
+    pub signing_key: String,
+    pub media_type: String,
+    pub extension_count: i64,
+    pub added_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntryDto {
+    pub content_type: String,
+    pub manga_title: String,
+    pub manga_url: String,
+    pub chapter_name: String,
+    pub chapter_url: String,
+    pub source_pkg: String,
+    pub source_id: String,
+    pub cover_url: Option<String>,
+    pub page_index: i64,
+    pub read_at: String,
 }

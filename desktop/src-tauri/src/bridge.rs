@@ -233,7 +233,14 @@ impl BridgeManager {
             !w.loaded_jars.contains(jar_file_name)
         };
         if needs_load {
+            #[cfg(target_os = "linux")]
             let container_jar = format!("/ext/{jar_file_name}");
+            #[cfg(not(target_os = "linux"))]
+            let container_jar = self
+                .ext_jars_dir(&origin_hash)
+                .join(jar_file_name)
+                .to_string_lossy()
+                .to_string();
             self.send_rpc(
                 &origin_hash,
                 "load_extension",

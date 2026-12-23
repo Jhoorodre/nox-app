@@ -22,11 +22,45 @@ pub struct RepoExtension {
     pub name: String,
     pub pkg_name: String,
     pub apk_url: String,
+    #[serde(default)]
+    pub icon_url: String,
     pub version_name: String,
     pub version_code: i64,
     pub lang: String,
     pub is_nsfw: bool,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub repo_url: String,
+    #[serde(default)]
+    pub repo_name: String,
+    #[serde(default = "default_media_type")]
+    pub media_type: String,
     pub sources: Vec<RepoSource>,
+}
+
+fn default_media_type() -> String {
+    "manga".to_string()
+}
+
+pub fn canonicalize_lang(raw: &str) -> String {
+    let clean = raw.trim().replace('_', "-");
+    if clean.is_empty() {
+        return "all".to_string();
+    }
+    match clean.to_ascii_lowercase().as_str() {
+        "pt-br" | "pt-brasil" | "ptbr" => "pt-BR".to_string(),
+        "pt-pt" => "pt-PT".to_string(),
+        "pt" => "pt".to_string(),
+        "zh-cn" | "zh-hans" | "zh-sg" => "zh-CN".to_string(),
+        "zh-tw" | "zh-hant" | "zh-hk" => "zh-TW".to_string(),
+        "en-us" | "en-gb" | "en" => "en".to_string(),
+        "es-419" | "es-la" => "es-419".to_string(),
+        "es-es" => "es".to_string(),
+        "in" => "id".to_string(),
+        "multi" | "all" | "other" => "all".to_string(),
+        other => other.to_string(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +70,8 @@ pub struct RepoCatalog {
     pub name: String,
     pub format: String,
     pub signing_key: String,
+    #[serde(default = "default_media_type")]
+    pub media_type: String,
     pub extension_count: usize,
     pub extensions: Vec<RepoExtension>,
 }
@@ -217,7 +253,16 @@ fn first_non_ws(bytes: &[u8]) -> Option<u8> {
     bytes.iter().copied().find(|b| !b.is_ascii_whitespace())
 }
 
-fn pb_store_to_extensions(pb: PbStore) -> (String, String, Vec<RepoExtension>, Option<String>) {
+fn pb_store_to_extensions(
+    pb: PbStore,
+    repo_url: &str,
+    media_type: &str,
+) -> (String, String, Vec<RepoExtension>, Option<String>) {
+    let repo_name = if pb.name.trim().is_empty() {
+        "Nox Repo v2".to_string()
+    } else {
+        pb.name.clone()
+    };
     let exts = pb
         .extension_list
         .map(|l| {
@@ -233,21 +278,27 @@ fn pb_store_to_extensions(pb: PbStore) -> (String, String, Vec<RepoExtension>, O
                         .last()
                         .unwrap_or(&e.name)
                         .to_string();
-                    let langs: std::collections::HashSet<_> =
-                        e.sources.iter().map(|s| s.language.as_str()).collect();
+                    let langs: std::collections::HashSet<String> = e
+                        .sources
+                        .iter()
+                        .map(|s| canonicalize_lang(&s.language))
+                        .collect();
                     let lang = if langs.len() == 1 {
-                        (*langs.iter().next().unwrap()).to_string()
+                        langs.into_iter().next().unwrap()
                     } else {
                         "all".to_string()
                     };
-                    let apk_url = e.resources.map(|r| r.apk_url).unwrap_or_default();
+                    let (apk_url, icon_url) = match e.resources {
+                        Some(r) => (r.apk_url, r.icon_url),
+                        None => (String::new(), String::new()),
+                    };
                     let sources = e
                         .sources
                         .into_iter()
                         .map(|s| RepoSource {
                             id: s.id.to_string(),
                             name: s.name,
-                            lang: s.language,
+                            lang: canonicalize_lang(&s.language),
                             base_url: s.home_url,
                         })
                         .collect();
@@ -255,10 +306,15 @@ fn pb_store_to_extensions(pb: PbStore) -> (String, String, Vec<RepoExtension>, O
                         name: clean_name,
                         pkg_name: e.package_name,
                         apk_url,
+                        icon_url,
                         version_name: e.version_name,
                         version_code: e.version_code,
                         lang,
                         is_nsfw: e.content_warning >= 2,
+                        is_private: e.content_warning == 3 || repo_name.to_lowercase().contains("schicksal") || repo_name.to_lowercase().contains("privad"),
+                        repo_url: repo_url.to_string(),
+                        repo_name: repo_name.clone(),
+                        media_type: media_type.to_string(),
                         sources,
                     }
                 })
@@ -269,6 +325,14 @@ fn pb_store_to_extensions(pb: PbStore) -> (String, String, Vec<RepoExtension>, O
 }
 
 pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalog, String> {
+    fetch_catalog_for_media(raw_url, "manga", timeout_sec).await
+}
+
+pub async fn fetch_catalog_for_media(
+    raw_url: &str,
+    media_type: &str,
+    timeout_sec: u64,
+) -> Result<RepoCatalog, String> {
     let parsed = validate_repo_url(raw_url)?;
     let client = build_http_client(timeout_sec)?;
     let resp = client
@@ -300,6 +364,8 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
         let mut signing_key = String::new();
         let mut pb_apk_map: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
+        let mut pb_icon_map: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
 
         // Check sibling repo.json (matches ExtensionStoreService.kt v0.4.0)
         if let Ok(r_url) = validate_repo_url(&format!("{base}/repo.json")) {
@@ -325,11 +391,15 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
                                                     if let Ok(pb) = PbStore::decode(v2_dec.as_slice())
                                                     {
                                                         let (_, _, v2_exts, _) =
-                                                            pb_store_to_extensions(pb);
+                                                            pb_store_to_extensions(pb, parsed.as_str(), media_type);
                                                         for ve in v2_exts {
                                                             if !ve.apk_url.is_empty() {
                                                                 pb_apk_map
-                                                                    .insert(ve.pkg_name, ve.apk_url);
+                                                                    .insert(ve.pkg_name.clone(), ve.apk_url);
+                                                            }
+                                                            if !ve.icon_url.is_empty() {
+                                                                pb_icon_map
+                                                                    .insert(ve.pkg_name, ve.icon_url);
                                                             }
                                                         }
                                                     }
@@ -353,6 +423,9 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
                     .split("Tachiyomi: ")
                     .last()
                     .unwrap_or(&e.name)
+                    .split("Aniyomi: ")
+                    .last()
+                    .unwrap_or(&e.name)
                     .to_string();
                 let apk_url = if let Some(u) = pb_apk_map.get(&e.pkg) {
                     u.clone()
@@ -360,6 +433,11 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
                     e.apk.clone()
                 } else {
                     format!("{base}/apk/{}", e.apk)
+                };
+                let icon_url = if let Some(iu) = pb_icon_map.get(&e.pkg) {
+                    iu.clone()
+                } else {
+                    format!("{base}/icon/{}.png", e.pkg)
                 };
                 let sources = e
                     .sources
@@ -373,7 +451,7 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
                         RepoSource {
                             id: id_str,
                             name: s.name,
-                            lang: s.lang,
+                            lang: canonicalize_lang(&s.lang),
                             base_url: s.base_url,
                         }
                     })
@@ -382,10 +460,15 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
                     name: clean_name,
                     pkg_name: e.pkg,
                     apk_url,
+                    icon_url,
                     version_name: e.version,
                     version_code: e.code,
-                    lang: e.lang,
+                    lang: canonicalize_lang(&e.lang),
                     is_nsfw: e.nsfw != 0,
+                    is_private: repo_name.to_lowercase().contains("schicksal") || repo_name.to_lowercase().contains("privad"),
+                    repo_url: parsed.to_string(),
+                    repo_name: repo_name.clone(),
+                    media_type: media_type.to_string(),
                     sources,
                 }
             })
@@ -401,6 +484,7 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
                 "index.min.json + repo.json/index_v2".into()
             },
             signing_key,
+            media_type: media_type.to_string(),
             extension_count: count,
             extensions,
         });
@@ -410,7 +494,7 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
         // Check if user pasted repo.json directly
         if let Ok(rj) = serde_json::from_slice::<LegacyRepoJson>(&payload) {
             if let Some(v2) = rj.index_v2 {
-                return Box::pin(fetch_catalog(&v2, timeout_sec)).await;
+                return Box::pin(fetch_catalog_for_media(&v2, media_type, timeout_sec)).await;
             }
         }
         return Err("Objeto JSON inesperado; informe URL de index.min.json ou index.pb.".into());
@@ -419,7 +503,8 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
     // Protobuf v2 (`index.pb`)
     let pb = PbStore::decode(payload.as_slice())
         .map_err(|e| format!("Protobuf index.pb inválido: {e}"))?;
-    let (name, signing_key, mut extensions, ext_list_url) = pb_store_to_extensions(pb);
+    let (name, signing_key, mut extensions, ext_list_url) =
+        pb_store_to_extensions(pb, parsed.as_str(), media_type);
     if extensions.is_empty() {
         if let Some(list_url) = ext_list_url {
             let lu = validate_repo_url(&list_url)?;
@@ -441,7 +526,7 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
                     extension_list: Some(plist),
                     extension_list_url: None,
                 };
-                extensions = pb_store_to_extensions(dummy).2;
+                extensions = pb_store_to_extensions(dummy, parsed.as_str(), media_type).2;
             }
         }
     }
@@ -459,9 +544,40 @@ pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalo
             "index.pb (Protobuf v2)".into()
         },
         signing_key,
+        media_type: media_type.to_string(),
         extension_count: count,
         extensions,
     })
+}
+
+pub async fn fetch_icon_data_url(raw_url: &str, timeout_sec: u64) -> Result<String, String> {
+    let parsed = validate_repo_url(raw_url)?;
+    let client = build_http_client(timeout_sec)?;
+    let resp = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| format!("Falha ao baixar ícone: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let bytes = read_bounded(resp, 512 * 1024).await?;
+    if bytes.is_empty() {
+        return Err("Ícone vazio".into());
+    }
+    let mime = if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.starts_with(b"\xFF\xD8\xFF") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
+        return Err("SVG remoto bloqueado por segurança".into());
+    } else {
+        "image/png"
+    };
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)))
 }
 
 pub async fn download_apk_to_file(

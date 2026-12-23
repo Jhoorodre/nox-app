@@ -331,6 +331,209 @@ pub async fn fetch_and_detect_repo(raw_url: &str) -> Result<(String, ExternalRep
     Ok((safe, fmt, body))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StremioMetaPreview {
+    pub id: String,
+    pub r#type: String,
+    pub name: String,
+    #[serde(default)]
+    pub poster: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StremioVideoEpisode {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub season: i32,
+    #[serde(default)]
+    pub episode: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StremioMetaDetail {
+    pub id: String,
+    pub r#type: String,
+    pub name: String,
+    #[serde(default)]
+    pub poster: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub videos: Vec<StremioVideoEpisode>,
+}
+
+fn manifest_base_url(manifest_url: &str) -> Result<String, ExternalError> {
+    let safe = validate_external_url(manifest_url)?;
+    let trimmed = safe.trim_end_matches('/');
+    if let Some(base) = trimmed.strip_suffix("/manifest.json") {
+        Ok(base.to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+pub async fn fetch_stremio_catalog(
+    manifest_url: &str,
+    content_type: &str,
+    catalog_id: &str,
+    search_query: Option<&str>,
+) -> Result<Vec<StremioMetaPreview>, ExternalError> {
+    let base = manifest_base_url(manifest_url)?;
+    let url = match search_query.filter(|s| !s.trim().is_empty()) {
+        Some(q) => format!(
+            "{base}/catalog/{content_type}/{catalog_id}/search={}.json",
+            url::form_urlencoded::byte_serialize(q.trim().as_bytes()).collect::<String>()
+        ),
+        None => format!("{base}/catalog/{content_type}/{catalog_id}.json"),
+    };
+    let safe = validate_external_url(&url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+    let bytes = client.get(&safe).send().await?.error_for_status()?.bytes().await?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(ExternalError::Policy("Catalog exceeds 10 MiB limit".into()));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let items = v
+        .get("metas")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    Some(StremioMetaPreview {
+                        id: m.get("id")?.as_str()?.to_string(),
+                        r#type: m.get("type").and_then(|x| x.as_str()).unwrap_or(content_type).to_string(),
+                        name: m.get("name")?.as_str()?.to_string(),
+                        poster: m.get("poster").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        description: m.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(items)
+}
+
+pub async fn fetch_stremio_meta(
+    manifest_url: &str,
+    content_type: &str,
+    item_id: &str,
+) -> Result<StremioMetaDetail, ExternalError> {
+    let base = manifest_base_url(manifest_url)?;
+    let url = format!("{base}/meta/{content_type}/{item_id}.json");
+    let safe = validate_external_url(&url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+    let v: serde_json::Value = client.get(&safe).send().await?.error_for_status()?.json().await?;
+    let meta = v.get("meta").unwrap_or(&v);
+    let videos = meta
+        .get("videos")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|ep| {
+                    Some(StremioVideoEpisode {
+                        id: ep.get("id")?.as_str()?.to_string(),
+                        title: ep.get("title").or_else(|| ep.get("name")).and_then(|x| x.as_str()).unwrap_or("Episode").to_string(),
+                        season: ep.get("season").and_then(|x| x.as_i64()).unwrap_or(1) as i32,
+                        episode: ep.get("episode").or_else(|| ep.get("number")).and_then(|x| x.as_i64()).unwrap_or(1) as i32,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(StremioMetaDetail {
+        id: meta.get("id").and_then(|x| x.as_str()).unwrap_or(item_id).to_string(),
+        r#type: meta.get("type").and_then(|x| x.as_str()).unwrap_or(content_type).to_string(),
+        name: meta.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        poster: meta.get("poster").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        description: meta.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        videos,
+    })
+}
+
+pub async fn fetch_stremio_streams(
+    manifest_url: &str,
+    content_type: &str,
+    video_id: &str,
+) -> Result<Vec<StremioStream>, ExternalError> {
+    let base = manifest_base_url(manifest_url)?;
+    let url = format!("{base}/stream/{content_type}/{video_id}.json");
+    let safe = validate_external_url(&url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+    let v: serde_json::Value = client.get(&safe).send().await?.error_for_status()?.json().await?;
+    let streams = v
+        .get("streams")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|s| {
+                    let info_hash = s.get("infoHash").and_then(|x| x.as_str()).unwrap_or("");
+                    let raw_url = s.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let is_torrent = !info_hash.is_empty() && raw_url.is_empty();
+                    let mut headers = HashMap::new();
+                    if let Some(hobj) = s
+                        .pointer("/behaviorHints/proxyHeaders/request")
+                        .and_then(|x| x.as_object())
+                    {
+                        for (k, val) in hobj {
+                            if let Some(vs) = val.as_str() {
+                                headers.insert(k.clone(), vs.to_string());
+                            }
+                        }
+                    }
+                    StremioStream {
+                        title: s
+                            .get("title")
+                            .or_else(|| s.get("name"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("Stream")
+                            .to_string(),
+                        url: raw_url,
+                        headers,
+                        is_torrent_info_hash: is_torrent,
+                        unsupported_reason: if is_torrent {
+                            Some("Torrent/infoHash requer motor externo não incluído".into())
+                        } else {
+                            None
+                        },
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(streams)
+}
+
+/// Runs a Nuvio JS plugin inside an isolated embedded pure-Rust Boa JS engine
+/// (ZERO Node.js, ZERO filesystem/env/process globals, strict loop iteration cap).
+pub fn execute_nuvio_js_sandboxed(source: &str, call_expr: &str) -> Result<serde_json::Value, ExternalError> {
+    validate_nuvio_js_source(source)?;
+    use boa_engine::{Context, Source};
+    let mut ctx = Context::default();
+    ctx.runtime_limits_mut().set_loop_iteration_limit(200_000);
+    ctx.runtime_limits_mut().set_recursion_limit(256);
+    ctx.eval(Source::from_bytes(source.as_bytes()))
+        .map_err(|e| ExternalError::Policy(format!("JS eval error: {e}")))?;
+    let wrapped = format!("JSON.stringify({call_expr})");
+    let res = ctx
+        .eval(Source::from_bytes(wrapped.as_bytes()))
+        .map_err(|e| ExternalError::Policy(format!("JS call error: {e}")))?;
+    let json_str = res
+        .as_string()
+        .map(|s| s.to_std_string_escaped())
+        .unwrap_or_else(|| "null".to_string());
+    let val: serde_json::Value = serde_json::from_str(&json_str)?;
+    Ok(val)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,5 +596,21 @@ mod tests {
             z.finish().unwrap();
         }
         assert!(validate_cs3_archive(bad.path()).is_err());
+    }
+
+    #[test]
+    fn executes_nuvio_js_plugin_in_sandboxed_boa_engine() {
+        let plugin = r#"
+            function getStreams(id) {
+                return [{ title: "1080p MP4 (" + id + ")", url: "https://example.test/v.mp4" }];
+            }
+        "#;
+        let out = execute_nuvio_js_sandboxed(plugin, r#"getStreams("ep-1")"#).unwrap();
+        let arr = out.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["title"], "1080p MP4 (ep-1)");
+
+        // Infinite loop must be killed cleanly by runtime limit
+        assert!(execute_nuvio_js_sandboxed("function spin() { while(true){} }", "spin()").is_err());
     }
 }

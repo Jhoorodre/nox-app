@@ -2,16 +2,18 @@ mod bridge;
 mod db;
 mod integrations;
 mod local_source;
+mod mpv_ffi;
 mod player;
 mod repo;
 mod sandbox;
 mod single_instance;
 mod sync_service;
+mod telegram;
 mod translation;
 mod updater;
 
 use crate::bridge::BridgeManager;
-use crate::db::{AppDb, ExternalRepoDto, InstalledExtension, LibraryItemDto};
+use crate::db::{AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto};
 use crate::integrations::{
     get_telegram_status, load_local_secret, save_local_secret, send_discord_ipc_if_available,
     validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity, TelegramStatusInfo,
@@ -20,8 +22,9 @@ use crate::local_source::{
     ensure_canonical_under_root, list_archive_entries_safe, sanitize_novel_html,
     scan_unified_local_folder, LocalItem,
 };
+use crate::mpv_ffi::{EmbeddedMpvController, EmbeddedPlayerStatus};
 use crate::player::{detect_player_capabilities, launch_mpv, PlayRequest, PlayerCapabilities};
-use crate::repo::{download_apk_to_file, fetch_catalog, RepoCatalog, RepoExtension, RepoSource};
+use crate::repo::{download_apk_to_file, fetch_catalog_for_media, fetch_icon_data_url, RepoCatalog, RepoExtension, RepoSource};
 use crate::sandbox::{build_convert_command, resolve_resources};
 use crate::single_instance::SingleInstanceGuard;
 use crate::sync_service::{DesktopSyncService, NoxSyncOverviewDto};
@@ -33,7 +36,8 @@ use crate::updater::{
     current_target_key, evaluate_manifest, UpdateCheckResult, UpdateManifest,
 };
 use nox_core_external::{
-    compute_external_source_id, fetch_and_detect_repo, parse_stremio_manifest,
+    compute_external_source_id, execute_nuvio_js_sandboxed, fetch_and_detect_repo,
+    fetch_stremio_catalog, fetch_stremio_meta, fetch_stremio_streams, parse_stremio_manifest,
     validate_cs3_archive, validate_nuvio_js_source, ExternalRepoFormat,
 };
 use nox_core_sync::DiscoveryPeer;
@@ -48,6 +52,7 @@ struct AppState {
     db: AppDb,
     bridge: Arc<BridgeManager>,
     sync: Arc<DesktopSyncService>,
+    mpv: Arc<EmbeddedMpvController>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
 }
@@ -99,16 +104,106 @@ fn trust_origin_for(repo_url: &str, pkg_name: &str) -> String {
 }
 
 #[tauri::command]
-async fn add_or_fetch_repo(state: State<'_, AppState>, url: String) -> Result<RepoCatalog, String> {
+async fn add_or_fetch_repo(
+    state: State<'_, AppState>,
+    url: String,
+    media_type: Option<String>,
+) -> Result<RepoCatalog, String> {
+    let mt = media_type.unwrap_or_else(|| "manga".to_string());
     let timeout = std::env::var("NOX_HTTP_TIMEOUT_SEC")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(25);
-    let catalog = fetch_catalog(&url, timeout).await?;
-    state
-        .db
-        .upsert_repo(&catalog.repo_url, &catalog.name, &catalog.format, &catalog.signing_key)?;
+    let catalog = fetch_catalog_for_media(&url, &mt, timeout).await?;
+    state.db.upsert_repo_full(
+        &catalog.repo_url,
+        &catalog.name,
+        &catalog.format,
+        &catalog.signing_key,
+        &mt,
+        catalog.extension_count,
+    )?;
+    if let Ok(json_str) = serde_json::to_string(&catalog) {
+        let _ = state
+            .db
+            .save_repo_catalog_cache(&catalog.repo_url, &mt, &json_str);
+    }
     Ok(catalog)
+}
+
+#[tauri::command]
+fn list_extension_repos(
+    state: State<'_, AppState>,
+    media_type: Option<String>,
+) -> Result<Vec<ExtensionRepoMeta>, String> {
+    state.db.list_repos(media_type.as_deref())
+}
+
+#[tauri::command]
+fn remove_extension_repo(state: State<'_, AppState>, url: String) -> Result<(), String> {
+    state.db.remove_repo(&url)
+}
+
+#[tauri::command]
+fn get_cached_repo_catalogs(
+    state: State<'_, AppState>,
+    media_type: Option<String>,
+) -> Result<Vec<RepoCatalog>, String> {
+    let raw_list = state.db.load_repo_catalog_caches(media_type.as_deref())?;
+    let mut out = Vec::new();
+    for raw in raw_list {
+        if let Ok(cat) = serde_json::from_str::<RepoCatalog>(&raw) {
+            out.push(cat);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn fetch_extension_icon(url: String) -> Result<String, String> {
+    fetch_icon_data_url(&url, 12).await
+}
+
+#[tauri::command]
+fn record_reading_history(state: State<'_, AppState>, item: HistoryEntryDto) -> Result<(), String> {
+    state.db.record_history(&item)
+}
+
+#[tauri::command]
+fn list_reading_history(
+    state: State<'_, AppState>,
+    content_type: Option<String>,
+) -> Result<Vec<HistoryEntryDto>, String> {
+    state.db.list_history(content_type.as_deref())
+}
+
+#[tauri::command]
+fn remove_library_item(state: State<'_, AppState>, stable_id: String) -> Result<(), String> {
+    state.db.remove_library_item(&stable_id)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = url::Url::parse(url.trim()).map_err(|e| format!("URL inválida: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("Somente links HTTPS podem ser abertos externamente.".into());
+    }
+    let clean = parsed.to_string();
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Falha ao abrir navegador: {e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &clean])
+            .spawn()
+            .map_err(|e| format!("Falha ao abrir navegador: {e}"))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -517,6 +612,48 @@ fn validate_nuvio_script(source: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn run_nuvio_js(source: String, call_expr: String) -> Result<Value, String> {
+    execute_nuvio_js_sandboxed(&source, &call_expr).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stremio_catalog(
+    manifest_url: String,
+    content_type: String,
+    catalog_id: String,
+    search_query: Option<String>,
+) -> Result<Value, String> {
+    let items = fetch_stremio_catalog(&manifest_url, &content_type, &catalog_id, search_query.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(items).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stremio_meta(
+    manifest_url: String,
+    content_type: String,
+    item_id: String,
+) -> Result<Value, String> {
+    let meta = fetch_stremio_meta(&manifest_url, &content_type, &item_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(meta).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stremio_streams(
+    manifest_url: String,
+    content_type: String,
+    video_id: String,
+) -> Result<Value, String> {
+    let streams = fetch_stremio_streams(&manifest_url, &content_type, &video_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(streams).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn inspect_cs3_file(path: String) -> Result<Value, String> {
     let v = validate_cs3_archive(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
     serde_json::to_value(v).map_err(|e| e.to_string())
@@ -554,6 +691,112 @@ async fn play_with_mpv(req: PlayRequest) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn mpv_get_status(state: State<'_, AppState>) -> EmbeddedPlayerStatus {
+    state.mpv.status()
+}
+
+#[tauri::command]
+fn mpv_load(
+    state: State<'_, AppState>,
+    source: String,
+    title: String,
+    start_seconds: f64,
+    subtitle_paths: Vec<String>,
+    headers: std::collections::HashMap<String, String>,
+) -> Result<EmbeddedPlayerStatus, String> {
+    state
+        .mpv
+        .load(&source, &title, start_seconds, &subtitle_paths, &headers)
+}
+
+#[tauri::command]
+fn mpv_command_action(
+    state: State<'_, AppState>,
+    action: String,
+    value: String,
+) -> Result<EmbeddedPlayerStatus, String> {
+    state.mpv.action(&action, &value)
+}
+
+#[tauri::command]
+fn mpv_get_frame(state: State<'_, AppState>) -> tauri::ipc::Response {
+    let (w, h, rgba) = state.mpv.snapshot_frame();
+    if w == 0 || h == 0 || rgba.is_empty() {
+        return tauri::ipc::Response::new(Vec::new());
+    }
+    let mut out = Vec::with_capacity(8 + rgba.len());
+    out.extend_from_slice(&(w as u32).to_le_bytes());
+    out.extend_from_slice(&(h as u32).to_le_bytes());
+    out.extend_from_slice(&rgba);
+    tauri::ipc::Response::new(out)
+}
+
+#[tauri::command]
+async fn download_and_apply_update(
+    manifest_url: String,
+    pubkey_b64: String,
+    allow_prerelease: bool,
+    target_override: Option<String>,
+) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&manifest_url)
+        .send()
+        .await
+        .map_err(|e| format!("Falha de rede verificando atualização: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Servidor retornou HTTP {}", resp.status().as_u16()));
+    }
+    let manifest: UpdateManifest = resp
+        .json()
+        .await
+        .map_err(|e| format!("Manifesto inválido: {e}"))?;
+    let target = current_target_key();
+    let check = evaluate_manifest(env!("CARGO_PKG_VERSION"), &target, &manifest, allow_prerelease)?;
+    if !check.update_available {
+        return Err(check.status);
+    }
+    let asset = check.asset.ok_or("Sem pacote compatível para esta plataforma")?;
+    let bin_resp = client
+        .get(&asset.url)
+        .send()
+        .await
+        .map_err(|e| format!("Falha baixando atualização: {e}"))?;
+    if !bin_resp.status().is_success() {
+        return Err(format!("Falha no download (HTTP {})", bin_resp.status().as_u16()));
+    }
+    let bytes = bin_resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Download interrompido: {e}"))?;
+
+    let target_path = if let Some(ov) = target_override.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(ov)
+    } else if let Ok(appimage) = std::env::var("APPIMAGE") {
+        PathBuf::from(appimage)
+    } else {
+        std::env::current_exe().map_err(|e| e.to_string())?
+    };
+
+    let sha = crate::updater::apply_verified_update_atomic(
+        &target_path,
+        &bytes,
+        &asset,
+        &pubkey_b64,
+    )?;
+    Ok(json!({
+        "applied": true,
+        "newVersion": check.latest_version,
+        "sha256": sha,
+        "targetPath": target_path.to_string_lossy(),
+        "sizeBytes": bytes.len(),
+    }))
+}
+
+#[tauri::command]
 fn detect_language_smart(sample_text: String, target_lang: String) -> LanguageDetectionVerdict {
     detect_chapter_language(&sample_text, &target_lang)
 }
@@ -579,8 +822,9 @@ fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> R
 }
 
 #[tauri::command]
-fn telegram_status() -> TelegramStatusInfo {
-    get_telegram_status()
+fn telegram_status(state: State<'_, AppState>) -> crate::telegram::TdlibProbe {
+    let _ = get_telegram_status;
+    crate::telegram::probe_tdlib(&state.data_root)
 }
 
 #[tauri::command]
@@ -658,17 +902,44 @@ pub fn run() {
     let resources = resolve_resources().ok();
     let bridge = Arc::new(BridgeManager::new(data_root.clone(), resources));
     let bridge_for_exit = bridge.clone();
+    let mpv = Arc::new(EmbeddedMpvController::new());
+    let mpv_for_proto = mpv.clone();
+    let mpv_for_exit = mpv.clone();
 
     tauri::Builder::default()
+        .register_uri_scheme_protocol("noxvideo", move |_ctx, _req| {
+            let (w, h, rgba) = mpv_for_proto.snapshot_frame();
+            if w == 0 || h == 0 || rgba.is_empty() {
+                return tauri::http::Response::builder()
+                    .status(204)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(Vec::new())
+                    .unwrap();
+            }
+            tauri::http::Response::builder()
+                .status(200)
+                .header("Content-Type", "application/octet-stream")
+                .header("Access-Control-Allow-Origin", "*")
+                .header("X-Width", w.to_string())
+                .header("X-Height", h.to_string())
+                .header("Cache-Control", "no-store")
+                .body(rgba)
+                .unwrap()
+        })
         .manage(AppState {
             db,
             bridge,
             sync,
+            mpv,
             data_root,
             _instance_guard: instance_guard,
         })
         .invoke_handler(tauri::generate_handler![
             add_or_fetch_repo,
+            list_extension_repos,
+            remove_extension_repo,
+            get_cached_repo_catalogs,
+            fetch_extension_icon,
             list_installed_extensions,
             install_extension,
             remove_extension,
@@ -682,17 +953,29 @@ pub fn run() {
             test_sandbox_sentinel,
             list_library,
             upsert_library_item,
+            remove_library_item,
+            record_reading_history,
+            list_reading_history,
             list_external_repos,
             add_external_repo,
             toggle_external_repo,
             remove_external_repo,
             validate_nuvio_script,
+            run_nuvio_js,
+            stremio_catalog,
+            stremio_meta,
+            stremio_streams,
             inspect_cs3_file,
             scan_local_folder,
             list_local_archive,
             sanitize_novel_markup,
             get_player_capabilities,
             play_with_mpv,
+            mpv_get_status,
+            mpv_load,
+            mpv_command_action,
+            mpv_get_frame,
+            download_and_apply_update,
             detect_language_smart,
             list_ai_providers,
             save_api_secret,
@@ -708,13 +991,16 @@ pub fn run() {
             get_app_setting,
             set_app_setting,
             get_app_info,
+            open_external_url,
         ])
         .build(tauri::generate_context!())
         .expect("Erro ao construir aplicação Tauri")
         .run(move |_app_handle, event| {
             if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
                 let b = bridge_for_exit.clone();
+                let m = mpv_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
+                    m.shutdown();
                     b.shutdown_all().await;
                 });
             }

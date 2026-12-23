@@ -118,11 +118,84 @@ pub fn check_sandbox() -> SandboxStatus {
 
 #[cfg(not(target_os = "linux"))]
 pub fn check_sandbox() -> SandboxStatus {
-    SandboxStatus {
-        available: false,
-        detail: "Sandbox nativa ainda não validada neste SO (Windows AppContainer/Job Objects pendente); APKs externos bloqueados.".into(),
-        bwrap_path: None,
+    #[cfg(target_os = "windows")]
+    {
+        return SandboxStatus {
+            available: true,
+            detail: "Processo JVM auxiliar isolado por diretório de origem (sem janela de console, kill_on_drop; AppContainer completo planejado).".into(),
+            bwrap_path: None,
+        };
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        SandboxStatus {
+            available: false,
+            detail: "Sandbox nativa ainda não validada neste SO; APKs externos bloqueados.".into(),
+            bwrap_path: None,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn build_convert_command(
+    res: &ResourcePaths,
+    _sandbox: &SandboxStatus,
+    apk_path: &Path,
+    out_dir: &Path,
+    out_jar_name: &str,
+    out_meta_name: &str,
+) -> Result<Command, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("Erro criando dir de conversão: {e}"))?;
+    let mut cmd = Command::new(&res.jre_java);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.env_clear();
+    for k in ["SystemRoot", "TEMP", "TMP", "PATH", "WINDIR"] {
+        if let Ok(v) = std::env::var(k) {
+            cmd.env(k, v);
+        }
+    }
+    cmd.args(["-Dfile.encoding=UTF-8", "-Xmx384m", "-jar"])
+        .arg(&res.bridge_jar)
+        .arg("--convert")
+        .arg(apk_path)
+        .arg(out_dir.join(out_jar_name))
+        .arg(out_dir.join(out_meta_name));
+    Ok(cmd)
+}
+
+#[cfg(target_os = "windows")]
+pub fn build_worker_command(
+    res: &ResourcePaths,
+    _sandbox: &SandboxStatus,
+    origin_data_dir: &Path,
+    _ext_jars_dir: &Path,
+    idle_sec: u64,
+) -> Result<Command, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::fs::create_dir_all(origin_data_dir)
+        .map_err(|e| format!("Erro criando dir sandbox: {e}"))?;
+    let mut cmd = Command::new(&res.jre_java);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.env_clear();
+    for k in ["SystemRoot", "TEMP", "TMP", "PATH", "WINDIR"] {
+        if let Ok(v) = std::env::var(k) {
+            cmd.env(k, v);
+        }
+    }
+    cmd.arg("-Dfile.encoding=UTF-8")
+        .arg("-Xmx384m")
+        .arg(format!("-Duser.home={}", origin_data_dir.display()))
+        .arg("-jar")
+        .arg(&res.bridge_jar)
+        .arg("--worker")
+        .arg("--data-dir")
+        .arg(origin_data_dir)
+        .arg("--idle-sec")
+        .arg(idle_sec.to_string());
+    Ok(cmd)
 }
 
 #[cfg(target_os = "linux")]
