@@ -52,8 +52,37 @@ public class Uri {
         try { return URI.create(raw).getPath(); } catch (Exception e) { return ""; }
     }
 
+    public java.util.List<String> getPathSegments() {
+        String p = getPath();
+        if (p == null || p.isEmpty()) return java.util.Collections.emptyList();
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String seg : p.split("/")) {
+            if (!seg.isEmpty()) out.add(seg);
+        }
+        return out;
+    }
+
+    public String getLastPathSegment() {
+        java.util.List<String> segs = getPathSegments();
+        return segs.isEmpty() ? null : segs.get(segs.size() - 1);
+    }
+
     public String getQuery() {
         try { return URI.create(raw).getQuery(); } catch (Exception e) { return null; }
+    }
+
+    public String getQueryParameter(String key) {
+        String q = getQuery();
+        if (q == null || key == null) return null;
+        for (String pair : q.split("&")) {
+            int eq = pair.indexOf('=');
+            String k = eq >= 0 ? pair.substring(0, eq) : pair;
+            String v = eq >= 0 ? pair.substring(eq + 1) : "";
+            if (key.equals(java.net.URLDecoder.decode(k, StandardCharsets.UTF_8))) {
+                return java.net.URLDecoder.decode(v, StandardCharsets.UTF_8);
+            }
+        }
+        return null;
     }
 
     public Builder buildUpon() { return new Builder(raw); }
