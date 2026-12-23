@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import type { PlayerStatus } from '../lib/types';
 
@@ -80,21 +81,36 @@
   }
 
   async function renderLoop() {
-    if (!frameActive || !canvas) return;
+    if (!frameActive) return;
+    if (!canvas) {
+      requestAnimationFrame(() => renderLoop());
+      return;
+    }
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) {
+      requestAnimationFrame(() => renderLoop());
+      return;
+    }
     try {
-      const raw = await invoke<ArrayBuffer>('mpv_get_frame');
-      if (raw && raw.byteLength > 8) {
-        const dv = new DataView(raw);
+      const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('mpv_get_frame');
+      let bytes: Uint8Array | null = null;
+      if (raw instanceof ArrayBuffer) {
+        bytes = new Uint8Array(raw);
+      } else if (raw instanceof Uint8Array) {
+        bytes = raw;
+      } else if (Array.isArray(raw)) {
+        bytes = Uint8Array.from(raw);
+      }
+      if (bytes && bytes.byteLength > 8) {
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const w = dv.getUint32(0, true);
         const h = dv.getUint32(4, true);
-        if (w > 0 && h > 0 && raw.byteLength === 8 + w * h * 4) {
+        if (w > 0 && h > 0 && bytes.byteLength === 8 + w * h * 4) {
           if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
           }
-          const pixels = new Uint8ClampedArray(raw, 8, w * h * 4);
+          const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 8, w * h * 4);
           ctx.putImageData(new ImageData(pixels, w, h), 0, 0);
         }
       }
@@ -121,6 +137,7 @@
       status = st;
       if (st.embeddedAvailable) {
         frameActive = true;
+        await tick();
         renderLoop();
         if (pollTimer) clearInterval(pollTimer);
         pollTimer = window.setInterval(async () => {
@@ -297,18 +314,18 @@
           </select>
 
           {#if status.audioTracks.length > 0}
-            <select class="hud-select" value={status.activeAudio} onchange={(e) => setAudioTrack(Number((e.target as HTMLSelectElement).value))}>
+            <select class="hud-select" value={status.activeAudio > 0 ? status.activeAudio : (status.audioTracks[0]?.id ?? 0)} onchange={(e) => setAudioTrack(Number((e.target as HTMLSelectElement).value))}>
               {#each status.audioTracks as tr}
-                <option value={tr.id}>{tr.lang || tr.title || `Áudio ${tr.id}`}</option>
+                <option value={tr.id}>{(tr.lang || tr.title || `Áudio ${tr.id}`).toUpperCase()}</option>
               {/each}
             </select>
           {/if}
 
           {#if status.subtitleTracks.length > 0}
-            <select class="hud-select" value={status.activeSub} onchange={(e) => setSubTrack(Number((e.target as HTMLSelectElement).value))}>
-              <option value={0}>Sem legenda</option>
+            <select class="hud-select" value={status.activeSub > 0 ? status.activeSub : 0} onchange={(e) => setSubTrack(Number((e.target as HTMLSelectElement).value))}>
+              <option value={0}>Sem leg.</option>
               {#each status.subtitleTracks as tr}
-                <option value={tr.id}>{tr.lang || tr.title || `Leg. ${tr.id}`}</option>
+                <option value={tr.id}>{(tr.lang || tr.title || `Leg. ${tr.id}`).toUpperCase()}</option>
               {/each}
             </select>
           {/if}
@@ -448,11 +465,17 @@
     flex: 1;
   }
   .hud-select {
-    background: rgba(18, 10, 31, 0.82);
+    color-scheme: dark;
+    background: rgba(18, 10, 31, 0.92);
     color: #fff;
-    border: 1px solid rgba(255, 255, 255, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.28);
     border-radius: 8px;
     padding: 4px 8px;
     font-size: 12px;
+    min-width: 72px;
+  }
+  .hud-select option {
+    background: #120a1f;
+    color: #fff;
   }
 </style>

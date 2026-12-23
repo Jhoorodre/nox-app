@@ -269,6 +269,8 @@ impl EmbeddedMpvController {
             set_opt("terminal", "no");
             set_opt("msg-level", "all=error");
             set_opt("sub-auto", "fuzzy");
+            set_opt("sid", "auto");
+            set_opt("aid", "auto");
             set_opt("osd-level", "0");
 
             let rc = fn_init(ctx);
@@ -321,7 +323,7 @@ impl EmbeddedMpvController {
         let frame = self.frame.clone();
         let flag = self.render_running.clone();
         std::thread::spawn(move || {
-            let sw_fmt = CString::new("rgba").unwrap();
+            let sw_fmt = CString::new("rgb0").unwrap();
             let mut scratch = vec![0u8; FRAME_W * FRAME_H * 4];
             let mut size = [FRAME_W as c_int, FRAME_H as c_int];
             let mut stride: usize = FRAME_W * 4;
@@ -365,6 +367,10 @@ impl EmbeddedMpvController {
                     }
                 };
                 if rendered {
+                    // `rgb0` leaves alpha byte at 0 (transparent on HTML5 canvas) — force opaque 255!
+                    for px in scratch.chunks_exact_mut(4) {
+                        px[3] = 255;
+                    }
                     if let Ok(mut fg) = frame.lock() {
                         fg.width = FRAME_W;
                         fg.height = FRAME_H;
