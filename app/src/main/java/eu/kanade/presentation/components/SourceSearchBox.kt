@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,7 +32,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,17 +60,44 @@ fun SourcesSearchBox(
     keyboardController: SoftwareKeyboardController? = LocalSoftwareKeyboardController.current,
 ) {
     val query = searchQuery.orEmpty()
-    val isEmpty = query.isEmpty()
+    // Maintain local TextFieldValue so cursor selection and IME composition survive recompositions
+    // and async filtering updates without jumping to the middle or forcing the end.
+    var textFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = query,
+                selection = TextRange(query.length),
+            ),
+        )
+    }
+    var lastExternalQuery by remember { mutableStateOf(query) }
+    LaunchedEffect(query) {
+        if (query != lastExternalQuery) {
+            lastExternalQuery = query
+            if (textFieldValue.text != query) {
+                textFieldValue = TextFieldValue(
+                    text = query,
+                    selection = TextRange(query.length),
+                )
+            }
+        }
+    }
+
+    val isEmpty = textFieldValue.text.isEmpty()
 
     val searchAndClearFocus: () -> Unit = f@{
-        if (query.isBlank()) return@f
+        if (textFieldValue.text.isBlank()) return@f
         focusManager.clearFocus()
         keyboardController?.hide()
     }
     val onClickClearSearch: () -> Unit = {
+        textFieldValue = TextFieldValue("")
+        lastExternalQuery = ""
         onChangeSearchQuery(null)
     }
     val onClickCloseSearch: () -> Unit = {
+        textFieldValue = TextFieldValue("")
+        lastExternalQuery = ""
         onChangeSearchQuery(null)
         focusManager.clearFocus()
         keyboardController?.hide()
@@ -76,8 +106,15 @@ fun SourcesSearchBox(
     var isFocused by remember { mutableStateOf(false) }
 
     BasicTextField(
-        value = query,
-        onValueChange = { onChangeSearchQuery(it.ifEmpty { null }) },
+        value = textFieldValue,
+        onValueChange = { newValue ->
+            val textChanged = newValue.text != textFieldValue.text
+            textFieldValue = newValue
+            if (textChanged && newValue.text != lastExternalQuery) {
+                lastExternalQuery = newValue.text
+                onChangeSearchQuery(newValue.text.ifEmpty { null })
+            }
+        },
         modifier = modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
@@ -94,7 +131,7 @@ fun SourcesSearchBox(
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         decorationBox = { innerTextField ->
             TextFieldDefaults.DecorationBox(
-                value = query,
+                value = textFieldValue.text,
                 innerTextField = innerTextField,
                 enabled = true,
                 singleLine = true,
@@ -110,7 +147,7 @@ fun SourcesSearchBox(
                     )
                 },
                 leadingIcon = {
-                    if (isFocused || query.isNotBlank()) {
+                    if (isFocused || textFieldValue.text.isNotBlank()) {
                         IconButton(onClick = onClickCloseSearch) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,

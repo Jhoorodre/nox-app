@@ -56,11 +56,10 @@ class NovelSourcesViewModel(
                 effectiveQuery to SourcesViewModel.groupSourcesUiModels(filtered)
             }
                 .flowOn(Dispatchers.Default)
-                .collectLatest { (effectiveQuery, items) ->
+                .collectLatest { (_, items) ->
                     mutableState.update { state ->
                         state.copy(
                             isLoading = false,
-                            searchQuery = effectiveQuery,
                             items = items,
                         )
                     }
