@@ -23,6 +23,9 @@
   let effectiveUrl = $state('');
   let prefs = $state<SourcePrefItem[]>([]);
   let editDrafts = $state<Record<string, string>>({});
+  let editDirty = $state<Record<string, boolean>>({});
+  let editTimers: Record<string, number> = {};
+  let saveState = $state<'idle' | 'saving' | 'saved'>('idle');
   let webviewOpen = $state(false);
 
   async function loadPrefs() {
@@ -54,8 +57,9 @@
     loadPrefs();
   });
 
-  async function savePref(p: SourcePrefItem, value: any) {
+  async function savePref(p: SourcePrefItem, value: any, silent = false) {
     saving = true;
+    saveState = 'saving';
     try {
       await invoke('set_source_preference', {
         pkgName,
@@ -67,16 +71,41 @@
       if (p.type === 'edit_text' && p.isPassword) {
         p.hasValue = Boolean(value);
         p.summary = value ? '••••••••' : '';
-        editDrafts[p.key] = '';
       } else {
         p.value = value;
       }
-      onNotify(`Preferência "${p.title}" salva.`, 'ok');
+      editDirty = { ...editDirty, [p.key]: false };
+      saveState = 'saved';
+      if (!silent) onNotify(`Preferência "${p.title}" salva automaticamente.`, 'ok');
     } catch (e) {
+      saveState = 'idle';
       const fe = toFriendlyError(e);
       onNotify(fe.message, 'err');
     } finally {
       saving = false;
+    }
+  }
+
+  function scheduleTextAutoSave(p: SourcePrefItem, immediate = false) {
+    editDirty = { ...editDirty, [p.key]: true };
+    if (editTimers[p.key]) {
+      clearTimeout(editTimers[p.key]);
+      delete editTimers[p.key];
+    }
+    const run = () => {
+      const val = editDrafts[p.key] ?? '';
+      if (p.isPassword && !val) return;
+      if (p.value === val && !p.isPassword) {
+        editDirty = { ...editDirty, [p.key]: false };
+        return;
+      }
+      savePref(p, val, true);
+    };
+    if (immediate) {
+      run();
+    } else {
+      // Wait 900ms after user stops typing so we NEVER spam login requests per keystroke!
+      editTimers[p.key] = window.setTimeout(run, 900);
     }
   }
 
@@ -200,18 +229,29 @@
                   <input
                     type={p.isPassword ? 'password' : 'text'}
                     class="nox-input"
+                    style="width:100%"
                     placeholder={p.isPassword && p.hasValue ? 'Senha salva (digite para alterar)' : p.title}
                     bind:value={editDrafts[p.key]}
-                    disabled={saving}
+                    oninput={() => scheduleTextAutoSave(p, false)}
+                    onblur={() => scheduleTextAutoSave(p, true)}
+                    onkeydown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
+                    autocomplete={p.isPassword ? 'current-password' : 'off'}
                   />
-                  <button
-                    type="button"
-                    class="btn btn-primary btn-sm"
-                    disabled={saving}
-                    onclick={() => savePref(p, editDrafts[p.key] ?? '')}
-                  >
-                    Salvar
-                  </button>
+                </div>
+              {:else if p.type === 'multi_select'}
+                <div style="display:flex;flex-wrap:wrap;gap:6px;width:100%">
+                  {#each p.entryValues ?? [] as val, i}
+                    {@const arr = Array.isArray(p.value) ? p.value : []}
+                    {@const checked = arr.includes(val)}
+                    <button
+                      type="button"
+                      class="btn btn-sm {checked ? 'btn-primary' : 'btn-ghost'}"
+                      onclick={() => {
+                        const next = checked ? arr.filter((x: string) => x !== val) : [...arr, val];
+                        savePref(p, next);
+                      }}
+                    >{(p.entries ?? [])[i] ?? val}</button>
+                  {/each}
                 </div>
               {:else if p.type === 'list'}
                 <select

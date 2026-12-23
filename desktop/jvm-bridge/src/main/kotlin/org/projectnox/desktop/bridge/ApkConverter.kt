@@ -81,7 +81,10 @@ object ApkConverter {
         require(apkFile.length() in 1..MAX_APK_BYTES) { "APK size out of bounds: ${apkFile.length()}" }
 
         val apkSha = sha256(apkFile)
-        val tmpDir = Files.createTempDirectory("nox-d2j-").toFile()
+        // Always place scratch dir inside ACL-granted output directory (NEVER system TEMP in AppContainer).
+        val baseOutDir = outJar.parentFile ?: File(".")
+        baseOutDir.mkdirs()
+        val tmpDir = File(baseOutDir, "_nox_d2j_${System.nanoTime()}").apply { mkdirs() }
         try {
             var manifestMeta = AxmlMetadata()
             val dexFiles = mutableListOf<Pair<String, ByteArray>>()
@@ -146,11 +149,12 @@ object ApkConverter {
             val normalizedCount = normalizeR8InlinedConstructors(dexNodes.map { it.second })
             System.err.println("[CONVERT] Pre-translation DEX normalization fixed $normalizedCount R8-inlined constructor call(s)")
 
-            // Convert each normalized DEX to an intermediate JAR via dex2jar
-            val partJars = mutableListOf<File>()
+            // Convert each normalized DEX to plain .class files in a normal directory (NO jdk.zipfs ZipFileSystem!)
+            // Fixes ReadOnlyFileSystemException inside Windows AppContainer.
+            val partDirs = mutableListOf<File>()
             for ((idx, pair) in dexNodes.withIndex()) {
                 val (dexName, dexNode) = pair
-                val partJar = File(tmpDir, "part_$idx.jar")
+                val partDir = File(tmpDir, "part_$idx").apply { mkdirs() }
                 val wrappedReader = DexFileNodeReader(dexNode)
                 val handler = object : DexExceptionHandler {
                     override fun handleFileException(e: Exception) {
@@ -176,27 +180,24 @@ object ApkConverter {
                     .skipExceptions(false)
                     .dontSanitizeNames(true)
                     .computeFrames(true)
-                    .to(partJar.toPath())
-                partJars.add(partJar)
-                System.err.println("[CONVERT] Converted $dexName -> ${partJar.length()} bytes")
+                    .doTranslate(partDir.toPath())
+                partDirs.add(partDir)
+                System.err.println("[CONVERT] Converted $dexName -> directory ${partDir.name}")
             }
 
             outJar.parentFile?.mkdirs()
             val classBytesByEntry = LinkedHashMap<String, ByteArray>()
             val otherEntries = LinkedHashMap<String, ByteArray>()
             val seen = HashSet<String>()
-            for (part in partJars) {
-                ZipFile(part).use { pzip ->
-                    val pe = pzip.entries()
-                    while (pe.hasMoreElements()) {
-                        val e = pe.nextElement()
-                        if (e.isDirectory || !seen.add(e.name)) continue
-                        val bytes = pzip.getInputStream(e).use { it.readBytes() }
-                        if (e.name.endsWith(".class")) {
-                            classBytesByEntry[e.name] = bytes
-                        } else {
-                            otherEntries[e.name] = bytes
-                        }
+            for (partDir in partDirs) {
+                partDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val relName = f.relativeTo(partDir).invariantSeparatorsPath
+                    if (!seen.add(relName)) return@forEach
+                    val bytes = f.readBytes()
+                    if (relName.endsWith(".class")) {
+                        classBytesByEntry[relName] = bytes
+                    } else {
+                        otherEntries[relName] = bytes
                     }
                 }
             }

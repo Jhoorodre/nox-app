@@ -34,7 +34,8 @@ pub fn resolve_resources() -> Result<ResourcePaths, String> {
     for root in &candidates {
         let jre_dir = root.join("jre");
         let jre_java = if cfg!(target_os = "windows") {
-            jre_dir.join("bin/java.exe")
+            let javaw = jre_dir.join("bin/javaw.exe");
+            if javaw.is_file() { javaw } else { jre_dir.join("bin/java.exe") }
         } else {
             jre_dir.join("bin/java")
         };
@@ -60,57 +61,159 @@ pub fn resolve_resources() -> Result<ResourcePaths, String> {
 }
 
 #[cfg(target_os = "linux")]
+fn find_bwrap_binary() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        candidates.push(PathBuf::from(appdir).join("usr/bin/bwrap"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("bwrap"));
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for p in std::env::split_paths(&path_var) {
+            candidates.push(p.join("bwrap"));
+        }
+    }
+    for fixed in [
+        "/run/wrappers/bin/bwrap",
+        "/run/current-system/sw/bin/bwrap",
+        "/usr/bin/bwrap",
+        "/bin/bwrap",
+        "/usr/local/bin/bwrap",
+    ] {
+        candidates.push(PathBuf::from(fixed));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn push_adaptive_ro_mounts(cmd: &mut std::process::Command, include_net_etc: bool) {
+    // Support traditional FHS distros (Arch/Debian/Ubuntu/Fedora) AND NixOS (/nix/store + /run/current-system/sw)
+    if Path::new("/usr").is_dir() {
+        cmd.args(["--ro-bind", "/usr", "/usr"]);
+        if Path::new("/usr/lib").is_dir() {
+            cmd.args(["--symlink", "usr/lib", "/lib"]);
+        }
+        if Path::new("/usr/lib64").is_dir() {
+            cmd.args(["--symlink", "usr/lib64", "/lib64"]);
+        }
+        if Path::new("/usr/bin").is_dir() && !Path::new("/nix/store").is_dir() {
+            cmd.args(["--symlink", "usr/bin", "/bin"]);
+        }
+    }
+    if Path::new("/nix/store").is_dir() {
+        cmd.args(["--ro-bind", "/nix/store", "/nix/store"]);
+    }
+    if Path::new("/run/current-system").exists() {
+        cmd.args(["--ro-bind", "/run/current-system", "/run/current-system"]);
+    }
+    if Path::new("/bin").is_dir() && Path::new("/nix/store").is_dir() {
+        cmd.args(["--ro-bind", "/bin", "/bin"]);
+    }
+    if Path::new("/lib").is_dir() && !Path::new("/usr/lib").is_dir() {
+        cmd.args(["--ro-bind", "/lib", "/lib"]);
+    }
+    if Path::new("/lib64").is_dir() && !Path::new("/usr/lib64").is_dir() {
+        cmd.args(["--ro-bind", "/lib64", "/lib64"]);
+    }
+    if include_net_etc {
+        if Path::new("/etc/static").exists() {
+            cmd.args(["--ro-bind", "/etc/static", "/etc/static"]);
+        }
+        for etc_item in ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl", "/etc/ca-certificates", "/etc/pki"] {
+            if Path::new(etc_item).exists() {
+                cmd.args(["--ro-bind", etc_item, etc_item]);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn push_adaptive_ro_mounts_tokio(cmd: &mut Command, include_net_etc: bool) {
+    if Path::new("/usr").is_dir() {
+        cmd.args(["--ro-bind", "/usr", "/usr"]);
+        if Path::new("/usr/lib").is_dir() {
+            cmd.args(["--symlink", "usr/lib", "/lib"]);
+        }
+        if Path::new("/usr/lib64").is_dir() {
+            cmd.args(["--symlink", "usr/lib64", "/lib64"]);
+        }
+        if Path::new("/usr/bin").is_dir() && !Path::new("/nix/store").is_dir() {
+            cmd.args(["--symlink", "usr/bin", "/bin"]);
+        }
+    }
+    if Path::new("/nix/store").is_dir() {
+        cmd.args(["--ro-bind", "/nix/store", "/nix/store"]);
+    }
+    if Path::new("/run/current-system").exists() {
+        cmd.args(["--ro-bind", "/run/current-system", "/run/current-system"]);
+    }
+    if Path::new("/bin").is_dir() && Path::new("/nix/store").is_dir() {
+        cmd.args(["--ro-bind", "/bin", "/bin"]);
+    }
+    if Path::new("/lib").is_dir() && !Path::new("/usr/lib").is_dir() {
+        cmd.args(["--ro-bind", "/lib", "/lib"]);
+    }
+    if Path::new("/lib64").is_dir() && !Path::new("/usr/lib64").is_dir() {
+        cmd.args(["--ro-bind", "/lib64", "/lib64"]);
+    }
+    if include_net_etc {
+        if Path::new("/etc/static").exists() {
+            cmd.args(["--ro-bind", "/etc/static", "/etc/static"]);
+        }
+        for etc_item in ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl", "/etc/ca-certificates", "/etc/pki"] {
+            if Path::new(etc_item).exists() {
+                cmd.args(["--ro-bind", etc_item, etc_item]);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn check_sandbox() -> SandboxStatus {
-    let bwrap = PathBuf::from("/usr/bin/bwrap");
-    if !bwrap.is_file() {
+    let Some(bwrap) = find_bwrap_binary() else {
         return SandboxStatus {
             available: false,
-            detail: "bubblewrap (/usr/bin/bwrap) não instalado; execução de APKs externos bloqueada (fail-closed).".into(),
+            detail: "bubblewrap (bwrap) não encontrado em PATH, /run/wrappers/bin, /run/current-system/sw/bin ou /usr/bin; execução de APKs externos bloqueada (fail-closed).".into(),
             bwrap_path: None,
         };
+    };
+    let probe_bin = ["/usr/bin/true", "/bin/true", "/run/current-system/sw/bin/true", "/bin/sh"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("/bin/true");
+    let mut probe = std::process::Command::new(&bwrap);
+    probe.args([
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-net",
+        "--die-with-parent",
+    ]);
+    push_adaptive_ro_mounts(&mut probe, false);
+    probe.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    if probe_bin == "/bin/sh" {
+        probe.args([probe_bin, "-c", "exit 0"]);
+    } else {
+        probe.arg(probe_bin);
     }
-    // Quick runtime probe confirming user namespaces actually work
-    let status = std::process::Command::new(&bwrap)
-        .args([
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--unshare-net",
-            "--die-with-parent",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--symlink",
-            "usr/lib",
-            "/lib",
-            "--symlink",
-            "usr/lib64",
-            "/lib64",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--tmpfs",
-            "/tmp",
-            "/usr/bin/true",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let status = probe.stdout(Stdio::null()).stderr(Stdio::null()).status();
     match status {
         Ok(s) if s.success() => SandboxStatus {
             available: true,
-            detail: "bubblewrap ativo (pid/ipc/uts namespaces; net isolado na conversão; sem acesso a $HOME).".into(),
+            detail: format!("bubblewrap ativo ({}; pid/ipc/uts namespaces; net isolado na conversão; sem acesso a $HOME).", bwrap.display()),
             bwrap_path: Some(bwrap),
         },
         Ok(s) => SandboxStatus {
             available: false,
-            detail: format!("bubblewrap falhou no teste de isolamento (exit {:?}); APKs externos bloqueados.", s.code()),
+            detail: format!("bubblewrap ({}) falhou no teste de isolamento (exit {:?}); APKs externos bloqueados.", bwrap.display(), s.code()),
             bwrap_path: None,
         },
         Err(e) => SandboxStatus {
             available: false,
-            detail: format!("Erro ao testar bubblewrap ({e}); APKs externos bloqueados."),
+            detail: format!("Erro ao testar bubblewrap ({}): {e}; APKs externos bloqueados.", bwrap.display()),
             bwrap_path: None,
         },
     }
@@ -236,24 +339,10 @@ pub fn build_convert_command(
         "--new-session",
         "--cap-drop",
         "ALL",
-        "--ro-bind",
-        "/usr",
-        "/usr",
-        "--symlink",
-        "usr/lib",
-        "/lib",
-        "--symlink",
-        "usr/lib64",
-        "/lib64",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        "--tmpfs",
-        "/tmp",
-        "--ro-bind",
     ]);
-    cmd.arg(&res.jre_dir).arg("/opt/nox-jre");
+    push_adaptive_ro_mounts_tokio(&mut cmd, false);
+    cmd.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    cmd.arg("--ro-bind").arg(&res.jre_dir).arg("/opt/nox-jre");
     cmd.arg("--ro-bind").arg(&res.bridge_dir).arg("/opt/nox-bridge");
     cmd.arg("--ro-bind").arg(&apk_abs).arg("/in/ext.apk");
     cmd.arg("--bind").arg(&out_abs).arg("/out");
@@ -263,7 +352,7 @@ pub fn build_convert_command(
         "/tmp",
         "--setenv",
         "PATH",
-        "/usr/bin:/bin",
+        "/run/current-system/sw/bin:/usr/bin:/bin",
         "--setenv",
         "LANG",
         "C.UTF-8",
@@ -273,6 +362,7 @@ pub fn build_convert_command(
         "--",
         "/opt/nox-jre/bin/java",
         "-Dfile.encoding=UTF-8",
+        "-Djava.io.tmpdir=/out",
         "-Xmx384m",
         "-jar",
         "/opt/nox-bridge/nox-ext-bridge.jar",
@@ -316,24 +406,8 @@ pub fn build_worker_command(
         "--new-session",
         "--cap-drop",
         "ALL",
-        "--ro-bind",
-        "/usr",
-        "/usr",
-        "--symlink",
-        "usr/lib",
-        "/lib",
-        "--symlink",
-        "usr/lib64",
-        "/lib64",
-        "--ro-bind",
-        "/etc/resolv.conf",
-        "/etc/resolv.conf",
     ]);
-    for etc_dir in ["/etc/ssl", "/etc/ca-certificates", "/etc/pki"] {
-        if Path::new(etc_dir).exists() {
-            cmd.args(["--ro-bind", etc_dir, etc_dir]);
-        }
-    }
+    push_adaptive_ro_mounts_tokio(&mut cmd, true);
     cmd.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
     cmd.arg("--ro-bind").arg(&res.jre_dir).arg("/opt/nox-jre");
     cmd.arg("--ro-bind").arg(&res.bridge_dir).arg("/opt/nox-bridge");
@@ -345,7 +419,7 @@ pub fn build_worker_command(
         "/data",
         "--setenv",
         "PATH",
-        "/usr/bin:/bin",
+        "/run/current-system/sw/bin:/usr/bin:/bin",
         "--setenv",
         "LANG",
         "C.UTF-8",

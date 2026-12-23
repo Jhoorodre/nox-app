@@ -98,13 +98,20 @@ pub fn grant_dir_acl(path: &Path, sid_string: &str, read_write: bool) -> Result<
     }
     let perm = if read_write { "(OI)(CI)M" } else { "(OI)(CI)RX" };
     let grant_arg = format!("*{sid_string}:{perm}");
-    let out = StdCommand::new("icacls")
-        .arg(path)
-        .arg("/grant")
-        .arg(grant_arg)
-        .arg("/Q")
-        .output()
-        .map_err(|e| format!("Erro executando icacls: {e}"))?;
+    let out = {
+        let mut c = StdCommand::new("icacls");
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
+        c.arg(path)
+            .arg("/grant")
+            .arg(grant_arg)
+            .arg("/Q")
+            .output()
+            .map_err(|e| format!("Erro executando icacls: {e}"))?
+    };
     if !out.status.success() {
         return Err(format!(
             "icacls falhou em {}: {}",
@@ -358,9 +365,11 @@ pub fn run_convert_in_appcontainer(
     std::fs::copy(apk_path, &staged_apk).map_err(|e| format!("Erro copiando APK para sandbox: {e}"))?;
     let out_jar = out_dir.join(out_jar_name);
     let out_meta = out_dir.join(out_meta_name);
+    let tmp_arg = format!("-Djava.io.tmpdir={}", out_dir.display());
     let args = vec![
         "-Dfile.encoding=UTF-8".into(),
         "-Xmx384m".into(),
+        tmp_arg,
         "-jar".into(),
         res.bridge_jar.to_string_lossy().into_owned(),
         "--convert".into(),

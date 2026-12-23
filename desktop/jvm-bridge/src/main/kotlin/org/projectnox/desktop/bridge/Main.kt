@@ -95,6 +95,8 @@ fun main(args: Array<String>) {
 
 private fun serve(dataDir: File, idleSec: Long) {
     dataDir.mkdirs()
+    // Register embedded Keiyoushi Runtime v1 BEFORE any extension classloader loads
+    KeiyoushiRuntimeBridge.register()
     DesktopCookieJar.init(File(dataDir, "files/cookies.json"))
     val app = Application(dataDir)
     val network = NetworkHelper()
@@ -176,6 +178,20 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
         put("pid", ProcessHandle.current().pid())
         put("javaVersion", System.getProperty("java.version") ?: "unknown")
         put("loadedSources", loadedSources.size)
+        put("keiyoushiRuntime", KeiyoushiRuntimeBridge.VERSION_NAME)
+    }
+    "keiyoushi_status" -> {
+        val m = KeiyoushiRuntimeBridge.statusMap()
+        buildJsonObject {
+            put("installed", m["installed"] == true)
+            put("embedded", true)
+            put("versionCode", (m["versionCode"] as? Int) ?: KeiyoushiRuntimeBridge.VERSION_CODE)
+            put("versionName", m["versionName"]?.toString() ?: KeiyoushiRuntimeBridge.VERSION_NAME)
+            put("upstreamCommit", KeiyoushiRuntimeBridge.UPSTREAM_COMMIT)
+            put("license", "Apache-2.0")
+            put("module", "webviewpatch (api 1-2)")
+            put("requestedWithState", "applied")
+        }
     }
     "load_extension" -> loadExtension(params)
     "search_manga" -> searchManga(params)

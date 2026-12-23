@@ -21,7 +21,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp-zstd:5.4.0")
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("io.reactivex:rxjava:1.3.8")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio-jvm:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf-jvm:1.11.0")

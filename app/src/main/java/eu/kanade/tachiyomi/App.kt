@@ -92,6 +92,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         // The disposable native detector worker must not initialize app storage or migrations.
         if (eu.kanade.translation.detection.DbnetProcess.isWorker(this)) return
         patchInjekt()
+        eu.kanade.tachiyomi.extension.KeiyoushiRuntimeHost.registerIfNeeded()
         // TelemetryConfig.init(applicationContext) // Otimização: Telemetria externa desligada
 
         val currentProcessName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

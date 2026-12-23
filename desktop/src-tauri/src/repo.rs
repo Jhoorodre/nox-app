@@ -311,7 +311,8 @@ fn pb_store_to_extensions(
                         version_code: e.version_code,
                         lang,
                         is_nsfw: e.content_warning >= 2,
-                        is_private: e.content_warning == 3 || repo_name.to_lowercase().contains("schicksal") || repo_name.to_lowercase().contains("privad"),
+                        // content_warning == 3 is NSFW (ContentWarning.NSFW), NOT private!
+                        is_private: repo_name.to_lowercase().contains("schicksal") || repo_name.to_lowercase().contains("privad"),
                         repo_url: repo_url.to_string(),
                         repo_name: repo_name.clone(),
                         media_type: media_type.to_string(),

@@ -216,8 +216,11 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &clean])
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["url.dll,FileProtocolHandler", &clean])
             .spawn()
             .map_err(|e| format!("Falha ao abrir navegador: {e}"))?;
     }
@@ -339,16 +342,36 @@ async fn install_extension(
         vec![]
     };
 
-    // Persist local icon so Fontes/Busca/Favoritos/Historico never fall back to generic icon
+    // Persist local icon so Fontes/Busca/Favoritos/Historico NEVER fall back to generic icon.
+    // Inside Linux Bubblewrap, ApkConverter sees out_dir as `/out`, so map `/out/<file>` back to `ext_dir/<file>`!
     let icons_dir = state.data_root.join("icons");
     let _ = std::fs::create_dir_all(&icons_dir);
+    // Clean any stale icon from a previous version of this package
+    for old_ext in ["png", "webp", "jpg", "jpeg"] {
+        let old_p = icons_dir.join(format!("{safe_pkg}.{old_ext}"));
+        if old_p.is_file() {
+            let _ = std::fs::remove_file(old_p);
+        }
+    }
     let mut persisted_icon_path = String::new();
     if let Some(ref extracted) = meta.icon_path {
-        let ep = std::path::Path::new(extracted);
-        if ep.is_file() {
-            let ext_suffix = ep.extension().and_then(|e| e.to_str()).unwrap_or("png");
+        let mapped = if let Some(rel) = extracted.strip_prefix("/out/") {
+            ext_dir.join(rel)
+        } else {
+            PathBuf::from(extracted)
+        };
+        let fallback_name = PathBuf::from(extracted)
+            .file_name()
+            .map(|n| ext_dir.join(n));
+        let ep = if mapped.is_file() {
+            Some(mapped)
+        } else {
+            fallback_name.filter(|p| p.is_file())
+        };
+        if let Some(src_icon) = ep {
+            let ext_suffix = src_icon.extension().and_then(|e| e.to_str()).unwrap_or("png");
             let dest = icons_dir.join(format!("{safe_pkg}.{ext_suffix}"));
-            if std::fs::copy(ep, &dest).is_ok() {
+            if std::fs::copy(&src_icon, &dest).is_ok() {
                 persisted_icon_path = dest.to_string_lossy().to_string();
             }
         }
@@ -403,6 +426,17 @@ async fn install_extension(
 fn remove_extension(state: State<'_, AppState>, pkg_name: String) -> Result<(), String> {
     if let Ok(ext) = state.db.get_extension(&pkg_name) {
         let _ = std::fs::remove_file(&ext.jar_path);
+        if !ext.icon_path.is_empty() {
+            let _ = std::fs::remove_file(&ext.icon_path);
+        }
+    }
+    let safe_pkg: String = pkg_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let icons_dir = state.data_root.join("icons");
+    for old_ext in ["png", "webp", "jpg", "jpeg"] {
+        let _ = std::fs::remove_file(icons_dir.join(format!("{safe_pkg}.{old_ext}")));
     }
     state.db.remove_extension(&pkg_name)
 }

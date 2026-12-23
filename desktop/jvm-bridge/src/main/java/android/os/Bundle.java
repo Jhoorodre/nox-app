@@ -1,23 +1,21 @@
 package android.os;
 
-import java.io.Serializable;
-import java.util.HashMap;
-import java.util.Map;
+public class Bundle extends BaseBundle {
+    public Bundle() { super(); }
 
-public class Bundle implements Serializable {
-    private final Map<String, Object> map = new HashMap<>();
-    public String getString(String key) {
-        Object v = map.get(key);
-        return v instanceof String ? (String) v : null;
+    public Bundle(Bundle b) {
+        super();
+        if (b != null) this.map.putAll(b.map);
     }
-    public void putString(String key, String value) { map.put(key, value); }
-    public boolean getBoolean(String key, boolean def) {
+
+    public Bundle getBundle(String key) {
         Object v = map.get(key);
-        return v instanceof Boolean ? (Boolean) v : def;
+        return v instanceof Bundle ? (Bundle) v : null;
     }
-    public int getInt(String key, int def) {
-        Object v = map.get(key);
-        return v instanceof Integer ? (Integer) v : def;
+
+    public void putBundle(String key, Bundle value) { map.put(key, value); }
+
+    public void putAll(Bundle bundle) {
+        if (bundle != null) this.map.putAll(bundle.map);
     }
-    public boolean containsKey(String key) { return map.containsKey(key); }
 }
