@@ -360,7 +360,7 @@ pub fn build_worker_command(
     Ok(cmd)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn build_convert_command(
     _res: &ResourcePaths,
     sandbox: &SandboxStatus,
@@ -372,7 +372,7 @@ pub fn build_convert_command(
     Err(format!("Sandbox indisponível: {}", sandbox.detail))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn build_worker_command(
     _res: &ResourcePaths,
     sandbox: &SandboxStatus,
