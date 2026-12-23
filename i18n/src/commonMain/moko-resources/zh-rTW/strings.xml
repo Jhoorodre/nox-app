@@ -2567,4 +2567,12 @@
     <string name="ext_external_auto_detect">自動</string>
     <string name="ext_external_add_action">新增</string>
     <string name="ext_external_empty">尚未設定外部來源。</string>
+    <string name="nox_sync_title">同步</string>
+    <string name="nox_sync_subtitle">區域網路同步 (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">已停用</string>
+    <string name="nox_sync_status_searching">正在搜尋區域網路...</string>
+    <string name="nox_sync_manual_connect">連線並配對</string>
+    <string name="nox_sync_pair_code_hint">配對碼 (6-8 字元)</string>
+    <string name="nox_sync_paired_devices">已配對裝置</string>
+    <string name="nox_sync_revoke">撤銷</string>
 </resources>

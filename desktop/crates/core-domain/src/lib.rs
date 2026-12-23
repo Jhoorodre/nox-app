@@ -1,0 +1,344 @@
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use url::Url;
+
+/// Strict top-level media separation. Manga, Anime, and Light Novel of the same
+/// franchise never merge into the same work identity or category bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentType {
+    Manga,
+    Anime,
+    Novel,
+}
+
+impl ContentType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContentType::Manga => "manga",
+            ContentType::Anime => "anime",
+            ContentType::Novel => "novel",
+        }
+    }
+}
+
+/// Deterministic work key shared identically between Android, Linux, Windows, and future Web.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct WorkKey {
+    pub content_type: ContentType,
+    pub source_id: i64,
+    pub normalized_url: String,
+}
+
+impl WorkKey {
+    pub fn new(content_type: ContentType, source_id: i64, raw_url: &str) -> Self {
+        Self {
+            content_type,
+            source_id,
+            normalized_url: normalize_relative_or_abs_url(raw_url),
+        }
+    }
+
+    pub fn stable_id(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(self.content_type.as_str().as_bytes());
+        hasher.update(b":");
+        hasher.update(self.source_id.to_be_bytes());
+        hasher.update(b":");
+        hasher.update(self.normalized_url.as_bytes());
+        hex::encode(&hasher.finalize()[..16])
+    }
+}
+
+/// Normalizes a work/chapter URL consistently without stripping meaningful path/query identity.
+pub fn normalize_relative_or_abs_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(mut parsed) = Url::parse(trimmed) {
+        parsed.set_fragment(None);
+        let host = parsed.host_str().unwrap_or("").to_lowercase();
+        let path = parsed.path().trim_end_matches('/');
+        let path = if path.is_empty() { "/" } else { path };
+        let mut out = format!("{}://{}{}", parsed.scheme().to_lowercase(), host, path);
+        if let Some(port) = parsed.port() {
+            out.push_str(&format!(":{port}"));
+        }
+        if let Some(q) = parsed.query() {
+            out.push('?');
+            out.push_str(q);
+        }
+        return out;
+    }
+    let no_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let normalized = no_frag.trim_end_matches('/');
+    if normalized.is_empty() {
+        "/".to_string()
+    } else {
+        normalized.to_string()
+    }
+}
+
+/// Canonical duplicate-detection key scoped by ContentType (never merges across types).
+pub fn normalize_title_for_dedup(title: &str) -> String {
+    title
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Logical version vector metadata for conflict-free incremental sync.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionMeta {
+    pub lamport: u64,
+    pub updated_at_ms: i64,
+    pub updated_by_device: String,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkRecord {
+    pub key: WorkKey,
+    pub title: String,
+    pub author: Option<String>,
+    pub artist: Option<String>,
+    pub description: Option<String>,
+    pub cover_url: Option<String>,
+    pub custom_cover_ref: Option<String>,
+    pub status: i32,
+    pub favorite: bool,
+    pub category_ids: Vec<String>,
+    pub genres: Vec<String>,
+    pub source_name: String,
+    pub source_lang: String,
+    pub revision: RevisionMeta,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryRecord {
+    pub id: String,
+    pub content_type: ContentType,
+    pub name: String,
+    pub sort_order: i32,
+    pub flags: i64,
+    pub revision: RevisionMeta,
+}
+
+/// Semantic reading position for Light Novels so reflow across phone/desktop window widths
+/// preserves the exact paragraph and character anchor instead of a fragile page index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NovelSemanticPosition {
+    pub chapter_anchor: String,
+    pub paragraph_index: u32,
+    pub char_offset: u32,
+}
+
+/// Explicit progress update distinguishing an intentional "mark as unread" reset
+/// from a normal forward/backward reading progress update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadStateChange {
+    ProgressUpdate,
+    ExplicitMarkRead,
+    ExplicitMarkUnreadReset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChapterOrEpisodeProgress {
+    pub work_key: WorkKey,
+    pub item_url: String,
+    pub name: String,
+    pub number: f32,
+    pub scanlator: Option<String>,
+    pub read_or_watched: bool,
+    pub bookmark: bool,
+    pub last_page_or_ms: i64,
+    pub total_pages_or_ms: i64,
+    pub novel_pos: Option<NovelSemanticPosition>,
+    pub change_kind: ReadStateChange,
+    pub last_read_at_ms: i64,
+    pub revision: RevisionMeta,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryRecord {
+    pub work_key: WorkKey,
+    pub item_url: String,
+    pub seen_at_ms: i64,
+    pub duration_ms: i64,
+    pub revision: RevisionMeta,
+}
+
+/// Idempotent gamification XP event. Reading offline and re-syncing never duplicates XP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XpEvent {
+    pub event_id: String,
+    pub kind: String,
+    pub delta_xp: i32,
+    pub occurred_at_ms: i64,
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRef {
+    pub id: String,
+    pub name: String,
+    pub format: String,
+    pub url: String,
+    pub enabled: bool,
+    pub revision: RevisionMeta,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionRef {
+    pub pkg_name: String,
+    pub content_type: ContentType,
+    pub source_ids: Vec<i64>,
+    pub repo_url: String,
+    pub version_name: String,
+    pub enabled: bool,
+    pub revision: RevisionMeta,
+}
+
+/// Allowed cross-device non-secret preferences. Platform-specific paths, hardware toggles,
+/// and ALL credentials/tokens are strictly excluded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SharedPreferencesPatch {
+    pub entries: BTreeMap<String, serde_json::Value>,
+    pub revision: Option<RevisionMeta>,
+}
+
+const FORBIDDEN_SECRET_KEYS: &[&str] = &[
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "api_key",
+    "oauth",
+    "credential",
+    "cookie",
+    "authorization",
+    "private_key",
+    "keystore",
+    "telegram_session",
+    "tdlib",
+    "openrouter",
+    "openai",
+    "anthropic",
+    "gemini",
+    "grok",
+    "xai",
+    "sync_identity_key",
+    "sig=",
+    "x-amz-signature",
+];
+
+pub fn is_forbidden_secret_key(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    FORBIDDEN_SECRET_KEYS.iter().any(|pat| lower.contains(pat))
+}
+
+/// Sanitizes a repository URL before persisting or syncing across devices.
+/// Strips query parameters containing signed tokens/secrets and rejects embedded userinfo.
+pub fn sanitize_repo_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let mut parsed = Url::parse(trimmed).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return None;
+    }
+    if let Some(q) = parsed.query() {
+        let kept: Vec<String> = q
+            .split('&')
+            .filter(|kv| {
+                let k = kv.split('=').next().unwrap_or("").to_lowercase();
+                !is_forbidden_secret_key(&k) && k != "expires" && k != "signature" && k != "sig"
+            })
+            .map(|s| s.to_string())
+            .collect();
+        if kept.is_empty() {
+            parsed.set_query(None);
+        } else {
+            parsed.set_query(Some(&kept.join("&")));
+        }
+    }
+    parsed.set_fragment(None);
+    Some(parsed.to_string())
+}
+
+/// Filters a preference map so secrets can never cross Nox Sync boundaries.
+pub fn sanitize_shared_prefs(input: &BTreeMap<String, serde_json::Value>) -> BTreeMap<String, serde_json::Value> {
+    input
+        .iter()
+        .filter(|(k, _)| !is_forbidden_secret_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// Library-level summary sent before ANY destructive write during First Sync bilateral modal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibrarySummary {
+    pub device_id: String,
+    pub display_name: String,
+    pub revision_digest: String,
+    pub manga_count: u64,
+    pub anime_count: u64,
+    pub novel_count: u64,
+    pub category_count: u64,
+    pub progress_count: u64,
+    pub history_count: u64,
+    pub xp_event_count: u64,
+    pub repo_count: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn homonymous_works_never_collide_across_content_types() {
+        let m = WorkKey::new(ContentType::Manga, 12345, "https://example.org/work/1/");
+        let a = WorkKey::new(ContentType::Anime, 12345, "https://example.org/work/1");
+        let n = WorkKey::new(ContentType::Novel, 12345, "https://example.org/work/1#top");
+        assert_ne!(m.stable_id(), a.stable_id());
+        assert_ne!(a.stable_id(), n.stable_id());
+        assert_ne!(m.stable_id(), n.stable_id());
+        assert_eq!(m.normalized_url, a.normalized_url);
+        assert_eq!(a.normalized_url, n.normalized_url);
+    }
+
+    #[test]
+    fn repo_url_and_prefs_strip_all_secrets() {
+        assert_eq!(sanitize_repo_url("https://user:pass@example.org/index.min.json"), None);
+        let cleaned = sanitize_repo_url("https://example.org/repo.json?lang=pt&token=secret123&sig=abc").unwrap();
+        assert!(!cleaned.contains("secret123"));
+        assert!(!cleaned.contains("sig="));
+        assert!(cleaned.contains("lang=pt"));
+
+        let mut prefs = BTreeMap::new();
+        prefs.insert("theme".to_string(), serde_json::json!("obsidian_purple"));
+        prefs.insert("openrouter_api_key".to_string(), serde_json::json!("sk-or-xxx"));
+        prefs.insert("telegram_session".to_string(), serde_json::json!("secret"));
+        prefs.insert("sync_identity_key".to_string(), serde_json::json!("hex"));
+        let safe = sanitize_shared_prefs(&prefs);
+        assert_eq!(safe.len(), 1);
+        assert_eq!(safe.get("theme"), Some(&serde_json::json!("obsidian_purple")));
+    }
+
+    #[test]
+    fn dedup_title_normalizes_consistently() {
+        assert_eq!(
+            normalize_title_for_dedup("  One-Piece:  Volume 1! "),
+            "onepiece volume 1"
+        );
+    }
+}

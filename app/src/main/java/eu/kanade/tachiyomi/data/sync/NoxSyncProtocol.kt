@@ -1,0 +1,281 @@
+package eu.kanade.tachiyomi.data.sync
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.nio.charset.StandardCharsets
+
+const val NOX_SYNC_PROTOCOL_VERSION = 1
+const val NOX_SYNC_SERVICE_TYPE = "_projectnox._tcp."
+const val MAX_NOX_SYNC_FRAME_BYTES = 16 * 1024 * 1024
+
+@Serializable
+data class PairingCode(
+    val code: String,
+    @SerialName("created_at_ms") val createdAtMs: Long,
+    @SerialName("expires_at_ms") val expiresAtMs: Long,
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs >= expiresAtMs
+}
+
+@Serializable
+data class QrPairingPayload(
+    val version: Int = NOX_SYNC_PROTOCOL_VERSION,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("display_name") val displayName: String,
+    val host: String,
+    val port: Int,
+    val code: String,
+    @SerialName("expires_at_ms") val expiresAtMs: Long,
+) {
+    fun toUri(): String {
+        val raw = noxSyncJson.encodeToString(this).toByteArray(StandardCharsets.UTF_8)
+        return "projectnox://pair?v=$version&p=${NoxSyncCrypto.b64Encode(raw)}"
+    }
+
+    companion object {
+        fun fromUri(uri: String, nowMs: Long = System.currentTimeMillis()): QrPairingPayload {
+            val rest = uri.trim().removePrefix("projectnox://pair?")
+            require(rest != uri.trim()) { "Invalid QR pairing URI scheme" }
+            val p = rest.split('&').firstOrNull { it.startsWith("p=") }?.removePrefix("p=")
+                ?: throw IllegalArgumentException("QR pairing URI missing payload")
+            val payload = noxSyncJson.decodeFromString<QrPairingPayload>(
+                NoxSyncCrypto.b64Decode(p).toString(StandardCharsets.UTF_8),
+            )
+            if (payload.expiresAtMs <= nowMs) throw IllegalStateException("Pairing code expired")
+            return payload
+        }
+    }
+}
+
+@Serializable
+data class EncryptedEnvelope(
+    val seq: Long,
+    val nonce_b64: String,
+    val ciphertext_b64: String,
+)
+
+@Serializable
+enum class SyncContentType {
+    @SerialName("manga") MANGA,
+    @SerialName("anime") ANIME,
+    @SerialName("novel") NOVEL,
+}
+
+@Serializable
+data class WorkKeyDto(
+    @SerialName("content_type") val contentType: SyncContentType,
+    @SerialName("source_id") val sourceId: Long,
+    @SerialName("normalized_url") val normalizedUrl: String,
+)
+
+@Serializable
+data class RevisionMetaDto(
+    val lamport: Long,
+    @SerialName("updated_at_ms") val updatedAtMs: Long,
+    @SerialName("updated_by_device") val updatedByDevice: String,
+    val deleted: Boolean = false,
+)
+
+@Serializable
+data class WorkRecordDto(
+    val key: WorkKeyDto,
+    val title: String,
+    val author: String? = null,
+    val artist: String? = null,
+    val description: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("custom_cover_ref") val customCoverRef: String? = null,
+    val status: Int = 0,
+    val favorite: Boolean = true,
+    @SerialName("category_ids") val categoryIds: List<String> = emptyList(),
+    val genres: List<String> = emptyList(),
+    @SerialName("source_name") val sourceName: String = "",
+    @SerialName("source_lang") val sourceLang: String = "",
+    val revision: RevisionMetaDto,
+)
+
+@Serializable
+data class CategoryRecordDto(
+    val id: String,
+    @SerialName("content_type") val contentType: SyncContentType,
+    val name: String,
+    @SerialName("sort_order") val sortOrder: Int = 0,
+    val flags: Long = 0L,
+    val revision: RevisionMetaDto,
+)
+
+@Serializable
+data class NovelSemanticPositionDto(
+    @SerialName("chapter_anchor") val chapterAnchor: String,
+    @SerialName("paragraph_index") val paragraphIndex: Int,
+    @SerialName("char_offset") val charOffset: Int,
+)
+
+@Serializable
+enum class ReadStateChangeDto {
+    @SerialName("progress_update") PROGRESS_UPDATE,
+    @SerialName("explicit_mark_read") EXPLICIT_MARK_READ,
+    @SerialName("explicit_mark_unread_reset") EXPLICIT_MARK_UNREAD_RESET,
+}
+
+@Serializable
+data class ChapterProgressDto(
+    @SerialName("work_key") val workKey: WorkKeyDto,
+    @SerialName("item_url") val itemUrl: String,
+    val name: String,
+    val number: Float,
+    val scanlator: String? = null,
+    @SerialName("read_or_watched") val readOrWatched: Boolean,
+    val bookmark: Boolean = false,
+    @SerialName("last_page_or_ms") val lastPageOrMs: Long = 0L,
+    @SerialName("total_pages_or_ms") val totalPagesOrMs: Long = 0L,
+    @SerialName("novel_pos") val novelPos: NovelSemanticPositionDto? = null,
+    @SerialName("change_kind") val changeKind: ReadStateChangeDto = ReadStateChangeDto.PROGRESS_UPDATE,
+    @SerialName("last_read_at_ms") val lastReadAtMs: Long = 0L,
+    val revision: RevisionMetaDto,
+)
+
+@Serializable
+data class HistoryRecordDto(
+    @SerialName("work_key") val workKey: WorkKeyDto,
+    @SerialName("item_url") val itemUrl: String,
+    @SerialName("seen_at_ms") val seenAtMs: Long,
+    @SerialName("duration_ms") val durationMs: Long,
+    val revision: RevisionMetaDto,
+)
+
+@Serializable
+data class XpEventDto(
+    @SerialName("event_id") val eventId: String,
+    val kind: String,
+    @SerialName("delta_xp") val deltaXp: Int,
+    @SerialName("occurred_at_ms") val occurredAtMs: Long,
+    @SerialName("device_id") val deviceId: String,
+)
+
+@Serializable
+data class RepoRefDto(
+    val id: String,
+    val name: String,
+    val format: String,
+    val url: String,
+    val enabled: Boolean = true,
+    val revision: RevisionMetaDto,
+)
+
+@Serializable
+data class ExtensionRefDto(
+    @SerialName("pkg_name") val pkgName: String,
+    @SerialName("content_type") val contentType: SyncContentType,
+    @SerialName("source_ids") val sourceIds: List<Long>,
+    @SerialName("repo_url") val repoUrl: String,
+    @SerialName("version_name") val versionName: String,
+    val enabled: Boolean = true,
+    val revision: RevisionMetaDto,
+)
+
+@Serializable
+enum class FirstSyncChoice {
+    @SerialName("prefer_device_a") PREFER_DEVICE_A,
+    @SerialName("prefer_device_b") PREFER_DEVICE_B,
+    @SerialName("unify") UNIFY,
+}
+
+@Serializable
+enum class FirstSyncScope {
+    @SerialName("full_library") FULL_LIBRARY,
+    @SerialName("library_and_progress") LIBRARY_AND_PROGRESS,
+}
+
+@Serializable
+data class FirstSyncDecisionDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("peer_a_id") val peerAId: String,
+    @SerialName("peer_b_id") val peerBId: String,
+    @SerialName("rev_a") val revA: String,
+    @SerialName("rev_b") val revB: String,
+    val scope: FirstSyncScope = FirstSyncScope.FULL_LIBRARY,
+    val choice: FirstSyncChoice,
+    @SerialName("decided_by_device") val decidedByDevice: String,
+)
+
+@Serializable
+data class PairStartMsg(
+    val type: String = "pair_start",
+    @SerialName("protocol_version") val protocolVersion: Int = NOX_SYNC_PROTOCOL_VERSION,
+    @SerialName("sender_device_id") val senderDeviceId: String,
+    @SerialName("sender_display_name") val senderDisplayName: String,
+    @SerialName("sender_platform") val senderPlatform: String = "android",
+    @SerialName("spake_msg_b64") val spakeMsgB64: String,
+)
+
+@Serializable
+data class PairReplyMsg(
+    val type: String = "pair_reply",
+    @SerialName("protocol_version") val protocolVersion: Int = NOX_SYNC_PROTOCOL_VERSION,
+    @SerialName("responder_device_id") val responderDeviceId: String = "",
+    @SerialName("responder_display_name") val responderDisplayName: String = "",
+    @SerialName("responder_platform") val responderPlatform: String = "",
+    @SerialName("spake_msg_b64") val spakeMsgB64: String = "",
+    val code: String = "",
+    val message: String = "",
+)
+
+@Serializable
+data class IdentityProofPayload(
+    val kind: String = "identity_proof",
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("display_name") val displayName: String,
+    val platform: String = "android",
+    @SerialName("ed25519_pubkey_b64") val ed25519PubkeyB64: String,
+    @SerialName("signature_b64") val signatureB64: String,
+)
+
+@Serializable
+data class FirstSyncDecisionPayload(
+    val kind: String = "first_sync_decision",
+    val decision: FirstSyncDecisionDto,
+)
+
+@Serializable
+data class DeltaBatchPayload(
+    val kind: String = "delta_batch",
+    @SerialName("batch_id") val batchId: String,
+    @SerialName("sender_device_id") val senderDeviceId: String,
+    val lamport: Long,
+    val works: List<WorkRecordDto> = emptyList(),
+    val categories: List<CategoryRecordDto> = emptyList(),
+    val progress: List<ChapterProgressDto> = emptyList(),
+    val history: List<HistoryRecordDto> = emptyList(),
+    @SerialName("xp_events") val xpEvents: List<XpEventDto> = emptyList(),
+    val repos: List<RepoRefDto> = emptyList(),
+    val extensions: List<ExtensionRefDto> = emptyList(),
+    val prefs: kotlinx.serialization.json.JsonObject? = null,
+    @SerialName("is_final") val isFinal: Boolean = true,
+)
+
+val noxSyncJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+object NoxSyncFraming {
+    fun writeFrame(out: DataOutputStream, bytes: ByteArray) {
+        require(bytes.size <= MAX_NOX_SYNC_FRAME_BYTES) { "Frame too large: ${bytes.size}" }
+        out.writeInt(bytes.size)
+        out.write(bytes)
+        out.flush()
+    }
+
+    fun readFrame(input: DataInputStream): ByteArray {
+        val len = input.readInt()
+        require(len in 1..MAX_NOX_SYNC_FRAME_BYTES) { "Invalid frame length: $len" }
+        val buf = ByteArray(len)
+        input.readFully(buf)
+        return buf
+    }
+}

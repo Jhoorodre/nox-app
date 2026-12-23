@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +74,8 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.plus
 import tachiyomi.i18n.label_recent_manga
 import tachiyomi.i18n.label_support_us
+import tachiyomi.i18n.nox_sync_subtitle
+import tachiyomi.i18n.nox_sync_title
 import tachiyomi.i18n.support_us_livepix_subtitle
 
 @Composable
@@ -90,6 +93,8 @@ fun MoreScreen(
     onClickCategories: () -> Unit,
     onClickStats: () -> Unit,
     onClickDataAndStorage: () -> Unit,
+    onClickNoxSync: () -> Unit = {},
+    noxSyncSubtitle: String? = null,
     onClickSettings: () -> Unit,
     onClickSupportUs: () -> Unit = {},
     onClickAbout: () -> Unit,
@@ -193,6 +198,12 @@ fun MoreScreen(
                                 icon = Icons.Outlined.Storage,
                                 onPreferenceClick = onClickDataAndStorage,
                             )
+                            TextPreferenceWidget(
+                                title = stringResource(MR.strings.nox_sync_title),
+                                subtitle = noxSyncSubtitle ?: stringResource(MR.strings.nox_sync_subtitle),
+                                icon = Icons.Outlined.Sync,
+                                onPreferenceClick = onClickNoxSync,
+                            )
                         }
                     }
                     item {
@@ -279,6 +290,14 @@ fun MoreScreen(
                             title = stringResource(MR.strings.label_data_storage),
                             icon = Icons.Outlined.Storage,
                             onPreferenceClick = onClickDataAndStorage,
+                        )
+                    }
+                    item {
+                        TextPreferenceWidget(
+                            title = stringResource(MR.strings.nox_sync_title),
+                            subtitle = noxSyncSubtitle ?: stringResource(MR.strings.nox_sync_subtitle),
+                            icon = Icons.Outlined.Sync,
+                            onPreferenceClick = onClickNoxSync,
                         )
                     }
 

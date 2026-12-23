@@ -2568,4 +2568,12 @@
     <string name="ext_external_auto_detect">Auto</string>
     <string name="ext_external_add_action">Aggiungi</string>
     <string name="ext_external_empty">Nessun repository esterno configurato.</string>
+    <string name="nox_sync_title">Sincronizzazione</string>
+    <string name="nox_sync_subtitle">Sync locale LAN (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">Disattivato</string>
+    <string name="nox_sync_status_searching">Ricerca in LAN...</string>
+    <string name="nox_sync_manual_connect">Connetti e associa</string>
+    <string name="nox_sync_pair_code_hint">Codice di associazione (6-8 car.)</string>
+    <string name="nox_sync_paired_devices">Dispositivi associati</string>
+    <string name="nox_sync_revoke">Revoca</string>
 </resources>

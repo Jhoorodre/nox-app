@@ -2568,4 +2568,12 @@
     <string name="ext_external_auto_detect">Авто</string>
     <string name="ext_external_add_action">Добавить</string>
     <string name="ext_external_empty">Внешние репозитории не настроены.</string>
+    <string name="nox_sync_title">Синхронизация</string>
+    <string name="nox_sync_subtitle">Локальная LAN-синхронизация (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">Отключено</string>
+    <string name="nox_sync_status_searching">Поиск в LAN...</string>
+    <string name="nox_sync_manual_connect">Подключить и связать</string>
+    <string name="nox_sync_pair_code_hint">Код сопряжения (6-8 символов)</string>
+    <string name="nox_sync_paired_devices">Связанные устройства</string>
+    <string name="nox_sync_revoke">Отозвать</string>
 </resources>

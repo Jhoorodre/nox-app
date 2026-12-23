@@ -2561,4 +2561,12 @@
     <string name="ext_external_auto_detect">自動</string>
     <string name="ext_external_add_action">追加</string>
     <string name="ext_external_empty">外部リポジトリが設定されていません。</string>
+    <string name="nox_sync_title">同期</string>
+    <string name="nox_sync_subtitle">ローカルLAN同期 (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">無効</string>
+    <string name="nox_sync_status_searching">LANを検索中...</string>
+    <string name="nox_sync_manual_connect">接続してペアリング</string>
+    <string name="nox_sync_pair_code_hint">ペアリングコード (6〜8文字)</string>
+    <string name="nox_sync_paired_devices">ペアリング済みデバイス</string>
+    <string name="nox_sync_revoke">解除</string>
 </resources>

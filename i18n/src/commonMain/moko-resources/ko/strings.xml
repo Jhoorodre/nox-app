@@ -2568,4 +2568,12 @@
     <string name="ext_external_auto_detect">자동</string>
     <string name="ext_external_add_action">추가</string>
     <string name="ext_external_empty">설정된 외부 저장소가 없습니다.</string>
+    <string name="nox_sync_title">동기화</string>
+    <string name="nox_sync_subtitle">로컬 LAN 동기화 (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">비활성화됨</string>
+    <string name="nox_sync_status_searching">LAN 검색 중...</string>
+    <string name="nox_sync_manual_connect">연결 및 페어링</string>
+    <string name="nox_sync_pair_code_hint">페어링 코드 (6-8자)</string>
+    <string name="nox_sync_paired_devices">페어링된 기기</string>
+    <string name="nox_sync_revoke">해제</string>
 </resources>

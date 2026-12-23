@@ -148,6 +148,8 @@ android {
                 "META-INF/LICENSE",
                 "META-INF/NOTICE",
                 "META-INF/README.md",
+                "META-INF/versions/*/OSGI-INF/MANIFEST.MF",
+                "META-INF/BCKEY.*",
             )
         }
     }
@@ -236,6 +238,8 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     // Telegram TDLib (MTProto)
     implementation(libs.tdlib)
+    // Nox Sync RFC 9382 SPAKE2-P256 + Ed25519 + ChaCha20-Poly1305
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     implementation(libs.androidx.palette)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.foundation)

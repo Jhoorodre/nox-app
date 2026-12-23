@@ -2574,4 +2574,12 @@
     <string name="ext_external_auto_detect">Auto</string>
     <string name="ext_external_add_action">Adicionar</string>
     <string name="ext_external_empty">Nenhum repositório externo configurado.</string>
+    <string name="nox_sync_title">Sincronização</string>
+    <string name="nox_sync_subtitle">Sync local na rede (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">Desativado</string>
+    <string name="nox_sync_status_searching">A procurar na LAN...</string>
+    <string name="nox_sync_manual_connect">Ligar e emparelhar</string>
+    <string name="nox_sync_pair_code_hint">Código de emparelhamento (6-8 caract.)</string>
+    <string name="nox_sync_paired_devices">Dispositivos emparelhados</string>
+    <string name="nox_sync_revoke">Revogar</string>
 </resources>

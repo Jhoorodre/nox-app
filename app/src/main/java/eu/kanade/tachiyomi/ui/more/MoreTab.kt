@@ -97,6 +97,7 @@ data object MoreTab : Tab {
             onClickCategories = { navigator.push(CategoryScreen()) },
             onClickStats = { navigator.push(StatsScreen()) },
             onClickDataAndStorage = { navigator.push(SettingsScreen(SettingsScreen.Destination.DataAndStorage)) },
+            onClickNoxSync = { navigator.push(NoxSyncScreen()) },
             onClickSettings = { navigator.push(SettingsScreen()) },
             onClickSupportUs = { navigator.push(mihon.feature.support.SupportUsScreen()) },
             onClickAbout = { navigator.push(SettingsScreen(SettingsScreen.Destination.About)) },

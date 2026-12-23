@@ -2568,4 +2568,12 @@
     <string name="ext_external_auto_detect">Oto</string>
     <string name="ext_external_add_action">Ekle</string>
     <string name="ext_external_empty">Yapılandırılmış harici depo yok.</string>
+    <string name="nox_sync_title">Eşitleme</string>
+    <string name="nox_sync_subtitle">Yerel LAN eşitleme (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">Devre dışı</string>
+    <string name="nox_sync_status_searching">LAN\'da aranıyor...</string>
+    <string name="nox_sync_manual_connect">Bağlan ve eşleştir</string>
+    <string name="nox_sync_pair_code_hint">Eşleştirme kodu (6-8 karakter)</string>
+    <string name="nox_sync_paired_devices">Eşleştirilmiş cihazlar</string>
+    <string name="nox_sync_revoke">İptal et</string>
 </resources>

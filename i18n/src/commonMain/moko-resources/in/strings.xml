@@ -2568,4 +2568,12 @@
     <string name="ext_external_auto_detect">Otomatis</string>
     <string name="ext_external_add_action">Tambah</string>
     <string name="ext_external_empty">Belum ada repositori eksternal.</string>
+    <string name="nox_sync_title">Sinkronisasi</string>
+    <string name="nox_sync_subtitle">Sinkronisasi LAN lokal (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">Nonaktif</string>
+    <string name="nox_sync_status_searching">Mencari di LAN...</string>
+    <string name="nox_sync_manual_connect">Hubungkan &amp; pasangkan</string>
+    <string name="nox_sync_pair_code_hint">Kode pemasangan (6-8 karakter)</string>
+    <string name="nox_sync_paired_devices">Perangkat terpasang</string>
+    <string name="nox_sync_revoke">Cabut</string>
 </resources>

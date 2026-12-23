@@ -2562,4 +2562,12 @@
     <string name="ext_external_auto_detect">تلقائي</string>
     <string name="ext_external_add_action">إضافة</string>
     <string name="ext_external_empty">لا توجد مستودعات خارجية مضافة.</string>
+    <string name="nox_sync_title">المزامنة</string>
+    <string name="nox_sync_subtitle">مزامنة الشبكة المحلية (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">معطّل</string>
+    <string name="nox_sync_status_searching">جاري البحث في الشبكة...</string>
+    <string name="nox_sync_manual_connect">اتصال وإقران</string>
+    <string name="nox_sync_pair_code_hint">رمز الإقران (6-8 أحرف)</string>
+    <string name="nox_sync_paired_devices">الأجهزة المقترنة</string>
+    <string name="nox_sync_revoke">إلغاء</string>
 </resources>

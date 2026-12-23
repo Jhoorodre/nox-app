@@ -2564,4 +2564,12 @@
     <string name="ext_external_auto_detect">Авто</string>
     <string name="ext_external_add_action">Додати</string>
     <string name="ext_external_empty">Зовнішні репозиторії не налаштовані.</string>
+    <string name="nox_sync_title">Синхронізація</string>
+    <string name="nox_sync_subtitle">Локальна LAN-синхронізація (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">Вимкнено</string>
+    <string name="nox_sync_status_searching">Пошук у LAN...</string>
+    <string name="nox_sync_manual_connect">Підключити й поєднати</string>
+    <string name="nox_sync_pair_code_hint">Код сполучення (6-8 символів)</string>
+    <string name="nox_sync_paired_devices">Сполучені пристрої</string>
+    <string name="nox_sync_revoke">Відкликати</string>
 </resources>

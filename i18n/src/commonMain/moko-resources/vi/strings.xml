@@ -2565,4 +2565,12 @@
     <string name="ext_external_auto_detect">Tự động</string>
     <string name="ext_external_add_action">Thêm</string>
     <string name="ext_external_empty">Chưa cấu hình kho lưu trữ ngoài nào.</string>
+    <string name="nox_sync_title">Đồng bộ hóa</string>
+    <string name="nox_sync_subtitle">Đồng bộ LAN nội bộ (Nox Sync)</string>
+    <string name="nox_sync_status_disabled">Đã tắt</string>
+    <string name="nox_sync_status_searching">Đang tìm trên LAN...</string>
+    <string name="nox_sync_manual_connect">Kết nối &amp; ghép đôi</string>
+    <string name="nox_sync_pair_code_hint">Mã ghép đôi (6-8 ký tự)</string>
+    <string name="nox_sync_paired_devices">Thiết bị đã ghép đôi</string>
+    <string name="nox_sync_revoke">Thu hồi</string>
 </resources>
