@@ -64,9 +64,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -75,11 +77,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.core.graphics.ColorUtils
+import coil3.SingletonImageLoader
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
+import eu.kanade.domain.ui.model.AppLayoutStyle
+import eu.kanade.presentation.layout.LocalAppLayoutStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -146,12 +163,53 @@ import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlin.time.Instant
 
-private val CoverBackdropDissolveBrush = Brush.verticalGradient(
-    0.0f to Color.Black.copy(alpha = 0.90f),
-    0.45f to Color.Black.copy(alpha = 0.62f),
-    0.78f to Color.Black.copy(alpha = 0.20f),
-    1.0f to Color.Transparent,
-)
+private val coverAmbientColorCache = ConcurrentHashMap<String, Int>(64)
+
+private fun extractAmbientColorFromBitmap(bitmap: android.graphics.Bitmap): Color? {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 0 || h <= 0) return null
+    val stepX = (w / 12).coerceAtLeast(1)
+    val stepY = (h / 12).coerceAtLeast(1)
+    var rSum = 0.0
+    var gSum = 0.0
+    var bSum = 0.0
+    var weightSum = 0.0
+    val hsv = FloatArray(3)
+    var y = 0
+    while (y < h) {
+        var x = 0
+        while (x < w) {
+            val px = bitmap.getPixel(x, y)
+            val a = android.graphics.Color.alpha(px)
+            if (a > 128) {
+                ColorUtils.colorToHSL(px, hsv)
+                val sat = hsv[1]
+                val lum = hsv[2]
+                // Prefer mid-luminance vibrant tones; avoid pure black/white washing the glow.
+                val lumWeight = if (lum in 0.14f..0.86f) 1.0 else 0.18
+                val weight = (0.25 + sat * 1.65) * lumWeight
+                rSum += android.graphics.Color.red(px) * weight
+                gSum += android.graphics.Color.green(px) * weight
+                bSum += android.graphics.Color.blue(px) * weight
+                weightSum += weight
+            }
+            x += stepX
+        }
+        y += stepY
+    }
+    if (weightSum <= 0.0) return null
+    val avgRgb = android.graphics.Color.rgb(
+        (rSum / weightSum).roundToInt().coerceIn(0, 255),
+        (gSum / weightSum).roundToInt().coerceIn(0, 255),
+        (bSum / weightSum).roundToInt().coerceIn(0, 255),
+    )
+    ColorUtils.colorToHSL(avgRgb, hsv)
+    // Harmonize saturation & lightness for a subtle, refined ambient halo on dark AMOLED and light themes.
+    hsv[1] = hsv[1].coerceIn(0.18f, 0.72f)
+    hsv[2] = hsv[2].coerceIn(0.42f, 0.62f)
+    return Color(ColorUtils.HSLToColor(hsv))
+}
 
 @Composable
 fun MangaInfoBox(
@@ -167,65 +225,83 @@ fun MangaInfoBox(
     val uiPreferences = remember { Injekt.get<UiPreferences>() }
     var panoramaCover by remember { mutableStateOf(uiPreferences.panoramaCover.get()) }
     val context = LocalContext.current
-    val backdropModel = remember(manga.id, manga.thumbnailUrl, manga.coverLastModified, context) {
-        ImageRequest.Builder(context)
-            .data(manga)
-            .size(320, 480)
-            .crossfade(100)
-            .build()
+    val layoutStyle = LocalAppLayoutStyle.current
+    val bgActive = LocalNoxBackgroundActive.current
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val fallbackAccent = MaterialTheme.colorScheme.primary
+    val cacheKey = "${manga.id}:${manga.coverLastModified}:${manga.thumbnailUrl.orEmpty()}"
+    var ambientColor by remember(cacheKey) {
+        mutableStateOf(coverAmbientColorCache[cacheKey]?.let { Color(it) } ?: fallbackAccent)
     }
 
-    val bgActive = eu.kanade.presentation.theme.background.LocalNoxBackgroundActive.current
-    val surfaceBg = MaterialTheme.colorScheme.background
-    val backdropGradientColors = remember(surfaceBg) {
-        listOf(
-            Color.Transparent,
-            surfaceBg.copy(alpha = 0.45f),
-            surfaceBg,
-        )
+    LaunchedEffect(cacheKey, manga.thumbnailUrl) {
+        if (coverAmbientColorCache.containsKey(cacheKey)) {
+            ambientColor = Color(coverAmbientColorCache[cacheKey]!!)
+            return@LaunchedEffect
+        }
+        val extracted = withContext(Dispatchers.Default) {
+            runCatching {
+                val request = ImageRequest.Builder(context)
+                    .data(manga)
+                    .size(48, 72)
+                    .allowHardware(false)
+                    .build()
+                val result = SingletonImageLoader.get(context).execute(request)
+                if (result is SuccessResult) {
+                    extractAmbientColorFromBitmap(result.image.toBitmap())
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+        if (extracted != null) {
+            coverAmbientColorCache[cacheKey] = extracted.toArgb()
+            ambientColor = extracted
+        }
     }
-    Box(modifier = modifier) {
-        // Backdrop
-        AsyncImage(
-            model = backdropModel,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .matchParentSize()
-                .then(
-                    if (bgActive) {
-                        // True alpha dissolve via DstIn so the cover backdrop melts seamlessly into
-                        // the cosmic AMOLED background with zero hard horizontal cutoff seam.
-                        Modifier
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = CoverBackdropDissolveBrush,
-                                    blendMode = BlendMode.DstIn,
-                                )
-                            }
-                    } else {
-                        Modifier.drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(colors = backdropGradientColors),
-                            )
-                        }
-                    },
+
+    val useEditorialCentered = isTabletUi ||
+        panoramaCover ||
+        layoutStyle == AppLayoutStyle.NOX ||
+        layoutStyle == AppLayoutStyle.YOKAI ||
+        layoutStyle == AppLayoutStyle.KOMIKKU
+    val glowCenterXFraction = if (useEditorialCentered) 0.5f else 0.24f
+    val glowAlphaPeak = when {
+        bgActive && isDark -> 0.19f
+        isDark -> 0.16f
+        else -> 0.12f
+    }
+
+    // No enlarged/blurred duplicate cover backdrop: the animated cosmic background shines cleanly
+    // behind a crisp cover framed with a soft ambient radial aura derived from the cover palette.
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val cx = size.width * glowCenterXFraction
+                val cy = (appBarPadding.toPx() + size.height * 0.40f).coerceAtMost(size.height * 0.62f)
+                val radius = maxOf(size.width * 0.72f, size.height * 0.78f).coerceAtLeast(180f)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        0.0f to ambientColor.copy(alpha = glowAlphaPeak),
+                        0.45f to ambientColor.copy(alpha = glowAlphaPeak * 0.40f),
+                        1.0f to Color.Transparent,
+                        center = Offset(cx, cy),
+                        radius = radius,
+                    ),
                 )
-                .blur(if (panoramaCover) 12.dp else 4.dp)
-                .alpha(if (panoramaCover) 0.4f else 0.22f),
-        )
-
-        // Manga & source info
+            },
+    ) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-            if (!isTabletUi && !panoramaCover) {
-                MangaAndSourceTitlesSmall(
+            if (useEditorialCentered) {
+                MangaAndSourceTitlesLarge(
                     appBarPadding = appBarPadding,
                     manga = manga,
                     sourceName = sourceName,
                     isStubSource = isStubSource,
+                    isPanorama = panoramaCover,
+                    layoutStyle = layoutStyle,
+                    isTabletUi = isTabletUi,
                     onCoverClick = onCoverClick,
                     onCoverLongClick = {
                         panoramaCover = !panoramaCover
@@ -234,12 +310,12 @@ fun MangaInfoBox(
                     doSearch = doSearch,
                 )
             } else {
-                MangaAndSourceTitlesLarge(
+                MangaAndSourceTitlesSmall(
                     appBarPadding = appBarPadding,
                     manga = manga,
                     sourceName = sourceName,
                     isStubSource = isStubSource,
-                    isPanorama = panoramaCover,
+                    layoutStyle = layoutStyle,
                     onCoverClick = onCoverClick,
                     onCoverLongClick = {
                         panoramaCover = !panoramaCover
@@ -437,26 +513,53 @@ private fun MangaAndSourceTitlesLarge(
     sourceName: String,
     isStubSource: Boolean,
     isPanorama: Boolean = false,
+    layoutStyle: AppLayoutStyle = AppLayoutStyle.NOX,
+    isTabletUi: Boolean = false,
     onCoverClick: () -> Unit,
     onCoverLongClick: (() -> Unit)? = null,
     doSearch: (query: String, global: Boolean) -> Unit,
 ) {
+    val coverWidth = when {
+        isPanorama -> null
+        isTabletUi -> 164.dp
+        layoutStyle == AppLayoutStyle.YOKAI -> 140.dp
+        layoutStyle == AppLayoutStyle.KOMIKKU -> 136.dp
+        else -> 146.dp
+    }
+    val coverShape = when {
+        isPanorama -> RoundedCornerShape(16.dp)
+        layoutStyle == AppLayoutStyle.YOKAI -> RoundedCornerShape(16.dp)
+        else -> RoundedCornerShape(14.dp)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, top = appBarPadding + 16.dp, end = 16.dp),
+            .padding(start = 20.dp, top = appBarPadding + 10.dp, end = 20.dp, bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val coverType = if (isPanorama) MangaCover.Panorama else MangaCover.Book
+        val coverModifier = (if (coverWidth != null) Modifier.width(coverWidth) else Modifier.fillMaxWidth(0.94f))
+            .shadow(
+                elevation = 14.dp,
+                shape = coverShape,
+                ambientColor = Color.Black.copy(alpha = 0.55f),
+                spotColor = Color.Black.copy(alpha = 0.65f),
+            )
+            .clip(coverShape)
+            .border(
+                width = 0.75.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                shape = coverShape,
+            )
         coverType(
-            modifier = Modifier.fillMaxWidth(if (isPanorama) 0.96f else 0.65f),
+            modifier = coverModifier,
             data = manga,
             contentDescription = stringResource(MR.strings.manga_cover),
-            shape = if (isPanorama) MaterialTheme.shapes.medium else MaterialTheme.shapes.extraSmall,
+            shape = coverShape,
             onClick = onCoverClick,
             onLongClick = onCoverLongClick,
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         MangaContentInfo(
             title = manga.title,
             author = manga.author,
@@ -466,6 +569,7 @@ private fun MangaAndSourceTitlesLarge(
             isStubSource = isStubSource,
             doSearch = doSearch,
             textAlign = TextAlign.Center,
+            centered = true,
         )
     }
 }
@@ -476,31 +580,48 @@ private fun MangaAndSourceTitlesSmall(
     manga: Manga,
     sourceName: String,
     isStubSource: Boolean,
+    layoutStyle: AppLayoutStyle = AppLayoutStyle.MIHON,
     onCoverClick: () -> Unit,
     onCoverLongClick: (() -> Unit)? = null,
     doSearch: (query: String, global: Boolean) -> Unit,
 ) {
+    val coverWidth = if (layoutStyle == AppLayoutStyle.TADAMI) 118.dp else 110.dp
+    val coverShape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, top = appBarPadding + 16.dp, end = 16.dp),
+            .padding(start = 16.dp, top = appBarPadding + 12.dp, end = 16.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MangaCover.Book(
             modifier = Modifier
-                .sizeIn(maxWidth = 100.dp)
+                .widthIn(max = coverWidth)
+                .shadow(
+                    elevation = 10.dp,
+                    shape = coverShape,
+                    ambientColor = Color.Black.copy(alpha = 0.50f),
+                    spotColor = Color.Black.copy(alpha = 0.60f),
+                )
+                .clip(coverShape)
+                .border(
+                    width = 0.75.dp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                    shape = coverShape,
+                )
                 .align(Alignment.Top),
             data = ImageRequest.Builder(LocalContext.current)
                 .data(manga)
                 .crossfade(true)
                 .build(),
             contentDescription = stringResource(MR.strings.manga_cover),
+            shape = coverShape,
             onClick = onCoverClick,
             onLongClick = onCoverLongClick,
         )
         Column(
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.weight(1f),
         ) {
             MangaContentInfo(
                 title = manga.title,
@@ -510,6 +631,7 @@ private fun MangaAndSourceTitlesSmall(
                 sourceName = sourceName,
                 isStubSource = isStubSource,
                 doSearch = doSearch,
+                centered = false,
             )
         }
     }
@@ -525,138 +647,178 @@ private fun ColumnScope.MangaContentInfo(
     isStubSource: Boolean,
     doSearch: (query: String, global: Boolean) -> Unit,
     textAlign: TextAlign? = LocalTextStyle.current.textAlign,
+    centered: Boolean = false,
 ) {
     val context = LocalContext.current
     Text(
         text = title.ifBlank { stringResource(MR.strings.unknown_title) },
-        style = MaterialTheme.typography.titleLarge,
-        modifier = Modifier.clickableNoIndication(
-            onLongClick = {
-                if (title.isNotBlank()) {
-                    context.copyToClipboard(
-                        title,
-                        title,
-                    )
-                }
-            },
-            onClick = { if (title.isNotBlank()) doSearch(title, true) },
+        style = MaterialTheme.typography.titleLarge.copy(
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
         ),
+        modifier = Modifier
+            .then(if (centered) Modifier.fillMaxWidth() else Modifier)
+            .clickableNoIndication(
+                onLongClick = {
+                    if (title.isNotBlank()) {
+                        context.copyToClipboard(title, title)
+                    }
+                },
+                onClick = { if (title.isNotBlank()) doSearch(title, true) },
+            ),
         textAlign = textAlign,
+        maxLines = 4,
+        overflow = TextOverflow.Ellipsis,
     )
 
-    Spacer(modifier = Modifier.height(2.dp))
+    Spacer(modifier = Modifier.height(if (centered) 4.dp else 2.dp))
 
     Row(
-        modifier = Modifier.secondaryItemAlpha(),
+        modifier = Modifier
+            .secondaryItemAlpha()
+            .then(if (centered) Modifier.align(Alignment.CenterHorizontally) else Modifier),
         horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Filled.PersonOutline,
             contentDescription = null,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
         )
         Text(
-            text = author?.takeIf { it.isNotBlank() }
-                ?: stringResource(MR.strings.unknown_author),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier
-                .clickableNoIndication(
-                    onLongClick = {
-                        if (!author.isNullOrBlank()) {
-                            context.copyToClipboard(
-                                author,
-                                author,
-                            )
-                        }
-                    },
-                    onClick = { if (!author.isNullOrBlank()) doSearch(author, true) },
-                ),
+            text = author?.takeIf { it.isNotBlank() } ?: stringResource(MR.strings.unknown_author),
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = FontWeight.Medium,
+                textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+            ),
+            modifier = Modifier.clickableNoIndication(
+                onLongClick = {
+                    if (!author.isNullOrBlank()) context.copyToClipboard(author, author)
+                },
+                onClick = { if (!author.isNullOrBlank()) doSearch(author, true) },
+            ),
             textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-    }
-
-    if (!artist.isNullOrBlank() && author != artist) {
-        Row(
-            modifier = Modifier.secondaryItemAlpha(),
-            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (!artist.isNullOrBlank() && artist != author) {
+            Text(
+                text = "•",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
             Icon(
                 imageVector = Icons.Filled.Brush,
                 contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(14.dp),
             )
             Text(
                 text = artist,
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier
-                    .clickableNoIndication(
-                        onLongClick = { context.copyToClipboard(artist, artist) },
-                        onClick = { doSearch(artist, true) },
-                    ),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                ),
+                modifier = Modifier.clickableNoIndication(
+                    onLongClick = { context.copyToClipboard(artist, artist) },
+                    onClick = { doSearch(artist, true) },
+                ),
                 textAlign = textAlign,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 
-    Spacer(modifier = Modifier.height(2.dp))
+    Spacer(modifier = Modifier.height(6.dp))
 
-    Row(
-        modifier = Modifier.secondaryItemAlpha(),
-        verticalAlignment = Alignment.CenterVertically,
+    val statusText = when (status) {
+        SManga.ONGOING.toLong() -> stringResource(MR.strings.ongoing)
+        SManga.COMPLETED.toLong() -> stringResource(MR.strings.completed)
+        SManga.LICENSED.toLong() -> stringResource(MR.strings.licensed)
+        SManga.PUBLISHING_FINISHED.toLong() -> stringResource(MR.strings.publishing_finished)
+        SManga.CANCELLED.toLong() -> stringResource(MR.strings.cancelled)
+        SManga.ON_HIATUS.toLong() -> stringResource(MR.strings.on_hiatus)
+        else -> stringResource(MR.strings.unknown)
+    }
+    val statusIcon = when (status) {
+        SManga.ONGOING.toLong() -> Icons.Outlined.Schedule
+        SManga.COMPLETED.toLong() -> Icons.Outlined.DoneAll
+        SManga.LICENSED.toLong() -> Icons.Outlined.AttachMoney
+        SManga.PUBLISHING_FINISHED.toLong() -> Icons.Outlined.Done
+        SManga.CANCELLED.toLong() -> Icons.Outlined.Close
+        SManga.ON_HIATUS.toLong() -> Icons.Outlined.Pause
+        else -> Icons.Outlined.Block
+    }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val pillBg = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.52f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+    }
+    val pillBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.28f else 0.45f)
+
+    FlowRow(
+        modifier = if (centered) Modifier.align(Alignment.CenterHorizontally) else Modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(
-            imageVector = when (status) {
-                SManga.ONGOING.toLong() -> Icons.Outlined.Schedule
-                SManga.COMPLETED.toLong() -> Icons.Outlined.DoneAll
-                SManga.LICENSED.toLong() -> Icons.Outlined.AttachMoney
-                SManga.PUBLISHING_FINISHED.toLong() -> Icons.Outlined.Done
-                SManga.CANCELLED.toLong() -> Icons.Outlined.Close
-                SManga.ON_HIATUS.toLong() -> Icons.Outlined.Pause
-                else -> Icons.Outlined.Block
-            },
-            contentDescription = null,
-            modifier = Modifier
-                .padding(end = 4.dp)
-                .size(16.dp),
-        )
-        ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
-            Text(
-                text = when (status) {
-                    SManga.ONGOING.toLong() -> stringResource(MR.strings.ongoing)
-                    SManga.COMPLETED.toLong() -> stringResource(MR.strings.completed)
-                    SManga.LICENSED.toLong() -> stringResource(MR.strings.licensed)
-                    SManga.PUBLISHING_FINISHED.toLong() -> stringResource(MR.strings.publishing_finished)
-                    SManga.CANCELLED.toLong() -> stringResource(MR.strings.cancelled)
-                    SManga.ON_HIATUS.toLong() -> stringResource(MR.strings.on_hiatus)
-                    else -> stringResource(MR.strings.unknown)
-                },
-                overflow = TextOverflow.Ellipsis,
-                maxLines = 1,
-            )
-            DotSeparatorText()
-            if (isStubSource) {
+        Surface(
+            onClick = {},
+            shape = RoundedCornerShape(999.dp),
+            color = pillBg,
+            border = BorderStroke(0.6.dp, pillBorder),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Icon(
-                    imageVector = Icons.Filled.Warning,
+                    imageVector = statusIcon,
                     contentDescription = null,
-                    modifier = Modifier
-                        .padding(end = 4.dp)
-                        .size(16.dp),
-                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(13.dp),
+                    tint = if (status == SManga.ONGOING.toLong() && isDark) {
+                        Color(0xFFFACC15)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = sourceName,
-                modifier = Modifier.clickableNoIndication {
-                    doSearch(
-                        sourceName,
-                        false,
+        }
+        Surface(
+            onClick = { doSearch(sourceName, false) },
+            shape = RoundedCornerShape(999.dp),
+            color = pillBg,
+            border = BorderStroke(0.6.dp, pillBorder),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (isStubSource) {
+                    Icon(
+                        imageVector = Icons.Filled.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = MaterialTheme.colorScheme.error,
                     )
-                },
-                overflow = TextOverflow.Ellipsis,
-                maxLines = 1,
-            )
+                }
+                Text(
+                    text = sourceName,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

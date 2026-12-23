@@ -368,15 +368,24 @@ class MangaScreen(
             onInvertSelection = viewModel::invertSelection,
                     )
                 }
-                if (isDetailBackdropActive) {
-                    NoxAppBackground(
-                        modifier = Modifier.fillMaxSize(),
-                        animationsOverride = false,
+                val uiPrefs = remember { Injekt.get<eu.kanade.domain.ui.UiPreferences>() }
+                val currentLayoutStyle by uiPrefs.layoutStyle.collectAsState()
+                val wrappedDetailContent = @Composable {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        eu.kanade.presentation.layout.LocalAppLayoutStyle provides currentLayoutStyle,
                     ) {
                         detailContent()
                     }
+                }
+                if (isDetailBackdropActive) {
+                    NoxAppBackground(
+                        modifier = Modifier.fillMaxSize(),
+                        animationsOverride = if (navigator.lastItem != this) false else null,
+                    ) {
+                        wrappedDetailContent()
+                    }
                 } else {
-                    detailContent()
+                    wrappedDetailContent()
                 }
             }
 
