@@ -21,26 +21,41 @@
     LocaleCode,
     MediaTab,
     MoreSection,
+    NavPosition,
     NavTab,
+    ReaderFitMode,
+    ReaderMode,
     RepoCatalog,
     RepoExtension,
     SyncOverview,
     ThemeMode,
+    UiScaleMode,
   } from './lib/types';
+  import { toFriendlyError, type FriendlyError } from './lib/errors';
   import Icon from './components/Icon.svelte';
   import CosmicBackground from './components/CosmicBackground.svelte';
   import ExtensionCard from './components/ExtensionCard.svelte';
   import VideoPlayer from './components/VideoPlayer.svelte';
+  import NavigationBar from './components/NavigationBar.svelte';
+  import StatusState from './components/StatusState.svelte';
+  import SourceSettingsModal from './components/SourceSettingsModal.svelte';
+  import MangaReader from './components/MangaReader.svelte';
 
-  // Core UI state (persisted via SQLite app_settings)
+  // Core UI state (clean-install defaults strictly match Android v0.4.0/0.4.1)
   let activeTab = $state<NavTab>('library');
   let browseTab = $state<BrowseSubTab>('sources');
   let mediaTab = $state<MediaTab>('manga');
   let moreSection = $state<MoreSection>('root');
   let layout = $state<LayoutStyle>('Nox');
-  let theme = $state<ThemeMode>('obsidian');
+  let theme = $state<ThemeMode>('amoled');
+  let navPosition = $state<NavPosition>('bottom_floating');
+  let navAutoHide = $state(true);
+  let navHidden = $state(false);
+  let uiScaleMode = $state<UiScaleMode>('auto');
+  let autoScaleFactor = $state(1);
+  let downloadedOnly = $state(false);
+  let incognitoMode = $state(false);
   let locale = $state<LocaleCode>('pt-BR');
-  let railCollapsed = $state(false);
   let moveHistoryToMore = $state(false);
   let showNsfw = $state(false);
   let skipDuplicates = $state(true);
@@ -48,6 +63,24 @@
   let enabledExtLangs = $state<string[]>(defaultEnabledExtLangs('pt-BR'));
   let motionPaused = $state(false);
   let showYokaiOverflow = $state(false);
+  let scrollEl: HTMLElement | undefined = $state();
+  let lastScrollTop = 0;
+  let scrollDownAccum = 0;
+  let scrollUpAccum = 0;
+
+  // Source icons cache (persisted icons from installed extensions)
+  let sourceIconCache = $state<Record<string, string>>({});
+  let settingsModalTarget = $state<{ pkgName: string; sourceId: string; name: string; baseUrl: string } | null>(null);
+
+  // Loading & friendly error states (never show raw [BRIDGE_ERROR] or fake "0 chapters" on error!)
+  let searchLoading = $state(false);
+  let searchError = $state<FriendlyError | null>(null);
+  let detailsLoading = $state(false);
+  let chaptersError = $state<FriendlyError | null>(null);
+  let chapterOpening = $state(false);
+  let chapterError = $state<FriendlyError | null>(null);
+  let chapterSortAsc = $state(false);
+  let chapterFilter = $state('');
 
   // Feedback toasts
   let toastMsg = $state('');
@@ -67,7 +100,6 @@
   let installed = $state<InstalledExt[]>([]);
   let extSearch = $state('');
   let srcSearch = $state('');
-  let extVisibleLimit = $state(120);
   let showExtMenu = $state(false);
   let showRepoModal = $state(false);
   let showBatchModal = $state(false);
@@ -101,7 +133,9 @@
   let readerPages = $state<any[]>([]);
   let readerPageIdx = $state(0);
   let readerImgSrc = $state('');
-  let readerMode = $state<'paginated' | 'webtoon'>('paginated');
+  let readerMode = $state<ReaderMode>('webtoon');
+  let readerFit = $state<ReaderFitMode>('auto');
+  let readerWidthPct = $state(68);
   let readerBrightness = $state(100);
   let readerContrast = $state(100);
 
@@ -130,10 +164,60 @@
   let updatePubkeyB64 = $state('');
   let updateResult = $state<any | null>(null);
   let updateApplied = $state<any | null>(null);
-  let settingsOpenTab = $state<'appearance' | 'library' | 'reader' | 'updates' | 'advanced'>('appearance');
+  let settingsOpenTab = $state<'appearance' | 'library' | 'reader' | 'telegram' | 'translation' | 'data' | 'updates' | 'advanced'>('appearance');
 
   const t = $derived(LOCALES[locale]);
   const isRtl = $derived(t.dir === 'rtl');
+
+  function computeAutoScale(): number {
+    const w = window.innerWidth || 1280;
+    const h = window.innerHeight || 800;
+    if (w >= 3200 || h >= 1800) return 1.25;
+    if (w >= 2400 || h >= 1350) return 1.15;
+    if (w >= 1800 || h >= 1000) return 1.08;
+    return 1.0;
+  }
+
+  const effectiveUiScale = $derived(
+    uiScaleMode === 'auto' ? autoScaleFactor : Number(uiScaleMode) / 100
+  );
+
+  $effect(() => {
+    document.documentElement.style.setProperty('--ui-scale', String(effectiveUiScale));
+  });
+
+  $effect(() => {
+    const upd = () => { autoScaleFactor = computeAutoScale(); };
+    upd();
+    window.addEventListener('resize', upd);
+    return () => window.removeEventListener('resize', upd);
+  });
+
+  function handleContentScroll() {
+    if (!scrollEl || !navAutoHide || (navPosition !== 'bottom_floating' && navPosition !== 'top')) {
+      navHidden = false;
+      return;
+    }
+    const st = scrollEl.scrollTop;
+    const delta = st - lastScrollTop;
+    lastScrollTop = st;
+    if (st <= 6) {
+      navHidden = false;
+      scrollDownAccum = 0;
+      scrollUpAccum = 0;
+      return;
+    }
+    if (Math.abs(delta) < 0.5) return;
+    if (delta > 0) {
+      scrollDownAccum += delta;
+      scrollUpAccum = 0;
+      if (scrollDownAccum >= 24) navHidden = true;
+    } else {
+      scrollUpAccum += -delta;
+      scrollDownAccum = 0;
+      if (scrollUpAccum >= 16) navHidden = false;
+    }
+  }
 
   function notify(msg: string, kind: 'ok' | 'err' = 'ok') {
     toastMsg = msg;
@@ -169,8 +253,14 @@
   const filteredLibrary = $derived(
     libraryItems
       .filter((it) => it.contentType === mediaTab)
+      .filter((it) => !downloadedOnly || (it.chaptersRead > 0 && it.category === 'Local'))
       .filter((it) => !libSearch.trim() || it.title.toLowerCase().includes(libSearch.toLowerCase()))
   );
+
+  const hiddenNsfwCount = $derived.by(() => {
+    if (showNsfw) return 0;
+    return allExtensionsForMedia.filter((e) => e.isNsfw && extMatchesEnabledLangs(e.lang, enabledExtLangs)).length;
+  });
 
   // Merge all cached catalogs for current mediaType cleanly
   const allExtensionsForMedia = $derived.by(() => {
@@ -235,10 +325,10 @@
     })
   );
 
+  // FIXED CRITICAL BUG (Sec. 8): NEVER slice before grouping by language!
+  // ALL eligible extensions are grouped with TRUE total counts and remain reachable via normal scrolling.
   const availableExtensionsGrouped = $derived.by(() => {
-    const avail = filteredExtensions
-      .filter((e) => !installedByPkg.has(e.pkgName))
-      .slice(0, extVisibleLimit);
+    const avail = filteredExtensions.filter((e) => !installedByPkg.has(e.pkgName));
     const groups = new Map<string, RepoExtension[]>();
     for (const e of avail) {
       const k = canonicalizeLang(e.lang);
@@ -246,11 +336,21 @@
       arr.push(e);
       groups.set(k, arr);
     }
-    return Array.from(groups.entries()).map(([lang, items]) => ({
-      lang,
-      label: langDisplayName(lang),
-      items,
-    }));
+    return Array.from(groups.entries())
+      .map(([lang, items]) => ({
+        lang,
+        label: langDisplayName(lang),
+        items,
+      }))
+      .sort((a, b) => {
+        if (a.lang === 'pt-BR') return -1;
+        if (b.lang === 'pt-BR') return 1;
+        if (a.lang === 'pt' || a.lang === 'pt-PT') return -1;
+        if (b.lang === 'pt' || b.lang === 'pt-PT') return 1;
+        if (a.lang === 'all') return -1;
+        if (b.lang === 'all') return 1;
+        return b.items.length - a.items.length;
+      });
   });
 
   const totalAvailableUninstalled = $derived(
@@ -285,14 +385,35 @@
 
   const installedSourcesList = $derived.by(() => {
     const q = srcSearch.trim().toLowerCase();
-    const rows: { pkgName: string; sourceId: string; name: string; lang: string; baseUrl: string }[] = [];
+    const rows: { pkgName: string; sourceId: string; name: string; lang: string; baseUrl: string; iconUrl: string }[] = [];
     for (const ex of installed) {
       for (const s of ex.sources) {
         if (q && !s.name.toLowerCase().includes(q) && !ex.name.toLowerCase().includes(q)) continue;
-        rows.push({ pkgName: ex.pkgName, sourceId: s.id, name: s.name, lang: s.lang, baseUrl: s.baseUrl });
+        rows.push({
+          pkgName: ex.pkgName,
+          sourceId: s.id,
+          name: s.name,
+          lang: s.lang,
+          baseUrl: s.baseUrl,
+          iconUrl: ex.iconUrl || '',
+        });
       }
     }
     return rows;
+  });
+
+  // Load real persisted icons for all installed extensions so Fontes never falls back to a generic book icon!
+  $effect(() => {
+    for (const ex of installed) {
+      if (sourceIconCache[ex.pkgName]) continue;
+      invoke<string>('get_installed_extension_icon', { pkgName: ex.pkgName })
+        .then((dataUrl) => {
+          if (dataUrl) {
+            sourceIconCache = { ...sourceIconCache, [ex.pkgName]: dataUrl };
+          }
+        })
+        .catch(() => {});
+    }
   });
 
   // Visibility & reduced-motion guard
@@ -328,7 +449,7 @@
         }
         return;
       }
-      if (activeChapter && readerPages.length > 0 && readerMode === 'paginated') {
+      if (activeChapter && readerPages.length > 0 && readerMode !== 'webtoon' && readerMode !== 'vertical_paged') {
         if (e.key === 'ArrowRight' || e.key === ' ') {
           e.preventDefault();
           nextReaderPage();
@@ -347,8 +468,16 @@
   $effect(() => {
     loadSetting('ui.theme', (v) => { if (v === 'obsidian' || v === 'amoled' || v === 'light') theme = v; });
     loadSetting('ui.layout', (v) => { if (['Nox', 'Yōkai', 'Tadami', 'Komikku', 'Mihon'].includes(v)) layout = v; });
+    loadSetting('ui.navPosition', (v) => { if (['bottom_floating', 'top', 'left', 'right'].includes(v)) navPosition = v; });
+    loadSetting('ui.navAutoHide', (v) => { if (typeof v === 'boolean') navAutoHide = v; });
+    loadSetting('ui.scaleMode', (v) => { if (['auto', '100', '110', '125', '150', '175', '200'].includes(String(v))) uiScaleMode = String(v) as UiScaleMode; });
     loadSetting('ui.locale', (v) => { if (LOCALES[v as LocaleCode]) locale = v; });
     loadSetting('ui.moveHistoryToMore', (v) => { if (typeof v === 'boolean') moveHistoryToMore = v; });
+    loadSetting('ui.downloadedOnly', (v) => { if (typeof v === 'boolean') downloadedOnly = v; });
+    loadSetting('ui.incognitoMode', (v) => { if (typeof v === 'boolean') incognitoMode = v; });
+    loadSetting('reader.mode', (v) => { if (['webtoon', 'rtl', 'ltr', 'vertical_paged', 'double_page'].includes(v)) readerMode = v; });
+    loadSetting('reader.fit', (v) => { if (['auto', 'width', 'height', 'page', 'original'].includes(v)) readerFit = v; });
+    loadSetting('reader.widthPct', (v) => { if (typeof v === 'number' && v >= 35 && v <= 100) readerWidthPct = v; });
     loadSetting('ext.enabledLangs', (v) => { if (Array.isArray(v) && v.length > 0) enabledExtLangs = v; });
     loadSetting('ext.showNsfw', (v) => { if (typeof v === 'boolean') showNsfw = v; });
     loadSetting('lib.skipDuplicates', (v) => { if (typeof v === 'boolean') skipDuplicates = v; });
@@ -555,9 +684,28 @@
     await runSourceSearch();
   }
 
+  async function fetchCoverLazy(url: string | undefined) {
+    if (!url || !activeExtPkg || !activeSourceId || coverCache[url]) return;
+    try {
+      const img = await invoke<any>('fetch_cover_image', {
+        pkgName: activeExtPkg,
+        sourceId: activeSourceId,
+        url,
+      });
+      if (img?.dataBase64) {
+        coverCache = {
+          ...coverCache,
+          [url]: `data:${img.mime};base64,${img.dataBase64}`,
+        };
+      }
+    } catch {}
+  }
+
   async function runSourceSearch() {
     if (!activeExtPkg || !activeSourceId) return;
     busy = true;
+    searchLoading = true;
+    searchError = null;
     try {
       const res: any = await invoke('search_manga', {
         pkgName: activeExtPkg,
@@ -566,27 +714,17 @@
         page: 1,
       });
       searchResults = res?.mangas ?? [];
-      for (const m of searchResults.slice(0, 12)) {
-        if (m.thumbnailUrl && !coverCache[m.thumbnailUrl]) {
-          invoke<any>('fetch_cover_image', {
-            pkgName: activeExtPkg,
-            sourceId: activeSourceId,
-            url: m.thumbnailUrl,
-          })
-            .then((img) => {
-              if (img?.dataBase64) {
-                coverCache = {
-                  ...coverCache,
-                  [m.thumbnailUrl]: `data:${img.mime};base64,${img.dataBase64}`,
-                };
-              }
-            })
-            .catch(() => {});
+      // Fetch ALL covers in gentle parallel batches (no 12-cover cap!)
+      const urls = searchResults.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache[u]);
+      (async () => {
+        for (let i = 0; i < urls.length; i += 4) {
+          await Promise.all(urls.slice(i, i + 4).map((u) => fetchCoverLazy(u)));
         }
-      }
+      })();
     } catch (e) {
-      notify(typeof e === 'string' ? e : 'Erro na busca.', 'err');
+      searchError = toFriendlyError(e);
     } finally {
+      searchLoading = false;
       busy = false;
     }
   }
@@ -594,7 +732,11 @@
   async function openWorkDetails(work: any) {
     selectedWork = work;
     workSynopsisExpanded = false;
+    workChapters = [];
+    chaptersError = null;
+    detailsLoading = true;
     busy = true;
+    if (work.thumbnailUrl) fetchCoverLazy(work.thumbnailUrl);
     try {
       const details: any = await invoke('get_manga_details', {
         pkgName: activeExtPkg,
@@ -610,6 +752,9 @@
           }
         }
         selectedWork = merged;
+        if (merged.thumbnailUrl && merged.thumbnailUrl !== work.thumbnailUrl) {
+          fetchCoverLazy(merged.thumbnailUrl);
+        }
       }
       const chs: any = await invoke('get_chapter_list', {
         pkgName: activeExtPkg,
@@ -619,11 +764,18 @@
       });
       workChapters = Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : [];
     } catch (e) {
-      notify(typeof e === 'string' ? e : 'Erro ao carregar capítulos.', 'err');
+      chaptersError = toFriendlyError(e);
     } finally {
+      detailsLoading = false;
       busy = false;
     }
   }
+
+  const displayedChapters = $derived.by(() => {
+    const q = chapterFilter.trim().toLowerCase();
+    const list = q ? workChapters.filter((c) => (c.name || '').toLowerCase().includes(q) || (c.scanlator || '').toLowerCase().includes(q)) : [...workChapters];
+    return chapterSortAsc ? list.reverse() : list;
+  });
 
   function isInLibrary(url: string): boolean {
     return libraryItems.some((it) => it.url === url);
@@ -658,7 +810,10 @@
   async function openChapter(ch: any) {
     activeChapter = ch;
     readerPageIdx = 0;
+    readerPages = [];
     readerImgSrc = '';
+    chapterOpening = true;
+    chapterError = null;
     busy = true;
     try {
       const list: any = await invoke('get_page_list', {
@@ -668,24 +823,26 @@
         chapterName: ch.name || '',
       });
       readerPages = Array.isArray(list) ? list : Array.isArray(list?.pages) ? list.pages : [];
-      if (readerPages.length > 0) await loadReaderPage(0);
-      invoke('record_reading_history', {
-        item: {
-          contentType: mediaTab,
-          mangaTitle: selectedWork?.title || '',
-          mangaUrl: selectedWork?.url || '',
-          chapterName: ch.name || '',
-          chapterUrl: ch.url,
-          sourcePkg: activeExtPkg,
-          sourceId: activeSourceId,
-          coverUrl: coverCache[selectedWork?.thumbnailUrl] || null,
-          pageIndex: 0,
-          readAt: new Date().toISOString(),
-        },
-      }).catch(() => {});
+      if (!incognitoMode) {
+        invoke('record_reading_history', {
+          item: {
+            contentType: mediaTab,
+            mangaTitle: selectedWork?.title || '',
+            mangaUrl: selectedWork?.url || '',
+            chapterName: ch.name || '',
+            chapterUrl: ch.url,
+            sourcePkg: activeExtPkg,
+            sourceId: activeSourceId,
+            coverUrl: coverCache[selectedWork?.thumbnailUrl] || null,
+            pageIndex: 0,
+            readAt: new Date().toISOString(),
+          },
+        }).catch(() => {});
+      }
     } catch (e) {
-      notify(typeof e === 'string' ? e : 'Erro ao abrir capítulo.', 'err');
+      chapterError = toFriendlyError(e);
     } finally {
+      chapterOpening = false;
       busy = false;
     }
   }
@@ -736,65 +893,27 @@
   });
 </script>
 
-<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()}" dir={isRtl ? 'rtl' : 'ltr'}>
+<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" dir={isRtl ? 'rtl' : 'ltr'}>
   <CosmicBackground {theme} paused={motionPaused} />
 
-  <!-- Adaptive Navigation Rail matching Android -->
-  <aside class="nav-rail" class:collapsed={railCollapsed && layout !== 'Yōkai'}>
-    <div class="brand-row">
-      <img src="/nox-logo.png" alt="Project Nox" class="brand-logo" />
-      {#if !railCollapsed && layout !== 'Yōkai'}
-        <div class="brand-text">
-          <span class="brand-title">Project Nox</span>
-          <span class="brand-ver">v{appInfo.version}</span>
-        </div>
-      {/if}
-      <button
-        class="rail-toggle"
-        onclick={() => (railCollapsed = !railCollapsed)}
-        title={railCollapsed ? 'Expandir' : 'Recolher'}
-      >
-        <Icon name="panelLeft" size={18} />
-      </button>
-    </div>
-
-    <nav class="rail-items" aria-label="Navegação principal">
-      {#each visibleTabs as item}
-        <button
-          class="rail-btn"
-          class:active={activeTab === item.id}
-          onclick={() => {
-            activeTab = item.id;
-            if (item.id === 'more') moreSection = 'root';
-          }}
-          title={railCollapsed ? item.label : undefined}
-        >
-          <Icon name={item.icon} size={22} />
-          {#if !railCollapsed || layout === 'Yōkai'}
-            <span>{item.label}</span>
-          {/if}
-          {#if item.id === 'browse' && updatesExtensionsFiltered.length > 0}
-            <span class="rail-badge">{updatesExtensionsFiltered.length}</span>
-          {/if}
-        </button>
-      {/each}
-    </nav>
-
-    {#if layout !== 'Yōkai' && !railCollapsed}
-      <div class="rail-footer">
-        <button
-          class="rail-btn"
-          onclick={() => {
-            activeTab = 'more';
-            openMoreSection('sync');
-          }}
-        >
-          <Icon name="sync" size={20} />
-          <span>{t.syncTitle}</span>
-        </button>
-      </div>
-    {/if}
-  </aside>
+  <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
+  {#if !activeChapter && !playerOpenUrl}
+    <NavigationBar
+      items={visibleTabs.map((v) => ({
+        ...v,
+        badge: v.id === 'browse' ? updatesExtensionsFiltered.length : 0,
+      }))}
+      active={activeTab}
+      position={navPosition}
+      layoutStyle={layout}
+      hidden={navHidden}
+      onSelect={(id) => {
+        activeTab = id;
+        navHidden = false;
+        if (id === 'more') moreSection = 'root';
+      }}
+    />
+  {/if}
 
   <!-- Main column -->
   <main class="main-col">
@@ -865,7 +984,7 @@
       </div>
     </header>
 
-    <div class="content-scroll">
+    <div class="content-scroll" bind:this={scrollEl} onscroll={handleContentScroll}>
       <!-- === LIBRARY === -->
       {#if activeTab === 'library'}
         <div class="toolbar-row">
@@ -985,10 +1104,21 @@
         {/if}
 
         {#if activeSourceId && selectedWork}
-          <!-- Work Details (Addendum 1 #4 redesign) -->
-          <div style="margin-bottom:12px">
+          <!-- Work Details (Android v0.4.1 centered sharp cover + cosmic bg + rich chapter list) -->
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px">
             <button class="btn btn-ghost btn-sm" onclick={() => (selectedWork = null)}>
-              <Icon name="back" size={16} /> <span>Voltar</span>
+              <Icon name="back" size={18} /> <span>Voltar</span>
+            </button>
+            <button class="btn btn-tonal btn-sm" onclick={() => {
+              const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+              settingsModalTarget = {
+                pkgName: activeExtPkg,
+                sourceId: activeSourceId,
+                name: activeSourceName,
+                baseUrl: s?.baseUrl || '',
+              };
+            }}>
+              <Icon name="globe" size={16} /> <span>WebView &amp; Fonte</span>
             </button>
           </div>
           <div class="details-hero">
@@ -1000,27 +1130,38 @@
             <div class="details-info">
               <h2 class="details-title">{selectedWork.title}</h2>
               <div class="details-meta">
-                {#if selectedWork.author}<span>{selectedWork.author}</span><span>•</span>{/if}
-                <span>{activeSourceName}</span>
+                {#if selectedWork.author}<span>{selectedWork.author}</span>{/if}
+                {#if selectedWork.artist && selectedWork.artist !== selectedWork.author}<span>•</span><span>{selectedWork.artist}</span>{/if}
+                <span>•</span><span>{activeSourceName}</span>
                 {#if selectedWork.status}<span>•</span><span>{selectedWork.status === 1 ? 'Em andamento' : selectedWork.status === 2 ? 'Concluído' : selectedWork.status === 3 ? 'Licenciado' : selectedWork.status === 4 ? 'Encerrado' : selectedWork.status === 5 ? 'Cancelado' : selectedWork.status === 6 ? 'Hiato' : String(selectedWork.status)}</span>{/if}
               </div>
               <div class="details-actions">
                 <button class="btn {isInLibrary(selectedWork.url) ? 'btn-accent' : 'btn-primary'}" onclick={() => toggleFavorite(selectedWork)}>
-                  <Icon name={isInLibrary(selectedWork.url) ? 'heart' : 'heartOutline'} size={16} />
+                  <Icon name={isInLibrary(selectedWork.url) ? 'heart' : 'heartOutline'} size={18} />
                   <span>{isInLibrary(selectedWork.url) ? t.inLibrary : t.favorite}</span>
                 </button>
                 {#if workChapters.length > 0}
                   <button class="btn btn-accent" onclick={() => openChapter(workChapters[workChapters.length - 1])}>
-                    <Icon name="play" size={16} /> <span>{t.continueReading}</span>
+                    <Icon name="play" size={18} /> <span>{t.continueReading}</span>
                   </button>
                 {/if}
+                <button class="btn btn-tonal" onclick={() => openWorkDetails(selectedWork)} disabled={detailsLoading}>
+                  <Icon name="refresh" size={16} /> <span>Atualizar</span>
+                </button>
               </div>
+              {#if selectedWork.genre}
+                <div class="details-tags">
+                  {#each String(selectedWork.genre).split(',').map((g) => g.trim()).filter(Boolean).slice(0, 12) as tag}
+                    <span class="chip">{tag}</span>
+                  {/each}
+                </div>
+              {/if}
               {#if selectedWork.description}
                 <p class="details-synopsis">
-                  {workSynopsisExpanded ? selectedWork.description : selectedWork.description.slice(0, 260) + (selectedWork.description.length > 260 ? '…' : '')}
+                  {workSynopsisExpanded ? selectedWork.description : selectedWork.description.slice(0, 280) + (selectedWork.description.length > 280 ? '…' : '')}
                 </p>
-                {#if selectedWork.description.length > 260}
-                  <button class="btn btn-ghost btn-sm" style="align-self:flex-start" onclick={() => (workSynopsisExpanded = !workSynopsisExpanded)}>
+                {#if selectedWork.description.length > 280}
+                  <button class="btn btn-ghost btn-sm" onclick={() => (workSynopsisExpanded = !workSynopsisExpanded)}>
                     {workSynopsisExpanded ? t.showLess : t.showMore}
                   </button>
                 {/if}
@@ -1029,22 +1170,54 @@
           </div>
 
           <div class="section-heading">
-            <span>{mediaTab === 'anime' ? t.episodes : t.chapters} ({workChapters.length})</span>
-          </div>
-          <div class="chapter-list">
-            {#each workChapters as ch}
-              <button class="chapter-row" onclick={() => openChapter(ch)}>
-                <span style="font-weight:500">{ch.name}</span>
-                <span style="font-size:12px;color:var(--text-dim)">{ch.scanlator || ''}</span>
+            <span>{mediaTab === 'anime' ? t.episodes : t.chapters} {!detailsLoading && !chaptersError ? `(${workChapters.length})` : ''}</span>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input class="nox-input" style="max-width:220px;height:34px;font-size:0.86rem" placeholder="Filtrar capítulo..." bind:value={chapterFilter} />
+              <button class="btn btn-ghost btn-sm" onclick={() => (chapterSortAsc = !chapterSortAsc)}>
+                {chapterSortAsc ? '↑ Crescente' : '↓ Recentes'}
               </button>
-            {/each}
+            </div>
           </div>
+
+          {#if detailsLoading}
+            <StatusState mode="loading" title="Carregando obra e capítulos..." message="Aguardando resposta da fonte..." />
+          {:else if chaptersError}
+            <StatusState
+              mode="error"
+              error={chaptersError}
+              onRetry={() => openWorkDetails(selectedWork)}
+              onOpenWebView={() => {
+                const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+                settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
+              }}
+              onOpenSettings={() => {
+                const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+                settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
+              }}
+            />
+          {:else if displayedChapters.length === 0}
+            <StatusState mode="empty" icon="inbox" title="Nenhum capítulo disponível" message="A fonte retornou uma lista vazia para esta obra." onRetry={() => openWorkDetails(selectedWork)} />
+          {:else}
+            <div class="chapter-list">
+              {#each displayedChapters as ch (ch.url)}
+                <button class="chapter-row" onclick={() => openChapter(ch)}>
+                  <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
+                    <span style="font-weight:600;font-size:0.96rem">{ch.name}</span>
+                    <span style="font-size:0.8rem;color:var(--text-dim)">
+                      {[ch.scanlator, ch.dateUpload > 0 ? new Date(ch.dateUpload).toLocaleDateString() : ''].filter(Boolean).join(' • ') || 'Disponível'}
+                    </span>
+                  </div>
+                  <Icon name="forward" size={18} />
+                </button>
+              {/each}
+            </div>
+          {/if}
 
         {:else if activeSourceId}
           <!-- Source search results -->
           <div class="toolbar-row">
             <button class="btn btn-ghost btn-sm" onclick={() => (activeSourceId = '')}>
-              <Icon name="back" size={16} /> <span>{activeSourceName}</span>
+              <Icon name="back" size={18} /> <span>{activeSourceName}</span>
             </button>
             <div class="search-box">
               <Icon name="search" size={18} />
@@ -1058,23 +1231,49 @@
             <button class="btn btn-primary" onclick={runSourceSearch} disabled={busy}>
               <Icon name="search" size={16} /> <span>{t.search}</span>
             </button>
+            <button class="icon-btn" title="Configurações da fonte e WebView" onclick={() => {
+              const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+              settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
+            }}>
+              <Icon name="settings" size={20} />
+            </button>
           </div>
-          <div class="media-grid">
-            {#each searchResults as m}
-              <button class="media-card" onclick={() => openWorkDetails(m)}>
-                <div class="cover-wrap">
-                  {#if coverCache[m.thumbnailUrl]}
-                    <img src={coverCache[m.thumbnailUrl]} alt={m.title} loading="lazy" />
-                  {:else}
-                    <div class="cover-fallback">{(m.title || '?').slice(0, 1).toUpperCase()}</div>
-                  {/if}
-                  <div class="cover-scrim">
-                    <span class="cover-title">{m.title}</span>
+          {#if searchLoading}
+            <StatusState mode="loading" title={`Pesquisando em ${activeSourceName}...`} />
+          {:else if searchError}
+            <StatusState
+              mode="error"
+              error={searchError}
+              onRetry={runSourceSearch}
+              onOpenWebView={() => {
+                const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+                settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
+              }}
+              onOpenSettings={() => {
+                const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+                settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
+              }}
+            />
+          {:else if searchResults.length === 0}
+            <StatusState mode="empty" icon="search" title="Nenhum resultado encontrado" message="Tente outro termo de pesquisa ou verifique a sessão na WebView." onRetry={runSourceSearch} />
+          {:else}
+            <div class="media-grid">
+              {#each searchResults as m}
+                <button class="media-card" onclick={() => openWorkDetails(m)}>
+                  <div class="cover-wrap">
+                    {#if coverCache[m.thumbnailUrl]}
+                      <img src={coverCache[m.thumbnailUrl]} alt={m.title} loading="lazy" />
+                    {:else}
+                      <div class="cover-fallback">{(m.title || '?').slice(0, 1).toUpperCase()}</div>
+                    {/if}
+                    <div class="cover-scrim">
+                      <span class="cover-title">{m.title}</span>
+                    </div>
                   </div>
-                </div>
-              </button>
-            {/each}
-          </div>
+                </button>
+              {/each}
+            </div>
+          {/if}
 
         {:else if browseTab === 'sources'}
           <div class="toolbar-row">
@@ -1107,17 +1306,32 @@
             </div>
           {:else}
             <div class="ext-grid">
-              {#each installedSourcesList as src}
-                <button class="surface-card" style="display:flex;align-items:center;gap:12px;text-align:start;cursor:pointer" onclick={() => openSource(src.pkgName, src.sourceId, src.name)}>
-                  <div class="empty-icon-ring" style="width:42px;height:42px;margin:0">
-                    <Icon name={mediaTab === 'anime' ? 'anime' : mediaTab === 'novel' ? 'novel' : 'manga'} size={20} />
-                  </div>
-                  <div style="flex:1;min-width:0">
-                    <div style="font-weight:600;font-size:14.5px">{src.name}</div>
-                    <div style="font-size:12px;color:var(--text-dim)">{langDisplayName(src.lang)}</div>
-                  </div>
-                  <Icon name="forward" size={18} />
-                </button>
+              {#each installedSourcesList as src (src.sourceId)}
+                <div class="surface-card" style="display:flex;align-items:center;gap:14px;padding:14px 16px">
+                  <button
+                    style="display:flex;align-items:center;gap:14px;flex:1;min-width:0;border:none;background:transparent;padding:0;text-align:start;color:inherit"
+                    onclick={() => openSource(src.pkgName, src.sourceId, src.name)}
+                  >
+                    <div class="ext-icon-box" style="width:52px;height:52px;border-radius:13px;overflow:hidden;flex-shrink:0;background:linear-gradient(145deg, rgba(147,51,234,0.35), rgba(46,16,101,0.7));display:flex;align-items:center;justify-content:center">
+                      {#if sourceIconCache[src.pkgName]}
+                        <img src={sourceIconCache[src.pkgName]} alt={src.name} style="width:100%;height:100%;object-fit:cover" />
+                      {:else}
+                        <Icon name={mediaTab === 'anime' ? 'anime' : mediaTab === 'novel' ? 'novel' : 'manga'} size={24} />
+                      {/if}
+                    </div>
+                    <div style="flex:1;min-width:0">
+                      <div style="font-weight:650;font-size:1.02rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{src.name}</div>
+                      <div style="font-size:0.84rem;color:var(--text-dim)">{langDisplayName(src.lang)}</div>
+                    </div>
+                  </button>
+                  <button
+                    class="icon-btn"
+                    title="Configurações da fonte e WebView"
+                    onclick={() => (settingsModalTarget = { pkgName: src.pkgName, sourceId: src.sourceId, name: src.name, baseUrl: src.baseUrl })}
+                  >
+                    <Icon name="settings" size={20} />
+                  </button>
+                </div>
               {/each}
             </div>
           {/if}
@@ -1205,6 +1419,15 @@
                     removeLabel={t.uninstall}
                     onInstall={installSingleExtension}
                     onRemove={removeSingleExtension}
+                    onSettings={(e) => {
+                      const s = e.sources?.[0];
+                      settingsModalTarget = {
+                        pkgName: e.pkgName,
+                        sourceId: s?.id || '',
+                        name: e.name,
+                        baseUrl: s?.baseUrl || '',
+                      };
+                    }}
                   />
                 {/each}
               </div>
@@ -1219,7 +1442,7 @@
                 </button>
               </div>
             {:else}
-              {#each availableExtensionsGrouped as group}
+              {#each availableExtensionsGrouped as group (group.lang)}
                 <div class="section-heading">
                   <span>{group.label} ({group.items.length})</span>
                 </div>
@@ -1238,11 +1461,9 @@
                   {/each}
                 </div>
               {/each}
-              {#if totalAvailableUninstalled > extVisibleLimit}
-                <div style="display:flex;justify-content:center;margin-top:18px">
-                  <button class="btn btn-tonal" onclick={() => (extVisibleLimit += 120)}>
-                    Mostrar mais ({totalAvailableUninstalled - extVisibleLimit} restantes)
-                  </button>
+              {#if hiddenNsfwCount > 0}
+                <div style="text-align:center;margin-top:20px;font-size:0.86rem;color:var(--text-dim)">
+                  {hiddenNsfwCount} extensão(ões) +18 ocultas pelo filtro de conteúdo adulto.
                 </div>
               {/if}
             {/if}
@@ -1269,90 +1490,104 @@
           {#if moreSection === 'root'}
             <div class="more-header">
               <img src="/nox-logo.png" alt="Project Nox" class="more-logo" />
-              <div style="font-size:18px;font-weight:800">Project Nox</div>
+              <div style="font-size:1.35rem;font-weight:800;letter-spacing:-0.01em">Project Nox</div>
               <span class="more-ver-pill">v{appInfo.version}</span>
             </div>
 
+            <!-- Group 1: Quick Modes (exact Android v0.4.0 switches) -->
             <div class="more-group-card">
-              <button class="pref-row highlight" onclick={() => openMoreSection('sync')}>
-                <span class="pref-icon"><Icon name="sync" size={22} /></span>
+              <div class="pref-row">
+                <span class="pref-icon"><Icon name="download" size={24} /></span>
                 <span class="pref-copy">
-                  <span class="pref-title">{t.syncTitle}</span>
-                  <span class="pref-sub">{t.syncSubtitle}</span>
+                  <span class="pref-title">Somente baixados</span>
+                  <span class="pref-sub">Filtra a biblioteca para exibir apenas obras disponíveis offline</span>
                 </span>
-                <Icon name="forward" size={18} />
-              </button>
+                <button
+                  aria-label="Somente baixados"
+                  class="nox-switch"
+                  class:on={downloadedOnly}
+                  onclick={() => { downloadedOnly = !downloadedOnly; saveSetting('ui.downloadedOnly', downloadedOnly); }}
+                ></button>
+              </div>
+              <div class="pref-row">
+                <span class="pref-icon"><Icon name="shield" size={24} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">Modo anônimo</span>
+                  <span class="pref-sub">Suspende o registro de histórico e presença externa enquanto ativo</span>
+                </span>
+                <button
+                  aria-label="Modo anônimo"
+                  class="nox-switch"
+                  class:on={incognitoMode}
+                  onclick={() => { incognitoMode = !incognitoMode; saveSetting('ui.incognitoMode', incognitoMode); }}
+                ></button>
+              </div>
+            </div>
+
+            <div class="pref-divider"></div>
+
+            <!-- Group 2: Management (exact Android v0.4.0 + Sincronização between Categorias and Estatísticas) -->
+            <div class="more-group-card">
+              {#if moveHistoryToMore}
+                <button class="pref-row" onclick={() => { activeTab = 'history'; }}>
+                  <span class="pref-icon"><Icon name="history" size={24} /></span>
+                  <span class="pref-copy"><span class="pref-title">{t.history}</span></span>
+                </button>
+              {/if}
               <button class="pref-row" onclick={() => openMoreSection('downloads')}>
-                <span class="pref-icon"><Icon name="download" size={22} /></span>
+                <span class="pref-icon"><Icon name="download" size={24} /></span>
                 <span class="pref-copy">
                   <span class="pref-title">{t.downloads}</span>
                   <span class="pref-sub">{downloads.length} itens na fila</span>
                 </span>
               </button>
               <button class="pref-row" onclick={() => openMoreSection('categories')}>
-                <span class="pref-icon"><Icon name="label" size={22} /></span>
+                <span class="pref-icon"><Icon name="label" size={24} /></span>
                 <span class="pref-copy"><span class="pref-title">{t.categories}</span></span>
               </button>
+              <button class="pref-row highlight" onclick={() => openMoreSection('sync')}>
+                <span class="pref-icon"><Icon name="sync" size={24} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{t.syncTitle}</span>
+                  <span class="pref-sub">{t.syncSubtitle}</span>
+                </span>
+                <Icon name="forward" size={18} />
+              </button>
               <button class="pref-row" onclick={() => openMoreSection('stats')}>
-                <span class="pref-icon"><Icon name="stats" size={22} /></span>
+                <span class="pref-icon"><Icon name="stats" size={24} /></span>
                 <span class="pref-copy"><span class="pref-title">{t.stats}</span></span>
               </button>
-              <button class="pref-row" onclick={() => openMoreSection('local')}>
-                <span class="pref-icon"><Icon name="folder" size={22} /></span>
+              <button class="pref-row" onclick={() => { openMoreSection('settings'); settingsOpenTab = 'data'; }}>
+                <span class="pref-icon"><Icon name="storage" size={24} /></span>
                 <span class="pref-copy">
-                  <span class="pref-title">{t.localFolder}</span>
-                  <span class="pref-sub">Mangás, animes e light novels offline</span>
+                  <span class="pref-title">Dados e armazenamento</span>
+                  <span class="pref-sub">Pasta local, backup e restauração</span>
                 </span>
               </button>
             </div>
 
             <div class="pref-divider"></div>
 
-            <div class="more-group-card">
-              <button class="pref-row" onclick={() => openMoreSection('telegram')}>
-                <span class="pref-icon"><Icon name="cloud" size={22} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">{t.telegram}</span>
-                  <span class="pref-sub">Nuvem pessoal e extensão</span>
-                </span>
-              </button>
-              <button class="pref-row" onclick={() => openMoreSection('translation')}>
-                <span class="pref-icon"><Icon name="translate" size={22} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">{t.translation}</span>
-                  <span class="pref-sub">Detecção inteligente de idioma e provedores</span>
-                </span>
-              </button>
-              <button class="pref-row" onclick={() => openMoreSection('backup')}>
-                <span class="pref-icon"><Icon name="storage" size={22} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">{t.backup}</span>
-                  <span class="pref-sub">Compatível com backups .tachibk</span>
-                </span>
-              </button>
-            </div>
-
-            <div class="pref-divider"></div>
-
+            <!-- Group 3: Settings & Info (exact Android v0.4.0) -->
             <div class="more-group-card">
               <button class="pref-row" onclick={() => openMoreSection('settings')}>
-                <span class="pref-icon"><Icon name="settings" size={22} /></span>
+                <span class="pref-icon"><Icon name="settings" size={24} /></span>
                 <span class="pref-copy">
                   <span class="pref-title">{t.settings}</span>
-                  <span class="pref-sub">{t.appearance}, {t.layout.toLowerCase()}, {t.language.toLowerCase()}</span>
+                  <span class="pref-sub">Aparência, barra de navegação, Telegram, tradução</span>
                 </span>
-                <Icon name="forward" size={16} />
+                <Icon name="forward" size={18} />
               </button>
               <button class="pref-row highlight" onclick={openSupportLivePix}>
-                <span class="pref-icon"><Icon name="support" size={22} /></span>
+                <span class="pref-icon"><Icon name="support" size={24} /></span>
                 <span class="pref-copy">
                   <span class="pref-title">{t.support}</span>
                   <span class="pref-sub">{t.supportSubtitle}</span>
                 </span>
-                <Icon name="external" size={16} />
+                <Icon name="external" size={18} />
               </button>
               <button class="pref-row" onclick={() => openMoreSection('about')}>
-                <span class="pref-icon"><Icon name="info" size={22} /></span>
+                <span class="pref-icon"><Icon name="info" size={24} /></span>
                 <span class="pref-copy">
                   <span class="pref-title">{t.about}</span>
                   <span class="pref-sub">Project Nox v{appInfo.version}</span>
@@ -1496,8 +1731,8 @@
           {:else if moreSection === 'telegram'}
             <div class="surface-card" style="display:flex;flex-direction:column;gap:10px">
               <h3 style="margin:0">{t.telegram}</h3>
-              <p style="margin:0;color:var(--text-muted);font-size:14px">
-                {telegramInfo?.message ?? 'Conecte sua conta Telegram para backup automático em nuvem e acesso a canais.'}
+              <p style="margin:0;color:var(--text-muted);font-size:0.94rem">
+                {telegramInfo?.detail ?? 'Conecte sua conta Telegram para backup automático em nuvem e acesso a canais.'}
               </p>
             </div>
 
@@ -1518,9 +1753,10 @@
                 </button>
               </div>
               {#if langVerdict}
-                <div class="surface-card" style="padding:12px;border-color:{langVerdict.shouldSkip ? 'var(--ok)' : 'var(--accent)'}">
-                  <strong>{langVerdict.shouldSkip ? t.skippedSameLang : t.shouldTranslate}</strong>
-                  <div style="font-size:12.5px;color:var(--text-dim);margin-top:4px">
+                {@const skipped = langVerdict.decision === 'SKIPPED_SAME_LANGUAGE'}
+                <div class="surface-card" style="padding:12px;border-color:{skipped ? 'var(--ok)' : 'var(--accent)'}">
+                  <strong>{skipped ? t.skippedSameLang : t.shouldTranslate}</strong>
+                  <div style="font-size:0.84rem;color:var(--text-dim);margin-top:4px">
                     Idioma detectado: {langVerdict.detectedLang} (confiança {Math.round((langVerdict.confidence ?? 0) * 100)}%)
                   </div>
                 </div>
@@ -1538,22 +1774,50 @@
               <button class="subtab" class:active={settingsOpenTab === 'appearance'} onclick={() => (settingsOpenTab = 'appearance')}>{t.appearance}</button>
               <button class="subtab" class:active={settingsOpenTab === 'library'} onclick={() => (settingsOpenTab = 'library')}>{t.library}</button>
               <button class="subtab" class:active={settingsOpenTab === 'reader'} onclick={() => (settingsOpenTab = 'reader')}>Leitor &amp; Player</button>
+              <button class="subtab" class:active={settingsOpenTab === 'telegram'} onclick={() => { settingsOpenTab = 'telegram'; invoke<any>('telegram_status').then((v) => (telegramInfo = v)).catch(() => {}); }}>Telegram</button>
+              <button class="subtab" class:active={settingsOpenTab === 'translation'} onclick={() => { settingsOpenTab = 'translation'; if (aiProviders.length === 0) invoke<any[]>('list_ai_providers').then((v) => (aiProviders = v)).catch(() => {}); }}>Traduções</button>
+              <button class="subtab" class:active={settingsOpenTab === 'data'} onclick={() => { settingsOpenTab = 'data'; invoke<LocalItem[]>('scan_local_folder', { customPath: null }).then((v) => (localItems = v)).catch(() => {}); }}>Dados</button>
               <button class="subtab" class:active={settingsOpenTab === 'updates'} onclick={() => (settingsOpenTab = 'updates')}>Atualizações</button>
               <button class="subtab" class:active={settingsOpenTab === 'advanced'} onclick={() => (settingsOpenTab = 'advanced')}>{t.diagnostics}</button>
             </div>
 
             {#if settingsOpenTab === 'appearance'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:16px">
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:18px;padding:20px">
                 <div>
-                  <div style="font-weight:600;margin-bottom:8px">{t.theme}</div>
+                  <div style="font-weight:700;margin-bottom:8px">{t.theme}</div>
                   <div class="chip-row">
+                    <button class="chip" class:active={theme === 'amoled'} onclick={() => { theme = 'amoled'; saveSetting('ui.theme', theme); }}>{t.amoledBlack} (Padrão)</button>
                     <button class="chip" class:active={theme === 'obsidian'} onclick={() => { theme = 'obsidian'; saveSetting('ui.theme', theme); }}>{t.obsidianPurple}</button>
-                    <button class="chip" class:active={theme === 'amoled'} onclick={() => { theme = 'amoled'; saveSetting('ui.theme', theme); }}>{t.amoledBlack}</button>
                     <button class="chip" class:active={theme === 'light'} onclick={() => { theme = 'light'; saveSetting('ui.theme', theme); }}>{t.lightTheme}</button>
                   </div>
                 </div>
                 <div>
-                  <div style="font-weight:600;margin-bottom:8px">{t.layout}</div>
+                  <div style="font-weight:700;margin-bottom:8px">Posição da barra de navegação (exclusivo deste dispositivo)</div>
+                  <div class="chip-row">
+                    {#each [
+                      ['bottom_floating', 'Inferior flutuante (Padrão)'],
+                      ['top', 'Superior'],
+                      ['left', 'Lateral esquerda'],
+                      ['right', 'Lateral direita'],
+                    ] as [pos, lbl]}
+                      <button class="chip" class:active={navPosition === pos} onclick={() => { navPosition = pos as NavPosition; navHidden = false; saveSetting('ui.navPosition', navPosition); }}>{lbl}</button>
+                    {/each}
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                  <span>Ocultar barra automaticamente ao rolar para baixo</span>
+                  <button aria-label="Ocultação automática da barra" class="nox-switch" class:on={navAutoHide} onclick={() => { navAutoHide = !navAutoHide; if (!navAutoHide) navHidden = false; saveSetting('ui.navAutoHide', navAutoHide); }}></button>
+                </div>
+                <div>
+                  <div style="font-weight:700;margin-bottom:8px">Escala da interface ({Math.round(effectiveUiScale * 100)}%)</div>
+                  <div class="chip-row">
+                    {#each ['auto', '100', '110', '125', '150', '175', '200'] as sc}
+                      <button class="chip" class:active={uiScaleMode === sc} onclick={() => { uiScaleMode = sc as UiScaleMode; saveSetting('ui.scaleMode', uiScaleMode); }}>{sc === 'auto' ? 'Automático' : `${sc}%`}</button>
+                    {/each}
+                  </div>
+                </div>
+                <div>
+                  <div style="font-weight:700;margin-bottom:8px">{t.layout}</div>
                   <div class="chip-row">
                     {#each ['Nox', 'Yōkai', 'Tadami', 'Komikku', 'Mihon'] as LayoutStyle[] as ly}
                       <button class="chip" class:active={layout === ly} onclick={() => { layout = ly; saveSetting('ui.layout', ly); }}>{ly}</button>
@@ -1561,7 +1825,7 @@
                   </div>
                 </div>
                 <div>
-                  <div style="font-weight:600;margin-bottom:8px">{t.language}</div>
+                  <div style="font-weight:700;margin-bottom:8px">{t.language}</div>
                   <select class="nox-select" bind:value={locale} onchange={() => saveSetting('ui.locale', locale)}>
                     {#each LOCALE_LIST as loc}
                       <option value={loc.code}>{loc.label}</option>
@@ -1571,6 +1835,63 @@
                 <div style="display:flex;align-items:center;justify-content:space-between">
                   <span>Mover Histórico para Mais</span>
                   <button aria-label="Mover Histórico para Mais" class="nox-switch" class:on={moveHistoryToMore} onclick={() => { moveHistoryToMore = !moveHistoryToMore; saveSetting('ui.moveHistoryToMore', moveHistoryToMore); }}></button>
+                </div>
+              </div>
+
+            {:else if settingsOpenTab === 'telegram'}
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:12px;padding:20px">
+                <h3 style="margin:0">{t.telegram}</h3>
+                <p style="margin:0;color:var(--text-muted);font-size:0.94rem">
+                  {telegramInfo?.detail ?? 'Configure a integração TDLib oficial para Telegram Nuvem e Telegram Extensão.'}
+                </p>
+              </div>
+
+            {:else if settingsOpenTab === 'translation'}
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px;padding:20px">
+                <h3 style="margin:0">{t.translation}</h3>
+                <p style="margin:0;color:var(--text-muted);font-size:0.92rem">{t.smartLangTitle}</p>
+                <textarea class="nox-textarea" rows="3" bind:value={sampleLangText}></textarea>
+                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+                  <select class="nox-select" bind:value={targetLangCode}>
+                    {#each LOCALE_LIST as loc}
+                      <option value={loc.code}>{loc.label}</option>
+                    {/each}
+                  </select>
+                  <button class="btn btn-primary" onclick={async () => {
+                    langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode });
+                  }}>
+                    <Icon name="translate" size={16} /> <span>{t.smartLangCheck}</span>
+                  </button>
+                </div>
+                {#if langVerdict}
+                  {@const skipped = langVerdict.decision === 'SKIPPED_SAME_LANGUAGE'}
+                  <div class="surface-card" style="padding:12px;border-color:{skipped ? 'var(--ok)' : 'var(--accent)'}">
+                    <strong>{skipped ? t.skippedSameLang : t.shouldTranslate}</strong>
+                    <div style="font-size:0.84rem;color:var(--text-dim);margin-top:4px">
+                      Idioma detectado: {langVerdict.detectedLang} (confiança {Math.round((langVerdict.confidence ?? 0) * 100)}%)
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+            {:else if settingsOpenTab === 'data'}
+              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px;padding:20px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                  <div>
+                    <h3 style="margin:0">{t.localFolder}</h3>
+                    <div style="font-size:0.86rem;color:var(--text-dim)">Mangás (CBZ), Novels (EPUB) e Animes (MP4/MKV) locais</div>
+                  </div>
+                  <button class="btn btn-primary btn-sm" onclick={async () => {
+                    localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
+                    notify(`${localItems.length} arquivo(s) locais encontrados.`);
+                  }}>
+                    <Icon name="refresh" size={15} /> Atualizar
+                  </button>
+                </div>
+                <div class="pref-divider"></div>
+                <div>
+                  <h3 style="margin:0 0 4px">{t.backup}</h3>
+                  <p style="margin:0;color:var(--text-muted);font-size:0.9rem">Compatível com backups .tachibk do Project Nox Android.</p>
                 </div>
               </div>
 
@@ -1676,40 +1997,69 @@
     </div>
   {/if}
 
-  <!-- Manga Reader Overlay -->
+  <!-- Manga & Webtoon Reader Overlay (no max-height compression, full modes, zoom/pan) -->
   {#if activeChapter}
-    <div class="reader-overlay">
-      <div class="reader-bar">
-        <button class="btn btn-ghost btn-sm" onclick={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; }}>
-          <Icon name="back" size={16} /> <span>Fechar</span>
-        </button>
-        <span style="font-weight:600;font-size:14px">{activeChapter.name} ({readerPageIdx + 1}/{readerPages.length})</span>
-        <div style="display:flex;align-items:center;gap:8px">
-          <button class="chip" class:active={readerMode === 'paginated'} onclick={() => (readerMode = 'paginated')}>Paginado</button>
-          <button class="chip" class:active={readerMode === 'webtoon'} onclick={() => (readerMode = 'webtoon')}>Webtoon</button>
-          <input type="range" min="60" max="140" bind:value={readerBrightness} title="Brilho" style="width:70px;accent-color:var(--accent)" />
-          <input type="range" min="70" max="150" bind:value={readerContrast} title="Contraste" style="width:70px;accent-color:var(--accent)" />
+    {#if chapterOpening}
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <StatusState mode="loading" title="Abrindo capítulo..." message={activeChapter.name} onCancel={() => { activeChapter = null; chapterOpening = false; }} />
         </div>
       </div>
-      <div class="reader-stage" class:webtoon={readerMode === 'webtoon'}>
-        {#if readerImgSrc}
-          <img
-            src={readerImgSrc}
-            alt="Página {readerPageIdx + 1}"
-            class="reader-page-img"
-            style="filter:brightness({readerBrightness}%) contrast({readerContrast}%)"
+    {:else if chapterError}
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <StatusState
+            mode="error"
+            error={chapterError}
+            onRetry={() => openChapter(activeChapter)}
+            onOpenWebView={() => {
+              const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+              settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
+            }}
+            onCancel={() => { activeChapter = null; chapterError = null; }}
+            cancelLabel="Fechar"
           />
-        {:else}
-          <span style="color:var(--text-dim)">{t.loading}</span>
-        {/if}
-      </div>
-      {#if readerMode === 'paginated'}
-        <div class="reader-bar" style="justify-content:center">
-          <button class="btn btn-tonal btn-sm" onclick={prevReaderPage} disabled={readerPageIdx === 0}>Anterior</button>
-          <button class="btn btn-primary btn-sm" onclick={nextReaderPage} disabled={readerPageIdx + 1 >= readerPages.length}>Próxima</button>
         </div>
-      {/if}
-    </div>
+      </div>
+    {:else if readerPages.length > 0}
+      <MangaReader
+        title={selectedWork?.title || activeSourceName}
+        chapterName={activeChapter.name}
+        pkgName={activeExtPkg}
+        sourceId={activeSourceId}
+        pages={readerPages}
+        initialIndex={readerPageIdx}
+        initialMode={readerMode}
+        initialFit={readerFit}
+        initialWidthPct={readerWidthPct}
+        onClose={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; }}
+        onPageChange={(i) => { readerPageIdx = i; }}
+        onModeChange={(m, f, w) => {
+          readerMode = m;
+          readerFit = f;
+          readerWidthPct = w;
+          saveSetting('reader.mode', m);
+          saveSetting('reader.fit', f);
+          saveSetting('reader.widthPct', w);
+        }}
+        onOpenWebView={() => {
+          const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+          settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
+        }}
+      />
+    {/if}
+  {/if}
+
+  <!-- Source Individual Preferences & Isolated WebView Modal -->
+  {#if settingsModalTarget}
+    <SourceSettingsModal
+      pkgName={settingsModalTarget.pkgName}
+      sourceId={settingsModalTarget.sourceId}
+      sourceName={settingsModalTarget.name}
+      baseUrl={settingsModalTarget.baseUrl}
+      onClose={() => (settingsModalTarget = null)}
+      onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
+    />
   {/if}
 
   <!-- Modal: Manage Repositories -->

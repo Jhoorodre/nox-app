@@ -39,7 +39,7 @@
     layer: number;
   }
 
-  const COUNT = 40;
+  const COUNT = 42;
   const particles: Particle[] = Array.from({ length: COUNT }, (_, idx) => {
     const h1 = halton(idx + 5, 2);
     const h2 = halton(idx + 5, 3);
@@ -94,8 +94,8 @@
       if (isDark) {
         if (isAmoled) {
           grad.addColorStop(0, '#000000');
-          grad.addColorStop(0.55, '#06020d');
-          grad.addColorStop(1, '#010004');
+          grad.addColorStop(0.55, '#080312');
+          grad.addColorStop(1, '#020005');
         } else {
           grad.addColorStop(0, '#080412');
           grad.addColorStop(0.5, '#100720');
