@@ -602,14 +602,22 @@
         mangaUrl: work.url,
         title: work.title || '',
       }).catch(() => null);
-      if (details) selectedWork = { ...work, ...details };
-      const chs: any[] = await invoke('get_chapter_list', {
+      if (details) {
+        const merged: any = { ...work };
+        for (const [k, v] of Object.entries(details)) {
+          if (v !== '' && v !== null && v !== undefined && !(k === 'status' && v === 0 && work.status)) {
+            merged[k] = v;
+          }
+        }
+        selectedWork = merged;
+      }
+      const chs: any = await invoke('get_chapter_list', {
         pkgName: activeExtPkg,
         sourceId: activeSourceId,
         mangaUrl: work.url,
         title: work.title || '',
       });
-      workChapters = Array.isArray(chs) ? chs : [];
+      workChapters = Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : [];
     } catch (e) {
       notify(typeof e === 'string' ? e : 'Erro ao carregar capítulos.', 'err');
     } finally {
@@ -992,9 +1000,9 @@
             <div class="details-info">
               <h2 class="details-title">{selectedWork.title}</h2>
               <div class="details-meta">
-                {#if selectedWork.author}<span>{selectedWork.author}</span>{/if}
-                <span>• {activeSourceName}</span>
-                {#if selectedWork.status}<span>• {selectedWork.status}</span>{/if}
+                {#if selectedWork.author}<span>{selectedWork.author}</span><span>•</span>{/if}
+                <span>{activeSourceName}</span>
+                {#if selectedWork.status}<span>•</span><span>{selectedWork.status}</span>{/if}
               </div>
               <div class="details-actions">
                 <button class="btn {isInLibrary(selectedWork.url) ? 'btn-accent' : 'btn-primary'}" onclick={() => toggleFavorite(selectedWork)}>
