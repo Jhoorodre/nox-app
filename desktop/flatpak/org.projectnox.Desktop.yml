@@ -1,0 +1,29 @@
+app-id: org.projectnox.Desktop
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: project-nox-desktop
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.portal.FileChooser
+  - --talk-name=org.freedesktop.Notifications
+  - --filesystem=xdg-documents/Project Nox:create
+  - --filesystem=xdg-download/Project Nox:create
+modules:
+  - name: project-nox-desktop
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 project-nox-desktop /app/bin/project-nox-desktop
+      - install -Dm755 libtdjson.so /app/lib/libtdjson.so
+      - cp -a resources /app/share/project-nox-desktop/
+      - install -Dm644 project-nox-desktop.desktop /app/share/applications/org.projectnox.Desktop.desktop
+      - install -Dm644 project-nox-desktop.png /app/share/icons/hicolor/256x256/apps/org.projectnox.Desktop.png
+    sources:
+      - type: dir
+        path: ../release-linux/AppDir-glibc235/usr/share/project-nox-desktop/resources

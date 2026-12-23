@@ -9,6 +9,14 @@ import androidx.preference.MultiSelectListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
+import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.StoredCookie
@@ -57,6 +65,7 @@ private val MAX_LINE_BYTES = 4 * 1024 * 1024
 private val MAX_IMAGE_BYTES = 20 * 1024 * 1024
 private val lastActivity = AtomicLong(System.currentTimeMillis())
 private val loadedSources = ConcurrentHashMap<Long, Source>()
+private val loadedAnimeSources = ConcurrentHashMap<Long, AnimeSource>()
 private val classLoaders = mutableListOf<URLClassLoader>()
 
 fun main(args: Array<String>) {
@@ -198,6 +207,11 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     "manga_details" -> mangaDetails(params)
     "chapter_list" -> chapterList(params)
     "page_list" -> pageList(params)
+    "anime_popular" -> animePopular(params)
+    "anime_search" -> animeSearch(params)
+    "anime_details" -> animeDetails(params)
+    "anime_episodes" -> animeEpisodes(params)
+    "anime_videos" -> animeVideos(params)
     "fetch_image" -> fetchImage(params)
     "fetch_cover" -> fetchCover(params)
     "get_source_preferences" -> getSourcePreferencesRpc(params)
@@ -229,27 +243,159 @@ private fun loadExtension(params: JsonObject): JsonObject {
 
     val cls = Class.forName(extClass, true, cl)
     val instance = cls.getDeclaredConstructor().newInstance()
-    val sources: List<Source> = when (instance) {
-        is SourceFactory -> instance.createSources()
-        is Source -> listOf(instance)
-        else -> throw IllegalArgumentException("Class $extClass does not implement Source or SourceFactory")
-    }
-
     val arr = buildJsonArray {
-        for (s in sources) {
-            loadedSources[s.id] = s
-            add(buildJsonObject {
-                put("id", s.id.toString())
-                put("name", s.name)
-                put("lang", s.lang)
-                put("baseUrl", if (s is HttpSource) s.baseUrl else "")
-            })
+        when (instance) {
+            is SourceFactory -> {
+                for (s in instance.createSources()) {
+                    loadedSources[s.id] = s
+                    add(buildJsonObject {
+                        put("id", s.id.toString())
+                        put("name", s.name)
+                        put("lang", s.lang)
+                        put("mediaType", "manga")
+                        put("baseUrl", if (s is HttpSource) s.baseUrl else "")
+                    })
+                }
+            }
+            is Source -> {
+                loadedSources[instance.id] = instance
+                add(buildJsonObject {
+                    put("id", instance.id.toString())
+                    put("name", instance.name)
+                    put("lang", instance.lang)
+                    put("mediaType", "manga")
+                    put("baseUrl", if (instance is HttpSource) instance.baseUrl else "")
+                })
+            }
+            is AnimeSourceFactory -> {
+                for (s in instance.createSources()) {
+                    loadedAnimeSources[s.id] = s
+                    add(buildJsonObject {
+                        put("id", s.id.toString())
+                        put("name", s.name)
+                        put("lang", s.lang)
+                        put("mediaType", "anime")
+                        put("baseUrl", if (s is AnimeHttpSource) s.baseUrl else "")
+                    })
+                }
+            }
+            is AnimeSource -> {
+                loadedAnimeSources[instance.id] = instance
+                add(buildJsonObject {
+                    put("id", instance.id.toString())
+                    put("name", instance.name)
+                    put("lang", instance.lang)
+                    put("mediaType", "anime")
+                    put("baseUrl", if (instance is AnimeHttpSource) instance.baseUrl else "")
+                })
+            }
+            else -> throw IllegalArgumentException("Class $extClass does not implement Source, SourceFactory, AnimeSource, or AnimeSourceFactory")
         }
     }
     return buildJsonObject {
         put("packageName", pkgName)
         put("extensionClass", extClass)
         put("sources", arr)
+    }
+}
+
+private fun requireAnimeSource(params: JsonObject): AnimeSource {
+    val raw = params["sourceId"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing sourceId")
+    val id = raw.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId: $raw")
+    return loadedAnimeSources[id] ?: throw IllegalStateException("AnimeSource $id not loaded")
+}
+
+private fun animeToJson(a: SAnime): JsonObject = buildJsonObject {
+    put("url", a.url)
+    put("title", a.title)
+    put("author", a.author ?: "")
+    put("artist", a.artist ?: "")
+    put("description", a.description ?: "")
+    put("genre", a.genre ?: "")
+    put("status", a.status)
+    put("thumbnailUrl", a.thumbnail_url ?: "")
+    put("initialized", a.initialized)
+}
+
+private fun animePopular(params: JsonObject): JsonObject {
+    val source = requireAnimeSource(params)
+    val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+    val cat = source as? AnimeCatalogueSource ?: throw IllegalStateException("AnimeSource is not catalogue-capable")
+    val res = runBlocking { cat.getPopularAnime(page) }
+    return buildJsonObject {
+        put("hasNextPage", res.hasNextPage)
+        put("animes", buildJsonArray { for (a in res.animes) add(animeToJson(a)) })
+    }
+}
+
+private fun animeSearch(params: JsonObject): JsonObject {
+    val source = requireAnimeSource(params)
+    val query = params["query"]?.jsonPrimitive?.content ?: ""
+    val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+    val cat = source as? AnimeCatalogueSource ?: throw IllegalStateException("AnimeSource is not catalogue-capable")
+    val res = runBlocking {
+        if (query.isBlank()) cat.getPopularAnime(page) else cat.getSearchAnime(page, query, AnimeFilterList())
+    }
+    return buildJsonObject {
+        put("hasNextPage", res.hasNextPage)
+        put("animes", buildJsonArray { for (a in res.animes) add(animeToJson(a)) })
+    }
+}
+
+private fun animeDetails(params: JsonObject): JsonObject {
+    val source = requireAnimeSource(params)
+    val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
+    val target = SAnime.create().apply { this.url = url }
+    val res = runBlocking { source.getAnimeDetails(target) }
+    return animeToJson(res)
+}
+
+private fun animeEpisodes(params: JsonObject): JsonObject {
+    val source = requireAnimeSource(params)
+    val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
+    val target = SAnime.create().apply { this.url = url }
+    val eps = runBlocking { source.getEpisodeList(target) }
+    return buildJsonObject {
+        put("episodes", buildJsonArray {
+            for (ep in eps) {
+                add(buildJsonObject {
+                    put("url", ep.url)
+                    put("name", ep.name)
+                    put("dateUpload", ep.date_upload)
+                    put("episodeNumber", ep.episode_number)
+                    put("scanlator", ep.scanlator ?: "")
+                    put("filler", ep.fillermark)
+                    put("summary", ep.summary ?: "")
+                    put("previewUrl", ep.preview_url ?: "")
+                })
+            }
+        })
+    }
+}
+
+private fun animeVideos(params: JsonObject): JsonObject {
+    val source = requireAnimeSource(params)
+    val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
+    val ep = SEpisode.create().apply { this.url = url }
+    val vids = runBlocking { source.getVideoList(ep) }
+    return buildJsonObject {
+        put("videos", buildJsonArray {
+            for (v in vids) {
+                add(buildJsonObject {
+                    put("url", v.videoUrl ?: v.url)
+                    put("quality", v.quality)
+                    put("headers", buildJsonObject {
+                        v.headers?.forEach { (k, valStr) -> put(k, valStr) }
+                    })
+                    put("subtitleTracks", buildJsonArray {
+                        for (t in v.subtitleTracks) add(buildJsonObject { put("url", t.url); put("lang", t.lang) })
+                    })
+                    put("audioTracks", buildJsonArray {
+                        for (t in v.audioTracks) add(buildJsonObject { put("url", t.url); put("lang", t.lang) })
+                    })
+                })
+            }
+        })
     }
 }
 

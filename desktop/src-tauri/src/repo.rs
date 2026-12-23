@@ -2,10 +2,19 @@ use flate2::read::GzDecoder;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use url::Url;
 
 pub const MAX_CATALOG_BYTES: usize = 25 * 1024 * 1024;
+static SHARED_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+static ICON_SEM: OnceLock<Semaphore> = OnceLock::new();
+
+fn icon_semaphore() -> &'static Semaphore {
+    ICON_SEM.get_or_init(|| Semaphore::new(8))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +164,88 @@ struct PbSource {
     message: Option<String>,
 }
 
+// Protobuf definitions matching Aniyomi index.pb (data/src/main/java/mihon/data/extension/model/NetworkAniyomiExtensionStore.kt)
+// NOTE: Field 8 is `bool is_torrent` (Varint!) and field 9 is `repeated sources` (LengthDelimited)!
+#[derive(Clone, PartialEq, Message)]
+struct AniyomiPbStore {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(string, tag = "2")]
+    badge_label: String,
+    #[prost(string, tag = "3")]
+    signing_key: String,
+    #[prost(message, optional, tag = "4")]
+    contact: Option<PbContact>,
+    #[prost(message, optional, tag = "101")]
+    extension_list: Option<AniyomiPbExtensionList>,
+    #[prost(string, optional, tag = "102")]
+    extension_list_url: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct AniyomiPbExtensionList {
+    #[prost(message, repeated, tag = "1")]
+    extensions: Vec<AniyomiPbExtension>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct AniyomiPbExtension {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(string, tag = "2")]
+    package_name: String,
+    #[prost(message, optional, tag = "3")]
+    resources: Option<PbResources>,
+    #[prost(string, tag = "4")]
+    extension_lib: String,
+    #[prost(int64, tag = "5")]
+    version_code: i64,
+    #[prost(string, tag = "6")]
+    version_name: String,
+    #[prost(int32, tag = "7")]
+    content_warning: i32,
+    #[prost(bool, tag = "8")]
+    is_torrent: bool,
+    #[prost(message, repeated, tag = "9")]
+    sources: Vec<AniyomiPbSource>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct AniyomiPbSource {
+    #[prost(int64, tag = "1")]
+    id: i64,
+    #[prost(string, tag = "2")]
+    name: String,
+    #[prost(string, tag = "3")]
+    language: String,
+    #[prost(string, tag = "4")]
+    home_url: String,
+    #[prost(string, repeated, tag = "5")]
+    mirror_urls: Vec<String>,
+    #[prost(string, optional, tag = "6")]
+    message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NovelPluginJson {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    site: String,
+    #[serde(default)]
+    lang: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    url: String,
+    #[serde(rename = "iconUrl", default)]
+    icon_url: String,
+    #[serde(default)]
+    nsfw: i32,
+}
+
 #[derive(Debug, Deserialize)]
 struct LegacyRepoJson {
     index_v2: Option<String>,
@@ -210,13 +301,50 @@ pub fn validate_repo_url(raw: &str) -> Result<Url, String> {
     }
 }
 
+pub fn shared_http_client() -> Result<reqwest::Client, String> {
+    if let Some(c) = SHARED_HTTP.get() {
+        return Ok(c.clone());
+    }
+    let client = reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(crate::dns_resolver::NoxDnsResolver))
+        .timeout(Duration::from_secs(25))
+        .connect_timeout(Duration::from_secs(12))
+        .pool_max_idle_per_host(12)
+        .user_agent("ProjectNoxDesktop/0.4.1")
+        .build()
+        .map_err(|e| format!("Falha ao criar cliente HTTP: {e}"))?;
+    let _ = SHARED_HTTP.set(client.clone());
+    Ok(client)
+}
+
 pub fn build_http_client(timeout_sec: u64) -> Result<reqwest::Client, String> {
+    if timeout_sec == 25 || timeout_sec == 20 || timeout_sec == 12 || timeout_sec == 15 {
+        return shared_http_client();
+    }
     reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(crate::dns_resolver::NoxDnsResolver))
         .timeout(Duration::from_secs(timeout_sec))
         .connect_timeout(Duration::from_secs(timeout_sec.min(15)))
         .user_agent("ProjectNoxDesktop/0.4.1")
         .build()
         .map_err(|e| format!("Falha ao criar cliente HTTP: {e}"))
+}
+
+async fn get_with_retry(client: &reqwest::Client, url: &Url) -> Result<reqwest::Response, String> {
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        match client.get(url.clone()).send().await {
+            Ok(resp) => return Ok(resp),
+            Err(e) => {
+                last_err = format!("{e}");
+                if attempt < 2 {
+                    let delay = if attempt == 0 { 250 } else { 700 };
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+            }
+        }
+    }
+    Err(format!("Falha ao acessar repositório: {last_err}"))
 }
 
 async fn read_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -330,6 +458,112 @@ fn pb_store_to_extensions(
     (pb.name, pb.signing_key, exts, pb.extension_list_url)
 }
 
+fn infer_repo_media(
+    url: &str,
+    name: &str,
+    badge_label: &str,
+    signing_key: &str,
+    exts: &[RepoExtension],
+    fallback: &str,
+) -> String {
+    let u = url.to_ascii_lowercase();
+    let n = name.to_ascii_lowercase();
+    let b = badge_label.to_ascii_lowercase();
+    if u.contains("anime-extensoes")
+        || u.contains("aniyomi")
+        || signing_key.eq_ignore_ascii_case("ANIME_REPO")
+        || b.contains("anime")
+        || n.contains("anime")
+        || (!exts.is_empty() && exts.iter().all(|e| e.pkg_name.to_ascii_lowercase().contains("animeextension")))
+    {
+        return "anime".into();
+    }
+    if u.contains("novel-extensoes")
+        || u.contains("lnreader")
+        || u.contains("plugins.min.json")
+        || b.contains("novel")
+        || n.contains("novel")
+    {
+        return "novel".into();
+    }
+    if fallback == "anime" || fallback == "novel" || fallback == "manga" {
+        fallback.into()
+    } else {
+        "manga".into()
+    }
+}
+
+fn aniyomi_pb_to_extensions(
+    pb: AniyomiPbStore,
+    repo_url: &str,
+) -> (String, String, String, Vec<RepoExtension>, Option<String>) {
+    let repo_name = if pb.name.trim().is_empty() {
+        "Aniyomi Repo v2".to_string()
+    } else {
+        pb.name.clone()
+    };
+    let exts = pb
+        .extension_list
+        .map(|l| {
+            l.extensions
+                .into_iter()
+                .map(|e| {
+                    let clean_name = e
+                        .name
+                        .split("Aniyomi: ")
+                        .last()
+                        .unwrap_or(&e.name)
+                        .split("Tachiyomi: ")
+                        .last()
+                        .unwrap_or(&e.name)
+                        .to_string();
+                    let langs: std::collections::HashSet<String> = e
+                        .sources
+                        .iter()
+                        .map(|s| canonicalize_lang(&s.language))
+                        .collect();
+                    let lang = if langs.len() == 1 {
+                        langs.into_iter().next().unwrap()
+                    } else {
+                        "all".to_string()
+                    };
+                    let (apk_url, icon_url) = match e.resources {
+                        Some(r) => (r.apk_url, r.icon_url),
+                        None => (String::new(), String::new()),
+                    };
+                    let sources = e
+                        .sources
+                        .into_iter()
+                        .map(|s| RepoSource {
+                            id: s.id.to_string(),
+                            name: s.name,
+                            lang: canonicalize_lang(&s.language),
+                            base_url: s.home_url,
+                        })
+                        .collect();
+                    RepoExtension {
+                        name: clean_name,
+                        pkg_name: e.package_name,
+                        apk_url,
+                        icon_url,
+                        version_name: e.version_name,
+                        version_code: e.version_code,
+                        lang,
+                        is_nsfw: e.content_warning >= 2,
+                        is_private: repo_name.to_lowercase().contains("schicksal")
+                            || repo_name.to_lowercase().contains("privad"),
+                        repo_url: repo_url.to_string(),
+                        repo_name: repo_name.clone(),
+                        media_type: "anime".to_string(),
+                        sources,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (pb.name, pb.badge_label, pb.signing_key, exts, pb.extension_list_url)
+}
+
 pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalog, String> {
     fetch_catalog_for_media(raw_url, "manga", timeout_sec).await
 }
@@ -341,11 +575,7 @@ pub async fn fetch_catalog_for_media(
 ) -> Result<RepoCatalog, String> {
     let parsed = validate_repo_url(raw_url)?;
     let client = build_http_client(timeout_sec)?;
-    let resp = client
-        .get(parsed.clone())
-        .send()
-        .await
-        .map_err(|e| format!("Falha ao acessar repositório: {e}"))?;
+    let resp = get_with_retry(&client, &parsed).await?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {} ao buscar repositório.", resp.status().as_u16()));
     }
@@ -354,10 +584,60 @@ pub async fn fetch_catalog_for_media(
     let first = first_non_ws(&payload).ok_or("Catálogo vazio.")?;
 
     if first == b'<' {
-        return Err("Recebido HTML/XML em vez de catálogo válido (index.min.json ou index.pb).".into());
+        return Err("Recebido HTML/XML em vez de catálogo válido (index.min.json, plugins.min.json ou index.pb).".into());
     }
 
     if first == b'[' {
+        // Check if this is an LNReader / Project Nox Light Novel plugin index (has `site` + `url` instead of `pkg` + `apk`)
+        if let Ok(novels) = serde_json::from_slice::<Vec<NovelPluginJson>>(&payload) {
+            let looks_novel = novels.iter().any(|n| !n.id.is_empty() && !n.url.is_empty() && !n.site.is_empty());
+            if looks_novel {
+                let repo_name = if parsed.as_str().contains("ProjectNox-org") {
+                    "Project Nox Novel".to_string()
+                } else {
+                    "Repositório de Novels".to_string()
+                };
+                let extensions: Vec<RepoExtension> = novels
+                    .into_iter()
+                    .filter(|n| !n.id.is_empty() && !n.url.is_empty())
+                    .map(|n| {
+                        let lang = canonicalize_lang(&n.lang);
+                        let pkg = format!("novel.{}", n.id.trim().replace('/', "."));
+                        let vc = n.version.split('.').filter_map(|p| p.parse::<i64>().ok()).fold(0i64, |acc, x| acc * 100 + x);
+                        RepoExtension {
+                            name: if n.name.is_empty() { n.id.clone() } else { n.name.clone() },
+                            pkg_name: pkg.clone(),
+                            apk_url: n.url.clone(),
+                            icon_url: n.icon_url,
+                            version_name: if n.version.is_empty() { "1.0.0".into() } else { n.version },
+                            version_code: vc.max(1),
+                            lang: lang.clone(),
+                            is_nsfw: n.nsfw != 0,
+                            is_private: false,
+                            repo_url: parsed.to_string(),
+                            repo_name: repo_name.clone(),
+                            media_type: "novel".to_string(),
+                            sources: vec![RepoSource {
+                                id: format!("novel:{}", n.id),
+                                name: if n.name.is_empty() { n.id } else { n.name },
+                                lang,
+                                base_url: n.site,
+                            }],
+                        }
+                    })
+                    .collect();
+                let count = extensions.len();
+                return Ok(RepoCatalog {
+                    repo_url: parsed.to_string(),
+                    name: repo_name,
+                    format: "plugins.min.json (Light Novel JS)".into(),
+                    signing_key: "NOVEL_REPO".into(),
+                    media_type: "novel".into(),
+                    extension_count: count,
+                    extensions,
+                });
+            }
+        }
         let legacy: Vec<LegacyExtension> = serde_json::from_slice(&payload)
             .map_err(|e| format!("JSON de catálogo inválido: {e}"))?;
         let base = parsed
@@ -506,58 +786,145 @@ pub async fn fetch_catalog_for_media(
         return Err("Objeto JSON inesperado; informe URL de index.min.json ou index.pb.".into());
     }
 
-    // Protobuf v2 (`index.pb`)
-    let pb = PbStore::decode(payload.as_slice())
-        .map_err(|e| format!("Protobuf index.pb inválido: {e}"))?;
-    let (name, signing_key, mut extensions, ext_list_url) =
-        pb_store_to_extensions(pb, parsed.as_str(), media_type);
+    // Protobuf v2 (`index.pb`) — Dual-schema decoder matching Android ExtensionStoreService.kt!
+    // Try Aniyomi schema FIRST when URL/hint suggests anime (field 8 = bool is_torrent, field 9 = sources),
+    // otherwise try Mihon schema (field 8 = sources) and fall back to Aniyomi on wire-type mismatch.
+    let hint_anime = media_type == "anime"
+        || parsed.as_str().to_ascii_lowercase().contains("anime-extensoes")
+        || parsed.as_str().to_ascii_lowercase().contains("aniyomi");
+    let is_gz = raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b;
+
+    let try_aniyomi = |bytes: &[u8]| -> Option<(String, String, String, Vec<RepoExtension>, Option<String>)> {
+        AniyomiPbStore::decode(bytes)
+            .ok()
+            .map(|pb| aniyomi_pb_to_extensions(pb, parsed.as_str()))
+    };
+    let try_mihon = |bytes: &[u8]| -> Option<(String, String, String, Vec<RepoExtension>, Option<String>)> {
+        PbStore::decode(bytes).ok().map(|pb| {
+            let badge = pb.badge_label.clone();
+            let (n, sk, exts, lu) = pb_store_to_extensions(pb, parsed.as_str(), media_type);
+            (n, badge, sk, exts, lu)
+        })
+    };
+
+    let (name, badge_label, signing_key, mut extensions, ext_list_url, is_aniyomi_schema) = if hint_anime {
+        if let Some((n, b, sk, exts, lu)) = try_aniyomi(payload.as_slice()) {
+            (n, b, sk, exts, lu, true)
+        } else if let Some((n, b, sk, exts, lu)) = try_mihon(payload.as_slice()) {
+            (n, b, sk, exts, lu, false)
+        } else {
+            let err_a = AniyomiPbStore::decode(payload.as_slice()).err().map(|e| e.to_string()).unwrap_or_default();
+            return Err(format!("Protobuf index.pb inválido (Aniyomi/Mihon): {err_a}"));
+        }
+    } else if let Some((n, b, sk, exts, lu)) = try_mihon(payload.as_slice()) {
+        (n, b, sk, exts, lu, false)
+    } else if let Some((n, b, sk, exts, lu)) = try_aniyomi(payload.as_slice()) {
+        (n, b, sk, exts, lu, true)
+    } else {
+        let err_m = PbStore::decode(payload.as_slice()).err().map(|e| e.to_string()).unwrap_or_default();
+        return Err(format!("Protobuf index.pb inválido: {err_m}"));
+    };
+
     if extensions.is_empty() {
         if let Some(list_url) = ext_list_url {
             let lu = validate_repo_url(&list_url)?;
-            let lr = client
-                .get(lu)
-                .send()
-                .await
-                .map_err(|e| format!("Erro ao buscar extensionListUrl: {e}"))?;
+            let lr = get_with_retry(&client, &lu).await?;
             if lr.status().is_success() {
                 let lraw = read_bounded(lr, MAX_CATALOG_BYTES).await?;
                 let ldec = maybe_decompress_gzip(&lraw)?;
-                let plist = PbExtensionList::decode(ldec.as_slice())
-                    .map_err(|e| format!("Lista Protobuf inválida: {e}"))?;
-                let dummy = PbStore {
-                    name: name.clone(),
-                    badge_label: String::new(),
-                    signing_key: signing_key.clone(),
-                    contact: None,
-                    extension_list: Some(plist),
-                    extension_list_url: None,
-                };
-                extensions = pb_store_to_extensions(dummy, parsed.as_str(), media_type).2;
+                if is_aniyomi_schema {
+                    if let Ok(plist) = AniyomiPbExtensionList::decode(ldec.as_slice()) {
+                        let dummy = AniyomiPbStore {
+                            name: name.clone(),
+                            badge_label: badge_label.clone(),
+                            signing_key: signing_key.clone(),
+                            contact: None,
+                            extension_list: Some(plist),
+                            extension_list_url: None,
+                        };
+                        extensions = aniyomi_pb_to_extensions(dummy, parsed.as_str()).3;
+                    }
+                } else {
+                    let plist = PbExtensionList::decode(ldec.as_slice())
+                        .map_err(|e| format!("Lista Protobuf inválida: {e}"))?;
+                    let dummy = PbStore {
+                        name: name.clone(),
+                        badge_label: badge_label.clone(),
+                        signing_key: signing_key.clone(),
+                        contact: None,
+                        extension_list: Some(plist),
+                        extension_list_url: None,
+                    };
+                    extensions = pb_store_to_extensions(dummy, parsed.as_str(), media_type).2;
+                }
             }
         }
     }
     if extensions.is_empty() {
         return Err("Catálogo Protobuf não contém extensões válidas.".into());
     }
+    let resolved_media = infer_repo_media(
+        parsed.as_str(),
+        &name,
+        &badge_label,
+        &signing_key,
+        &extensions,
+        if is_aniyomi_schema { "anime" } else { media_type },
+    );
+    for e in &mut extensions {
+        e.media_type = resolved_media.clone();
+    }
     let count = extensions.len();
-    let is_gz = raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b;
     Ok(RepoCatalog {
         repo_url: parsed.to_string(),
         name: if name.is_empty() { "Nox Repo v2".into() } else { name },
         format: if is_gz {
-            "index.pb (Protobuf GZIP v2)".into()
+            if is_aniyomi_schema {
+                "index.pb (Aniyomi Protobuf GZIP v2)".into()
+            } else {
+                "index.pb (Protobuf GZIP v2)".into()
+            }
+        } else if is_aniyomi_schema {
+            "index.pb (Aniyomi Protobuf v2)".into()
         } else {
             "index.pb (Protobuf v2)".into()
         },
         signing_key,
-        media_type: media_type.to_string(),
+        media_type: resolved_media,
         extension_count: count,
         extensions,
     })
 }
 
-pub async fn fetch_icon_data_url(raw_url: &str, timeout_sec: u64) -> Result<String, String> {
+pub async fn fetch_icon_data_url_cached(
+    raw_url: &str,
+    cache_dir: Option<&Path>,
+    timeout_sec: u64,
+) -> Result<String, String> {
     let parsed = validate_repo_url(raw_url)?;
+    let (cache_key, cache_base) = {
+        use sha2::{Digest, Sha256};
+        let h = hex::encode(Sha256::digest(parsed.as_str().as_bytes()));
+        (h, cache_dir.map(|d| d.to_path_buf()))
+    };
+    if let Some(ref dir) = cache_base {
+        for (ext, mime) in [("png", "image/png"), ("webp", "image/webp"), ("jpg", "image/jpeg")] {
+            let p = dir.join(format!("{cache_key}.{ext}"));
+            if p.is_file() {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if !bytes.is_empty() {
+                        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+                        return Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)));
+                    }
+                }
+            }
+        }
+    }
+
+    let _permit = icon_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "Semáforo de ícones indisponível".to_string())?;
     let client = build_http_client(timeout_sec)?;
     let resp = client
         .get(parsed)
@@ -571,19 +938,27 @@ pub async fn fetch_icon_data_url(raw_url: &str, timeout_sec: u64) -> Result<Stri
     if bytes.is_empty() {
         return Err("Ícone vazio".into());
     }
-    let mime = if bytes.starts_with(b"\x89PNG") {
-        "image/png"
+    let (mime, ext) = if bytes.starts_with(b"\x89PNG") {
+        ("image/png", "png")
     } else if bytes.starts_with(b"\xFF\xD8\xFF") {
-        "image/jpeg"
+        ("image/jpeg", "jpg")
     } else if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
-        "image/webp"
+        ("image/webp", "webp")
     } else if bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
         return Err("SVG remoto bloqueado por segurança".into());
     } else {
-        "image/png"
+        ("image/png", "png")
     };
+    if let Some(ref dir) = cache_base {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join(format!("{cache_key}.{ext}")), &bytes);
+    }
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)))
+}
+
+pub async fn fetch_icon_data_url(raw_url: &str, timeout_sec: u64) -> Result<String, String> {
+    fetch_icon_data_url_cached(raw_url, None, timeout_sec).await
 }
 
 pub async fn download_apk_to_file(

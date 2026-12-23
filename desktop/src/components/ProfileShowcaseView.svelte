@@ -1,0 +1,382 @@
+<script lang="ts">
+  import { invoke } from '@tauri-apps/api/core';
+  import Icon from './Icon.svelte';
+
+  interface Props {
+    onBack: () => void;
+    onNotify: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
+  }
+
+  let { onBack, onNotify }: Props = $props();
+
+  let snap = $state<any | null>(null);
+  let loading = $state(true);
+  let avatarData = $state('');
+  let bannerData = $state('');
+  let achTab = $state<'all' | 'manga' | 'anime' | 'novel' | 'secret'>('all');
+  let showEdit = $state(false);
+  let showPrivacy = $state(false);
+  let xpClicks = $state(0);
+  let draftName = $state('');
+  let draftBio = $state('');
+  let draftAvatar = $state('');
+  let draftBanner = $state('');
+  let draftAvatarData = $state('');
+  let draftBannerData = $state('');
+
+  const RARITY_COLOR: Record<string, string> = {
+    COMMON: '#94a3b8',
+    UNCOMMON: '#4ade80',
+    RARE: '#60a5fa',
+    EPIC: '#c084fc',
+    LEGENDARY: '#fbbf24',
+    MYTHIC: '#f43f5e',
+  };
+
+  async function loadSnapshot() {
+    loading = true;
+    try {
+      const s = await invoke<any>('showcase_get_snapshot');
+      snap = s;
+      if (s?.profile?.avatarPath) {
+        avatarData = await invoke<string>('load_local_image_data_url', { path: s.profile.avatarPath }).catch(() => '');
+      } else {
+        avatarData = '';
+      }
+      if (s?.profile?.bannerPath) {
+        bannerData = await invoke<string>('load_local_image_data_url', { path: s.profile.bannerPath }).catch(() => '');
+      } else {
+        bannerData = '';
+      }
+    } catch (e) {
+      onNotify(String(e), 'err');
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    loadSnapshot();
+  });
+
+  function openEdit() {
+    if (!snap) return;
+    draftName = snap.profile.displayName || 'Leitor Nox';
+    draftBio = snap.profile.bio || '';
+    draftAvatar = snap.profile.avatarPath || '';
+    draftBanner = snap.profile.bannerPath || '';
+    draftAvatarData = avatarData;
+    draftBannerData = bannerData;
+    showEdit = true;
+  }
+
+  async function pickImg(kind: 'avatar' | 'banner') {
+    try {
+      const res = await invoke<any>('pick_image_as_data_url', { kind });
+      if (!res) return;
+      if (kind === 'avatar') {
+        draftAvatar = res.path;
+        draftAvatarData = res.dataUrl;
+      } else {
+        draftBanner = res.path;
+        draftBannerData = res.dataUrl;
+      }
+    } catch (e) {
+      onNotify(String(e), 'err');
+    }
+  }
+
+  async function saveEdit() {
+    if (!snap) return;
+    try {
+      await invoke('showcase_save_profile', {
+        profileData: {
+          ...snap.profile,
+          displayName: draftName.trim() || 'Leitor Nox',
+          bio: draftBio,
+          avatarPath: draftAvatar,
+          bannerPath: draftBanner,
+        },
+      });
+      showEdit = false;
+      onNotify('Perfil atualizado com sucesso.', 'ok');
+      await loadSnapshot();
+    } catch (e) {
+      onNotify(String(e), 'err');
+    }
+  }
+
+  async function togglePrivacy(key: string, val: boolean) {
+    if (!snap) return;
+    const next = { ...snap.profile, [key]: val };
+    await invoke('showcase_save_profile', { profileData: next }).catch(() => {});
+    snap = { ...snap, profile: next };
+  }
+
+  async function onXpCardClick() {
+    xpClicks += 1;
+    if (xpClicks >= 10) {
+      await invoke('showcase_record_event', { eventId: 'persistent_clicker' }).catch(() => {});
+      xpClicks = 0;
+      await loadSnapshot();
+      onNotify('Conquista secreta desbloqueada: Curiosidade Persistente!', 'ok');
+    }
+  }
+
+  async function selectAchTab(tab: typeof achTab) {
+    achTab = tab;
+    if (tab === 'secret') {
+      await invoke('showcase_record_event', { eventId: 'secret_hall_unlocked' }).catch(() => {});
+      await loadSnapshot();
+    }
+  }
+
+  const visibleAchievements = $derived.by(() => {
+    const list: any[] = snap?.achievements ?? [];
+    if (achTab === 'all') {
+      return list.filter((a) => a.category !== 'secret' || a.unlocked);
+    }
+    return list.filter((a) => a.category === achTab);
+  });
+
+  const xpPct = $derived(
+    snap && snap.nextLevelXp > 0
+      ? Math.min(100, Math.round((snap.currentLevelXp / snap.nextLevelXp) * 100))
+      : 0
+  );
+</script>
+
+<div class="showcase-wrap">
+  <div class="showcase-topbar">
+    <button class="btn btn-ghost btn-sm" onclick={onBack}>
+      <Icon name="back" size={18} /> <span>Voltar</span>
+    </button>
+    <h2 style="margin:0;font-size:1.25rem;flex:1">Perfil e Vitrine</h2>
+    <button class="btn btn-ghost btn-sm" onclick={() => (showPrivacy = true)}>
+      <Icon name="lock" size={16} /> <span>Privacidade</span>
+    </button>
+    <button class="btn btn-tonal btn-sm" onclick={openEdit}>
+      <Icon name="edit" size={16} /> <span>Editar perfil</span>
+    </button>
+  </div>
+
+  {#if loading || !snap}
+    <div class="surface-card" style="text-align:center;padding:42px">Carregando perfil e conquistas...</div>
+  {:else}
+    <!-- Hero Banner + Avatar -->
+    <div class="hero-card">
+      <div
+        class="hero-banner"
+        style={bannerData ? `background-image:url(${bannerData})` : 'background:linear-gradient(135deg,#2e1065 0%,#4c1d95 50%,#090512 100%)'}
+      >
+        <button class="banner-edit-btn" onclick={openEdit} title="Alterar banner">
+          <Icon name="edit" size={15} /> Alterar banner
+        </button>
+      </div>
+      <div class="hero-body">
+        {#if snap.profile.showAvatar}
+          <div class="avatar-circle">
+            {#if avatarData}
+              <img src={avatarData} alt="Avatar" />
+            {:else}
+              <span>{(snap.profile.displayName || 'N').slice(0, 1).toUpperCase()}</span>
+            {/if}
+          </div>
+        {/if}
+        <div class="hero-id">
+          {#if snap.profile.showName}
+            <div class="hero-name">{snap.profile.displayName}</div>
+          {/if}
+          {#if snap.profile.showBio && snap.profile.bio}
+            <div class="hero-bio">{snap.profile.bio}</div>
+          {:else if snap.profile.showBio}
+            <div class="hero-bio dim">Adicione uma biografia em Editar perfil.</div>
+          {/if}
+        </div>
+        {#if snap.profile.showLevelXp}
+          <button class="rank-pill" onclick={onXpCardClick} title="Nível e classificação">
+            <span class="rank-lv">Nv. {snap.level}</span>
+            <span class="rank-title">{snap.rank}</span>
+          </button>
+        {/if}
+      </div>
+
+      {#if snap.profile.showLevelXp}
+        <div class="xp-row">
+          <div class="xp-meta">
+            <span>Experiência total: <strong>{snap.totalXp} XP</strong></span>
+            <span>{snap.currentLevelXp} / {snap.nextLevelXp} XP ({xpPct}%)</span>
+          </div>
+          <div class="xp-track">
+            <div class="xp-fill" style={`width:${xpPct}%`}></div>
+          </div>
+        </div>
+      {/if}
+    </div>
+
+    <!-- Streak Card -->
+    <div class="surface-card streak-card">
+      <div class="streak-info">
+        <div class="streak-num">{snap.currentStreak}</div>
+        <div>
+          <div style="font-weight:700;font-size:1rem">Sequência diária</div>
+          <div style="font-size:0.84rem;color:var(--text-dim)">Melhor sequência: <strong>{snap.longestStreak} dias</strong></div>
+        </div>
+      </div>
+      <div class="streak-days">
+        {#each snap.last5Days as d}
+          <div class="day-chip" class:active={d.active}>
+            <span>{d.label}</span>
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <!-- 6 Real Stats Tiles -->
+    {#if snap.profile.showStats}
+      <div class="stats-grid">
+        <div class="stat-tile"><div class="stat-val">{snap.stats.libraryTotal}</div><div class="stat-lbl">Na biblioteca</div></div>
+        <div class="stat-tile"><div class="stat-val">{snap.stats.completedTotal}</div><div class="stat-lbl">Concluídas</div></div>
+        <div class="stat-tile"><div class="stat-val">{snap.stats.chaptersRead}</div><div class="stat-lbl">Cap. mangá</div></div>
+        <div class="stat-tile"><div class="stat-val">{snap.stats.episodesWatched}</div><div class="stat-lbl">Episódios</div></div>
+        <div class="stat-tile"><div class="stat-val">{snap.stats.novelChaptersRead}</div><div class="stat-lbl">Cap. novel</div></div>
+        <div class="stat-tile"><div class="stat-val">{snap.stats.unlockedCount}/{snap.stats.totalAchievements}</div><div class="stat-lbl">Conquistas</div></div>
+      </div>
+    {/if}
+
+    <!-- Achievements with 5 filter tabs -->
+    {#if snap.profile.showAchievements}
+      <div class="ach-tabs">
+        {#each [
+          { id: 'all', label: 'Todas' },
+          { id: 'manga', label: 'Mangá' },
+          { id: 'anime', label: 'Anime' },
+          { id: 'novel', label: 'Novels' },
+          { id: 'secret', label: 'Secretas' },
+        ] as tab (tab.id)}
+          <button class="chip" class:active={achTab === tab.id} onclick={() => selectAchTab(tab.id as any)}>
+            {tab.label}
+          </button>
+        {/each}
+      </div>
+
+      <div class="ach-grid">
+        {#each visibleAchievements as a (a.id)}
+          {@const pct = a.target > 0 ? Math.min(100, Math.round((a.progress / a.target) * 100)) : 0}
+          <div class="ach-card" class:unlocked={a.unlocked}>
+            <div class="ach-head">
+              <span class="ach-title">{a.isHidden ? 'Conquista secreta' : a.title}</span>
+              <span class="ach-rarity" style={`color:${RARITY_COLOR[a.rarity] || '#cbd5e1'}`}>{a.rarity}</span>
+            </div>
+            <div class="ach-desc">{a.isHidden ? 'Continue explorando o Project Nox para revelar.' : a.description}</div>
+            <div class="ach-bar-row">
+              <div class="xp-track" style="height:6px;flex:1">
+                <div class="xp-fill" style={`width:${pct}%;background:${RARITY_COLOR[a.rarity] || 'var(--accent)'}`}></div>
+              </div>
+              <span class="ach-xp">+{a.xpReward} XP</span>
+            </div>
+            <div class="ach-prog">{a.progress} / {a.target} {a.unlocked ? '• Desbloqueada' : ''}</div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {/if}
+</div>
+
+{#if showEdit}
+  <div class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card" style="width:min(540px,94vw);display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h3 style="margin:0">Editar perfil</h3>
+        <button class="icon-btn" onclick={() => (showEdit = false)}><Icon name="close" size={18} /></button>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn btn-tonal btn-sm" onclick={() => pickImg('avatar')}>Escolher avatar</button>
+        {#if draftAvatar}<button class="btn btn-ghost btn-sm" onclick={() => { draftAvatar = ''; draftAvatarData = ''; }}>Remover avatar</button>{/if}
+        <button class="btn btn-tonal btn-sm" onclick={() => pickImg('banner')}>Escolher banner</button>
+        {#if draftBanner}<button class="btn btn-ghost btn-sm" onclick={() => { draftBanner = ''; draftBannerData = ''; }}>Remover banner</button>{/if}
+      </div>
+      <label style="display:flex;flex-direction:column;gap:6px;font-size:0.9rem">
+        <span>Nome de exibição (máx. 40 caracteres)</span>
+        <input class="nox-input" maxlength="40" bind:value={draftName} />
+      </label>
+      <label style="display:flex;flex-direction:column;gap:6px;font-size:0.9rem">
+        <span>Biografia (máx. 120 caracteres)</span>
+        <textarea class="nox-input" rows="3" maxlength="120" bind:value={draftBio}></textarea>
+      </label>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="btn btn-ghost" onclick={() => (showEdit = false)}>Cancelar</button>
+        <button class="btn btn-primary" onclick={saveEdit}>Salvar perfil</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showPrivacy && snap}
+  <div class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card" style="width:min(460px,94vw);display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h3 style="margin:0">Privacidade da vitrine</h3>
+        <button class="icon-btn" onclick={() => (showPrivacy = false)}><Icon name="close" size={18} /></button>
+      </div>
+      {#each [
+        ['gamificationEnabled', 'Ativar XP e conquistas'],
+        ['showName', 'Exibir nome'],
+        ['showBio', 'Exibir biografia'],
+        ['showAvatar', 'Exibir avatar'],
+        ['showLevelXp', 'Exibir nível e XP'],
+        ['showStats', 'Exibir estatísticas'],
+        ['showAchievements', 'Exibir conquistas'],
+      ] as [key, label]}
+        <div class="pref-row" style="padding:8px 0">
+          <span>{label}</span>
+          <button class="nox-switch" class:on={Boolean(snap.profile[key])} onclick={() => togglePrivacy(key, !snap.profile[key])}></button>
+        </div>
+      {/each}
+      <button class="btn btn-primary" onclick={() => (showPrivacy = false)}>Concluir</button>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .showcase-wrap { max-width: 1120px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; padding-bottom: 110px; }
+  .showcase-topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .hero-card { border-radius: 22px; overflow: hidden; border: 1px solid var(--outline-variant); background: var(--surface-glass); }
+  .hero-banner { height: 180px; background-size: cover; background-position: center; position: relative; }
+  .banner-edit-btn { position: absolute; right: 14px; bottom: 12px; display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); background: rgba(0,0,0,0.62); color: #fff; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+  .hero-body { display: flex; align-items: center; gap: 18px; padding: 18px 22px 10px; flex-wrap: wrap; }
+  .avatar-circle { width: 84px; height: 84px; border-radius: 50%; overflow: hidden; border: 3px solid var(--accent); background: #2e1065; display: flex; align-items: center; justify-content: center; font-size: 2rem; font-weight: 800; color: var(--accent); margin-top: -48px; flex-shrink: 0; }
+  .avatar-circle img { width: 100%; height: 100%; object-fit: cover; }
+  .hero-id { flex: 1; min-width: 200px; }
+  .hero-name { font-size: 1.5rem; font-weight: 800; }
+  .hero-bio { font-size: 0.94rem; color: var(--text); margin-top: 2px; }
+  .hero-bio.dim { color: var(--text-dim); font-style: italic; }
+  .rank-pill { all: unset; cursor: pointer; display: flex; flex-direction: column; align-items: center; padding: 10px 18px; border-radius: 16px; background: rgba(147,51,234,0.24); border: 1px solid rgba(251,191,36,0.5); }
+  .rank-lv { font-size: 1.15rem; font-weight: 800; color: var(--accent); }
+  .rank-title { font-size: 0.78rem; color: var(--text); font-weight: 600; }
+  .xp-row { padding: 8px 22px 18px; display: flex; flex-direction: column; gap: 6px; }
+  .xp-meta { display: flex; justify-content: space-between; font-size: 0.84rem; color: var(--text-dim); }
+  .xp-track { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
+  .xp-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #9333ea, #fbbf24); transition: width 260ms ease; }
+  .streak-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .streak-info { display: flex; align-items: center; gap: 14px; }
+  .streak-num { font-size: 2.2rem; font-weight: 900; color: var(--accent); min-width: 48px; text-align: center; }
+  .streak-days { display: flex; gap: 8px; }
+  .day-chip { padding: 6px 12px; border-radius: 10px; border: 1px solid var(--outline-variant); font-size: 0.8rem; color: var(--text-dim); }
+  .day-chip.active { border-color: var(--accent); background: rgba(251,191,36,0.18); color: var(--accent); font-weight: 700; }
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .stat-tile { background: var(--surface-glass); border: 1px solid var(--outline-variant); border-radius: 16px; padding: 16px; text-align: center; }
+  .stat-val { font-size: 1.55rem; font-weight: 800; color: var(--accent); }
+  .stat-lbl { font-size: 0.82rem; color: var(--text-dim); margin-top: 4px; }
+  .ach-tabs { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+  .ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+  .ach-card { background: var(--surface-glass); border: 1px solid var(--outline-variant); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 6px; opacity: 0.72; }
+  .ach-card.unlocked { opacity: 1; border-color: rgba(251,191,36,0.45); background: rgba(46,16,101,0.35); }
+  .ach-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .ach-title { font-weight: 700; font-size: 0.96rem; }
+  .ach-rarity { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.04em; }
+  .ach-desc { font-size: 0.83rem; color: var(--text-dim); }
+  .ach-bar-row { display: flex; align-items: center; gap: 10px; }
+  .ach-xp { font-size: 0.78rem; font-weight: 700; color: var(--accent); white-space: nowrap; }
+  .ach-prog { font-size: 0.76rem; color: var(--text-dim); }
+</style>

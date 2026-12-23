@@ -1,6 +1,11 @@
+use crate::dns_resolver::resolve_host_ips;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,6 +20,110 @@ pub struct SyncedCookie {
     pub http_only: bool,
     pub host_only: bool,
 }
+
+static LOOPBACK_PROXY_URL: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn proxy_slot() -> &'static Mutex<Option<String>> {
+    LOOPBACK_PROXY_URL.get_or_init(|| Mutex::new(None))
+}
+
+/// Starts a loopback-only HTTP CONNECT tunnel proxy that preserves strict end-to-end TLS
+/// (zero MITM, zero cert bypass) while resolving hostnames via NoxDnsResolver (IPv4-first + DoH).
+/// Only started when the host's system resolver fails for the target WebView domain.
+async fn ensure_loopback_dns_proxy() -> Result<String, String> {
+    if let Ok(guard) = proxy_slot().lock() {
+        if let Some(ref existing) = *guard {
+            return Ok(existing.clone());
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Falha iniciando proxy DNS loopback: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Falha lendo porta loopback: {e}"))?
+        .port();
+    let proxy_url = format!("http://127.0.0.1:{port}");
+    if let Ok(mut guard) = proxy_slot().lock() {
+        *guard = Some(proxy_url.clone());
+    }
+    tokio::spawn(async move {
+        loop {
+            let Ok((client, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let _ = handle_connect_client(client).await;
+            });
+        }
+    });
+    Ok(proxy_url)
+}
+
+async fn handle_connect_client(mut client: TcpStream) -> Result<(), String> {
+    let mut reader = BufReader::new(&mut client);
+    let mut request_line = String::new();
+    let n = reader.read_line(&mut request_line).await.map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(());
+    }
+    // Consume headers
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
+        if read == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return Ok(());
+    }
+    if parts[0].eq_ignore_ascii_case("CONNECT") {
+        let target = parts[1];
+        let (host, port) = if let Some((h, p)) = target.rsplit_once(':') {
+            (h.trim_matches(['[', ']']), p.parse::<u16>().unwrap_or(443))
+        } else {
+            (target, 443)
+        };
+        let (ips, _) = resolve_host_ips(host).await?;
+        let Some(ip) = ips.first().copied() else {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+            return Ok(());
+        };
+        let mut upstream = TcpStream::connect((ip, port))
+            .await
+            .map_err(|e| e.to_string())?;
+        client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    } else if let Ok(url) = Url::parse(parts[1]) {
+        // Basic plain HTTP forward fallback if ever requested
+        let host = url.host_str().unwrap_or("");
+        let port = url.port_or_known_default().unwrap_or(80);
+        if !host.is_empty() {
+            let (ips, _) = resolve_host_ips(host).await?;
+            if let Some(ip) = ips.first().copied() {
+                if let Ok(mut upstream) = TcpStream::connect((ip, port)).await {
+                    let path_q = match url.query() {
+                        Some(q) => format!("{}?{q}", url.path()),
+                        None => url.path().to_string(),
+                    };
+                    let req = format!("{} {path_q} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n", parts[0]);
+                    let _ = upstream.write_all(req.as_bytes()).await;
+                    let mut buf = Vec::new();
+                    let _ = upstream.read_to_end(&mut buf).await;
+                    let _ = client.write_all(&buf).await;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+static FRIENDLY_ERROR_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 fn validate_webview_url(raw: &str) -> Result<Url, String> {
     let trimmed = raw.trim();
@@ -33,7 +142,29 @@ pub fn source_window_label(source_id: &str) -> String {
     format!("ext-webview-{}", if safe.is_empty() { "default" } else { &safe })
 }
 
-pub fn open_isolated_webview(
+fn friendly_error_html(url: &str, reason: &str) -> String {
+    let esc_url = url.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let esc_reason = reason.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Falha ao abrir página — Project Nox</title>
+<style>
+body{{margin:0;min-height:100vh;background:#000;color:#f5f3ff;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px}}
+.card{{max-width:520px;width:100%;background:rgba(30,15,52,0.92);border:1px solid rgba(147,51,234,0.45);border-radius:20px;padding:28px;text-align:center;box-shadow:0 16px 48px rgba(0,0,0,0.65)}}
+h2{{margin:0 0 10px;font-size:1.35rem;color:#fbbf24}}
+p{{margin:0 0 14px;color:#cbd5e1;line-height:1.5;font-size:.95rem}}
+.url{{background:rgba(0,0,0,0.45);border-radius:10px;padding:8px 12px;font-size:.82rem;color:#a78bfa;word-break:break-all;margin-bottom:18px}}
+.btn{{display:inline-block;padding:10px 20px;border-radius:999px;background:#9333ea;color:#fff;font-weight:700;text-decoration:none;border:none;cursor:pointer;font-size:.95rem}}
+</style></head><body><div class="card">
+<h2>Não foi possível carregar esta página</h2>
+<p>{esc_reason}</p>
+<div class="url">{esc_url}</div>
+<button class="btn" onclick="location.reload()">Tentar novamente</button>
+</div></body></html>"#
+    )
+}
+
+pub async fn open_isolated_webview_async(
     app: &AppHandle,
     data_root: &PathBuf,
     source_id: &str,
@@ -51,6 +182,26 @@ pub fn open_isolated_webview(
         return Ok(label);
     }
 
+    // Check if host system DNS fails for this domain; if so, resolve via strict-TLS DoH + loopback CONNECT tunnel.
+    let mut use_proxy_url: Option<String> = None;
+    let mut dns_note: Option<String> = None;
+    if let Some(host) = parsed.host_str() {
+        match resolve_host_ips(host).await {
+            Ok((_, used_doh)) => {
+                if used_doh {
+                    if let Ok(p) = ensure_loopback_dns_proxy().await {
+                        use_proxy_url = Some(p);
+                    }
+                }
+            }
+            Err(e) => {
+                dns_note = Some(format!(
+                    "Não foi possível encontrar o endereço \"{host}\" na rede atual ({e}). Verifique sua conexão e tente novamente."
+                ));
+            }
+        }
+    }
+
     let safe_dir: String = source_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -66,18 +217,56 @@ pub fn open_isolated_webview(
         format!("{title} — Project Nox")
     };
 
+    let target_url = if let Some(note) = dns_note {
+        let html = friendly_error_html(parsed.as_str(), &note);
+        let encoded = {
+            use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+            format!("data:text/html;base64,{}", B64.encode(html.as_bytes()))
+        };
+        let _ = FRIENDLY_ERROR_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .map(|mut m| m.insert(label.clone(), parsed.to_string()));
+        WebviewUrl::External(Url::parse(&encoded).unwrap_or(parsed.clone()))
+    } else {
+        WebviewUrl::External(parsed.clone())
+    };
+
     // NOTE: External WebView windows intentionally have NO capability entry in
     // capabilities/default.json (which restricts privileged Tauri IPC to "main").
-    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed))
+    let mut builder = WebviewWindowBuilder::new(app, &label, target_url)
         .title(&win_title)
-        .inner_size(1100.0, 760.0)
+        .inner_size(1100.0, 720.0)
         .min_inner_size(640.0, 480.0)
+        .center()
         .data_directory(data_dir)
         .incognito(false);
+
+    if let Some(proxy_str) = use_proxy_url {
+        if let Ok(purl) = Url::parse(&proxy_str) {
+            builder = builder.proxy_url(purl);
+        }
+    }
 
     if let Some(ua) = user_agent.filter(|s| !s.trim().is_empty()) {
         builder = builder.user_agent(ua);
     }
+
+    // Dark-mode safe fallback script: if WebKitGTK renders its default white error body,
+    // replace it with an AMOLED Project Nox error notice so the user never sees a blank page.
+    let safe_url_js = serde_json::to_string(parsed.as_str()).unwrap_or_else(|_| "\"\"".into());
+    builder = builder.initialization_script(&format!(
+        r#"window.addEventListener('DOMContentLoaded',()=>{{
+          try {{
+            const txt = (document.body && document.body.innerText) || '';
+            if (location.protocol === 'about:' || (txt.includes('Name or service not known') || txt.includes('Error resolving'))) {{
+              document.documentElement.style.background = '#000';
+              document.body.style.cssText = 'margin:0;min-height:100vh;background:#000;color:#f5f3ff;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px';
+              document.body.innerHTML = '<div style="max-width:520px;background:#1e0f34;border:1px solid #9333ea;border-radius:20px;padding:28px;text-align:center"><h2 style="color:#fbbf24;margin:0 0 10px">Falha de conexão com a fonte</h2><p style="color:#cbd5e1;line-height:1.5">Não foi possível resolver o endereço da página. Verifique sua rede ou tente novamente.</p><div style="background:#000;border-radius:8px;padding:8px;color:#a78bfa;font-size:12px;word-break:break-all;margin:14px 0">' + {safe_url_js} + '</div><button onclick="location.href=' + {safe_url_js} + '" style="padding:10px 20px;border-radius:999px;background:#9333ea;color:#fff;font-weight:700;border:none;cursor:pointer">Tentar novamente</button></div>';
+            }}
+          }} catch (_) {{}}
+        }});"#
+    ));
 
     builder
         .build()

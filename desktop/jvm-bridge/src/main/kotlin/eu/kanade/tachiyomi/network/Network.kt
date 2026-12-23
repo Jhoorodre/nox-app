@@ -36,6 +36,7 @@ open class NetworkHelper(
 ) {
     open val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(NoxDns)
             .cookieJar(DesktopCookieJar)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)

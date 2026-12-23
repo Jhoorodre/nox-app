@@ -131,9 +131,9 @@ object ApkConverter {
 
             require(dexFiles.isNotEmpty()) { "APK contains no classes*.dex" }
             require(manifestMeta.packageName.isNotBlank()) { "APK manifest missing package name" }
-            require(manifestMeta.extensionClass.isNotBlank()) { "APK manifest missing tachiyomi.extension.class" }
+            require(manifestMeta.extensionClass.isNotBlank()) { "APK manifest missing tachiyomi.extension.class / tachiyomi.animeextension.class" }
 
-            // Extract best raster launcher icon if present in APK
+            // Extract best raster launcher icon if present in APK (handles adaptive icons & R8 obfuscated res names)
             val extractedIconPath = extractBestIcon(iconCandidates, outJar.parentFile)
 
             // Parse ALL DEX files first into DexFileNode so multidex R8-inlined constructors
@@ -536,17 +536,29 @@ object ApkConverter {
         fun score(pair: Pair<String, ByteArray>): Long {
             val (name, bytes) = pair
             val l = name.lowercase()
-            var s = bytes.size.toLong()
+            // Ignore obvious non-launcher assets
+            if (l.contains("notification") || l.contains("abc_") || l.contains("design_") || l.contains("mtrl_") || l.contains("common_google")) {
+                return -10_000_000L
+            }
+            var s = bytes.size.toLong().coerceAtMost(200_000L)
+            if (l.contains("mipmap")) s += 8_000_000L
             if (l.contains("ic_launcher")) s += 10_000_000L
+            if (l.contains("ic_launcher_round")) s += 200_000L
             if (l.endsWith(".png")) s += 100_000L
             if (l.contains("xxxhdpi")) s += 500_000L
             else if (l.contains("xxhdpi")) s += 400_000L
             else if (l.contains("xhdpi")) s += 300_000L
             else if (l.contains("hdpi")) s += 200_000L
-            if (l.contains("foreground") || l.contains("background") || l.contains("monochrome")) s -= 5_000_000L
+            // Only mildly prefer composite ic_launcher over foreground; still pick foreground if adaptive-only!
+            if (l.contains("foreground")) s -= 500_000L
+            if (l.contains("background") || l.contains("monochrome")) s -= 9_000_000L
+            // Fallback bonus for R8-obfuscated res/Xx.png square-sized icons (typically 1KB..120KB)
+            if (l.matches(Regex("^res/[a-z0-9_]{1,4}\\.(png|webp)$")) && bytes.size in 800..120_000) {
+                s += 1_500_000L
+            }
             return s
         }
-        val best = candidates.maxByOrNull { score(it) } ?: return null
+        val best = candidates.filter { score(it) > -5_000_000L }.maxByOrNull { score(it) } ?: return null
         val ext = if (best.first.lowercase().endsWith(".webp")) "webp" else "png"
         outDir.mkdirs()
         val outFile = File(outDir, "icon.$ext")

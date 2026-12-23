@@ -47,6 +47,8 @@
   import StoragePanel from './components/StoragePanel.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import TrackerModal from './components/TrackerModal.svelte';
+  import WorkDetail from './components/WorkDetail.svelte';
+  import ProfileShowcaseView from './components/ProfileShowcaseView.svelte';
 
   // Core UI state (clean-install defaults strictly match Android v0.4.0/0.4.1)
   let activeTab = $state<NavTab>('library');
@@ -73,8 +75,10 @@
   let autoCheckExtUpdates = $state(true);
   let extUpdatesList = $state<ExtensionUpdateDto[]>([]);
   let keiyoushiInfo = $state<any | null>(null);
-  let navHistory: Array<{ activeTab: NavTab; browseTab: BrowseSubTab; moreSection: MoreSection; activeSourceId: string; selectedWork: any | null; scrollTop: number }> = [];
+  let navHistory: Array<{ activeTab: NavTab; mediaTab: MediaTab; browseTab: BrowseSubTab; moreSection: MoreSection; settingsCategory: SettingsCategory; activeSourceId: string; activeExtPkg: string; activeSourceName: string; selectedWork: any | null; scrollTop: number }> = [];
   let navForward: typeof navHistory = [];
+  let showShowcaseModal = $state(false);
+  let savedSearches = $state<Array<{ id: string; query: string; sourceName: string; mediaType: string }>>([]);
   let showNsfw = $state(false);
   let skipDuplicates = $state(true);
   let discordShieldNsfw = $state(true);
@@ -318,6 +322,10 @@
     if (showNsfw) return 0;
     return allExtensionsForMedia.filter((e) => e.isNsfw && extMatchesEnabledLangs(e.lang, enabledExtLangs)).length;
   });
+  const hiddenNsfwOtherLangsCount = $derived.by(() => {
+    if (!showNsfw) return 0;
+    return allExtensionsForMedia.filter((e) => e.isNsfw && !extMatchesEnabledLangs(e.lang, enabledExtLangs)).length;
+  });
 
   // Merge all cached catalogs for current mediaType cleanly
   const allExtensionsForMedia = $derived.by(() => {
@@ -440,10 +448,21 @@
     return sum;
   });
 
+  // STRICT mediaTab separation (Section 13): NEVER show Manga extensions inside Anime -> Fontes or Novel -> Fontes!
+  const installedForMedia = $derived.by(() =>
+    installed.filter((ex) => {
+      const mt = ex.mediaType
+        || (ex.pkgName.toLowerCase().includes('animeextension') || (ex.repoUrl || '').toLowerCase().includes('anime-extensoes') ? 'anime'
+        : (ex.repoUrl || '').toLowerCase().includes('novel-extensoes') || ex.extClass === 'novel-js' ? 'novel'
+        : 'manga');
+      return mt === mediaTab;
+    })
+  );
+
   const installedSourcesList = $derived.by(() => {
     const q = srcSearch.trim().toLowerCase();
-    const rows: { pkgName: string; sourceId: string; name: string; lang: string; baseUrl: string; iconUrl: string }[] = [];
-    for (const ex of installed) {
+    const rows: { pkgName: string; sourceId: string; name: string; lang: string; baseUrl: string; iconUrl: string; mediaType: string }[] = [];
+    for (const ex of installedForMedia) {
       for (const s of ex.sources) {
         if (q && !s.name.toLowerCase().includes(q) && !ex.name.toLowerCase().includes(q)) continue;
         rows.push({
@@ -453,6 +472,7 @@
           lang: s.lang,
           baseUrl: s.baseUrl,
           iconUrl: ex.iconUrl || '',
+          mediaType: ex.mediaType || mediaTab,
         });
       }
     }
@@ -493,9 +513,13 @@
   function snapshotNav() {
     return {
       activeTab,
+      mediaTab,
       browseTab,
       moreSection,
+      settingsCategory,
       activeSourceId,
+      activeExtPkg,
+      activeSourceName,
       selectedWork,
       scrollTop: scrollEl?.scrollTop ?? 0,
     };
@@ -503,18 +527,30 @@
 
   function applyNavSnap(s: (typeof navHistory)[number]) {
     activeTab = s.activeTab;
+    mediaTab = s.mediaTab;
     browseTab = s.browseTab;
     moreSection = s.moreSection;
+    settingsCategory = s.settingsCategory;
     activeSourceId = s.activeSourceId;
+    activeExtPkg = s.activeExtPkg;
+    activeSourceName = s.activeSourceName;
     selectedWork = s.selectedWork;
     requestAnimationFrame(() => { if (scrollEl) scrollEl.scrollTop = s.scrollTop; });
   }
 
+  function pushNavHistory() {
+    navHistory.push(snapshotNav());
+    if (navHistory.length > 50) navHistory.shift();
+    navForward = [];
+  }
+
   function navigateBackContextual() {
     if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
+    if (showShowcaseModal) { showShowcaseModal = false; return; }
     if (showSyncHelp) { showSyncHelp = false; return; }
     if (showTrackerModal) { showTrackerModal = false; return; }
-    if (settingsModalTarget) { settingsModalTarget = null; return; }
+    // Let SourceSettingsModal handle ESC itself so pending drafts flush BEFORE close!
+    if (settingsModalTarget) return;
     if (showExtMenu || showRepoModal || showBatchModal || showLangFilterModal || showYokaiOverflow) {
       showExtMenu = false;
       showRepoModal = false;
@@ -628,15 +664,17 @@
         }
       }
     };
-    const onMouseUp = (e: MouseEvent) => {
-      if (e.button === 3) { e.preventDefault(); navigateBackContextual(); }
-      else if (e.button === 4) { e.preventDefault(); navigateForwardContextual(); }
+    const onMouseBtn = (e: MouseEvent) => {
+      if (e.button === 3) { e.preventDefault(); e.stopPropagation(); navigateBackContextual(); }
+      else if (e.button === 4) { e.preventDefault(); e.stopPropagation(); navigateForwardContextual(); }
     };
     window.addEventListener('keydown', onKey);
-    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('mousedown', onMouseBtn, true);
+    window.addEventListener('auxclick', onMouseBtn, true);
     return () => {
       window.removeEventListener('keydown', onKey);
-      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('mousedown', onMouseBtn, true);
+      window.removeEventListener('auxclick', onMouseBtn, true);
     };
   });
 
@@ -1001,6 +1039,7 @@
   }
 
   async function openSource(pkgName: string, sourceId: string, name: string) {
+    pushNavHistory();
     activeExtPkg = pkgName;
     activeSourceId = sourceId;
     activeSourceName = name;
@@ -1057,6 +1096,7 @@
   }
 
   async function openWorkDetails(work: any) {
+    pushNavHistory();
     selectedWork = work;
     workSynopsisExpanded = false;
     workChapters = [];
@@ -1350,7 +1390,20 @@
         {:else}
           <div class="media-grid">
             {#each filteredLibrary as item}
-              <button class="media-card" onclick={() => { selectedWork = item; activeTab = 'browse'; }}>
+              <button class="media-card" onclick={() => {
+                pushNavHistory();
+                const matchExt = installed.find((ex) => ex.sources.some((s) => String(s.id) === String(item.sourceId)));
+                if (matchExt) {
+                  activeExtPkg = matchExt.pkgName;
+                  activeSourceId = String(item.sourceId);
+                  activeSourceName = matchExt.sources.find((s) => String(s.id) === String(item.sourceId))?.name || matchExt.name;
+                } else {
+                  activeSourceId = String(item.sourceId || 'local');
+                }
+                selectedWork = item;
+                activeTab = 'browse';
+                if (matchExt) openWorkDetails(item);
+              }}>
                 <div class="cover-wrap">
                   {#if item.coverUrl}
                     <img src={item.coverUrl} alt={item.title} loading="lazy" />
@@ -1435,148 +1488,53 @@
         {/if}
 
         {#if activeSourceId && selectedWork}
-          <!-- Work Details (Android v0.4.1 centered sharp cover + cosmic bg + rich chapter list) -->
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px">
-            <button class="btn btn-ghost btn-sm" onclick={() => (selectedWork = null)}>
-              <Icon name="back" size={18} /> <span>Voltar</span>
-            </button>
-            <button class="btn btn-tonal btn-sm" onclick={() => {
+          <WorkDetail
+            work={selectedWork}
+            {mediaTab}
+            sourceId={activeSourceId}
+            sourcePkg={activeExtPkg}
+            sourceName={activeSourceName}
+            sourceBaseUrl={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.baseUrl || ''}
+            sourceLang={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.lang || ''}
+            coverSrc={coverCache[selectedWork.thumbnailUrl] || selectedWork.coverUrl || ''}
+            inLibrary={isInLibrary(selectedWork.url)}
+            chapters={workChapters}
+            {detailsLoading}
+            {chaptersError}
+            {chapterFilter}
+            {chapterSortAsc}
+            lastReadChapterUrl={historyItems.find((h) => h.mangaUrl === selectedWork.url)?.chapterUrl || ''}
+            onBack={() => (selectedWork = null)}
+            onToggleLibrary={() => toggleFavorite(selectedWork)}
+            onOpenTracker={() => (showTrackerModal = true)}
+            onOpenWebView={() => {
               const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
-              settingsModalTarget = {
-                pkgName: activeExtPkg,
+              let targetUrl = selectedWork.url || '';
+              if (targetUrl && !/^https?:\/\//i.test(targetUrl) && s?.baseUrl) {
+                targetUrl = s.baseUrl.replace(/\/$/, '') + (targetUrl.startsWith('/') ? targetUrl : '/' + targetUrl);
+              }
+              invoke('open_source_webview', {
                 sourceId: activeSourceId,
-                name: activeSourceName,
-                baseUrl: s?.baseUrl || '',
-              };
-            }}>
-              <Icon name="globe" size={16} /> <span>WebView &amp; Fonte</span>
-            </button>
-          </div>
-          <div class="details-hero">
-            {#if coverCache[selectedWork.thumbnailUrl]}
-              <img class="details-cover" src={coverCache[selectedWork.thumbnailUrl]} alt={selectedWork.title} />
-            {:else}
-              <div class="details-cover cover-fallback">{(selectedWork.title || '?').slice(0, 1)}</div>
-            {/if}
-            <div class="details-info">
-              <h2 class="details-title">{selectedWork.title}</h2>
-              <div class="details-meta">
-                {#if selectedWork.author}<span>{selectedWork.author}</span>{/if}
-                {#if selectedWork.artist && selectedWork.artist !== selectedWork.author}<span>•</span><span>{selectedWork.artist}</span>{/if}
-                <span>•</span><span>{activeSourceName}</span>
-                {#if selectedWork.status}<span>•</span><span>{selectedWork.status === 1 ? 'Em andamento' : selectedWork.status === 2 ? 'Concluído' : selectedWork.status === 3 ? 'Licenciado' : selectedWork.status === 4 ? 'Encerrado' : selectedWork.status === 5 ? 'Cancelado' : selectedWork.status === 6 ? 'Hiato' : String(selectedWork.status)}</span>{/if}
-              </div>
-              <div class="details-actions">
-                <button class="btn {isInLibrary(selectedWork.url) ? 'btn-accent' : 'btn-primary'}" onclick={() => toggleFavorite(selectedWork)}>
-                  <Icon name={isInLibrary(selectedWork.url) ? 'heart' : 'heartOutline'} size={18} />
-                  <span>{isInLibrary(selectedWork.url) ? t.inLibrary : t.favorite}</span>
-                </button>
-                <button class="btn btn-tonal" title="Intervalo estimado de atualização (algoritmo FetchInterval Android)" onclick={() => notify(`Intervalo estimado de atualização: ${computedUpdateIntervalLabel}`)}>
-                  <Icon name="refresh" size={16} /> <span>{computedUpdateIntervalLabel}</span>
-                </button>
-                <button class="btn btn-tonal" onclick={() => (showTrackerModal = true)}>
-                  <Icon name="stats" size={16} /> <span>Tracker</span>
-                </button>
-                <button class="btn btn-tonal" onclick={() => {
-                  const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
-                  let targetUrl = selectedWork.url || '';
-                  if (targetUrl && !/^https?:\/\//i.test(targetUrl) && s?.baseUrl) {
-                    targetUrl = s.baseUrl.replace(/\/$/, '') + (targetUrl.startsWith('/') ? targetUrl : '/' + targetUrl);
-                  }
-                  invoke('open_source_webview', {
-                    sourceId: activeSourceId,
-                    url: targetUrl || s?.baseUrl || '',
-                    title: selectedWork.title || activeSourceName,
-                    userAgent: null,
-                  }).then(() => notify('WebView da obra aberta.')).catch((e) => notify(typeof e === 'string' ? e : 'URL indisponível.', 'err'));
-                }}>
-                  <Icon name="globe" size={16} /> <span>WebView</span>
-                </button>
-                {#if workChapters.length > 0}
-                  <button class="btn btn-accent" onclick={() => openChapter(workChapters[workChapters.length - 1])}>
-                    <Icon name="play" size={18} /> <span>{t.continueReading}</span>
-                  </button>
-                {/if}
-                <button class="btn btn-ghost" onclick={() => openWorkDetails(selectedWork)} disabled={detailsLoading} aria-label="Atualizar obra">
-                  <Icon name="refresh" size={16} />
-                </button>
-              </div>
-              {#if selectedWork.genre}
-                <div class="details-tags">
-                  {#each String(selectedWork.genre).split(',').map((g) => g.trim()).filter(Boolean).slice(0, 12) as tag}
-                    <span class="chip">{tag}</span>
-                  {/each}
-                </div>
-              {/if}
-              {#if selectedWork.description}
-                <p class="details-synopsis">
-                  {workSynopsisExpanded ? selectedWork.description : selectedWork.description.slice(0, 280) + (selectedWork.description.length > 280 ? '…' : '')}
-                </p>
-                {#if selectedWork.description.length > 280}
-                  <button class="btn btn-ghost btn-sm" onclick={() => (workSynopsisExpanded = !workSynopsisExpanded)}>
-                    {workSynopsisExpanded ? t.showLess : t.showMore}
-                  </button>
-                {/if}
-              {/if}
-            </div>
-          </div>
-
-          <div class="section-heading">
-            <span>{mediaTab === 'anime' ? t.episodes : t.chapters} {!detailsLoading && !chaptersError ? `(${workChapters.length})` : ''}</span>
-            <div style="display:flex;gap:8px;align-items:center">
-              <input class="nox-input" style="max-width:220px;height:34px;font-size:0.86rem" placeholder="Filtrar capítulo..." bind:value={chapterFilter} />
-              <button class="btn btn-ghost btn-sm" onclick={() => (chapterSortAsc = !chapterSortAsc)}>
-                {chapterSortAsc ? '↑ Crescente' : '↓ Recentes'}
-              </button>
-            </div>
-          </div>
-
-          {#if detailsLoading}
-            <StatusState mode="loading" title="Carregando obra e capítulos..." message="Aguardando resposta da fonte..." />
-          {:else if chaptersError}
-            <StatusState
-              mode="error"
-              error={chaptersError}
-              onRetry={() => openWorkDetails(selectedWork)}
-              onOpenWebView={() => {
-                const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
-                settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
-              }}
-              onOpenSettings={() => {
-                const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
-                settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
-              }}
-            />
-          {:else if displayedChapters.length === 0}
-            <StatusState mode="empty" icon="inbox" title="Nenhum capítulo disponível" message="A fonte retornou uma lista vazia para esta obra." onRetry={() => openWorkDetails(selectedWork)} />
-          {:else}
-            <div class="chapter-list">
-              {#each displayedChapters as ch (ch.url)}
-                <div class="chapter-row" style="gap:8px">
-                  <button
-                    style="all:unset;cursor:pointer;display:flex;flex-direction:column;gap:3px;min-width:0;flex:1"
-                    onclick={() => openChapter(ch)}
-                  >
-                    <span style="font-weight:600;font-size:0.96rem">{ch.name}</span>
-                    <span style="font-size:0.8rem;color:var(--text-dim)">
-                      {[ch.scanlator, ch.dateUpload > 0 ? new Date(ch.dateUpload).toLocaleDateString() : ''].filter(Boolean).join(' • ') || 'Disponível'}
-                    </span>
-                  </button>
-                  <button
-                    class="icon-btn"
-                    title="Baixar capítulo offline"
-                    aria-label="Baixar capítulo offline"
-                    onclick={(ev) => { ev.stopPropagation(); downloadChapterNow(ch); }}
-                  >
-                    <Icon name="download" size={18} />
-                  </button>
-                  <button class="icon-btn" aria-label="Abrir capítulo" onclick={() => openChapter(ch)}>
-                    <Icon name="forward" size={18} />
-                  </button>
-                </div>
-              {/each}
-            </div>
-          {/if}
+                url: targetUrl || s?.baseUrl || '',
+                title: selectedWork.title || activeSourceName,
+                userAgent: null,
+              }).then(() => notify('WebView da obra aberta.')).catch((e) => notify(typeof e === 'string' ? e : 'URL indisponível.', 'err'));
+            }}
+            onOpenWebViewExternal={() => {
+              const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+              let targetUrl = selectedWork.url || '';
+              if (targetUrl && !/^https?:\/\//i.test(targetUrl) && s?.baseUrl) {
+                targetUrl = s.baseUrl.replace(/\/$/, '') + (targetUrl.startsWith('/') ? targetUrl : '/' + targetUrl);
+              }
+              invoke('open_external_url', { url: targetUrl || s?.baseUrl || '' }).catch(() => {});
+            }}
+            onOpenChapter={(ch) => openChapter(ch)}
+            onDownloadChapter={(ch) => downloadChapterNow(ch)}
+            onRefresh={() => openWorkDetails(selectedWork)}
+            onFilterChange={(v) => (chapterFilter = v)}
+            onToggleSort={() => (chapterSortAsc = !chapterSortAsc)}
+            onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
+          />
 
         {:else if activeSourceId}
           <!-- Source search results -->
@@ -1783,6 +1741,7 @@
                   <ExtensionCard
                     {ext}
                     isInstalled={true}
+                    installedIcon={sourceIconCache[ext.pkgName] || ''}
                     hasUpdate={true}
                     {busy}
                     installLabel={t.install}
@@ -1802,6 +1761,7 @@
                   <ExtensionCard
                     {ext}
                     isInstalled={true}
+                    installedIcon={sourceIconCache[ext.pkgName] || ''}
                     {busy}
                     installLabel={t.install}
                     updateLabel={t.update}
@@ -1855,6 +1815,12 @@
                   {hiddenNsfwCount} extensão(ões) +18 ocultas pelo filtro de conteúdo adulto.
                 </div>
               {/if}
+              {#if hiddenNsfwOtherLangsCount > 0}
+                <div style="text-align:center;margin-top:14px;font-size:0.86rem;color:var(--accent)">
+                  {hiddenNsfwOtherLangsCount} extensão(ões) +18 disponíveis em outros idiomas —
+                  <button class="btn btn-ghost btn-sm" onclick={() => (showLangFilterModal = true)}>ajustar idiomas</button>
+                </div>
+              {/if}
             {/if}
           {/if}
 
@@ -1866,10 +1832,21 @@
           </div>
 
         {:else if browseTab === 'feed'}
-          <div class="empty-state">
+          <div class="empty-state" style="min-height:260px">
             <div class="empty-icon-ring"><Icon name="rss" size={32} /></div>
             <h3>{t.feed}</h3>
-            <p>Configure fontes salvas para acompanhar lançamentos recentes em um único lugar.</p>
+            {#if showSavedSearches && savedSearches.length > 0}
+              <p>Suas pesquisas salvas aparecerão aqui.</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                {#each savedSearches as ss (ss.id)}
+                  <button class="chip" onclick={() => { browseQuery = ss.query; notify(`Pesquisa "${ss.query}" selecionada.`); }}>{ss.query} ({ss.sourceName})</button>
+                {/each}
+              </div>
+            {:else if !showSavedSearches}
+              <p>Pesquisas anteriores ocultadas (seus dados continuam preservados).</p>
+            {:else}
+              <p>Nenhuma pesquisa salva ainda. Adicione fontes para acompanhar novidades no Feed.</p>
+            {/if}
           </div>
         {/if}
 
@@ -1939,6 +1916,14 @@
                 <span class="pref-copy">
                   <span class="pref-title">Sincronização entre dispositivos</span>
                   <span class="pref-sub">Sincronize sua biblioteca e progresso entre Android, Linux e Windows na mesma rede.</span>
+                </span>
+                <Icon name="forward" size={18} />
+              </button>
+              <button class="pref-row" onclick={() => { showShowcaseModal = true; }}>
+                <span class="pref-icon"><Icon name="stats" size={24} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">Perfil e Vitrine</span>
+                  <span class="pref-sub">Nível, XP, sequência diária, estatísticas reais e 116 conquistas</span>
                 </span>
                 <Icon name="forward" size={18} />
               </button>
@@ -2365,6 +2350,17 @@
         }}
       />
     {/if}
+  {/if}
+
+  {#if showShowcaseModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;overflow-y:auto">
+      <div class="modal-card" style="width:min(1160px,96vw);max-height:92vh;overflow-y:auto">
+        <ProfileShowcaseView
+          onBack={() => (showShowcaseModal = false)}
+          onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
+        />
+      </div>
+    </div>
   {/if}
 
   <!-- Source Individual Preferences & Isolated WebView Modal -->

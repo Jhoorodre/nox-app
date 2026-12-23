@@ -1,10 +1,12 @@
 mod bridge;
 mod db;
+mod dns_resolver;
 mod integrations;
 mod local_source;
 mod mpv_ffi;
 mod ocr_service;
 mod player;
+mod profile;
 mod repo;
 mod sandbox;
 mod single_instance;
@@ -18,7 +20,7 @@ mod webview;
 mod win_appcontainer;
 
 use crate::bridge::BridgeManager;
-use crate::db::{AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
+use crate::db::{infer_extension_media_type, AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
 use crate::integrations::{
     load_local_secret, save_local_secret, send_discord_ipc_if_available,
     validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
@@ -30,7 +32,7 @@ use crate::local_source::{
 use crate::mpv_ffi::{EmbeddedMpvController, EmbeddedPlayerStatus};
 use crate::ocr_service::{DesktopOcrService, OcrProbeDto};
 use crate::player::{detect_player_capabilities, launch_mpv, PlayRequest, PlayerCapabilities};
-use crate::repo::{download_apk_to_file, fetch_catalog_for_media, fetch_icon_data_url, RepoCatalog, RepoExtension, RepoSource};
+use crate::repo::{download_apk_to_file, fetch_catalog_for_media, fetch_icon_data_url_cached, RepoCatalog, RepoExtension, RepoSource};
 use crate::sandbox::{build_convert_command, resolve_resources};
 use crate::single_instance::SingleInstanceGuard;
 use crate::sync_service::{DesktopSyncService, NoxSyncOverviewDto};
@@ -91,6 +93,10 @@ struct ConvertedMeta {
     version_name: String,
     extension_class: String,
     apk_sha256: String,
+    #[serde(default)]
+    nsfw: i32,
+    #[serde(default)]
+    content_warning: i32,
     #[serde(default)]
     icon_path: Option<String>,
 }
@@ -383,6 +389,8 @@ async fn perform_safe_extension_update(
         existing.map(|e| e.sources).unwrap_or_default()
     };
 
+    let resolved_media = infer_extension_media_type(&meta.package_name, &repo_url, &meta.extension_class, &entry.media_type);
+    let resolved_nsfw = meta.nsfw != 0 || meta.content_warning >= 2 || entry.is_nsfw;
     let installed = InstalledExtension {
         pkg_name: meta.package_name,
         name: entry.name,
@@ -395,6 +403,8 @@ async fn perform_safe_extension_update(
         repo_url,
         icon_url: entry.icon_url,
         icon_path: persisted_icon_path,
+        media_type: resolved_media,
+        is_nsfw: resolved_nsfw,
         sources,
         installed_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -544,8 +554,9 @@ fn remove_work_tracker(
 }
 
 #[tauri::command]
-async fn fetch_extension_icon(url: String) -> Result<String, String> {
-    fetch_icon_data_url(&url, 12).await
+async fn fetch_extension_icon(state: State<'_, AppState>, url: String) -> Result<String, String> {
+    let cache_dir = state.data_root.join("cache").join("icons");
+    fetch_icon_data_url_cached(&url, Some(&cache_dir), 15).await
 }
 
 #[tauri::command]
@@ -611,8 +622,11 @@ async fn get_keiyoushi_status(state: State<'_, AppState>) -> Result<Value, Strin
 }
 
 #[tauri::command]
-fn list_installed_extensions(state: State<'_, AppState>) -> Result<Vec<InstalledExtension>, String> {
-    state.db.list_extensions()
+fn list_installed_extensions(
+    state: State<'_, AppState>,
+    media_type: Option<String>,
+) -> Result<Vec<InstalledExtension>, String> {
+    state.db.list_extensions_by_media(media_type.as_deref())
 }
 
 #[tauri::command]
@@ -760,7 +774,8 @@ async fn install_extension(
         }
     }
     if persisted_icon_path.is_empty() && !entry.icon_url.is_empty() {
-        if let Ok(data_url) = fetch_icon_data_url(&entry.icon_url, 15).await {
+        let cache_dir = state.data_root.join("cache").join("icons");
+        if let Ok(data_url) = fetch_icon_data_url_cached(&entry.icon_url, Some(&cache_dir), 15).await {
             if let Some((header, b64)) = data_url.split_once(",") {
                 use base64::Engine;
                 if let Ok(raw_bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
@@ -774,6 +789,8 @@ async fn install_extension(
         }
     }
 
+    let resolved_media = infer_extension_media_type(&meta.package_name, &repo_url, &meta.extension_class, &entry.media_type);
+    let resolved_nsfw = meta.nsfw != 0 || meta.content_warning >= 2 || entry.is_nsfw;
     let installed = InstalledExtension {
         pkg_name: meta.package_name,
         name: entry.name,
@@ -798,6 +815,8 @@ async fn install_extension(
         repo_url,
         icon_url: entry.icon_url,
         icon_path: persisted_icon_path,
+        media_type: resolved_media,
+        is_nsfw: resolved_nsfw,
         sources,
         installed_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -1001,7 +1020,22 @@ async fn get_installed_extension_icon(
         }
     }
     if !ext.icon_url.is_empty() {
-        if let Ok(data_url) = fetch_icon_data_url(&ext.icon_url, 15).await {
+        let cache_dir = state.data_root.join("cache").join("icons");
+        if let Ok(data_url) = fetch_icon_data_url_cached(&ext.icon_url, Some(&cache_dir), 15).await {
+            if let Some((header, b64)) = data_url.split_once(",") {
+                use base64::Engine;
+                if let Ok(raw_bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                    let safe_pkg: String = pkg_name
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+                        .collect();
+                    let ext_suffix = if header.contains("webp") { "webp" } else { "png" };
+                    let icons_dir = state.data_root.join("icons");
+                    let _ = std::fs::create_dir_all(&icons_dir);
+                    let dest = icons_dir.join(format!("{safe_pkg}.{ext_suffix}"));
+                    let _ = std::fs::write(&dest, raw_bytes);
+                }
+            }
             return Ok(data_url);
         }
     }
@@ -1050,7 +1084,188 @@ async fn open_source_webview(
     title: String,
     user_agent: Option<String>,
 ) -> Result<String, String> {
-    webview::open_isolated_webview(&app, &state.data_root, &source_id, &url, &title, user_agent.as_deref())
+    webview::open_isolated_webview_async(&app, &state.data_root, &source_id, &url, &title, user_agent.as_deref()).await
+}
+
+#[tauri::command]
+fn showcase_get_snapshot(state: State<'_, AppState>) -> Result<profile::ShowcaseSnapshot, String> {
+    profile::build_showcase_snapshot(&state.db)
+}
+
+#[tauri::command]
+fn showcase_save_profile(
+    state: State<'_, AppState>,
+    profile_data: profile::ShowcaseProfile,
+) -> Result<profile::ShowcaseProfile, String> {
+    profile::save_profile(&state.db, profile_data)
+}
+
+#[tauri::command]
+fn showcase_record_event(state: State<'_, AppState>, event_id: String) -> Result<(), String> {
+    profile::record_event(&state.db, &event_id)
+}
+
+#[tauri::command]
+async fn pick_image_as_data_url(
+    kind: String, // "background" | "avatar" | "banner"
+    state: State<'_, AppState>,
+) -> Result<Option<Value>, String> {
+    let picked = tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
+        #[cfg(target_os = "linux")]
+        {
+            let out = std::process::Command::new("zenity")
+                .args(["--file-selection", "--title=Selecionar imagem", "--file-filter=Imagens | *.png *.jpg *.jpeg *.webp *.gif"])
+                .output();
+            if let Ok(o) = out {
+                if o.status.success() {
+                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        return Ok(Some(PathBuf::from(s)));
+                    }
+                }
+                return Ok(None);
+            }
+            let out2 = std::process::Command::new("kdialog")
+                .args(["--getopenfilename", ".", "*.png *.jpg *.jpeg *.webp *.gif"])
+                .output();
+            if let Ok(o) = out2 {
+                if o.status.success() {
+                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        return Ok(Some(PathBuf::from(s)));
+                    }
+                }
+            }
+            Ok(None)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Imagens|*.png;*.jpg;*.jpeg;*.webp;*.gif'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"#;
+            let out = std::process::Command::new("powershell.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .output()
+                .map_err(|e| format!("Falha abrindo seletor de imagens: {e}"))?;
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(Some(PathBuf::from(s)));
+                }
+            }
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let Some(src) = picked else {
+        return Ok(None);
+    };
+    let meta = std::fs::metadata(&src).map_err(|e| format!("Erro lendo imagem: {e}"))?;
+    if meta.len() > 24 * 1024 * 1024 {
+        return Err("Imagem excede o limite de 24 MB.".into());
+    }
+    let bytes = std::fs::read(&src).map_err(|e| format!("Erro lendo arquivo: {e}"))?;
+    let (ext, mime) = if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        ("gif", "image/gif")
+    } else if bytes.starts_with(b"\x89PNG") {
+        ("png", "image/png")
+    } else if bytes.starts_with(b"\xFF\xD8\xFF") {
+        ("jpg", "image/jpeg")
+    } else if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        ("webp", "image/webp")
+    } else {
+        return Err("Formato de imagem não suportado (use PNG, JPEG, WebP ou GIF).".into());
+    };
+    let folder = match kind.as_str() {
+        "avatar" | "banner" => state.data_root.join("showcase"),
+        _ => state.data_root.join("backgrounds"),
+    };
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let dest = folder.join(format!("{kind}.{ext}"));
+    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+    use base64::Engine;
+    let data_url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+    Ok(Some(json!({
+        "path": dest.to_string_lossy().to_string(),
+        "ext": ext,
+        "dataUrl": data_url,
+        "isGif": ext == "gif",
+    })))
+}
+
+#[tauri::command]
+fn load_local_image_data_url(path: String) -> Result<String, String> {
+    let p = std::path::Path::new(&path);
+    if !p.is_file() {
+        return Ok(String::new());
+    }
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    if bytes.len() > 24 * 1024 * 1024 {
+        return Err("Imagem excede 24 MB.".into());
+    }
+    let mime = if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.starts_with(b"\xFF\xD8\xFF") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/png"
+    };
+    use base64::Engine;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)))
+}
+
+#[tauri::command]
+fn remove_local_image(path: String) -> Result<(), String> {
+    if !path.is_empty() {
+        let p = std::path::Path::new(&path);
+        if p.is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn anime_popular(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32) -> Result<Value, String> {
+    call_ext(&state, &pkg_name, "anime_popular", json!({ "sourceId": source_id, "page": page })).await
+}
+
+#[tauri::command]
+async fn anime_search(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32, query: String) -> Result<Value, String> {
+    call_ext(&state, &pkg_name, "anime_search", json!({ "sourceId": source_id, "page": page, "query": query })).await
+}
+
+#[tauri::command]
+async fn anime_details(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
+    call_ext(&state, &pkg_name, "anime_details", json!({ "sourceId": source_id, "url": url })).await
+}
+
+#[tauri::command]
+async fn anime_episodes(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
+    call_ext(&state, &pkg_name, "anime_episodes", json!({ "sourceId": source_id, "url": url })).await
+}
+
+#[tauri::command]
+async fn anime_videos(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
+    call_ext(&state, &pkg_name, "anime_videos", json!({ "sourceId": source_id, "url": url })).await
+}
+
+#[tauri::command]
+fn get_saved_searches(state: State<'_, AppState>) -> Result<Value, String> {
+    let raw = state.db.get_setting("feed.savedSearches")?.unwrap_or_else(|| "[]".into());
+    Ok(serde_json::from_str(&raw).unwrap_or_else(|_| json!([])))
+}
+
+#[tauri::command]
+fn set_saved_searches(state: State<'_, AppState>, items: Value) -> Result<(), String> {
+    state.db.set_setting("feed.savedSearches", &items.to_string())
 }
 
 #[tauri::command]
@@ -1990,6 +2205,18 @@ pub fn run() {
                     }
                 }
             }
+            // Clamp initial window size/position safely within primary monitor work area (fixes Win11 1280x800 taskbar clip!)
+            if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
+                if let Ok(Some(mon)) = win.current_monitor() {
+                    let sf = mon.scale_factor();
+                    let lw = (mon.size().width as f64 / sf).round();
+                    let lh = (mon.size().height as f64 / sf).round();
+                    let target_w = 1200.0_f64.min((lw - 24.0).max(860.0));
+                    let target_h = 660.0_f64.min((lh - 72.0).max(520.0));
+                    let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
+                    let _ = win.center();
+                }
+            }
             let _ = app;
             Ok(())
         })
@@ -2137,6 +2364,19 @@ pub fn run() {
             read_offline_chapter,
             get_app_info,
             open_external_url,
+            showcase_get_snapshot,
+            showcase_save_profile,
+            showcase_record_event,
+            pick_image_as_data_url,
+            load_local_image_data_url,
+            remove_local_image,
+            anime_popular,
+            anime_search,
+            anime_details,
+            anime_episodes,
+            anime_videos,
+            get_saved_searches,
+            set_saved_searches,
         ])
         .build(tauri::generate_context!())
         .expect("Erro ao construir aplicação Tauri")

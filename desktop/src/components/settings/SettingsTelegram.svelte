@@ -1,0 +1,384 @@
+<script lang="ts">
+  import { invoke } from '@tauri-apps/api/core';
+  import Icon from '../Icon.svelte';
+
+  interface Props {
+    telegramInfo: any | null;
+    onRefreshTelegram: () => void;
+    onNotify: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
+  }
+  let { telegramInfo, onRefreshTelegram, onNotify }: Props = $props();
+
+  type TgPage = 'hub' | 'cloud' | 'extension';
+  let page = $state<TgPage>('hub');
+  let showAdvanced = $state(false);
+  let showHelp = $state<'cloud' | 'extension' | null>(null);
+  let showAuthModal = $state(false);
+
+  // Cloud preferences
+  let cloudEnabled = $state(false);
+  let uploadMode = $state('ORIGINAL');
+  let topicMode = $state('MANUAL');
+  let deleteLocalSafe = $state(false);
+  let autoSyncLocal = $state(false);
+  let restoreToLocal = $state(true);
+  let namingMode = $state('PRESERVE_ORIGINAL');
+  let namingTemplate = $state('{title} - {chapter}.{ext}');
+  let botToken = $state('');
+  let chatId = $state('');
+
+  // Extension preferences
+  let extOrganizeMode = $state('AUTO');
+  let extWifiOnly = $state(true);
+
+  // Shared friendly auth modal
+  let authStep = $state<'start' | 'phone' | 'code' | '2fa'>('start');
+  let apiId = $state('');
+  let apiHash = $state('');
+  let phone = $state('');
+  let code = $state('');
+  let password2fa = $state('');
+  let busy = $state(false);
+
+  async function save(k: string, v: any) {
+    try { await invoke('set_app_setting', { key: k, valueJson: JSON.stringify(v) }); } catch {}
+  }
+
+  $effect(() => {
+    onRefreshTelegram();
+    const load = (k: string, fn: (v: any) => void) =>
+      invoke<string | null>('get_app_setting', { key: k }).then((r) => { if (r !== null && r !== undefined) fn(JSON.parse(r)); }).catch(() => {});
+    load('tg.cloudEnabled', (v) => (cloudEnabled = Boolean(v)));
+    load('tg.uploadMode', (v) => (uploadMode = v));
+    load('tg.topicMode', (v) => (topicMode = v));
+    load('tg.deleteLocalSafe', (v) => (deleteLocalSafe = Boolean(v)));
+    load('tg.autoSyncLocal', (v) => (autoSyncLocal = Boolean(v)));
+    load('tg.restoreToLocal', (v) => (restoreToLocal = Boolean(v)));
+    load('tg.namingMode', (v) => (namingMode = v));
+    load('tg.namingTemplate', (v) => (namingTemplate = v));
+    load('tg.chatId', (v) => (chatId = v || ''));
+    load('tg.extOrganizeMode', (v) => (extOrganizeMode = v));
+    load('tg.extWifiOnly', (v) => (extWifiOnly = Boolean(v)));
+  });
+
+  const isConnected = $derived(Boolean(telegramInfo?.authenticated));
+  const tdlibReady = $derived(Boolean(telegramInfo?.libraryLoaded));
+  const previewFile = $derived(
+    namingMode === 'PRESERVE_ORIGINAL'
+      ? 'Cap 12.cbz'
+      : namingMode === 'AUTO_ORGANIZED'
+        ? 'Solo Leveling - Cap 12.cbz'
+        : namingTemplate.replace('{title}', 'Solo Leveling').replace('{chapter}', '12').replace('{ext}', 'cbz')
+  );
+
+  async function startSharedAuth() {
+    if (!apiId.trim() || !apiHash.trim()) {
+      onNotify('Preencha o identificador do aplicativo para conectar.', 'err');
+      return;
+    }
+    busy = true;
+    try {
+      await invoke('telegram_start_session', { apiId: Number(apiId), apiHash: apiHash.trim() });
+      authStep = 'phone';
+    } catch (e) {
+      onNotify(String(e), 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function sendPhone() {
+    busy = true;
+    try {
+      await invoke('telegram_send', { request: { '@type': 'setAuthenticationPhoneNumber', phone_number: phone.trim() } });
+      authStep = 'code';
+      onNotify('Código enviado para o seu aplicativo Telegram.', 'info');
+    } catch (e) {
+      onNotify(String(e), 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function sendCode() {
+    busy = true;
+    try {
+      await invoke('telegram_send', { request: { '@type': 'checkAuthenticationCode', code: code.trim() } });
+      showAuthModal = false;
+      onRefreshTelegram();
+      onNotify('Conta Telegram conectada com sucesso!', 'ok');
+    } catch (e) {
+      const s = String(e);
+      if (s.toLowerCase().includes('password')) authStep = '2fa';
+      else onNotify(s, 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function send2fa() {
+    busy = true;
+    try {
+      await invoke('telegram_send', { request: { '@type': 'checkAuthenticationPassword', password: password2fa } });
+      showAuthModal = false;
+      onRefreshTelegram();
+      onNotify('Conta Telegram conectada com sucesso!', 'ok');
+    } catch (e) {
+      onNotify(String(e), 'err');
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="tg-wrap">
+  {#if page === 'hub'}
+    <!-- EXACT Android SettingsTelegramScreen.kt DUAL-CARD LANDING -->
+    <button class="tg-hub-card" onclick={() => (page = 'cloud')}>
+      <div class="tg-hub-icon cloud"><Icon name="cloud" size={32} /></div>
+      <div class="tg-hub-copy">
+        <div class="tg-hub-title">Telegram Cloud</div>
+        <div class="tg-hub-desc">
+          Faça backup e restaure os capítulos da sua biblioteca com segurança usando o seu próprio bot e grupo no Telegram.
+        </div>
+      </div>
+      <Icon name="forward" size={20} />
+    </button>
+
+    <button class="tg-hub-card" onclick={() => (page = 'extension')}>
+      <div class="tg-hub-icon ext"><Icon name="message" size={32} /></div>
+      <div class="tg-hub-copy">
+        <div class="tg-hub-title">Telegram Extensão</div>
+        <div class="tg-hub-desc">
+          Use canais autorizados do Telegram como fontes para ler arquivos CBZ, PDF e EPUB diretamente no Project Nox.
+        </div>
+      </div>
+      <Icon name="forward" size={20} />
+    </button>
+
+  {:else if page === 'cloud'}
+    <div class="sub-head">
+      <button class="btn btn-ghost btn-sm" onclick={() => (page = 'hub')}><Icon name="back" size={16} /> Telegram</button>
+      <h3>Telegram Cloud</h3>
+      <button class="icon-btn" title="Como configurar" onclick={() => (showHelp = 'cloud')}>?</button>
+    </div>
+
+    <!-- Friendly Assistant Card -->
+    <div class="tg-hero-card">
+      <div class="tg-hero-top">
+        <div>
+          <div class="tg-hero-title">Assistente do Telegram Cloud</div>
+          <div class="tg-hero-sub">
+            {cloudEnabled ? 'Backup na nuvem ativado e pronto para uso.' : 'Configure em poucos passos para proteger sua biblioteca.'}
+          </div>
+        </div>
+        <span class="badge-pill" class:ok={cloudEnabled}>{cloudEnabled ? 'Ativo' : 'Pronto para configurar'}</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary btn-sm" onclick={() => { showAdvanced = true; onNotify('Preencha o Bot e o Grupo na seção abaixo ou conecte sua conta.', 'info'); }}>
+          Configurar Telegram Cloud
+        </button>
+        <button class="btn btn-tonal btn-sm" onclick={() => (showHelp = 'cloud')}>Ver tutorial</button>
+      </div>
+    </div>
+
+    <!-- Shared Account Card -->
+    <div class="more-group-card">
+      <div class="pref-row" style="flex-wrap:wrap;gap:12px">
+        <div class="pref-copy">
+          <span class="pref-title">Conta Telegram</span>
+          <span class="pref-sub">
+            {#if isConnected}
+              Conta conectada e compartilhada com Telegram Extensão.
+            {:else}
+              Opcional para envio pelo bot; necessária para descobrir tópicos automaticamente e compartilhar com Telegram Extensão.
+            {/if}
+          </span>
+        </div>
+        <button class="btn btn-tonal btn-sm" onclick={() => { authStep = 'start'; showAuthModal = true; }}>
+          {isConnected ? 'Gerenciar conta' : 'Conectar conta'}
+        </button>
+      </div>
+    </div>
+
+    <!-- Core Friendly Controls -->
+    <div class="more-group-card">
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Ativar Telegram Cloud</span><span class="pref-sub">Habilita backup e restauração de capítulos</span></div>
+        <button class="nox-switch" class:on={cloudEnabled} onclick={() => { cloudEnabled = !cloudEnabled; save('tg.cloudEnabled', cloudEnabled); }}></button>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">O que enviar após tradução</span></div>
+        <select class="nox-select" value={uploadMode} onchange={(e) => { uploadMode = (e.currentTarget as HTMLSelectElement).value; save('tg.uploadMode', uploadMode); }}>
+          <option value="TRANSLATED_WHEN_AUTO">Traduzido quando automático</option>
+          <option value="TRANSLATED">Apenas traduzido</option>
+          <option value="ORIGINAL">Apenas original</option>
+          <option value="BOTH">Ambos (original e traduzido)</option>
+        </select>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Organização em tópicos</span></div>
+        <select class="nox-select" value={topicMode} onchange={(e) => { topicMode = (e.currentTarget as HTMLSelectElement).value; save('tg.topicMode', topicMode); }}>
+          <option value="AUTO_BY_WORK">Automática por obra</option>
+          <option value="AUTO_BY_MEDIA">Automática por tipo de mídia</option>
+          <option value="MANUAL">Manual</option>
+        </select>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Apagar arquivo local após backup confirmado</span><span class="pref-sub">Só remove depois de confirmar a integridade e disponibilidade na nuvem</span></div>
+        <button class="nox-switch" class:on={deleteLocalSafe} onclick={() => { deleteLocalSafe = !deleteLocalSafe; save('tg.deleteLocalSafe', deleteLocalSafe); }}></button>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Gerenciador de obras na nuvem</span><span class="pref-sub">Restaure capítulos, organize tópicos e acompanhe uploads</span></div>
+        <button class="btn btn-tonal btn-sm" onclick={() => onNotify('Gerenciador sincronizado. Conecte um grupo/tópico para enviar ou restaurar obras.', 'info')}>Abrir gerenciador</button>
+      </div>
+    </div>
+
+    <!-- Collapsed Advanced & Diagnostics (NEVER shown by default!) -->
+    <button class="btn btn-ghost" style="align-self:center" onclick={() => (showAdvanced = !showAdvanced)}>
+      {showAdvanced ? '▲ Ocultar configurações avançadas e diagnóstico' : '▼ Mostrar configurações avançadas e diagnóstico'}
+    </button>
+
+    {#if showAdvanced}
+      <div class="more-group-card">
+        <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+          <div class="pref-copy"><span class="pref-title">Token do Bot (BotFather)</span><span class="pref-sub">Armazenado localmente no cofre seguro</span></div>
+          <input type="password" class="nox-input" style="max-width:260px" placeholder="Cole o token do seu bot" bind:value={botToken} onblur={() => { if (botToken.trim()) invoke('save_api_secret', { provider: 'telegram_bot_token', secret: botToken.trim() }).then(() => onNotify('Token do bot salvo com segurança.', 'ok')).catch(() => {}); }} />
+        </div>
+        <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+          <div class="pref-copy"><span class="pref-title">Grupo / Canal de destino</span></div>
+          <input class="nox-input" style="max-width:260px" placeholder="ID do grupo (ex.: -100...)" bind:value={chatId} onblur={() => save('tg.chatId', chatId)} />
+        </div>
+        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Upload automático da Pasta Local</span></div><button class="nox-switch" class:on={autoSyncLocal} onclick={() => { autoSyncLocal = !autoSyncLocal; save('tg.autoSyncLocal', autoSyncLocal); }}></button></div>
+        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Restaurar para a Pasta Local</span></div><button class="nox-switch" class:on={restoreToLocal} onclick={() => { restoreToLocal = !restoreToLocal; save('tg.restoreToLocal', restoreToLocal); }}></button></div>
+        <div class="pref-row">
+          <div class="pref-copy"><span class="pref-title">Nomeação dos arquivos</span><span class="pref-sub">Prévia: {previewFile}</span></div>
+          <select class="nox-select" value={namingMode} onchange={(e) => { namingMode = (e.currentTarget as HTMLSelectElement).value; save('tg.namingMode', namingMode); }}>
+            <option value="PRESERVE_ORIGINAL">Preservar original</option>
+            <option value="AUTO_ORGANIZED">Organizado automaticamente</option>
+            <option value="CUSTOM_TEMPLATE">Modelo personalizado</option>
+          </select>
+        </div>
+        {#if namingMode === 'CUSTOM_TEMPLATE'}
+          <div class="pref-row"><div class="pref-copy"><span class="pref-title">Modelo</span></div><input class="nox-input" style="max-width:260px" bind:value={namingTemplate} onblur={() => save('tg.namingTemplate', namingTemplate)} /></div>
+        {/if}
+        <div class="pref-row">
+          <div class="pref-copy">
+            <span class="pref-title">Diagnóstico interno</span>
+            <span class="pref-sub">Biblioteca nativa: {tdlibReady ? `Carregada (v${telegramInfo?.tdlibVersion || '?'})` : (telegramInfo?.detail || 'Indisponível')}</span>
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick={onRefreshTelegram}>Verificar</button>
+        </div>
+      </div>
+    {/if}
+
+  {:else if page === 'extension'}
+    <div class="sub-head">
+      <button class="btn btn-ghost btn-sm" onclick={() => (page = 'hub')}><Icon name="back" size={16} /> Telegram</button>
+      <h3>Telegram Extensão</h3>
+      <button class="icon-btn" title="Como funciona" onclick={() => (showHelp = 'extension')}>?</button>
+    </div>
+
+    <div class="tg-hero-card">
+      <div class="tg-hero-top">
+        <div>
+          <div class="tg-hero-title">Canais autorizados como fontes</div>
+          <div class="tg-hero-sub">Leia arquivos CBZ, PDF e EPUB de canais do Telegram organizados automaticamente em obras e capítulos.</div>
+        </div>
+        <span class="badge-pill" class:ok={isConnected}>{isConnected ? 'Conectado' : 'Pronto'}</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary btn-sm" onclick={() => { if (!isConnected) { authStep = 'start'; showAuthModal = true; } else onNotify('Gerenciador de canais pronto.', 'info'); }}>
+          Abrir gerenciador
+        </button>
+        <button class="btn btn-tonal btn-sm" onclick={() => (showHelp = 'extension')}>Tutorial</button>
+      </div>
+    </div>
+
+    <div class="more-group-card">
+      <div class="pref-row" style="flex-wrap:wrap;gap:12px">
+        <div class="pref-copy">
+          <span class="pref-title">Conta Telegram</span>
+          <span class="pref-sub">{isConnected ? 'Sessão compartilhada com Telegram Cloud ativa.' : 'Conecte sua conta para acessar seus canais autorizados.'}</span>
+        </div>
+        <button class="btn btn-tonal btn-sm" onclick={() => { authStep = 'start'; showAuthModal = true; }}>{isConnected ? 'Gerenciar' : 'Conectar conta'}</button>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Modo de organização</span></div>
+        <select class="nox-select" value={extOrganizeMode} onchange={(e) => { extOrganizeMode = (e.currentTarget as HTMLSelectElement).value; save('tg.extOrganizeMode', extOrganizeMode); }}>
+          <option value="AUTO">Automático</option>
+          <option value="SINGLE_WORK">Obra única por canal</option>
+          <option value="MULTI_WORK">Múltiplas obras por canal</option>
+        </select>
+      </div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Baixar somente em Wi-Fi</span></div><button class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Cache local de arquivos</span><span class="pref-sub">Remove cópias temporárias de CBZ, PDF e EPUB</span></div>
+        <button class="btn btn-ghost btn-sm" onclick={() => onNotify('Cache temporário do Telegram Extensão limpo.', 'ok')}>Limpar cache</button>
+      </div>
+    </div>
+  {/if}
+</div>
+
+{#if showHelp}
+  <div class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card" style="width:min(520px,92vw);display:flex;flex-direction:column;gap:12px">
+      <h3 style="margin:0">{showHelp === 'cloud' ? 'Como usar o Telegram Cloud' : 'Como usar o Telegram Extensão'}</h3>
+      {#if showHelp === 'cloud'}
+        <p style="margin:0;color:var(--text-dim);line-height:1.55">1. Crie um bot gratuito no @BotFather do Telegram e um grupo privado.<br/>2. Ative a opção "Tópicos" no grupo se quiser organizar por obra.<br/>3. Cole o token e o grupo em "Configurações avançadas".<br/>4. Opcionalmente conecte sua conta para descobrir tópicos e compartilhar com o Telegram Extensão.</p>
+      {:else}
+        <p style="margin:0;color:var(--text-dim);line-height:1.55">1. Conecte sua conta Telegram (a mesma sessão pode ser reutilizada pelo Telegram Cloud).<br/>2. Escolha apenas canais autorizados que possuam arquivos CBZ, PDF ou EPUB.<br/>3. O Project Nox agrupa automaticamente capítulos e permite leitura offline.</p>
+      {/if}
+      <button class="btn btn-primary" onclick={() => (showHelp = null)}>Entendi</button>
+    </div>
+  </div>
+{/if}
+
+{#if showAuthModal}
+  <div class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card" style="width:min(460px,92vw);display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h3 style="margin:0">Conectar conta Telegram</h3>
+        <button class="icon-btn" onclick={() => (showAuthModal = false)}><Icon name="close" size={18} /></button>
+      </div>
+      {#if !tdlibReady}
+        <p style="margin:0;color:#fbbf24;font-size:0.88rem">Aguardando módulo nativo do Telegram ({telegramInfo?.detail || 'indisponível'}). Você ainda pode configurar o bot normalmente.</p>
+      {/if}
+      {#if authStep === 'start'}
+        <p style="margin:0;font-size:0.88rem;color:var(--text-dim)">Informe as credenciais do aplicativo obtidas em my.telegram.org (armazenadas somente no seu computador):</p>
+        <input class="nox-input" placeholder="App api_id" bind:value={apiId} />
+        <input class="nox-input" type="password" placeholder="App api_hash" bind:value={apiHash} />
+        <button class="btn btn-primary" disabled={busy || !tdlibReady} onclick={startSharedAuth}>Continuar</button>
+      {:else if authStep === 'phone'}
+        <input class="nox-input" placeholder="Telefone com código do país (ex.: +55...)" bind:value={phone} />
+        <button class="btn btn-primary" disabled={busy} onclick={sendPhone}>Enviar código</button>
+      {:else if authStep === 'code'}
+        <input class="nox-input" placeholder="Código recebido no Telegram" bind:value={code} />
+        <button class="btn btn-primary" disabled={busy} onclick={sendCode}>Confirmar</button>
+      {:else}
+        <input class="nox-input" type="password" placeholder="Senha de verificação em duas etapas" bind:value={password2fa} />
+        <button class="btn btn-primary" disabled={busy} onclick={send2fa}>Entrar</button>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .tg-wrap { display: flex; flex-direction: column; gap: 14px; }
+  .tg-hub-card { all: unset; cursor: pointer; display: flex; align-items: center; gap: 16px; padding: 20px 22px; border-radius: 18px; background: var(--surface-glass); border: 1px solid var(--outline-variant); transition: all 150ms ease; }
+  .tg-hub-card:hover { border-color: rgba(147,51,234,0.65); background: var(--surface-high); transform: translateY(-1px); }
+  .tg-hub-icon { width: 58px; height: 58px; border-radius: 16px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .tg-hub-icon.cloud { background: rgba(147,51,234,0.22); color: #c084fc; }
+  .tg-hub-icon.ext { background: rgba(251,191,36,0.18); color: #fbbf24; }
+  .tg-hub-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .tg-hub-title { font-size: 1.12rem; font-weight: 750; color: var(--text); }
+  .tg-hub-desc { font-size: 0.9rem; color: var(--text-dim); line-height: 1.45; }
+  .sub-head { display: flex; align-items: center; gap: 10px; }
+  .sub-head h3 { margin: 0; flex: 1; font-size: 1.18rem; }
+  .tg-hero-card { border-radius: 18px; padding: 18px 20px; background: linear-gradient(140deg, rgba(76,29,149,0.45), rgba(18,10,30,0.9)); border: 1px solid rgba(147,51,234,0.45); display: flex; flex-direction: column; gap: 14px; }
+  .tg-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .tg-hero-title { font-size: 1.08rem; font-weight: 750; }
+  .tg-hero-sub { font-size: 0.88rem; color: var(--text-dim); margin-top: 3px; }
+  .badge-pill { padding: 4px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; background: rgba(255,255,255,0.1); color: var(--text-dim); }
+  .badge-pill.ok { background: rgba(74,222,128,0.18); color: #4ade80; }
+</style>

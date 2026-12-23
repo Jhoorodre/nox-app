@@ -14,7 +14,14 @@
   } from '../lib/types';
   import Icon from './Icon.svelte';
   import StoragePanel from './StoragePanel.svelte';
-  import VideoPlayer from './VideoPlayer.svelte';
+  import SettingsAppearance from './settings/SettingsAppearance.svelte';
+  import SettingsPerformance from './settings/SettingsPerformance.svelte';
+  import SettingsLibrary from './settings/SettingsLibrary.svelte';
+  import SettingsReader from './settings/SettingsReader.svelte';
+  import SettingsPlayer from './settings/SettingsPlayer.svelte';
+  import SettingsTelegram from './settings/SettingsTelegram.svelte';
+
+  let showSyncHelp = $state(false);
 
   interface Props {
     t: Record<string, string>;
@@ -255,15 +262,34 @@
     </div>
 
     <div class="more-group-card settings-list-card" style="margin-top:12px">
-      <button class="pref-row highlight" onclick={onOpenSync}>
+      <div class="pref-row highlight" style="cursor:pointer" onclick={onOpenSync} role="button" tabindex="0" onkeydown={(e) => e.key === 'Enter' && onOpenSync()}>
         <span class="pref-icon"><Icon name="sync" size={22} /></span>
         <span class="pref-copy">
-          <span class="pref-title">Sincronização entre dispositivos</span>
-          <span class="pref-sub">Abrir pareamento local SPAKE2 + Ed25519 (Android, Linux e Windows)</span>
+          <span class="pref-title">Sincronização entre celular e computador</span>
+          <span class="pref-sub">Mantenha sua biblioteca, histórico e progresso sincronizados entre o Project Nox no Android, Windows e Linux.</span>
         </span>
+        <button class="icon-btn" title="Como funciona a sincronização" aria-label="Ajuda da sincronização" onclick={(e) => { e.stopPropagation(); showSyncHelp = true; }}>?</button>
         <Icon name="forward" size={18} />
-      </button>
+      </div>
     </div>
+    {#if showSyncHelp}
+      <div class="modal-backdrop" role="dialog" aria-modal="true">
+        <div class="modal-card" style="width:min(520px,92vw);display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <h3 style="margin:0">Sincronização entre celular e computador</h3>
+            <button class="icon-btn" onclick={() => (showSyncHelp = false)}><Icon name="close" size={18} /></button>
+          </div>
+          <p style="margin:0;color:var(--text-dim);line-height:1.55;font-size:0.9rem">
+            <strong>Compatibilidade:</strong> Project Nox no Android, Windows e Linux na mesma rede Wi-Fi ou cabo.<br/>
+            <strong>Como conectar:</strong> Abra a sincronização nos dois dispositivos, escolha o dispositivo encontrado ou informe o código de pareamento.<br/>
+            <strong>O que é sincronizado:</strong> Biblioteca, categorias, histórico, progresso de leitura/episódios, XP e conquistas.<br/>
+            <strong>Conflitos:</strong> Na primeira sincronização você escolhe manter os dados do Celular, do Computador ou Unificar — com cópia de segurança automática antes.<br/>
+            <strong>Privacidade:</strong> Tudo acontece diretamente na sua rede local, sem depender de nuvem externa.
+          </p>
+          <button class="btn btn-primary" onclick={() => (showSyncHelp = false)}>Entendi</button>
+        </div>
+      </div>
+    {/if}
   {:else}
     <div class="settings-sub-header">
       <button class="btn btn-ghost btn-sm" onclick={() => onCategoryChange('main')}>
@@ -274,160 +300,31 @@
     </div>
 
     {#if category === 'appearance'}
-      <div class="surface-card settings-section-card">
-        <div>
-          <div class="setting-label">{t.theme}</div>
-          <div class="chip-row">
-            <button class="chip" class:active={theme === 'amoled'} onclick={() => onThemeChange('amoled')}>{t.amoledBlack} (Padrão)</button>
-            <button class="chip" class:active={theme === 'obsidian'} onclick={() => onThemeChange('obsidian')}>{t.obsidianPurple}</button>
-            <button class="chip" class:active={theme === 'light'} onclick={() => onThemeChange('light')}>{t.lightTheme}</button>
-          </div>
-        </div>
-        <div class="pref-divider"></div>
-        <div>
-          <div class="setting-label">Posição da barra de navegação (exclusivo deste dispositivo)</div>
-          <div class="chip-row">
-            {#each [
-              ['bottom_floating', 'Inferior flutuante (Padrão)'],
-              ['top', 'Superior'],
-              ['left', 'Lateral esquerda'],
-              ['right', 'Lateral direita'],
-            ] as [pos, lbl]}
-              <button class="chip" class:active={navPosition === pos} onclick={() => onNavPositionChange(pos as NavPosition)}>{lbl}</button>
-            {/each}
-          </div>
-        </div>
-        <div class="setting-toggle-row">
-          <span>Ocultar barra automaticamente ao rolar para baixo</span>
-          <button aria-label="Ocultação automática da barra" class="nox-switch" class:on={navAutoHide} onclick={() => onNavAutoHideChange(!navAutoHide)}></button>
-        </div>
-        <div class="pref-divider"></div>
-        <div>
-          <div class="setting-label">{t.layout}</div>
-          <div class="chip-row">
-            {#each ['Nox', 'Yōkai', 'Tadami', 'Komikku', 'Mihon'] as LayoutStyle[] as ly}
-              <button class="chip" class:active={layout === ly} onclick={() => onLayoutChange(ly)}>{ly}</button>
-            {/each}
-          </div>
-        </div>
-        <div>
-          <div class="setting-label">{t.language}</div>
-          <select class="nox-select" value={locale} onchange={(e) => onLocaleChange((e.target as HTMLSelectElement).value as LocaleCode)}>
-            {#each LOCALE_LIST as loc}
-              <option value={loc.code}>{loc.label}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="pref-divider"></div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Mover Histórico para Mais</span>
-            <div class="setting-sub">Remove Histórico da barra inferior e mantém acesso em Mais.</div>
-          </div>
-          <button aria-label="Mover Histórico para Mais" class="nox-switch" class:on={moveHistoryToMore} onclick={() => onMoveHistoryChange(!moveHistoryToMore)}></button>
-        </div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Ocultar aba Feed</span>
-            <div class="setting-sub">Remove a aba Feed de Explorar sem apagar pesquisas salvas.</div>
-          </div>
-          <button aria-label="Ocultar aba Feed" class="nox-switch" class:on={hideFeedTab} onclick={() => onHideFeedChange(!hideFeedTab)}></button>
-        </div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Exibir pesquisas anteriores</span>
-            <div class="setting-sub">Mostra pesquisas salvas anteriormente no Feed sem apagá-las ao desativar.</div>
-          </div>
-          <button aria-label="Exibir pesquisas anteriores" class="nox-switch" class:on={showSavedSearches} onclick={() => onShowSavedSearchesChange(!showSavedSearches)}></button>
-        </div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Ocultar categoria Light Novels</span>
-            <div class="setting-sub">Esconde a aba Light Novel dos seletores principais.</div>
-          </div>
-          <button aria-label="Ocultar categoria Light Novels" class="nox-switch" class:on={hideNovels} onclick={() => onHideNovelsChange(!hideNovels)}></button>
-        </div>
-      </div>
+      <SettingsAppearance
+        {theme} {onThemeChange}
+        {layout} {onLayoutChange}
+        {navPosition} {onNavPositionChange}
+        {navAutoHide} {onNavAutoHideChange}
+        {uiScaleMode} {effectiveUiScale} {onUiScaleChange}
+        {locale} {onLocaleChange}
+        {moveHistoryToMore} {onMoveHistoryChange}
+        {hideFeedTab} {onHideFeedChange}
+        {showSavedSearches} {onShowSavedSearchesChange}
+        {hideNovels} {onHideNovelsChange}
+        {onNotify}
+      />
 
     {:else if category === 'performance'}
-      <div class="surface-card settings-section-card">
-        <div>
-          <div class="setting-label">Escala da interface ({Math.round(effectiveUiScale * 100)}%)</div>
-          <div class="setting-sub" style="margin-bottom:8px">O modo Automático considera resolução e DPI do sistema operacional sem duplicar escala.</div>
-          <div class="chip-row">
-            {#each ['auto', '100', '110', '125', '150', '175', '200'] as sc}
-              <button class="chip" class:active={uiScaleMode === sc} onclick={() => onUiScaleChange(sc as UiScaleMode)}>{sc === 'auto' ? 'Automático' : `${sc}%`}</button>
-            {/each}
-          </div>
-        </div>
-        <div class="pref-divider"></div>
-        <div class="setting-sub">
-          Animações cósmicas são pausadas automaticamente quando a janela fica oculta ou minimizada para reduzir uso de CPU/GPU.
-        </div>
-      </div>
+      <SettingsPerformance {uiScaleMode} {effectiveUiScale} {onUiScaleChange} {onNotify} />
 
     {:else if category === 'library'}
-      <div class="surface-card settings-section-card">
-        <div class="setting-toggle-row">
-          <div>
-            <span>{t.hideDuplicates}</span>
-            <div class="setting-sub">Evita duplicatas globais por tipo durante a adição à biblioteca.</div>
-          </div>
-          <button aria-label={t.hideDuplicates} class="nox-switch" class:on={skipDuplicates} onclick={() => onSkipDuplicatesChange(!skipDuplicates)}></button>
-        </div>
-      </div>
+      <SettingsLibrary {skipDuplicates} {onSkipDuplicatesChange} {onNotify} />
 
     {:else if category === 'reader'}
-      <div class="surface-card settings-section-card">
-        <p class="setting-sub" style="margin:0">
-          O modo de leitura (Webtoon, RTL, LTR, Vertical paginado, Dupla), ajuste de imagem (Largura, Altura, Página, Original) e controles de zoom/brilho/contraste ficam acessíveis diretamente dentro do leitor e são persistidos automaticamente.
-        </p>
-      </div>
+      <SettingsReader {onNotify} />
 
     {:else if category === 'player'}
-      <div class="surface-card settings-section-card">
-        <VideoPlayer sourceUrl={playerOpenUrl} title={playerOpenTitle} />
-        <div class="pref-divider"></div>
-        <div class="setting-toggle-row">
-          <div>
-            <strong>Streaming P2P / BitTorrent (Opcional)</strong>
-            <div class="setting-sub">Desativado por padrão. Ativar conecta-se à rede P2P e pode expor seu IP aos peers.</div>
-          </div>
-          <button
-            aria-label="Ativar streaming BitTorrent P2P"
-            class="nox-switch"
-            class:on={p2pEnabled}
-            onclick={async () => {
-              const next = !p2pEnabled;
-              if (next && !p2pAck) {
-                p2pMsg = 'Confirme o aviso de privacidade P2P abaixo antes de ativar.';
-                return;
-              }
-              try {
-                await invoke('torrent_set_policy', {
-                  policy: {
-                    p2pEnabled: next,
-                    privacyAcknowledged: p2pAck,
-                    maxConnections: 40,
-                    maxDownloadKbps: 0,
-                    maxUploadKbps: 256,
-                    maxCacheMb: 2048,
-                  },
-                });
-                p2pEnabled = next;
-                p2pMsg = next ? 'Motor BitTorrent (librqbit loopback) habilitado.' : 'Motor BitTorrent desativado e sessões encerradas.';
-              } catch (e) {
-                p2pMsg = typeof e === 'string' ? e : 'Erro configurando política P2P.';
-              }
-            }}
-          ></button>
-        </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;color:var(--text-muted)">
-          <input type="checkbox" bind:checked={p2pAck} />
-          <span>Entendo que o tráfego BitTorrent é ponto-a-ponto e pode expor meu endereço IP.</span>
-        </label>
-        {#if p2pMsg}<div style="font-size:0.84rem;color:var(--accent)">{p2pMsg}</div>{/if}
-      </div>
+      <SettingsPlayer {playerOpenUrl} {playerOpenTitle} {onNotify} />
 
     {:else if category === 'downloads'}
       <div class="surface-card settings-section-card">
@@ -441,138 +338,7 @@
       </div>
 
     {:else if category === 'telegram'}
-      <!-- Progressive step-by-step wizard (Section 23 — NEVER dump 6 fields simultaneously!) -->
-      <div class="surface-card settings-section-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-          <div style="font-weight:700;font-size:1.05rem">Assistente Telegram</div>
-          <span class="count-pill">{telegramInfo?.libraryLoaded ? `TDLib ${telegramInfo.tdlibVersion}` : 'TDLib indisponível'}</span>
-        </div>
-
-        <div class="wizard-steps">
-          {#each [
-            ['overview', '1. Status'],
-            ['credentials', '2. API'],
-            ['method', '3. Método'],
-            ['code', '4. Código'],
-            ['connected', '5. Concluído'],
-          ] as [st, lbl]}
-            <span class="wizard-pill" class:active={tgStep === st || (tgStep === 'phone' && st === 'method') || (tgStep === '2fa' && st === 'code')}>{lbl}</span>
-          {/each}
-        </div>
-
-        {#if tgStep === 'overview'}
-          <p class="setting-sub" style="margin:0;line-height:1.5">
-            {telegramInfo?.detail ?? 'Conecte sua conta oficial do Telegram para backup em nuvem (Telegram Nuvem) e fontes de canais.'}
-          </p>
-          <div style="display:flex;gap:10px;flex-wrap:wrap">
-            <button class="btn btn-primary" onclick={() => (tgStep = 'credentials')}>
-              <span>Iniciar configuração</span>
-            </button>
-            <button class="btn btn-tonal" onclick={onRefreshTelegram}>Atualizar status</button>
-          </div>
-
-        {:else if tgStep === 'credentials'}
-          <p class="setting-sub" style="margin:0">Passo 1: Informe seu API ID e API Hash (salvos apenas localmente no cofre seguro do dispositivo).</p>
-          <div style="display:flex;flex-direction:column;gap:10px;max-width:460px">
-            <input class="nox-input" placeholder="API ID numérico (ex.: 12345678)" bind:value={tgApiId} />
-            <input class="nox-input" type="password" placeholder="API Hash" bind:value={tgApiHash} />
-          </div>
-          <div style="display:flex;gap:8px">
-            <button class="btn btn-ghost" onclick={() => (tgStep = 'overview')}>Voltar</button>
-            <button class="btn btn-primary" disabled={tgBusy || !tgApiId.trim() || !tgApiHash.trim()} onclick={async () => {
-              const idNum = parseInt(tgApiId, 10);
-              if (!Number.isFinite(idNum)) { tgStatusMsg = 'API ID precisa ser numérico.'; return; }
-              tgBusy = true;
-              try {
-                await invoke('save_api_secret', { key: 'telegram_api_id', value: String(idNum) });
-                await invoke('save_api_secret', { key: 'telegram_api_hash', value: tgApiHash.trim() });
-                await invoke('telegram_start_session', { apiId: idNum, apiHash: tgApiHash.trim() });
-                onRefreshTelegram();
-                tgStatusMsg = 'Sessão TDLib inicializada localmente.';
-                tgStep = 'method';
-              } catch (e) {
-                tgStatusMsg = typeof e === 'string' ? e : 'Erro iniciando TDLib.';
-              } finally { tgBusy = false; }
-            }}>Avançar</button>
-          </div>
-
-        {:else if tgStep === 'method'}
-          <p class="setting-sub" style="margin:0">Passo 2: Escolha como autenticar sua conta.</p>
-          <div style="display:flex;gap:10px;flex-wrap:wrap">
-            <button class="btn btn-primary" onclick={async () => {
-              tgBusy = true;
-              try {
-                await invoke('telegram_send', { request: { '@type': 'requestQrCodeAuthentication', other_user_ids: [] } });
-                const ev = await invoke<any>('telegram_poll', { timeoutMs: 1200 });
-                tgStatusMsg = ev ? `Evento TDLib: ${ev['@type']}` : 'QR solicitado; escaneie no app oficial.';
-                tgStep = 'connected';
-              } catch (e) { tgStatusMsg = typeof e === 'string' ? e : 'Erro no fluxo QR.'; }
-              finally { tgBusy = false; }
-            }}>Login via QR Code</button>
-            <button class="btn btn-tonal" onclick={() => (tgStep = 'phone')}>Entrar com telefone</button>
-            <button class="btn btn-ghost" onclick={() => (tgStep = 'credentials')}>Voltar</button>
-          </div>
-
-        {:else if tgStep === 'phone'}
-          <p class="setting-sub" style="margin:0">Informe seu número no formato internacional.</p>
-          <input class="nox-input" style="max-width:300px" placeholder="+55 11 99999-9999" bind:value={tgPhone} />
-          <div style="display:flex;gap:8px">
-            <button class="btn btn-ghost" onclick={() => (tgStep = 'method')}>Voltar</button>
-            <button class="btn btn-primary" disabled={!tgPhone.trim()} onclick={async () => {
-              try {
-                await invoke('telegram_send', { request: { '@type': 'setAuthenticationPhoneNumber', phone_number: tgPhone.trim() } });
-                tgStatusMsg = 'Código solicitado via Telegram.';
-                tgStep = 'code';
-              } catch (e) { tgStatusMsg = String(e); }
-            }}>Enviar código</button>
-          </div>
-
-        {:else if tgStep === 'code'}
-          <p class="setting-sub" style="margin:0">Digite o código recebido no Telegram.</p>
-          <input class="nox-input" style="max-width:220px" placeholder="Código numérico" bind:value={tgCode} />
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-ghost" onclick={() => (tgStep = 'phone')}>Voltar</button>
-            <button class="btn btn-primary" disabled={!tgCode.trim()} onclick={async () => {
-              try {
-                await invoke('telegram_send', { request: { '@type': 'checkAuthenticationCode', code: tgCode.trim() } });
-                tgStatusMsg = 'Código verificado.';
-                tgStep = 'connected';
-              } catch (e) { tgStatusMsg = String(e); }
-            }}>Validar código</button>
-            <button class="btn btn-tonal" onclick={() => (tgStep = '2fa')}>Minha conta exige senha 2FA</button>
-          </div>
-
-        {:else if tgStep === '2fa'}
-          <p class="setting-sub" style="margin:0">Informe sua senha de verificação em duas etapas (2FA).</p>
-          <input class="nox-input" style="max-width:300px" type="password" placeholder="Senha 2FA" bind:value={tgPassword} />
-          <div style="display:flex;gap:8px">
-            <button class="btn btn-ghost" onclick={() => (tgStep = 'code')}>Voltar</button>
-            <button class="btn btn-primary" disabled={!tgPassword} onclick={async () => {
-              try {
-                await invoke('telegram_send', { request: { '@type': 'checkAuthenticationPassword', password: tgPassword } });
-                tgStatusMsg = 'Senha 2FA enviada.';
-                tgStep = 'connected';
-              } catch (e) { tgStatusMsg = String(e); }
-            }}>Confirmar 2FA</button>
-          </div>
-
-        {:else if tgStep === 'connected'}
-          <p class="setting-sub" style="margin:0">Configure o modo padrão de envio para Telegram Nuvem.</p>
-          <select class="nox-select" style="max-width:320px" bind:value={tgUploadMode}>
-            <option value="original">Upload: Original</option>
-            <option value="translated">Upload: Traduzido</option>
-            <option value="both">Upload: Ambos</option>
-            <option value="translatedWhenAuto">Upload: Traduzido quando Auto</option>
-          </select>
-          <div style="display:flex;gap:8px">
-            <button class="btn btn-tonal" onclick={() => (tgStep = 'overview')}>Voltar ao início</button>
-          </div>
-        {/if}
-
-        {#if tgStatusMsg}
-          <div style="font-size:0.86rem;color:var(--accent)">{tgStatusMsg}</div>
-        {/if}
-      </div>
+      <SettingsTelegram {telegramInfo} {onRefreshTelegram} {onNotify} />
 
     {:else if category === 'translation'}
       <div class="surface-card settings-section-card">

@@ -109,6 +109,8 @@ export interface InstalledExt {
   repoUrl: string;
   iconUrl?: string;
   iconPath?: string;
+  mediaType?: ContentType;
+  isNsfw?: boolean;
   sources: RepoSource[];
   installedAt: string;
 }

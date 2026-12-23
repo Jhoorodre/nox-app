@@ -310,12 +310,21 @@ pub fn tdlib_candidates() -> Vec<PathBuf> {
             cands.push(dir.join("lib").join(name));
             cands.push(dir.join("resources").join("tdlib").join(name));
             cands.push(dir.join("../lib").join(name));
+            cands.push(dir.join("../share/project-nox-desktop/resources/tdlib").join(name));
         }
     }
     if let Ok(appdir) = std::env::var("APPDIR") {
         cands.push(PathBuf::from(&appdir).join("usr/lib").join(name));
+        cands.push(PathBuf::from(&appdir).join("usr/lib/tdlib").join(name));
         cands.push(PathBuf::from(&appdir).join("usr/bin/resources/tdlib").join(name));
+        cands.push(PathBuf::from(&appdir).join("usr/share/project-nox-desktop/resources/tdlib").join(name));
     }
+    #[cfg(target_os = "linux")]
+    {
+        cands.push(PathBuf::from("/app/lib").join(name));
+        cands.push(PathBuf::from("/app/share/project-nox-desktop/resources/tdlib").join(name));
+    }
+    cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("tdlib").join(name));
     cands.push(PathBuf::from(name));
     cands
 }

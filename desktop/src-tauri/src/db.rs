@@ -20,8 +20,30 @@ pub struct InstalledExtension {
     pub icon_url: String,
     #[serde(default)]
     pub icon_path: String,
+    #[serde(default = "default_media_type")]
+    pub media_type: String,
+    #[serde(default)]
+    pub is_nsfw: bool,
     pub sources: Vec<RepoSource>,
     pub installed_at: String,
+}
+
+fn default_media_type() -> String {
+    "manga".to_string()
+}
+
+pub fn infer_extension_media_type(pkg_name: &str, repo_url: &str, ext_class: &str, hint: &str) -> String {
+    let pkg = pkg_name.to_ascii_lowercase();
+    let repo = repo_url.to_ascii_lowercase();
+    let cls = ext_class.to_ascii_lowercase();
+    let h = hint.to_ascii_lowercase();
+    if pkg.contains("animeextension") || repo.contains("anime-extensoes") || cls.contains("animeextension") || h == "anime" {
+        "anime".to_string()
+    } else if repo.contains("novel-extensoes") || repo.contains("lnreader") || cls == "novel-js" || h == "novel" {
+        "novel".to_string()
+    } else {
+        "manga".to_string()
+    }
 }
 
 pub struct AppDb {
@@ -80,7 +102,9 @@ impl AppDb {
                 sources_json TEXT NOT NULL,
                 installed_at TEXT NOT NULL,
                 icon_url TEXT NOT NULL DEFAULT '',
-                icon_path TEXT NOT NULL DEFAULT ''
+                icon_path TEXT NOT NULL DEFAULT '',
+                media_type TEXT NOT NULL DEFAULT 'manga',
+                is_nsfw INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS library_items (
                 stable_id TEXT PRIMARY KEY,
@@ -138,6 +162,43 @@ impl AppDb {
         let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_url TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_path TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN is_nsfw INTEGER NOT NULL DEFAULT 0", []);
+        // Reclassify legacy installed extensions safely by pkg_name / repo_url / ext_class
+        let _ = conn.execute(
+            "UPDATE installed_extensions SET media_type = 'anime'
+             WHERE media_type != 'anime' AND (
+                 lower(pkg_name) LIKE '%animeextension%' OR
+                 lower(repo_url) LIKE '%anime-extensoes%' OR
+                 lower(ext_class) LIKE '%animeextension%'
+             )",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE installed_extensions SET media_type = 'novel'
+             WHERE media_type != 'novel' AND (
+                 lower(repo_url) LIKE '%novel-extensoes%' OR
+                 lower(repo_url) LIKE '%lnreader%' OR
+                 lower(ext_class) = 'novel-js'
+             )",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE extension_repos SET media_type = 'anime' WHERE lower(url) LIKE '%anime-extensoes%'",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE extension_repos SET media_type = 'novel' WHERE lower(url) LIKE '%novel-extensoes%' OR lower(url) LIKE '%lnreader%'",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE repo_catalog_cache SET media_type = 'anime' WHERE lower(repo_url) LIKE '%anime-extensoes%'",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE repo_catalog_cache SET media_type = 'novel' WHERE lower(repo_url) LIKE '%novel-extensoes%' OR lower(repo_url) LIKE '%lnreader%'",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -306,17 +367,19 @@ impl AppDb {
     pub fn upsert_extension(&self, ext: &InstalledExtension) -> Result<(), String> {
         let sources_json =
             serde_json::to_string(&ext.sources).map_err(|e| format!("JSON error: {e}"))?;
+        let media = infer_extension_media_type(&ext.pkg_name, &ext.repo_url, &ext.ext_class, &ext.media_type);
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         conn.execute(
             "INSERT INTO installed_extensions (
                 pkg_name, name, version_name, version_code, apk_sha256,
                 trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
-                icon_url, icon_path
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                icon_url, icon_path, media_type, is_nsfw
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             ON CONFLICT(pkg_name) DO UPDATE SET
                 name=?2, version_name=?3, version_code=?4, apk_sha256=?5,
                 trust_origin=?6, jar_path=?7, ext_class=?8, repo_url=?9,
-                sources_json=?10, installed_at=?11, icon_url=?12, icon_path=?13",
+                sources_json=?10, installed_at=?11, icon_url=?12, icon_path=?13,
+                media_type=?14, is_nsfw=?15",
             params![
                 ext.pkg_name,
                 ext.name,
@@ -330,7 +393,9 @@ impl AppDb {
                 sources_json,
                 ext.installed_at,
                 ext.icon_url,
-                ext.icon_path
+                ext.icon_path,
+                media,
+                if ext.is_nsfw { 1i64 } else { 0i64 }
             ],
         )
         .map_err(|e| format!("Erro salvando extensão: {e}"))?;
@@ -338,39 +403,59 @@ impl AppDb {
     }
 
     pub fn list_extensions(&self) -> Result<Vec<InstalledExtension>, String> {
+        self.list_extensions_by_media(None)
+    }
+
+    pub fn list_extensions_by_media(&self, media_type: Option<&str>) -> Result<Vec<InstalledExtension>, String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT pkg_name, name, version_name, version_code, apk_sha256,
-                        trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
-                        icon_url, icon_path
-                 FROM installed_extensions ORDER BY name ASC",
-            )
-            .map_err(|e| format!("Erro preparando query: {e}"))?;
-        let rows = stmt
-            .query_map([], |row| {
-                let sj: String = row.get(9)?;
-                let sources: Vec<RepoSource> = serde_json::from_str(&sj).unwrap_or_default();
-                Ok(InstalledExtension {
-                    pkg_name: row.get(0)?,
-                    name: row.get(1)?,
-                    version_name: row.get(2)?,
-                    version_code: row.get(3)?,
-                    apk_sha256: row.get(4)?,
-                    trust_origin: row.get(5)?,
-                    jar_path: row.get(6)?,
-                    ext_class: row.get(7)?,
-                    repo_url: row.get(8)?,
-                    sources,
-                    installed_at: row.get(10)?,
-                    icon_url: row.get(11).unwrap_or_default(),
-                    icon_path: row.get(12).unwrap_or_default(),
-                })
+        let mapper = |row: &rusqlite::Row<'_>| {
+            let sj: String = row.get(9)?;
+            let sources: Vec<RepoSource> = serde_json::from_str(&sj).unwrap_or_default();
+            let pkg_name: String = row.get(0)?;
+            let repo_url: String = row.get(8)?;
+            let ext_class: String = row.get(7)?;
+            let raw_media: String = row.get(13).unwrap_or_else(|_| "manga".into());
+            Ok(InstalledExtension {
+                media_type: infer_extension_media_type(&pkg_name, &repo_url, &ext_class, &raw_media),
+                pkg_name,
+                name: row.get(1)?,
+                version_name: row.get(2)?,
+                version_code: row.get(3)?,
+                apk_sha256: row.get(4)?,
+                trust_origin: row.get(5)?,
+                jar_path: row.get(6)?,
+                ext_class,
+                repo_url,
+                sources,
+                installed_at: row.get(10)?,
+                icon_url: row.get(11).unwrap_or_default(),
+                icon_path: row.get(12).unwrap_or_default(),
+                is_nsfw: row.get::<_, i64>(14).unwrap_or(0) != 0,
             })
-            .map_err(|e| format!("Erro listando extensões: {e}"))?;
+        };
         let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(|e| format!("Erro lendo linha: {e}"))?);
+        if let Some(mt) = media_type {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT pkg_name, name, version_name, version_code, apk_sha256,
+                            trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
+                            icon_url, icon_path, media_type, is_nsfw
+                     FROM installed_extensions WHERE media_type = ?1 ORDER BY name ASC",
+                )
+                .map_err(|e| format!("Erro preparando query: {e}"))?;
+            let rows = stmt.query_map(params![mt], mapper).map_err(|e| format!("Erro listando extensões: {e}"))?;
+            for r in rows { out.push(r.map_err(|e| format!("Erro lendo linha: {e}"))?); }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT pkg_name, name, version_name, version_code, apk_sha256,
+                            trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
+                            icon_url, icon_path, media_type, is_nsfw
+                     FROM installed_extensions ORDER BY name ASC",
+                )
+                .map_err(|e| format!("Erro preparando query: {e}"))?;
+            let rows = stmt.query_map([], mapper).map_err(|e| format!("Erro listando extensões: {e}"))?;
+            for r in rows { out.push(r.map_err(|e| format!("Erro lendo linha: {e}"))?); }
         }
         Ok(out)
     }

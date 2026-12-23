@@ -12,6 +12,7 @@ data class AxmlMetadata(
     val nsfw: Int = 0,
     val contentWarning: Int = 0,
     val extensionLib: String = "",
+    val iconResId: Int = 0,
 )
 
 /**
@@ -40,6 +41,7 @@ object AxmlParser {
         var versionCode = 0L
         var versionName = ""
         var appLabel = ""
+        var iconResId = 0
         var extClass = ""
         var nsfw = 0
         var contentWarning = 0
@@ -102,6 +104,11 @@ object AxmlParser {
                             }
                             "application" -> {
                                 appLabel = attrs["label"]?.toString() ?: appLabel
+                                val iconVal = attrs["icon"]
+                                if (iconVal is Number) iconResId = iconVal.toInt()
+                                else if (iconVal is String && iconVal.startsWith("@")) {
+                                    iconVal.removePrefix("@").toIntOrNull()?.let { iconResId = it }
+                                }
                             }
                             "meta-data" -> {
                                 val k = attrs["name"]?.toString() ?: ""
@@ -125,6 +132,7 @@ object AxmlParser {
             versionCode = versionCode,
             versionName = versionName,
             appLabel = appLabel,
+            iconResId = iconResId,
             extensionClass = extClass,
             nsfw = nsfw,
             contentWarning = contentWarning,
