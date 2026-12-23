@@ -2556,4 +2556,12 @@
     <string name="translation_skipped_same_lang">Уже цільовою мовою (пропущено)</string>
     <string name="translation_action_force">Примусовий переклад</string>
     <string name="translation_action_reset_lang">Скинути визначення мови</string>
+    <string name="ext_external_menu">Зовнішні репозиторії та додатки</string>
+    <string name="ext_external_title">Зовнішні репозиторії</string>
+    <string name="ext_external_subtitle">Додайте HTTP-додатки Stremio/Nuvio, репозиторії Nuvio JS, CloudStream або індекси Aniyomi.</string>
+    <string name="ext_external_url_hint">URL репозиторію або маніфесту</string>
+    <string name="ext_external_format_label">Формат</string>
+    <string name="ext_external_auto_detect">Авто</string>
+    <string name="ext_external_add_action">Додати</string>
+    <string name="ext_external_empty">Зовнішні репозиторії не налаштовані.</string>
 </resources>

@@ -2553,4 +2553,12 @@
     <string name="translation_skipped_same_lang">すでに翻訳先の言語です（スキップ）</string>
     <string name="translation_action_force">翻訳を強制する</string>
     <string name="translation_action_reset_lang">言語検出をリセット</string>
+    <string name="ext_external_menu">外部リポジトリとアドオン</string>
+    <string name="ext_external_title">外部リポジトリ</string>
+    <string name="ext_external_subtitle">Stremio/Nuvio HTTPアドオン、Nuvio JS、CloudStream、Aniyomiインデックスを追加。</string>
+    <string name="ext_external_url_hint">リポジトリまたはマニフェストURL</string>
+    <string name="ext_external_format_label">形式</string>
+    <string name="ext_external_auto_detect">自動</string>
+    <string name="ext_external_add_action">追加</string>
+    <string name="ext_external_empty">外部リポジトリが設定されていません。</string>
 </resources>

@@ -120,10 +120,15 @@ class AndroidSourceManager(
         }
 
         scope.launch {
+            eu.kanade.tachiyomi.extension.external.ExternalEcosystemsBridge.initAsync(context)
+        }
+
+        scope.launch {
             combine(
                 extensionManager.installedExtensionsFlow,
                 novelExtensionManager.installedExtensions,
-            ) { mangaExtensions, novelExtensions ->
+                eu.kanade.tachiyomi.extension.external.ExternalEcosystemsBridge.animeSources,
+            ) { mangaExtensions, novelExtensions, externalAnimeSources ->
                 val mutableMap = newNativeSourcesMap()
                 val updatedFastMeta = HashMap<Long, FastSourceMeta>(64)
                 val stubsToRegister = ArrayList<StubSource>(64)
@@ -167,6 +172,21 @@ class AndroidSourceManager(
                         } catch (e: Throwable) {
                             logcat(LogPriority.ERROR, e) { "Failed to register novel source ${it.name}" }
                         }
+                    }
+                }
+                externalAnimeSources.forEach { extSource ->
+                    try {
+                        val existing = mutableMap[extSource.id]
+                        if (existing == null || existing is eu.kanade.tachiyomi.animesource.AnimeSource) {
+                            mutableMap[extSource.id] = extSource
+                            val stub = StubSource.from(extSource)
+                            if (stubSourcesMap[extSource.id] != stub) {
+                                stubsToRegister.add(stub)
+                            }
+                            updatedFastMeta[extSource.id] = FastSourceMeta("Anime", extSource.lang, extSource.name)
+                        }
+                    } catch (e: Throwable) {
+                        logcat(LogPriority.ERROR, e) { "Failed to register external source ${extSource.name}" }
                     }
                 }
                 if (stubsToRegister.isNotEmpty()) {

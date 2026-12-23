@@ -2567,4 +2567,12 @@
     <string name="translation_skipped_same_lang">已是目标语言（已跳过）</string>
     <string name="translation_action_force">强制翻译</string>
     <string name="translation_action_reset_lang">重置语言检测</string>
+    <string name="ext_external_menu">外部源与插件</string>
+    <string name="ext_external_title">外部源</string>
+    <string name="ext_external_subtitle">添加 Stremio/Nuvio HTTP 插件、Nuvio JS、CloudStream 仓库或 Aniyomi 索引。</string>
+    <string name="ext_external_url_hint">仓库或清单 URL</string>
+    <string name="ext_external_format_label">格式</string>
+    <string name="ext_external_auto_detect">自动</string>
+    <string name="ext_external_add_action">添加</string>
+    <string name="ext_external_empty">未配置外部源。</string>
 </resources>

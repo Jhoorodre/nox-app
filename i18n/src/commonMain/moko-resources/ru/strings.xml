@@ -2560,4 +2560,12 @@
     <string name="translation_skipped_same_lang">Уже на целевом языке (пропущено)</string>
     <string name="translation_action_force">Принудительный перевод</string>
     <string name="translation_action_reset_lang">Сбросить определение языка</string>
+    <string name="ext_external_menu">Внешние репозитории и дополнения</string>
+    <string name="ext_external_title">Внешние репозитории</string>
+    <string name="ext_external_subtitle">Добавьте HTTP-дополнения Stremio/Nuvio, репозитории Nuvio JS, CloudStream или индексы Aniyomi.</string>
+    <string name="ext_external_url_hint">URL репозитория или манифеста</string>
+    <string name="ext_external_format_label">Формат</string>
+    <string name="ext_external_auto_detect">Авто</string>
+    <string name="ext_external_add_action">Добавить</string>
+    <string name="ext_external_empty">Внешние репозитории не настроены.</string>
 </resources>

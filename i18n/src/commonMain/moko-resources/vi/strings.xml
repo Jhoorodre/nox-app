@@ -2557,4 +2557,12 @@
     <string name="translation_skipped_same_lang">Đã ở ngôn ngữ đích (bỏ qua)</string>
     <string name="translation_action_force">Buộc dịch</string>
     <string name="translation_action_reset_lang">Đặt lại phát hiện ngôn ngữ</string>
+    <string name="ext_external_menu">Kho lưu trữ &amp; tiện ích mở rộng ngoài</string>
+    <string name="ext_external_title">Kho lưu trữ ngoài</string>
+    <string name="ext_external_subtitle">Thêm tiện ích HTTP Stremio/Nuvio, kho Nuvio JS, CloudStream hoặc chỉ mục Aniyomi.</string>
+    <string name="ext_external_url_hint">URL kho lưu trữ hoặc manifest</string>
+    <string name="ext_external_format_label">Định dạng</string>
+    <string name="ext_external_auto_detect">Tự động</string>
+    <string name="ext_external_add_action">Thêm</string>
+    <string name="ext_external_empty">Chưa cấu hình kho lưu trữ ngoài nào.</string>
 </resources>

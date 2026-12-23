@@ -2560,4 +2560,12 @@
     <string name="translation_skipped_same_lang">Sudah dalam bahasa tujuan (dilewati)</string>
     <string name="translation_action_force">Paksa terjemahan</string>
     <string name="translation_action_reset_lang">Atur ulang deteksi bahasa</string>
+    <string name="ext_external_menu">Repositori &amp; add-on eksternal</string>
+    <string name="ext_external_title">Repositori eksternal</string>
+    <string name="ext_external_subtitle">Tambahkan add-on HTTP Stremio/Nuvio, repo Nuvio JS, CloudStream, atau indeks Aniyomi.</string>
+    <string name="ext_external_url_hint">URL repositori atau manifes</string>
+    <string name="ext_external_format_label">Format</string>
+    <string name="ext_external_auto_detect">Otomatis</string>
+    <string name="ext_external_add_action">Tambah</string>
+    <string name="ext_external_empty">Belum ada repositori eksternal.</string>
 </resources>

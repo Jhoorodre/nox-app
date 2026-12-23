@@ -2554,4 +2554,12 @@
     <string name="translation_skipped_same_lang">بالفعل باللغة المستهدفة (تم التخطي)</string>
     <string name="translation_action_force">فرض الترجمة</string>
     <string name="translation_action_reset_lang">إعادة تعيين اكتشاف اللغة</string>
+    <string name="ext_external_menu">المستودعات والإضافات الخارجية</string>
+    <string name="ext_external_title">المستودعات الخارجية</string>
+    <string name="ext_external_subtitle">أضف إضافات Stremio/Nuvio أو مستودعات Nuvio JS وCloudStream وفهارس Aniyomi.</string>
+    <string name="ext_external_url_hint">رابط المستودع أو البيان</string>
+    <string name="ext_external_format_label">التنسيق</string>
+    <string name="ext_external_auto_detect">تلقائي</string>
+    <string name="ext_external_add_action">إضافة</string>
+    <string name="ext_external_empty">لا توجد مستودعات خارجية مضافة.</string>
 </resources>

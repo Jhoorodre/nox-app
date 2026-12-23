@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.browse.components.BatchInstallLanguageSheet
 import eu.kanade.presentation.browse.components.BatchInstallProgressBanner
 import eu.kanade.presentation.browse.components.BatchInstallSummaryDialog
+import eu.kanade.presentation.browse.components.ExternalRepoManagerDialog
 import eu.kanade.presentation.browse.components.batchInstallConcurrencyLimit
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
@@ -39,6 +40,7 @@ import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_filter
 import tachiyomi.i18n.ext_batch_install_menu
 import tachiyomi.i18n.ext_confirm_remove
+import tachiyomi.i18n.ext_external_menu
 import tachiyomi.i18n.ext_remove
 import tachiyomi.i18n.extensionStores
 import tachiyomi.i18n.label_extensions
@@ -56,6 +58,7 @@ fun animeExtensionsTab(
     val batchProgress by extensionsViewModel.batchProgress.collectAsState()
     val batchSummary by extensionsViewModel.batchSummary.collectAsState()
     var showBatchSheet by remember { mutableStateOf(false) }
+    var showExternalRepoDialog by remember { mutableStateOf(false) }
     var privateExtensionToUninstall by remember { mutableStateOf<Extension?>(null) }
 
     return TabContent(
@@ -63,6 +66,10 @@ fun animeExtensionsTab(
         badgeNumber = state.updates.takeIf { it > 0 },
         searchEnabled = false,
         actions = listOf(
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.ext_external_menu),
+                onClick = { showExternalRepoDialog = true },
+            ),
             AppBar.OverflowAction(
                 title = stringResource(MR.strings.ext_batch_install_menu),
                 onClick = { showBatchSheet = true },
@@ -150,6 +157,13 @@ fun animeExtensionsTab(
                 onSelectRepo = extensionsViewModel::selectRepo,
                 onToggleGroupByRepo = extensionsViewModel::toggleGroupByRepo,
             )
+            }
+
+            if (showExternalRepoDialog) {
+                ExternalRepoManagerDialog(
+                    onOpenAniyomiStores = { _ -> navigator.push(ExtensionStoresScreen()) },
+                    onDismiss = { showExternalRepoDialog = false },
+                )
             }
 
             if (showBatchSheet) {

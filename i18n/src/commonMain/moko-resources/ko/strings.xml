@@ -2560,4 +2560,12 @@
     <string name="translation_skipped_same_lang">이미 대상 언어입니다 (건너뜀)</string>
     <string name="translation_action_force">번역 강제 실행</string>
     <string name="translation_action_reset_lang">언어 감지 초기화</string>
+    <string name="ext_external_menu">외부 저장소 및 애드온</string>
+    <string name="ext_external_title">외부 저장소</string>
+    <string name="ext_external_subtitle">Stremio/Nuvio HTTP 애드온, Nuvio JS, CloudStream 또는 Aniyomi 인덱스를 추가합니다.</string>
+    <string name="ext_external_url_hint">저장소 또는 매니페스트 URL</string>
+    <string name="ext_external_format_label">형식</string>
+    <string name="ext_external_auto_detect">자동</string>
+    <string name="ext_external_add_action">추가</string>
+    <string name="ext_external_empty">설정된 외부 저장소가 없습니다.</string>
 </resources>

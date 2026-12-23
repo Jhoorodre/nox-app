@@ -2564,4 +2564,12 @@
     <string name="translation_skipped_same_lang">Już w języku docelowym (pominięto)</string>
     <string name="translation_action_force">Wymuś tłumaczenie</string>
     <string name="translation_action_reset_lang">Resetuj wykrywanie języka</string>
+    <string name="ext_external_menu">Zewnętrzne repozytoria i dodatki</string>
+    <string name="ext_external_title">Zewnętrzne repozytoria</string>
+    <string name="ext_external_subtitle">Dodaj dodatki HTTP Stremio/Nuvio, repozytoria Nuvio JS, CloudStream lub indeksy Aniyomi.</string>
+    <string name="ext_external_url_hint">URL repozytorium lub manifestu</string>
+    <string name="ext_external_format_label">Format</string>
+    <string name="ext_external_auto_detect">Auto</string>
+    <string name="ext_external_add_action">Dodaj</string>
+    <string name="ext_external_empty">Brak skonfigurowanych zewnętrznych repozytoriów.</string>
 </resources>
