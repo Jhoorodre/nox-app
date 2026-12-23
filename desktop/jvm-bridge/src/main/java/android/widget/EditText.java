@@ -1,11 +1,13 @@
 package android.widget;
 
+import android.content.Context;
+import android.text.Editable;
 import android.text.TextWatcher;
 
-public class EditText {
+public class EditText extends TextView {
+    public EditText() { super(); }
+    public EditText(Context context) { super(context); }
     public void addTextChangedListener(TextWatcher watcher) {}
-    public void setText(CharSequence text) {}
-    public CharSequence getText() { return ""; }
-    public void setError(CharSequence error) {}
-    public void setInputType(int type) {}
+    public void setSelection(int index) {}
+    public void setSelection(int start, int stop) {}
 }

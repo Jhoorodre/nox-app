@@ -11,12 +11,13 @@ mod sync_service;
 mod telegram;
 mod translation;
 mod updater;
+mod webview;
 
 use crate::bridge::BridgeManager;
 use crate::db::{AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto};
 use crate::integrations::{
     get_telegram_status, load_local_secret, save_local_secret, send_discord_ipc_if_available,
-    validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity, TelegramStatusInfo,
+    validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
 };
 use crate::local_source::{
     ensure_canonical_under_root, list_archive_entries_safe, sanitize_novel_html,
@@ -75,6 +76,8 @@ struct ConvertedMeta {
     version_name: String,
     extension_class: String,
     apk_sha256: String,
+    #[serde(default)]
+    icon_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -303,6 +306,35 @@ async fn install_extension(
         vec![]
     };
 
+    // Persist local icon so Fontes/Busca/Favoritos/Historico never fall back to generic icon
+    let icons_dir = state.data_root.join("icons");
+    let _ = std::fs::create_dir_all(&icons_dir);
+    let mut persisted_icon_path = String::new();
+    if let Some(ref extracted) = meta.icon_path {
+        let ep = std::path::Path::new(extracted);
+        if ep.is_file() {
+            let ext_suffix = ep.extension().and_then(|e| e.to_str()).unwrap_or("png");
+            let dest = icons_dir.join(format!("{safe_pkg}.{ext_suffix}"));
+            if std::fs::copy(ep, &dest).is_ok() {
+                persisted_icon_path = dest.to_string_lossy().to_string();
+            }
+        }
+    }
+    if persisted_icon_path.is_empty() && !entry.icon_url.is_empty() {
+        if let Ok(data_url) = fetch_icon_data_url(&entry.icon_url, 15).await {
+            if let Some((header, b64)) = data_url.split_once(",") {
+                use base64::Engine;
+                if let Ok(raw_bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                    let ext_suffix = if header.contains("webp") { "webp" } else { "png" };
+                    let dest = icons_dir.join(format!("{safe_pkg}.{ext_suffix}"));
+                    if std::fs::write(&dest, raw_bytes).is_ok() {
+                        persisted_icon_path = dest.to_string_lossy().to_string();
+                    }
+                }
+            }
+        }
+    }
+
     let installed = InstalledExtension {
         pkg_name: meta.package_name,
         name: entry.name,
@@ -325,6 +357,8 @@ async fn install_extension(
         jar_path: jar_path.to_string_lossy().to_string(),
         ext_class: meta.extension_class,
         repo_url,
+        icon_url: entry.icon_url,
+        icon_path: persisted_icon_path,
         sources,
         installed_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -498,6 +532,122 @@ async fn get_bridge_status(state: State<'_, AppState>) -> Result<BridgeStatusDto
         jre_path,
         bridge_jar_path,
     })
+}
+
+#[tauri::command]
+async fn get_installed_extension_icon(
+    state: State<'_, AppState>,
+    pkg_name: String,
+) -> Result<String, String> {
+    let ext = state.db.get_extension(&pkg_name)?;
+    if !ext.icon_path.is_empty() {
+        let p = std::path::Path::new(&ext.icon_path);
+        if p.is_file() {
+            if let Ok(bytes) = std::fs::read(p) {
+                use base64::Engine;
+                let mime = if ext.icon_path.ends_with(".webp") { "image/webp" } else { "image/png" };
+                return Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
+            }
+        }
+    }
+    if !ext.icon_url.is_empty() {
+        if let Ok(data_url) = fetch_icon_data_url(&ext.icon_url, 15).await {
+            return Ok(data_url);
+        }
+    }
+    Ok(String::new())
+}
+
+#[tauri::command]
+async fn get_source_preferences(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+) -> Result<Value, String> {
+    call_ext(
+        &state,
+        &pkg_name,
+        "get_source_preferences",
+        json!({ "sourceId": source_id }),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn set_source_preference(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    key: String,
+    pref_type: String,
+    value: Value,
+) -> Result<Value, String> {
+    call_ext(
+        &state,
+        &pkg_name,
+        "set_source_preference",
+        json!({ "sourceId": source_id, "key": key, "type": pref_type, "value": value }),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn open_source_webview(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source_id: String,
+    url: String,
+    title: String,
+    user_agent: Option<String>,
+) -> Result<String, String> {
+    webview::open_isolated_webview(&app, &state.data_root, &source_id, &url, &title, user_agent.as_deref())
+}
+
+#[tauri::command]
+fn source_webview_action(
+    app: tauri::AppHandle,
+    source_id: String,
+    action: String,
+    url: Option<String>,
+) -> Result<(), String> {
+    webview::webview_action(&app, &source_id, &action, url.as_deref())
+}
+
+#[tauri::command]
+async fn sync_webview_cookies(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    url: String,
+) -> Result<Value, String> {
+    let cookies = webview::collect_cookies_for_url(&app, &source_id, &url)?;
+    let count = cookies.len();
+    let res = call_ext(
+        &state,
+        &pkg_name,
+        "set_cookies",
+        json!({ "url": url, "cookies": cookies }),
+    )
+    .await?;
+    Ok(json!({ "ok": true, "collected": count, "stored": res.get("stored").and_then(|v| v.as_u64()).unwrap_or(0) }))
+}
+
+#[tauri::command]
+async fn clear_source_cookies(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    url: String,
+) -> Result<Value, String> {
+    let _ = webview::clear_webview_profile(&app, &state.data_root, &source_id);
+    call_ext(&state, &pkg_name, "clear_cookies", json!({ "url": url })).await
+}
+
+#[tauri::command]
+async fn get_bridge_diagnostics(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    Ok(state.bridge.recent_diagnostics().await)
 }
 
 #[tauri::command]
@@ -940,6 +1090,7 @@ pub fn run() {
             remove_extension_repo,
             get_cached_repo_catalogs,
             fetch_extension_icon,
+            get_installed_extension_icon,
             list_installed_extensions,
             install_extension,
             remove_extension,
@@ -949,7 +1100,14 @@ pub fn run() {
             get_page_list,
             fetch_page_image,
             fetch_cover_image,
+            get_source_preferences,
+            set_source_preference,
+            open_source_webview,
+            source_webview_action,
+            sync_webview_cookies,
+            clear_source_cookies,
             get_bridge_status,
+            get_bridge_diagnostics,
             test_sandbox_sentinel,
             list_library,
             upsert_library_item,

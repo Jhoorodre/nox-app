@@ -16,6 +16,10 @@ pub struct InstalledExtension {
     pub jar_path: String,
     pub ext_class: String,
     pub repo_url: String,
+    #[serde(default)]
+    pub icon_url: String,
+    #[serde(default)]
+    pub icon_path: String,
     pub sources: Vec<RepoSource>,
     pub installed_at: String,
 }
@@ -74,7 +78,9 @@ impl AppDb {
                 ext_class TEXT NOT NULL,
                 repo_url TEXT NOT NULL,
                 sources_json TEXT NOT NULL,
-                installed_at TEXT NOT NULL
+                installed_at TEXT NOT NULL,
+                icon_url TEXT NOT NULL DEFAULT '',
+                icon_path TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS library_items (
                 stable_id TEXT PRIMARY KEY,
@@ -105,9 +111,11 @@ impl AppDb {
             );",
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
-        // Safe schema migrations for existing Marco 1/3 databases
+        // Safe schema migrations for existing Marco 1/3/4 databases
         let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
         let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_url TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_path TEXT NOT NULL DEFAULT ''", []);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -280,12 +288,13 @@ impl AppDb {
         conn.execute(
             "INSERT INTO installed_extensions (
                 pkg_name, name, version_name, version_code, apk_sha256,
-                trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
+                icon_url, icon_path
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             ON CONFLICT(pkg_name) DO UPDATE SET
                 name=?2, version_name=?3, version_code=?4, apk_sha256=?5,
                 trust_origin=?6, jar_path=?7, ext_class=?8, repo_url=?9,
-                sources_json=?10, installed_at=?11",
+                sources_json=?10, installed_at=?11, icon_url=?12, icon_path=?13",
             params![
                 ext.pkg_name,
                 ext.name,
@@ -297,7 +306,9 @@ impl AppDb {
                 ext.ext_class,
                 ext.repo_url,
                 sources_json,
-                ext.installed_at
+                ext.installed_at,
+                ext.icon_url,
+                ext.icon_path
             ],
         )
         .map_err(|e| format!("Erro salvando extensão: {e}"))?;
@@ -309,7 +320,8 @@ impl AppDb {
         let mut stmt = conn
             .prepare(
                 "SELECT pkg_name, name, version_name, version_code, apk_sha256,
-                        trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at
+                        trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
+                        icon_url, icon_path
                  FROM installed_extensions ORDER BY name ASC",
             )
             .map_err(|e| format!("Erro preparando query: {e}"))?;
@@ -329,6 +341,8 @@ impl AppDb {
                     repo_url: row.get(8)?,
                     sources,
                     installed_at: row.get(10)?,
+                    icon_url: row.get(11).unwrap_or_default(),
+                    icon_path: row.get(12).unwrap_or_default(),
                 })
             })
             .map_err(|e| format!("Erro listando extensões: {e}"))?;

@@ -14,6 +14,7 @@
     removeLabel: string;
     onInstall: (ext: RepoExtension) => void;
     onRemove: (pkgName: string) => void;
+    onSettings?: (ext: RepoExtension) => void;
   }
 
   let {
@@ -26,6 +27,7 @@
     removeLabel,
     onInstall,
     onRemove,
+    onSettings,
   }: Props = $props();
 
   let iconSrc = $state('');
@@ -82,6 +84,11 @@
   </div>
 
   <div class="ext-actions">
+    {#if isInstalled && onSettings}
+      <button class="icon-btn" title="Configurações da extensão" aria-label="Configurações da extensão" onclick={() => onSettings?.(ext)}>
+        <Icon name="settings" size={18} />
+      </button>
+    {/if}
     {#if isInstalled && !hasUpdate}
       <button class="btn btn-tonal btn-sm" onclick={() => onRemove(ext.pkgName)} disabled={busy}>
         {removeLabel}
@@ -102,21 +109,21 @@
   .ext-card {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 11px 13px;
-    border-radius: var(--radius-md);
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: 16px;
     background: var(--surface-glass);
     border: 1px solid var(--outline-variant);
     transition: border-color var(--transition-fast), background var(--transition-fast);
   }
   .ext-card:hover {
-    border-color: rgba(147, 51, 234, 0.45);
+    border-color: rgba(147, 51, 234, 0.48);
     background: var(--surface-high);
   }
   .ext-icon-box {
-    width: 42px;
-    height: 42px;
-    border-radius: 10px;
+    width: 52px;
+    height: 52px;
+    border-radius: 13px;
     overflow: hidden;
     flex-shrink: 0;
     background: linear-gradient(145deg, rgba(147, 51, 234, 0.35), rgba(46, 16, 101, 0.7));
@@ -131,7 +138,7 @@
     display: block;
   }
   .ext-monogram {
-    font-size: 17px;
+    font-size: 1.25rem;
     font-weight: 800;
     color: var(--on-primary);
   }
@@ -145,12 +152,12 @@
   .ext-title-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
   }
   .ext-name {
-    font-size: 14px;
-    font-weight: 600;
+    font-size: 1rem;
+    font-weight: 650;
     color: var(--text);
     white-space: nowrap;
     overflow: hidden;
@@ -159,19 +166,19 @@
   .ext-sub-row {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
+    gap: 8px;
+    font-size: 0.84rem;
     color: var(--text-dim);
     min-width: 0;
   }
   .lang-chip {
     display: inline-flex;
     align-items: center;
-    padding: 1px 6px;
-    border-radius: 5px;
-    background: rgba(147, 51, 234, 0.22);
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(147, 51, 234, 0.24);
     color: var(--secondary);
-    font-size: 10.5px;
+    font-size: 0.74rem;
     font-weight: 700;
     letter-spacing: 0.02em;
     flex-shrink: 0;
@@ -181,9 +188,9 @@
     flex-shrink: 0;
   }
   .ext-repo {
-    font-size: 11px;
+    font-size: 0.78rem;
     color: var(--text-dim);
-    opacity: 0.82;
+    opacity: 0.86;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -191,9 +198,9 @@
   .mini-badge {
     display: inline-flex;
     align-items: center;
-    padding: 1px 5px;
-    border-radius: 4px;
-    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 0.68rem;
     font-weight: 800;
     flex-shrink: 0;
   }
@@ -207,5 +214,8 @@
   }
   .ext-actions {
     flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 </style>

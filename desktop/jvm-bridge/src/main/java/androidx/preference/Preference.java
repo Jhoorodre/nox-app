@@ -34,4 +34,14 @@ public class Preference {
     public interface OnPreferenceChangeListener {
         boolean onPreferenceChange(Preference preference, Object newValue);
     }
+
+    public interface OnPreferenceClickListener {
+        boolean onPreferenceClick(Preference preference);
+    }
+    private OnPreferenceClickListener clickListener;
+    public void setOnPreferenceClickListener(OnPreferenceClickListener l) { this.clickListener = l; }
+    public OnPreferenceClickListener getOnPreferenceClickListener() { return clickListener; }
+    public void setSingleLineTitle(boolean singleLineTitle) {}
+    public void setIconSpaceReserved(boolean iconSpaceReserved) {}
+    public void setSelectable(boolean selectable) {}
 }

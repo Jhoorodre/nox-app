@@ -1,0 +1,262 @@
+<script lang="ts">
+  import type { LayoutStyle, NavPosition, NavTab } from '../lib/types';
+  import Icon from './Icon.svelte';
+
+  interface NavItem {
+    id: NavTab;
+    icon: string;
+    label: string;
+    badge?: number;
+  }
+
+  interface Props {
+    items: NavItem[];
+    active: NavTab;
+    position: NavPosition;
+    layoutStyle: LayoutStyle;
+    hidden?: boolean;
+    onSelect: (tab: NavTab) => void;
+    onOpenSync?: () => void;
+  }
+
+  let {
+    items,
+    active,
+    position = 'bottom_floating',
+    layoutStyle = 'Nox',
+    hidden = false,
+    onSelect,
+  }: Props = $props();
+
+  const isHorizontal = $derived(position === 'bottom_floating' || position === 'top');
+  const isTadami = $derived(layoutStyle === 'Tadami');
+  const isFloating = $derived(position === 'bottom_floating' && (layoutStyle === 'Nox' || layoutStyle === 'Tadami'));
+  const alwaysShowLabel = $derived(layoutStyle === 'Tadami' || position === 'left' || position === 'right' || position === 'top' || true);
+</script>
+
+<nav
+  class="nox-nav pos-{position}"
+  class:horizontal={isHorizontal}
+  class:vertical={!isHorizontal}
+  class:floating={isFloating}
+  class:tadami={isTadami}
+  class:docked={!isFloating && position === 'bottom_floating'}
+  class:nav-hidden={hidden}
+  aria-label="Navegação principal"
+>
+  <div class="nav-inner">
+    {#each items as item (item.id)}
+      <button
+        type="button"
+        class="nav-item"
+        class:active={active === item.id}
+        aria-current={active === item.id ? 'page' : undefined}
+        onclick={() => onSelect(item.id)}
+        title={item.label}
+      >
+        <span class="nav-pill">
+          <Icon name={item.icon} size={22} />
+          {#if item.badge && item.badge > 0}
+            <span class="nav-badge">{item.badge > 99 ? '99+' : item.badge}</span>
+          {/if}
+        </span>
+        {#if alwaysShowLabel || active === item.id}
+          <span class="nav-label">{item.label}</span>
+        {/if}
+      </button>
+    {/each}
+  </div>
+</nav>
+
+<style>
+  .nox-nav {
+    z-index: 40;
+    transition: transform 220ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+    will-change: transform, opacity;
+  }
+
+  /* === 1. Bottom Floating (DEFAULT — matches Android Nox/Tadami pill) === */
+  .nox-nav.pos-bottom_floating {
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%) translateY(0);
+    opacity: 1;
+    width: fit-content;
+    min-width: min(500px, calc(100vw - 32px));
+    max-width: min(680px, calc(100vw - 32px));
+    border-radius: 34px;
+    background: var(--nav-bg, rgba(18, 11, 32, 0.94));
+    border: 1px solid rgba(147, 51, 234, 0.36);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    padding: 0 10px;
+  }
+
+  .nox-nav.pos-bottom_floating.tadami {
+    border-radius: 26px;
+    border: 1.5px solid rgba(251, 191, 36, 0.36);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.68), 0 0 24px rgba(147, 51, 234, 0.16);
+  }
+
+  .nox-nav.pos-bottom_floating.docked {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    transform: translateY(0);
+    width: 100%;
+    min-width: 100%;
+    max-width: 100%;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    border-top: 1px solid var(--outline-variant);
+    padding: 0 24px;
+  }
+
+  .nox-nav.pos-bottom_floating.nav-hidden {
+    transform: translateX(-50%) translateY(120%);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .nox-nav.pos-bottom_floating.docked.nav-hidden {
+    transform: translateY(110%);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* === 2. Top position === */
+  .nox-nav.pos-top {
+    position: fixed;
+    left: 50%;
+    top: 10px;
+    transform: translateX(-50%) translateY(0);
+    width: fit-content;
+    min-width: min(480px, calc(100vw - 32px));
+    max-width: min(680px, calc(100vw - 32px));
+    border-radius: 28px;
+    background: var(--nav-bg, rgba(18, 11, 32, 0.94));
+    border: 1px solid rgba(147, 51, 234, 0.36);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(18px);
+    padding: 0 10px;
+  }
+  .nox-nav.pos-top.nav-hidden {
+    transform: translateX(-50%) translateY(-130%);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* === 3 & 4. Left / Right Rail === */
+  .nox-nav.pos-left,
+  .nox-nav.pos-right {
+    position: fixed;
+    top: 50%;
+    transform: translateY(-50%);
+    background: var(--nav-bg, rgba(18, 11, 32, 0.94));
+    border: 1px solid rgba(147, 51, 234, 0.32);
+    border-radius: 28px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(18px);
+    padding: 12px 8px;
+    width: 96px;
+  }
+  .nox-nav.pos-left { left: 14px; }
+  .nox-nav.pos-right { right: 14px; }
+
+  /* Inner layout */
+  .nav-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    gap: 4px;
+  }
+  .nox-nav.horizontal .nav-inner {
+    height: 74px;
+  }
+  .nox-nav.vertical .nav-inner {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .nav-item {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 6px 14px;
+    min-width: 78px;
+    border-radius: 20px;
+    transition: color 160ms ease, transform 120ms ease;
+    position: relative;
+  }
+  .nox-nav.vertical .nav-item {
+    width: 100%;
+    min-width: 0;
+    padding: 8px 6px;
+  }
+  .nav-item:hover {
+    color: var(--text);
+  }
+  .nav-item:active {
+    transform: scale(0.95);
+  }
+
+  .nav-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 58px;
+    height: 32px;
+    border-radius: 16px;
+    background: transparent;
+    transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1), color 180ms ease;
+  }
+  .nav-item:hover .nav-pill {
+    background: rgba(147, 51, 234, 0.14);
+  }
+  .nav-item.active .nav-pill {
+    background: var(--primary-container);
+    color: var(--active-color);
+  }
+  .nav-item.active {
+    color: var(--active-color);
+  }
+
+  .nav-label {
+    font-size: 0.76rem;
+    font-weight: 500;
+    line-height: 1.1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 96px;
+  }
+  .nav-item.active .nav-label {
+    font-weight: 700;
+  }
+
+  .nav-badge {
+    position: absolute;
+    top: -4px;
+    right: 6px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-size: 0.65rem;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+</style>

@@ -1,10 +1,22 @@
 package org.projectnox.desktop.bridge
 
 import android.app.Application
+import android.preference.PreferenceManager
+import androidx.preference.CheckBoxPreference
+import androidx.preference.EditTextPreference
+import androidx.preference.ListPreference
+import androidx.preference.MultiSelectListPreference
+import androidx.preference.Preference
+import androidx.preference.PreferenceScreen
+import androidx.preference.SwitchPreferenceCompat
+import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.StoredCookie
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
+import eu.kanade.tachiyomi.source.getSourcePreferences
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
@@ -17,13 +29,16 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uy.kohesive.injekt.InjektRegistry
 import java.io.BufferedReader
 import java.io.File
@@ -80,6 +95,7 @@ fun main(args: Array<String>) {
 
 private fun serve(dataDir: File, idleSec: Long) {
     dataDir.mkdirs()
+    DesktopCookieJar.init(File(dataDir, "files/cookies.json"))
     val app = Application(dataDir)
     val network = NetworkHelper()
     val extJson = Json {
@@ -168,6 +184,11 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     "page_list" -> pageList(params)
     "fetch_image" -> fetchImage(params)
     "fetch_cover" -> fetchCover(params)
+    "get_source_preferences" -> getSourcePreferencesRpc(params)
+    "set_source_preference" -> setSourcePreferenceRpc(params)
+    "get_cookies" -> getCookiesRpc(params)
+    "set_cookies" -> setCookiesRpc(params)
+    "clear_cookies" -> clearCookiesRpc(params)
     "probe_read_file" -> probeReadFile(params)
     else -> throw IllegalArgumentException("Unknown method: $method")
 }
@@ -329,20 +350,36 @@ private fun fetchImage(params: JsonObject): JsonObject {
 
 private fun fetchCover(params: JsonObject): JsonObject {
     val source = requireSource(params)
-    val coverUrl = params["url"]?.jsonPrimitive?.content?.trim().orEmpty()
-    require(coverUrl.startsWith("https://") || coverUrl.startsWith("http://")) { "Invalid cover URL" }
-    val maxCoverBytes = 5 * 1024 * 1024
+    val rawUrl = params["url"]?.jsonPrimitive?.content?.trim().orEmpty()
+    require(rawUrl.isNotEmpty()) { "Empty cover URL" }
+    val baseUrl = if (source is HttpSource) source.baseUrl.trim() else ""
+    val coverUrl = when {
+        rawUrl.startsWith("https://") || rawUrl.startsWith("http://") -> rawUrl
+        rawUrl.startsWith("//") -> "https:$rawUrl"
+        rawUrl.startsWith("/") && baseUrl.isNotEmpty() -> baseUrl.trimEnd('/') + rawUrl
+        baseUrl.isNotEmpty() -> baseUrl.toHttpUrlOrNull()?.resolve(rawUrl)?.toString() ?: rawUrl
+        else -> rawUrl
+    }
+    require(coverUrl.startsWith("https://") || coverUrl.startsWith("http://")) { "Invalid cover URL: $coverUrl" }
+
+    val maxCoverBytes = 8 * 1024 * 1024
     val client = if (source is HttpSource) source.client else okhttp3.OkHttpClient()
     val reqBuilder = okhttp3.Request.Builder().url(coverUrl)
     if (source is HttpSource) {
         reqBuilder.headers(source.headers)
+        if (source.headers["Referer"].isNullOrBlank() && baseUrl.isNotEmpty()) {
+            reqBuilder.header("Referer", baseUrl.trimEnd('/') + "/")
+        }
     }
     client.newCall(reqBuilder.build()).execute().use { resp ->
+        if (resp.code == 401 || resp.code == 403 || resp.code == 503) {
+            throw UnsupportedDesktopApiException("AUTH_OR_CHALLENGE_REQUIRED", "HTTP ${resp.code} fetching cover (login or Cloudflare challenge may be required)")
+        }
         if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching cover")
-        val mime = resp.header("Content-Type")?.substringBefore(';')?.trim() ?: "image/jpeg"
+        val rawMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
         val body = resp.body
         val len = body.contentLength()
-        if (len > maxCoverBytes) throw IllegalArgumentException("Cover exceeds 5 MB safety limit")
+        if (len > maxCoverBytes) throw IllegalArgumentException("Cover exceeds 8 MB safety limit")
         val bytes = body.byteStream().use { input ->
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
@@ -351,11 +388,16 @@ private fun fetchCover(params: JsonObject): JsonObject {
                 val n = input.read(buf)
                 if (n < 0) break
                 total += n
-                if (total > maxCoverBytes) throw IllegalArgumentException("Cover stream exceeds 5 MB safety limit")
+                if (total > maxCoverBytes) throw IllegalArgumentException("Cover stream exceeds 8 MB safety limit")
                 out.write(buf, 0, n)
             }
             out.toByteArray()
         }
+        val detectedMime = detectImageMime(bytes)
+        if (detectedMime == null && (rawMime.contains("text/html") || rawMime.contains("application/json") || bytes.size < 32)) {
+            throw UnsupportedDesktopApiException("AUTH_OR_CHALLENGE_REQUIRED", "Server returned non-image content ($rawMime) for cover")
+        }
+        val mime = detectedMime ?: rawMime.ifBlank { "image/jpeg" }
         return buildJsonObject {
             put("mime", mime)
             put("size", bytes.size)
@@ -363,6 +405,224 @@ private fun fetchCover(params: JsonObject): JsonObject {
             put("dataBase64", Base64.getEncoder().encodeToString(bytes))
         }
     }
+}
+
+private fun detectImageMime(bytes: ByteArray): String? {
+    if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) return "image/jpeg"
+    if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) return "image/png"
+    if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte()) return "image/gif"
+    if (bytes.size >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() && bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+    ) return "image/webp"
+    if (bytes.size >= 12 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() && bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()) return "image/avif"
+    return null
+}
+
+private fun getSourcePreferencesRpc(params: JsonObject): JsonObject {
+    val source = requireSource(params)
+    val baseUrl = if (source is HttpSource) source.baseUrl else ""
+    if (source !is ConfigurableSource) {
+        return buildJsonObject {
+            put("configurable", false)
+            put("baseUrl", baseUrl)
+            put("preferences", buildJsonArray {})
+        }
+    }
+    val app = InjektRegistry.get<Application>(Application::class.java)
+    val screen = PreferenceScreen(app)
+    val prefs = source.getSourcePreferences()
+    runCatching { source.setupPreferenceScreen(screen) }.onFailure { err ->
+        System.err.println("[BRIDGE] setupPreferenceScreen error for source ${source.id}: ${err::class.simpleName}: ${err.message}")
+    }
+    val arr = buildJsonArray {
+        for (p in screen.preferences) {
+            val key = p.key ?: continue
+            val title = p.title?.toString() ?: key
+            val summary = p.summary?.toString() ?: ""
+            val defaultVal = p.defaultValue
+            when (p) {
+                is SwitchPreferenceCompat -> {
+                    val defBool = (defaultVal as? Boolean) ?: p.isChecked
+                    val cur = prefs.getBoolean(key, defBool)
+                    add(buildJsonObject {
+                        put("key", key)
+                        put("type", "switch")
+                        put("title", title)
+                        put("summary", summary)
+                        put("value", cur)
+                        put("defaultValue", defBool)
+                    })
+                }
+                is CheckBoxPreference -> {
+                    val defBool = (defaultVal as? Boolean) ?: p.isChecked
+                    val cur = prefs.getBoolean(key, defBool)
+                    add(buildJsonObject {
+                        put("key", key)
+                        put("type", "checkbox")
+                        put("title", title)
+                        put("summary", summary)
+                        put("value", cur)
+                        put("defaultValue", defBool)
+                    })
+                }
+                is EditTextPreference -> {
+                    val defStr = (defaultVal as? String) ?: (p.text ?: "")
+                    val cur = prefs.getString(key, defStr) ?: defStr
+                    val editText = android.widget.EditText()
+                    runCatching { p.onBindEditTextListener?.onBindEditText(editText) }
+                    val it = editText.inputType
+                    val lowerKey = "$key $title".lowercase()
+                    val isPassword = (it and 0x00000080) != 0 || (it and 0x00000090) != 0 ||
+                        (it and 0x000000e0) != 0 ||
+                        lowerKey.contains("pass") || lowerKey.contains("senha") || lowerKey.contains("token") || lowerKey.contains("secret")
+                    add(buildJsonObject {
+                        put("key", key)
+                        put("type", "edit_text")
+                        put("title", title)
+                        put("summary", if (isPassword && cur.isNotEmpty()) "••••••••" else summary)
+                        // Never return plaintext password values back over general listing if masked
+                        put("value", if (isPassword) "" else cur)
+                        put("hasValue", cur.isNotEmpty())
+                        put("defaultValue", if (isPassword) "" else defStr)
+                        put("isPassword", isPassword)
+                    })
+                }
+                is ListPreference -> {
+                    val entries = p.entries?.map { it.toString() }.orEmpty()
+                    val entryValues = p.entryValues?.map { it.toString() }.orEmpty()
+                    val defStr = (defaultVal as? String) ?: (p.value ?: entryValues.firstOrNull().orEmpty())
+                    val cur = prefs.getString(key, defStr) ?: defStr
+                    add(buildJsonObject {
+                        put("key", key)
+                        put("type", "list")
+                        put("title", title)
+                        put("summary", summary)
+                        put("value", cur)
+                        put("defaultValue", defStr)
+                        put("entries", buildJsonArray { entries.forEach { add(JsonPrimitive(it)) } })
+                        put("entryValues", buildJsonArray { entryValues.forEach { add(JsonPrimitive(it)) } })
+                    })
+                }
+                is MultiSelectListPreference -> {
+                    val entries = p.entries?.map { it.toString() }.orEmpty()
+                    val entryValues = p.entryValues?.map { it.toString() }.orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    val defSet = (defaultVal as? Set<String>) ?: p.values ?: emptySet()
+                    val cur = prefs.getStringSet(key, defSet) ?: defSet
+                    add(buildJsonObject {
+                        put("key", key)
+                        put("type", "multi_select")
+                        put("title", title)
+                        put("summary", summary)
+                        put("value", buildJsonArray { cur.forEach { add(JsonPrimitive(it)) } })
+                        put("defaultValue", buildJsonArray { defSet.forEach { add(JsonPrimitive(it)) } })
+                        put("entries", buildJsonArray { entries.forEach { add(JsonPrimitive(it)) } })
+                        put("entryValues", buildJsonArray { entryValues.forEach { add(JsonPrimitive(it)) } })
+                    })
+                }
+                else -> {
+                    add(buildJsonObject {
+                        put("key", key)
+                        put("type", "action")
+                        put("title", title)
+                        put("summary", summary)
+                    })
+                }
+            }
+        }
+    }
+    return buildJsonObject {
+        put("configurable", true)
+        put("baseUrl", baseUrl)
+        put("preferences", arr)
+    }
+}
+
+private fun setSourcePreferenceRpc(params: JsonObject): JsonObject {
+    val source = requireSource(params)
+    if (source !is ConfigurableSource) {
+        throw IllegalArgumentException("Source ${source.id} is not configurable")
+    }
+    val key = params["key"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing key")
+    val type = params["type"]?.jsonPrimitive?.content ?: "string"
+    val valueEl = params["value"] ?: JsonNull
+    val prefs = source.getSourcePreferences()
+    val app = InjektRegistry.get<Application>(Application::class.java)
+    val screen = PreferenceScreen(app)
+    runCatching { source.setupPreferenceScreen(screen) }
+    val prefObj: Preference? = screen.preferences.firstOrNull { it.key == key }
+    val newValObj: Any = when (type) {
+        "switch", "checkbox", "boolean" -> valueEl.jsonPrimitive.booleanOrNull ?: false
+        "multi_select" -> (valueEl as? JsonArray)?.map { it.jsonPrimitive.content }?.toSet() ?: emptySet<String>()
+        else -> if (valueEl is JsonNull) "" else valueEl.jsonPrimitive.content
+    }
+    val allowed = prefObj?.onPreferenceChangeListener?.onPreferenceChange(prefObj, newValObj) ?: true
+    if (allowed) {
+        val editor = prefs.edit()
+        when (newValObj) {
+            is Boolean -> editor.putBoolean(key, newValObj)
+            is Set<*> -> @Suppress("UNCHECKED_CAST") editor.putStringSet(key, newValObj as Set<String>)
+            else -> editor.putString(key, newValObj.toString())
+        }
+        editor.apply()
+    }
+    return buildJsonObject {
+        put("ok", true)
+        put("allowed", allowed)
+        put("key", key)
+    }
+}
+
+private fun getCookiesRpc(params: JsonObject): JsonObject {
+    val url = params["url"]?.jsonPrimitive?.content?.ifBlank { null }
+    val list = DesktopCookieJar.listCookies(url)
+    return buildJsonObject {
+        put("count", list.size)
+        put("cookies", buildJsonArray {
+            for (c in list) {
+                add(buildJsonObject {
+                    put("name", c.name)
+                    put("domain", c.domain)
+                    put("path", c.path)
+                    put("expiresAt", c.expiresAt)
+                    put("secure", c.secure)
+                    put("httpOnly", c.httpOnly)
+                })
+            }
+        })
+    }
+}
+
+private fun setCookiesRpc(params: JsonObject): JsonObject {
+    val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
+    val arr = params["cookies"]?.jsonArray ?: JsonArray(emptyList())
+    val stored = arr.mapNotNull { el ->
+        val obj = el as? JsonObject ?: return@mapNotNull null
+        val name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+        val value = obj["value"]?.jsonPrimitive?.content ?: return@mapNotNull null
+        val domain = obj["domain"]?.jsonPrimitive?.content.orEmpty()
+        val path = obj["path"]?.jsonPrimitive?.content.orEmpty().ifBlank { "/" }
+        val expiresAt = obj["expiresAt"]?.jsonPrimitive?.longOrNull ?: 253402300799999L
+        val secure = obj["secure"]?.jsonPrimitive?.booleanOrNull ?: false
+        val httpOnly = obj["httpOnly"]?.jsonPrimitive?.booleanOrNull ?: false
+        val hostOnly = obj["hostOnly"]?.jsonPrimitive?.booleanOrNull ?: !domain.startsWith(".")
+        StoredCookie(name, value, domain.removePrefix("."), hostOnly, path, expiresAt, secure, httpOnly)
+    }
+    DesktopCookieJar.setCookiesBulk(url, stored)
+    return buildJsonObject {
+        put("ok", true)
+        put("stored", stored.size)
+    }
+}
+
+private fun clearCookiesRpc(params: JsonObject): JsonObject {
+    val url = params["url"]?.jsonPrimitive?.content?.ifBlank { null }
+    if (url != null) {
+        DesktopCookieJar.clearForUrl(url)
+    } else {
+        DesktopCookieJar.clearAll()
+    }
+    return buildJsonObject { put("ok", true) }
 }
 
 private fun probeReadFile(params: JsonObject): JsonObject {

@@ -92,6 +92,7 @@ suspend fun <T> Single<T>.await(): T = suspendCancellableCoroutine { cont ->
 }
 
 fun ConfigurableSource.getSourcePreferences(): SharedPreferences =
-    android.preference.PreferenceManager.getDefaultSharedPreferences(
+    android.preference.PreferenceManager.getSharedPreferences(
         uy.kohesive.injekt.InjektRegistry.get(android.app.Application::class.java),
+        "source_$id",
     )

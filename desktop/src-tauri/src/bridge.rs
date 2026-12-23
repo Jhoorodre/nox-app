@@ -25,6 +25,7 @@ struct WorkerHandle {
     stdout: BufReader<ChildStdout>,
     next_id: u64,
     loaded_jars: HashSet<String>,
+    stderr_tail: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
 
 pub struct BridgeManager {
@@ -124,11 +125,24 @@ impl BridgeManager {
         let stdin = child.stdin.take().ok_or("Falha ao abrir stdin do worker")?;
         let stdout = child.stdout.take().ok_or("Falha ao abrir stdout do worker")?;
         // Drain stderr continuously so the 64 KB pipe buffer can never deadlock the JVM worker.
+        // Keep a tiny sanitized ring buffer for optional diagnostics (never expose passwords/cookies).
+        let stderr_tail: Arc<Mutex<std::collections::VecDeque<String>>> =
+            Arc::new(Mutex::new(std::collections::VecDeque::with_capacity(40)));
         if let Some(stderr) = child.stderr.take() {
+            let tail_clone = stderr_tail.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
-                while let Ok(Some(_line)) = reader.next_line().await {
-                    // Intentionally discard to avoid accumulating memory or leaking extension output.
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let lower = line.to_ascii_lowercase();
+                    if lower.contains("cookie") || lower.contains("password") || lower.contains("senha") || lower.contains("authorization") || lower.contains("token") {
+                        continue;
+                    }
+                    let clipped: String = line.chars().take(240).collect();
+                    let mut q = tail_clone.lock().await;
+                    if q.len() >= 40 {
+                        q.pop_front();
+                    }
+                    q.push_back(clipped);
                 }
             });
         }
@@ -138,6 +152,7 @@ impl BridgeManager {
             stdout: BufReader::new(stdout),
             next_id: 1,
             loaded_jars: HashSet::new(),
+            stderr_tail,
         }));
         map.insert(origin_hash.to_string(), handle.clone());
         Ok(handle)
@@ -255,6 +270,21 @@ impl BridgeManager {
             handle.lock().await.loaded_jars.insert(jar_file_name.to_string());
         }
         self.send_rpc(&origin_hash, method, params).await
+    }
+
+    pub async fn recent_diagnostics(&self) -> Vec<String> {
+        let map = self.workers.lock().await;
+        let mut out = Vec::new();
+        for (origin, w_arc) in map.iter() {
+            if let Ok(w) = w_arc.try_lock() {
+                if let Ok(q) = w.stderr_tail.try_lock() {
+                    for line in q.iter() {
+                        out.push(format!("[{origin}] {line}"));
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub async fn probe_sentinel(&self, trust_origin: &str, host_path: &str) -> Result<Value, String> {

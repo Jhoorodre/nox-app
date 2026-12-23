@@ -1,10 +1,33 @@
 package org.projectnox.desktop.bridge
 
 import com.google.gson.GsonBuilder
+import com.googlecode.d2j.DexConstants
+import com.googlecode.d2j.Method
+import com.googlecode.d2j.Proto
 import com.googlecode.d2j.dex.Dex2jar
 import com.googlecode.d2j.dex.DexExceptionHandler
+import com.googlecode.d2j.node.DexClassNode
+import com.googlecode.d2j.node.DexCodeNode
+import com.googlecode.d2j.node.DexFileNode
 import com.googlecode.d2j.node.DexMethodNode
+import com.googlecode.d2j.node.insn.DexLabelStmtNode
+import com.googlecode.d2j.node.insn.DexStmtNode
+import com.googlecode.d2j.node.insn.FieldStmtNode
+import com.googlecode.d2j.node.insn.JumpStmtNode
+import com.googlecode.d2j.node.insn.MethodStmtNode
+import com.googlecode.d2j.node.insn.Stmt1RNode
+import com.googlecode.d2j.node.insn.Stmt2R1NNode
+import com.googlecode.d2j.node.insn.Stmt2RNode
+import com.googlecode.d2j.node.insn.Stmt3RNode
+import com.googlecode.d2j.node.insn.TypeStmtNode
+import com.googlecode.d2j.node.insn.ConstStmtNode
+import com.googlecode.d2j.node.insn.FilledNewArrayStmtNode
+import com.googlecode.d2j.node.insn.PackedSwitchStmtNode
+import com.googlecode.d2j.node.insn.SparseSwitchStmtNode
+import com.googlecode.d2j.reader.BaseDexFileReader
 import com.googlecode.d2j.reader.MultiDexFileReader
+import com.googlecode.d2j.reader.Op
+import com.googlecode.d2j.visitors.DexFileVisitor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.MethodVisitor
@@ -44,6 +67,7 @@ data class ConvertedExtensionMeta(
     val dexCount: Int,
     val hasNativeLibs: Boolean,
     val nativeLibs: List<String>,
+    val iconPath: String? = null,
 )
 
 object ApkConverter {
@@ -62,6 +86,7 @@ object ApkConverter {
             var manifestMeta = AxmlMetadata()
             val dexFiles = mutableListOf<Pair<String, ByteArray>>()
             val assetEntries = mutableListOf<Pair<String, ByteArray>>()
+            val iconCandidates = mutableListOf<Pair<String, ByteArray>>()
             val nativeLibs = mutableListOf<String>()
 
             ZipFile(apkFile).use { zip ->
@@ -90,6 +115,13 @@ object ApkConverter {
                         dexFiles.add(name to readBounded(zip, entry))
                     } else if (name.startsWith("assets/")) {
                         assetEntries.add(name to readBounded(zip, entry))
+                    } else if (
+                        name.startsWith("res/") &&
+                        (name.endsWith(".png", ignoreCase = true) || name.endsWith(".webp", ignoreCase = true)) &&
+                        !name.endsWith(".9.png", ignoreCase = true) &&
+                        entry.size in 128..(2L * 1024L * 1024L)
+                    ) {
+                        iconCandidates.add(name to readBounded(zip, entry))
                     }
                 }
             }
@@ -98,13 +130,28 @@ object ApkConverter {
             require(manifestMeta.packageName.isNotBlank()) { "APK manifest missing package name" }
             require(manifestMeta.extensionClass.isNotBlank()) { "APK manifest missing tachiyomi.extension.class" }
 
-            // Convert each DEX to an intermediate JAR via DexPatcher/dex2jar
-            val partJars = mutableListOf<File>()
+            // Extract best raster launcher icon if present in APK
+            val extractedIconPath = extractBestIcon(iconCandidates, outJar.parentFile)
+
+            // Parse ALL DEX files first into DexFileNode so multidex R8-inlined constructors
+            // can be normalized deterministically BEFORE dex2jar's NewTransformer runs.
             dexFiles.sortBy { it.first }
-            for ((idx, pair) in dexFiles.withIndex()) {
-                val (dexName, dexBytes) = pair
-                val partJar = File(tmpDir, "part_$idx.jar")
+            val dexNodes = mutableListOf<Pair<String, DexFileNode>>()
+            for ((dexName, dexBytes) in dexFiles) {
                 val reader = MultiDexFileReader.open(dexBytes)
+                val node = DexFileNode()
+                reader.accept(node, 0)
+                dexNodes.add(dexName to node)
+            }
+            val normalizedCount = normalizeR8InlinedConstructors(dexNodes.map { it.second })
+            System.err.println("[CONVERT] Pre-translation DEX normalization fixed $normalizedCount R8-inlined constructor call(s)")
+
+            // Convert each normalized DEX to an intermediate JAR via dex2jar
+            val partJars = mutableListOf<File>()
+            for ((idx, pair) in dexNodes.withIndex()) {
+                val (dexName, dexNode) = pair
+                val partJar = File(tmpDir, "part_$idx.jar")
+                val wrappedReader = DexFileNodeReader(dexNode)
                 val handler = object : DexExceptionHandler {
                     override fun handleFileException(e: Exception) {
                         System.err.println("[D2J-FILE-ERR] ${e.message}")
@@ -118,7 +165,7 @@ object ApkConverter {
                         System.err.println("[D2J-METHOD-ERR] $method: ${e.message}")
                     }
                 }
-                Dex2jar.from(reader)
+                Dex2jar.from(wrappedReader)
                     .withExceptionHandler(handler)
                     .reUseReg(false)
                     .topoLogicalSort()
@@ -153,7 +200,7 @@ object ApkConverter {
                     }
                 }
             }
-            val repairedClasses = repairR8InlinedObjectConstructors(classBytesByEntry)
+            val repairedClasses = repairSkippedSuperConstructors(classBytesByEntry)
             val framedClasses = recomputeFramesWithDexHierarchy(repairedClasses)
             val castFixedClasses = insertMissingCheckcastsForStrictVerification(framedClasses)
             val finalClasses = recomputeFramesWithDexHierarchy(castFixedClasses)
@@ -192,6 +239,7 @@ object ApkConverter {
                 dexCount = dexFiles.size,
                 hasNativeLibs = nativeLibs.isNotEmpty(),
                 nativeLibs = nativeLibs.sorted(),
+                iconPath = extractedIconPath,
             )
             outMeta.parentFile?.mkdirs()
             outMeta.writeText(gson.toJson(meta), Charsets.UTF_8)
@@ -199,6 +247,310 @@ object ApkConverter {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    private class DexFileNodeReader(private val node: DexFileNode) : BaseDexFileReader {
+        override fun getDexVersion(): Int = node.dexVersion
+        override fun accept(dv: DexFileVisitor) { node.accept(dv) }
+        override fun accept(dv: DexFileVisitor, config: Int) { node.accept(dv) }
+        override fun accept(dv: DexFileVisitor, dexIdx: Int, config: Int) { node.accept(dv) }
+        override fun getClassNames(): List<String> = node.clzs.map { it.className }
+    }
+
+    /**
+     * Root-cause fix for R8 constructor inlining + dex-ir 2.4.39 `NewTransformer` bug.
+     *
+     * In R8 full mode, stateless subclasses (e.g., Comparator `b`, Function0 `c0`/`w`, Enum,
+     * ContinuationImpl, or concrete subclasses of abstract/concrete supers) have their trivial
+     * `<init>` stripped and call sites emit:
+     *   `new-instance v0, LT;`
+     *   `invoke-direct {v0}, LSuper;-><init>(...)`
+     *
+     * `dex-ir:2.4.39` `NewTransformer` discards `v0`'s concrete type `LT;` and emits
+     * `NEW LSuper; ... INVOKESPECIAL LSuper.<init>`, erasing `LT;` before ASM ever sees it.
+     *
+     * This pre-translation pass tracks uninitialized allocation IDs/types per Dalvik register
+     * (respecting branch label merges across `DexCodeNode.stmts`), rewrites each mismatched
+     * `INVOKE_DIRECT <init>` to target the exact concrete `LT;`, and synthesizes the missing
+     * forwarding `<init>` constructors directly on `DexClassNode`.
+     */
+    private fun normalizeR8InlinedConstructors(dexNodes: List<DexFileNode>): Int {
+        val classesByDesc = HashMap<String, DexClassNode>()
+        for (dn in dexNodes) {
+            for (clz in dn.clzs.orEmpty()) {
+                classesByDesc[clz.className] = clz
+            }
+        }
+
+        fun isSubclassOf(sub: String, possibleSuper: String): Boolean {
+            if (sub == possibleSuper) return true
+            if (possibleSuper == "Ljava/lang/Object;") return true
+            var cur = classesByDesc[sub]?.superClass
+            val seen = HashSet<String>()
+            while (cur != null && seen.add(cur)) {
+                if (cur == possibleSuper) return true
+                cur = classesByDesc[cur]?.superClass
+            }
+            return false
+        }
+
+        fun isInstantiable(desc: String): Boolean {
+            val clz = classesByDesc[desc] ?: return false
+            val bad = DexConstants.ACC_INTERFACE or DexConstants.ACC_ABSTRACT
+            return (clz.access and bad) == 0 && desc != "Ljava/lang/Object;"
+        }
+
+        data class AllocRef(val id: Int, val typeDesc: String)
+        data class CtorKey(val owner: String, val proto: Proto)
+
+        val neededForwardCtors = LinkedHashMap<CtorKey, String>()
+        var rewrittenCalls = 0
+        var nextAllocId = 1
+
+        fun clearReg(state: MutableMap<Int, AllocRef>, reg: Int) {
+            if (reg >= 0) state.remove(reg)
+        }
+
+        fun mergeInto(
+            target: MutableMap<com.googlecode.d2j.DexLabel, Map<Int, AllocRef>>,
+            label: com.googlecode.d2j.DexLabel,
+            incoming: Map<Int, AllocRef>,
+        ) {
+            val prev = target[label]
+            if (prev == null) {
+                target[label] = HashMap(incoming)
+            } else {
+                val merged = HashMap<Int, AllocRef>()
+                for ((k, v) in prev) {
+                    if (incoming[k] == v) merged[k] = v
+                }
+                target[label] = merged
+            }
+        }
+
+        for (dn in dexNodes) {
+            for (clz in dn.clzs.orEmpty()) {
+                for (method in clz.methods.orEmpty()) {
+                    val code = method.codeNode ?: continue
+                    val stmts = code.stmts ?: continue
+                    if (stmts.isEmpty()) continue
+
+                    var state = HashMap<Int, AllocRef>()
+                    val labelStates = HashMap<com.googlecode.d2j.DexLabel, Map<Int, AllocRef>>()
+                    var afterUncondJump = false
+
+                    for (i in stmts.indices) {
+                        val stmt: DexStmtNode = stmts[i]
+                        if (stmt is DexLabelStmtNode) {
+                            val lblState = labelStates[stmt.label]
+                            state = if (afterUncondJump) {
+                                if (lblState != null) HashMap(lblState) else HashMap()
+                            } else if (lblState != null) {
+                                val merged = HashMap<Int, AllocRef>()
+                                for ((k, v) in state) {
+                                    if (lblState[k] == v) merged[k] = v
+                                }
+                                merged
+                            } else {
+                                state
+                            }
+                            afterUncondJump = false
+                            continue
+                        }
+                        if (afterUncondJump) continue
+
+                        when (stmt) {
+                            is TypeStmtNode -> {
+                                when (stmt.op) {
+                                    Op.NEW_INSTANCE -> {
+                                        state[stmt.a] = AllocRef(nextAllocId++, stmt.type)
+                                    }
+                                    Op.NEW_ARRAY, Op.INSTANCE_OF, Op.CHECK_CAST -> {
+                                        // CHECK_CAST preserves uninit ref? No, Dalvik verifier forbids check-cast on uninit.
+                                        clearReg(state, stmt.a)
+                                    }
+                                    else -> clearReg(state, stmt.a)
+                                }
+                            }
+                            is Stmt2RNode -> {
+                                when (stmt.op) {
+                                    Op.MOVE_OBJECT, Op.MOVE_OBJECT_FROM16, Op.MOVE_OBJECT_16 -> {
+                                        val srcRef = state[stmt.b]
+                                        if (srcRef != null) state[stmt.a] = srcRef else state.remove(stmt.a)
+                                    }
+                                    else -> clearReg(state, stmt.a)
+                                }
+                            }
+                            is ConstStmtNode -> clearReg(state, stmt.a)
+                            is Stmt1RNode -> {
+                                when (stmt.op) {
+                                    Op.MOVE_RESULT_OBJECT, Op.MOVE_RESULT, Op.MOVE_RESULT_WIDE, Op.MOVE_EXCEPTION -> clearReg(state, stmt.a)
+                                    Op.THROW, Op.RETURN, Op.RETURN_OBJECT, Op.RETURN_WIDE -> afterUncondJump = true
+                                    else -> {}
+                                }
+                            }
+                            is Stmt2R1NNode -> clearReg(state, stmt.distReg)
+                            is Stmt3RNode -> {
+                                val name = stmt.op?.name ?: ""
+                                if (name.startsWith("AGET") || name.startsWith("ADD_") || name.startsWith("SUB_") ||
+                                    name.startsWith("MUL_") || name.startsWith("DIV_") || name.startsWith("REM_") ||
+                                    name.startsWith("AND_") || name.startsWith("OR_") || name.startsWith("XOR_") ||
+                                    name.startsWith("SHL_") || name.startsWith("SHR_") || name.startsWith("USHR_") ||
+                                    name.startsWith("CMP")
+                                ) {
+                                    clearReg(state, stmt.a)
+                                }
+                            }
+                            is FieldStmtNode -> {
+                                val name = stmt.op?.name ?: ""
+                                if (name.startsWith("IGET") || name.startsWith("SGET")) {
+                                    clearReg(state, stmt.a)
+                                }
+                            }
+                            is FilledNewArrayStmtNode -> {}
+                            is JumpStmtNode -> {
+                                mergeInto(labelStates, stmt.label, state)
+                                if (stmt.op == Op.GOTO || stmt.op == Op.GOTO_16 || stmt.op == Op.GOTO_32) {
+                                    afterUncondJump = true
+                                }
+                            }
+                            is PackedSwitchStmtNode -> {
+                                stmt.labels?.forEach { mergeInto(labelStates, it, state) }
+                            }
+                            is SparseSwitchStmtNode -> {
+                                stmt.labels?.forEach { mergeInto(labelStates, it, state) }
+                            }
+                            is MethodStmtNode -> {
+                                val op = stmt.op
+                                val m = stmt.method
+                                if ((op == Op.INVOKE_DIRECT || op == Op.INVOKE_DIRECT_RANGE) &&
+                                    m.name == "<init>" &&
+                                    stmt.args.isNotEmpty()
+                                ) {
+                                    val receiverReg = stmt.args[0]
+                                    val ref = state[receiverReg]
+                                    if (ref != null) {
+                                        val allocType = ref.typeDesc
+                                        // Only rewrite when calling a superclass <init> on a concrete subclass instance.
+                                        if (allocType != m.owner &&
+                                            isInstantiable(allocType) &&
+                                            isSubclassOf(allocType, m.owner)
+                                        ) {
+                                            val newMethod = Method(allocType, "<init>", m.proto)
+                                            stmts[i] = MethodStmtNode(op, stmt.args, newMethod)
+                                            val key = CtorKey(allocType, m.proto)
+                                            neededForwardCtors.putIfAbsent(key, m.owner)
+                                            rewrittenCalls++
+                                        }
+                                        // Clear all aliases of this exact allocation (now initialized)
+                                        state.entries.removeIf { it.value.id == ref.id }
+                                    } else if (method.method.name == "<init>" &&
+                                        clz.superClass != null &&
+                                        m.owner != clz.className &&
+                                        m.owner != clz.superClass &&
+                                        isSubclassOf(clz.superClass, m.owner)
+                                    ) {
+                                        // R8 skipped an intermediate superclass <init> (e.g. `q extends q1` calling
+                                        // `f0.<init>()` directly on `this`). JVM strictly requires direct superClass.
+                                        val directSuper = clz.superClass
+                                        val newMethod = Method(directSuper, "<init>", m.proto)
+                                        stmts[i] = MethodStmtNode(op, stmt.args, newMethod)
+                                        neededForwardCtors.putIfAbsent(CtorKey(directSuper, m.proto), m.owner)
+                                        rewrittenCalls++
+                                    }
+                                }
+                            }
+                            else -> {
+                                if (stmt.op == Op.RETURN_VOID) {
+                                    afterUncondJump = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Synthesize missing forwarding <init> constructors recursively directly in DexClassNode
+        val queue = ArrayDeque(neededForwardCtors.entries.map { it.key to it.value })
+        val visited = HashSet<CtorKey>()
+        var synthesized = 0
+        while (queue.isNotEmpty()) {
+            val (key, superOwner) = queue.removeFirst()
+            if (!visited.add(key)) continue
+            val targetClass = classesByDesc[key.owner] ?: continue
+            val targetMethods = targetClass.methods ?: ArrayList<DexMethodNode>().also { targetClass.methods = it }
+            val alreadyExists = targetMethods.any {
+                it.method.name == "<init>" && it.method.proto == key.proto
+            }
+            if (alreadyExists) continue
+
+            val actualSuper = superOwner.ifBlank { targetClass.superClass ?: "Ljava/lang/Object;" }
+            val paramTypes = key.proto.parameterTypes ?: emptyArray()
+            var slot = 1 // slot 0 is `this`
+            for (pt in paramTypes) {
+                slot += if (pt == "J" || pt == "D") 2 else 1
+            }
+            val invokeRegs = IntArray(slot) { it }
+            val invokeOp = if (slot <= 5) Op.INVOKE_DIRECT else Op.INVOKE_DIRECT_RANGE
+            val ctorMethod = Method(key.owner, "<init>", key.proto)
+            val isEnum = targetClass.superClass == "Ljava/lang/Enum;"
+            val vis = if (isEnum) DexConstants.ACC_PRIVATE else DexConstants.ACC_PUBLIC
+            val ctorNode = DexMethodNode(vis or DexConstants.ACC_CONSTRUCTOR, ctorMethod)
+            val codeNode = DexCodeNode()
+            codeNode.totalRegister = slot
+            codeNode.visitMethodStmt(invokeOp, invokeRegs, Method(actualSuper, "<init>", key.proto))
+            codeNode.visitStmt0R(Op.RETURN_VOID)
+            ctorNode.codeNode = codeNode
+            targetMethods.add(0, ctorNode)
+            synthesized++
+
+            // If actualSuper is also defined in this DEX without that <init>, queue it too
+            if (actualSuper in classesByDesc) {
+                val superNode = classesByDesc[actualSuper]!!
+                val superHasCtor = superNode.methods.orEmpty().any {
+                    it.method.name == "<init>" && it.method.proto == key.proto
+                }
+                if (!superHasCtor) {
+                    queue.add(CtorKey(actualSuper, key.proto) to (superNode.superClass ?: "Ljava/lang/Object;"))
+                }
+            }
+        }
+        if (synthesized > 0) {
+            System.err.println("[CONVERT] Synthesized $synthesized missing DEX forwarding <init> constructor(s)")
+        }
+        return rewrittenCalls
+    }
+
+    private fun countMethodParamWords(method: DexMethodNode): Int {
+        var words = if ((method.access and DexConstants.ACC_STATIC) != 0) 0 else 1
+        for (pt in method.method.proto.parameterTypes.orEmpty()) {
+            words += if (pt == "J" || pt == "D") 2 else 1
+        }
+        return words
+    }
+
+    private fun extractBestIcon(candidates: List<Pair<String, ByteArray>>, outDir: File?): String? {
+        if (candidates.isEmpty() || outDir == null) return null
+        fun score(pair: Pair<String, ByteArray>): Long {
+            val (name, bytes) = pair
+            val l = name.lowercase()
+            var s = bytes.size.toLong()
+            if (l.contains("ic_launcher")) s += 10_000_000L
+            if (l.endsWith(".png")) s += 100_000L
+            if (l.contains("xxxhdpi")) s += 500_000L
+            else if (l.contains("xxhdpi")) s += 400_000L
+            else if (l.contains("xhdpi")) s += 300_000L
+            else if (l.contains("hdpi")) s += 200_000L
+            if (l.contains("foreground") || l.contains("background") || l.contains("monochrome")) s -= 5_000_000L
+            return s
+        }
+        val best = candidates.maxByOrNull { score(it) } ?: return null
+        val ext = if (best.first.lowercase().endsWith(".webp")) "webp" else "png"
+        outDir.mkdirs()
+        val outFile = File(outDir, "icon.$ext")
+        outFile.writeBytes(best.second)
+        return outFile.absolutePath
     }
 
     /**
@@ -209,6 +561,114 @@ object ApkConverter {
      * Rewrites `NEW` and `INVOKESPECIAL` to `T` and synthesizes `public <init>()V` on `T` if R8
      * stripped it — keeping strict JVM bytecode verification enabled with zero `-noverify` flags.
      */
+    /**
+     * Repairs R8-skipped intermediate superclass `<init>` invocations in JVM bytecode.
+     * Example: `class q extends q1` where `q1 extends f0` calls `f0.<init>()` directly on `this`.
+     * JVM strict verification requires invoking direct `superName` (`q1.<init>()`).
+     *
+     * Note: General R8-inlined object/interface/lambda constructors are now handled
+     * deterministically pre-translation in `normalizeR8InlinedConstructors` on `DexFileNode`.
+     */
+    private fun repairSkippedSuperConstructors(
+        classBytesByEntry: Map<String, ByteArray>,
+    ): Map<String, ByteArray> {
+        val nodes = LinkedHashMap<String, ClassNode>(classBytesByEntry.size)
+        val entries = LinkedHashMap<String, String>(classBytesByEntry.size)
+        for ((entryName, bytes) in classBytesByEntry) {
+            val node = ClassNode()
+            runCatching { ClassReader(bytes).accept(node, 0) }.onSuccess {
+                nodes[node.name] = node
+                entries[node.name] = entryName
+            }
+        }
+
+        fun isStrictAncestor(sub: String, candidate: String): Boolean {
+            var cur = nodes[sub]?.superName
+            val seen = HashSet<String>()
+            while (cur != null && seen.add(cur)) {
+                if (cur == candidate) return true
+                cur = nodes[cur]?.superName
+            }
+            return false
+        }
+
+        val modified = HashSet<String>()
+        val needForward = LinkedHashMap<Pair<String, String>, String>()
+
+        for (cls in nodes.values) {
+            val directSuper = cls.superName ?: continue
+            if (directSuper !in nodes) continue
+            for (method in cls.methods) {
+                if (method.name != "<init>") continue
+                var cur = method.instructions.first
+                while (cur != null) {
+                    if (cur is MethodInsnNode &&
+                        cur.opcode == Opcodes.INVOKESPECIAL &&
+                        cur.name == "<init>" &&
+                        cur.owner != cls.name &&
+                        cur.owner != directSuper &&
+                        isStrictAncestor(directSuper, cur.owner)
+                    ) {
+                        var p = cur.previous
+                        while (p != null && p.opcode < 0) p = p.previous
+                        if (p is VarInsnNode && p.opcode == Opcodes.ALOAD && p.`var` == 0) {
+                            val oldOwner = cur.owner
+                            cur.owner = directSuper
+                            needForward.putIfAbsent(directSuper to cur.desc, oldOwner)
+                            modified.add(cls.name)
+                            System.err.println("[CONVERT] Rewrote skipped super <init> in ${cls.name}.<init>: $oldOwner -> $directSuper (${cur.desc})")
+                        }
+                    }
+                    cur = cur.next
+                }
+            }
+        }
+
+        val queue = ArrayDeque(needForward.entries.map { it.key to it.value })
+        val visited = HashSet<Pair<String, String>>()
+        while (queue.isNotEmpty()) {
+            val (key, targetSuper) = queue.removeFirst()
+            if (!visited.add(key)) continue
+            val (clsName, desc) = key
+            val clsNode = nodes[clsName] ?: continue
+            if (clsNode.methods.any { it.name == "<init>" && it.desc == desc }) continue
+            val actualSuper = if (clsNode.superName != null && clsNode.superName != clsName) clsNode.superName else targetSuper
+            val argTypes = Type.getArgumentTypes(desc)
+            val ctor = MethodNode(Opcodes.ACC_PUBLIC, "<init>", desc, null, null)
+            ctor.instructions.add(VarInsnNode(Opcodes.ALOAD, 0))
+            var slot = 1
+            for (arg in argTypes) {
+                ctor.instructions.add(VarInsnNode(arg.getOpcode(Opcodes.ILOAD), slot))
+                slot += arg.size
+            }
+            ctor.instructions.add(MethodInsnNode(Opcodes.INVOKESPECIAL, actualSuper, "<init>", desc, false))
+            ctor.instructions.add(InsnNode(Opcodes.RETURN))
+            ctor.maxStack = slot
+            ctor.maxLocals = slot
+            clsNode.methods.add(0, ctor)
+            modified.add(clsName)
+            System.err.println("[CONVERT] Synthesized skipped super <init>$desc for $clsName -> $actualSuper")
+            if (actualSuper in nodes && !nodes[actualSuper]!!.methods.any { it.name == "<init>" && it.desc == desc }) {
+                queue.add((actualSuper to desc) to (nodes[actualSuper]!!.superName ?: "java/lang/Object"))
+            }
+        }
+
+        if (modified.isEmpty()) return classBytesByEntry
+        val out = LinkedHashMap<String, ByteArray>(classBytesByEntry)
+        for (name in modified) {
+            val node = nodes[name] ?: continue
+            val entry = entries[name] ?: continue
+            val cw = ClassWriter(0)
+            node.accept(cw)
+            out[entry] = cw.toByteArray()
+        }
+        return out
+    }
+
+    /**
+     * Kept unreferenced intentionally; replaced by deterministic DexFileNode normalization.
+     */
+    @Suppress("unused")
     private fun repairR8InlinedObjectConstructors(
         classBytesByEntry: Map<String, ByteArray>,
     ): Map<String, ByteArray> {

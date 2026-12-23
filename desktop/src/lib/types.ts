@@ -6,7 +6,41 @@ export type NavTab = 'library' | 'updates' | 'history' | 'browse' | 'more';
 export type BrowseSubTab = 'sources' | 'extensions' | 'migrate' | 'feed';
 export type MediaTab = 'manga' | 'anime' | 'novel';
 export type LayoutStyle = 'Nox' | 'Yōkai' | 'Tadami' | 'Komikku' | 'Mihon';
-export type ThemeMode = 'obsidian' | 'amoled' | 'light';
+export type ThemeMode = 'amoled' | 'obsidian' | 'light';
+export type NavPosition = 'bottom_floating' | 'top' | 'left' | 'right';
+export type UiScaleMode = 'auto' | '100' | '110' | '125' | '150' | '175' | '200';
+export type ReaderMode = 'webtoon' | 'rtl' | 'ltr' | 'vertical_paged' | 'double_page';
+export type ReaderFitMode = 'auto' | 'width' | 'height' | 'page' | 'original';
+export type SettingsCategory =
+  | 'main'
+  | 'appearance'
+  | 'performance'
+  | 'library'
+  | 'reader'
+  | 'player'
+  | 'downloads'
+  | 'telegram'
+  | 'translation'
+  | 'tracking'
+  | 'discord'
+  | 'browse'
+  | 'data'
+  | 'security'
+  | 'advanced'
+  | 'about';
+
+export interface SourcePrefItem {
+  key: string;
+  type: 'switch' | 'checkbox' | 'edit_text' | 'list' | 'multi_select' | 'action';
+  title: string;
+  summary: string;
+  value?: any;
+  hasValue?: boolean;
+  defaultValue?: any;
+  isPassword?: boolean;
+  entries?: string[];
+  entryValues?: string[];
+}
 export type MoreSection =
   | 'root'
   | 'sync'
@@ -73,6 +107,8 @@ export interface InstalledExt {
   jarPath: string;
   extClass: string;
   repoUrl: string;
+  iconUrl?: string;
+  iconPath?: string;
   sources: RepoSource[];
   installedAt: string;
 }
