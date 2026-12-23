@@ -1,12 +1,42 @@
 mod bridge;
 mod db;
+mod integrations;
+mod local_source;
+mod player;
 mod repo;
 mod sandbox;
+mod single_instance;
+mod sync_service;
+mod translation;
+mod updater;
 
 use crate::bridge::BridgeManager;
-use crate::db::{AppDb, InstalledExtension};
+use crate::db::{AppDb, ExternalRepoDto, InstalledExtension, LibraryItemDto};
+use crate::integrations::{
+    get_telegram_status, load_local_secret, save_local_secret, send_discord_ipc_if_available,
+    validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity, TelegramStatusInfo,
+};
+use crate::local_source::{
+    ensure_canonical_under_root, list_archive_entries_safe, sanitize_novel_html,
+    scan_unified_local_folder, LocalItem,
+};
+use crate::player::{detect_player_capabilities, launch_mpv, PlayRequest, PlayerCapabilities};
 use crate::repo::{download_apk_to_file, fetch_catalog, RepoCatalog, RepoExtension, RepoSource};
 use crate::sandbox::{build_convert_command, resolve_resources};
+use crate::single_instance::SingleInstanceGuard;
+use crate::sync_service::{DesktopSyncService, NoxSyncOverviewDto};
+use crate::translation::{
+    detect_chapter_language, list_validated_providers, LanguageDetectionVerdict,
+    TranslationProviderInfo,
+};
+use crate::updater::{
+    current_target_key, evaluate_manifest, UpdateCheckResult, UpdateManifest,
+};
+use nox_core_external::{
+    compute_external_source_id, fetch_and_detect_repo, parse_stremio_manifest,
+    validate_cs3_archive, validate_nuvio_js_source, ExternalRepoFormat,
+};
+use nox_core_sync::DiscoveryPeer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -17,7 +47,9 @@ use tauri::{RunEvent, State};
 struct AppState {
     db: AppDb,
     bridge: Arc<BridgeManager>,
+    sync: Arc<DesktopSyncService>,
     data_root: PathBuf,
+    _instance_guard: Option<SingleInstanceGuard>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -383,12 +415,246 @@ async fn test_sandbox_sentinel(
     state.bridge.probe_sentinel(&ext.trust_origin, &host_path).await
 }
 
+// --- Marco 3: Library, External Repos (Ponto 7), Local Folder, Player, OCR/Trans, Sync, Integrations, Auto-Update ---
+
+#[tauri::command]
+fn list_library(state: State<'_, AppState>, content_type: Option<String>) -> Result<Vec<LibraryItemDto>, String> {
+    state.db.list_library_items(content_type.as_deref())
+}
+
+#[tauri::command]
+fn upsert_library_item(state: State<'_, AppState>, item: LibraryItemDto) -> Result<(), String> {
+    state.db.upsert_library_item(&item)
+}
+
+#[tauri::command]
+fn list_external_repos(state: State<'_, AppState>) -> Result<Vec<ExternalRepoDto>, String> {
+    state.db.list_external_repos()
+}
+
+#[tauri::command]
+async fn add_external_repo(
+    state: State<'_, AppState>,
+    url: String,
+    forced_format: Option<String>,
+) -> Result<ExternalRepoDto, String> {
+    let (safe_url, detected, body) = fetch_and_detect_repo(&url).await.map_err(|e| e.to_string())?;
+    let effective = match forced_format.as_deref() {
+        Some("stremio") => ExternalRepoFormat::Stremio,
+        Some("nuvio_js") => ExternalRepoFormat::NuvioJs,
+        Some("cloudstream") => ExternalRepoFormat::Cloudstream,
+        Some("aniyomi") => ExternalRepoFormat::Aniyomi,
+        _ => detected,
+    };
+    let dto = match effective {
+        ExternalRepoFormat::Stremio => {
+            let m = parse_stremio_manifest(&safe_url, &body).map_err(|e| e.to_string())?;
+            ExternalRepoDto {
+                id: format!("stremio:{}", m.id.to_lowercase()),
+                name: m.name,
+                format: "Stremio".into(),
+                url: m.manifest_url,
+                enabled: true,
+                item_count: m.catalogs.len() as i64,
+                added_at: chrono::Utc::now().to_rfc3339(),
+            }
+        }
+        ExternalRepoFormat::NuvioJs => {
+            let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            let count = v.get("providers").or_else(|| v.get("plugins")).and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("Nuvio JS Repo").to_string();
+            ExternalRepoDto {
+                id: format!("nuvio:{}", compute_external_source_id(ExternalRepoFormat::NuvioJs, &safe_url)),
+                name,
+                format: "Nuvio JS".into(),
+                url: safe_url,
+                enabled: true,
+                item_count: count as i64,
+                added_at: chrono::Utc::now().to_rfc3339(),
+            }
+        }
+        ExternalRepoFormat::Cloudstream => {
+            let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("CloudStream Repo").to_string();
+            let count = v.get("pluginLists").and_then(|x| x.as_array()).map(|a| a.len()).or_else(|| v.as_array().map(|a| a.len())).unwrap_or(0);
+            ExternalRepoDto {
+                id: format!("cloudstream:{}", compute_external_source_id(ExternalRepoFormat::Cloudstream, &safe_url)),
+                name,
+                format: "CloudStream".into(),
+                url: safe_url,
+                enabled: true,
+                item_count: count as i64,
+                added_at: chrono::Utc::now().to_rfc3339(),
+            }
+        }
+        ExternalRepoFormat::Aniyomi => ExternalRepoDto {
+            id: format!("aniyomi:{safe_url}"),
+            name: "Aniyomi Index".into(),
+            format: "Aniyomi".into(),
+            url: safe_url,
+            enabled: true,
+            item_count: 0,
+            added_at: chrono::Utc::now().to_rfc3339(),
+        },
+    };
+    state.db.upsert_external_repo(&dto)?;
+    Ok(dto)
+}
+
+#[tauri::command]
+fn toggle_external_repo(state: State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
+    state.db.toggle_external_repo(&id, enabled)
+}
+
+#[tauri::command]
+fn remove_external_repo(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.remove_external_repo(&id)
+}
+
+#[tauri::command]
+fn validate_nuvio_script(source: String) -> Result<(), String> {
+    validate_nuvio_js_source(&source).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn inspect_cs3_file(path: String) -> Result<Value, String> {
+    let v = validate_cs3_archive(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn scan_local_folder(state: State<'_, AppState>, custom_path: Option<String>) -> Result<Vec<LocalItem>, String> {
+    let root = custom_path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.data_root.join("local"));
+    std::fs::create_dir_all(&root).ok();
+    scan_unified_local_folder(&root)
+}
+
+#[tauri::command]
+fn list_local_archive(state: State<'_, AppState>, path: String, root_override: Option<String>) -> Result<Vec<String>, String> {
+    let root = root_override.map(PathBuf::from).unwrap_or_else(|| state.data_root.join("local"));
+    let safe = ensure_canonical_under_root(&root, std::path::Path::new(&path))?;
+    list_archive_entries_safe(&safe)
+}
+
+#[tauri::command]
+fn sanitize_novel_markup(raw_html: String) -> String {
+    sanitize_novel_html(&raw_html)
+}
+
+#[tauri::command]
+fn get_player_capabilities() -> PlayerCapabilities {
+    detect_player_capabilities()
+}
+
+#[tauri::command]
+async fn play_with_mpv(req: PlayRequest) -> Result<String, String> {
+    launch_mpv(req).await
+}
+
+#[tauri::command]
+fn detect_language_smart(sample_text: String, target_lang: String) -> LanguageDetectionVerdict {
+    detect_chapter_language(&sample_text, &target_lang)
+}
+
+#[tauri::command]
+fn list_ai_providers() -> Vec<TranslationProviderInfo> {
+    list_validated_providers()
+}
+
+#[tauri::command]
+fn save_api_secret(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    save_local_secret(&state.data_root.join("vault"), &key, &value)
+}
+
+#[tauri::command]
+fn has_api_secret(state: State<'_, AppState>, key: String) -> Result<bool, String> {
+    Ok(load_local_secret(&state.data_root.join("vault"), &key)?.is_some())
+}
+
+#[tauri::command]
+fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> Result<SanitizedDiscordActivity, String> {
+    send_discord_ipc_if_available(&app_id, &payload)
+}
+
+#[tauri::command]
+fn telegram_status() -> TelegramStatusInfo {
+    get_telegram_status()
+}
+
+#[tauri::command]
+fn verify_backup_file(path: String) -> Result<u64, String> {
+    validate_backup_archive(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+fn nox_sync_overview(state: State<'_, AppState>) -> Result<NoxSyncOverviewDto, String> {
+    state.sync.overview()
+}
+
+#[tauri::command]
+fn nox_sync_renew_code(state: State<'_, AppState>) -> Result<NoxSyncOverviewDto, String> {
+    state.sync.renew_code()
+}
+
+#[tauri::command]
+fn nox_sync_scan_lan(state: State<'_, AppState>) -> Result<Vec<DiscoveryPeer>, String> {
+    state.sync.scan_lan()
+}
+
+#[tauri::command]
+fn nox_sync_revoke_peer(state: State<'_, AppState>, device_id: String) -> Result<(), String> {
+    state.sync.revoke_peer(&device_id)
+}
+
+#[tauri::command]
+async fn check_for_updates(manifest_url: String, allow_prerelease: bool) -> Result<UpdateCheckResult, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(&manifest_url).send().await.map_err(|e| format!("Falha de rede verificando atualização: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Servidor de atualização retornou HTTP {}", resp.status()));
+    }
+    let manifest: UpdateManifest = resp.json().await.map_err(|e| format!("Manifesto de atualização inválido: {e}"))?;
+    let target = current_target_key();
+    evaluate_manifest(env!("CARGO_PKG_VERSION"), &target, &manifest, allow_prerelease)
+}
+
+#[tauri::command]
+fn get_app_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    state.db.get_setting(&key)
+}
+
+#[tauri::command]
+fn set_app_setting(state: State<'_, AppState>, key: String, value_json: String) -> Result<(), String> {
+    state.db.set_setting(&key, &value_json)
+}
+
+#[tauri::command]
+fn get_app_info() -> Value {
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "target": current_target_key(),
+        "supportUrl": "https://livepix.gg/projectnox",
+        "strictJvmVerification": true,
+    })
+}
+
 pub fn run() {
     let data_root = dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("project-nox-desktop");
+    let _ = std::fs::create_dir_all(&data_root);
+    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| data_root.to_string_lossy().to_string());
+    let lock_path = PathBuf::from(runtime_dir).join("project-nox-desktop.lock");
+    let instance_guard = SingleInstanceGuard::acquire(&lock_path).ok();
+
     let db_path = data_root.join("nox_desktop.db");
     let db = AppDb::open(&db_path).expect("Falha ao inicializar SQLite local");
+    let sync = Arc::new(DesktopSyncService::open(&data_root).expect("Falha ao inicializar Nox Sync"));
     let resources = resolve_resources().ok();
     let bridge = Arc::new(BridgeManager::new(data_root.clone(), resources));
     let bridge_for_exit = bridge.clone();
@@ -397,7 +663,9 @@ pub fn run() {
         .manage(AppState {
             db,
             bridge,
+            sync,
             data_root,
+            _instance_guard: instance_guard,
         })
         .invoke_handler(tauri::generate_handler![
             add_or_fetch_repo,
@@ -412,6 +680,34 @@ pub fn run() {
             fetch_cover_image,
             get_bridge_status,
             test_sandbox_sentinel,
+            list_library,
+            upsert_library_item,
+            list_external_repos,
+            add_external_repo,
+            toggle_external_repo,
+            remove_external_repo,
+            validate_nuvio_script,
+            inspect_cs3_file,
+            scan_local_folder,
+            list_local_archive,
+            sanitize_novel_markup,
+            get_player_capabilities,
+            play_with_mpv,
+            detect_language_smart,
+            list_ai_providers,
+            save_api_secret,
+            has_api_secret,
+            discord_update_presence,
+            telegram_status,
+            verify_backup_file,
+            nox_sync_overview,
+            nox_sync_renew_code,
+            nox_sync_scan_lan,
+            nox_sync_revoke_peer,
+            check_for_updates,
+            get_app_setting,
+            set_app_setting,
+            get_app_info,
         ])
         .build(tauri::generate_context!())
         .expect("Erro ao construir aplicação Tauri")
