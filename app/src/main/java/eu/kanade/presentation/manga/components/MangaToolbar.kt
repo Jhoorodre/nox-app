@@ -99,6 +99,14 @@ fun MangaToolbar(
     val context = LocalContext.current
     val cloudManager = remember { Injekt.get<TelegramCloudManager>() }
     val telegramPrefs = remember { Injekt.get<TelegramPreferences>() }
+    val bgActive = eu.kanade.presentation.theme.background.LocalNoxBackgroundActive.current
+    val resolvedToolbarBg = if (bgActive && !isActionMode) {
+        MaterialTheme.colorScheme.background.copy(alpha = 0.86f * backgroundAlphaProvider())
+    } else {
+        MaterialTheme.colorScheme
+            .surfaceColorAtElevation(3.dp)
+            .copy(alpha = if (isActionMode) 1f else backgroundAlphaProvider())
+    }
     AppBar(
         titleContent = {
             if (isActionMode) {
@@ -108,9 +116,7 @@ fun MangaToolbar(
             }
         },
         modifier = modifier,
-        backgroundColor = MaterialTheme.colorScheme
-            .surfaceColorAtElevation(3.dp)
-            .copy(alpha = if (isActionMode) 1f else backgroundAlphaProvider()),
+        backgroundColor = resolvedToolbarBg,
         navigateUp = navigateUp,
         actions = {
             var downloadExpanded by remember { mutableStateOf(false) }

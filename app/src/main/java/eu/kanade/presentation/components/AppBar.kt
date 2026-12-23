@@ -30,12 +30,14 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import eu.kanade.presentation.theme.background.LocalNoxBackgroundActive
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -133,6 +135,20 @@ fun AppBar(
 
     scrollBehavior: TopAppBarScrollBehavior? = null,
 ) {
+    val bgActive = LocalNoxBackgroundActive.current
+    val resolvedContainerColor = backgroundColor ?: if (bgActive && !isActionMode) {
+        Color.Transparent
+    } else {
+        MaterialTheme.colorScheme.surfaceColorAtElevation(
+            elevation = if (isActionMode) 3.dp else 0.dp,
+        )
+    }
+    val resolvedScrolledContainerColor = if (backgroundColor != null || (bgActive && !isActionMode)) {
+        resolvedContainerColor
+    } else {
+        MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)
+    }
+
     Column(
         modifier = modifier,
     ) {
@@ -156,9 +172,8 @@ fun AppBar(
             title = titleContent,
             actions = actions,
             colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = backgroundColor ?: MaterialTheme.colorScheme.surfaceColorAtElevation(
-                    elevation = if (isActionMode) 3.dp else 0.dp,
-                ),
+                containerColor = resolvedContainerColor,
+                scrolledContainerColor = resolvedScrolledContainerColor,
             ),
             scrollBehavior = scrollBehavior,
         )
@@ -303,11 +318,17 @@ fun SearchToolbar(
                     ),
                 )
             }
-            if (textFieldValue.text != searchQuery) {
-                textFieldValue = TextFieldValue(
-                    text = searchQuery,
-                    selection = TextRange(searchQuery.length),
-                )
+            var lastExternalQuery by remember { mutableStateOf(searchQuery) }
+            LaunchedEffect(searchQuery) {
+                if (searchQuery != lastExternalQuery) {
+                    lastExternalQuery = searchQuery
+                    if (textFieldValue.text != searchQuery) {
+                        textFieldValue = TextFieldValue(
+                            text = searchQuery,
+                            selection = TextRange(searchQuery.length),
+                        )
+                    }
+                }
             }
 
             val searchAndClearFocus: () -> Unit = f@{
@@ -322,8 +343,10 @@ fun SearchToolbar(
             BasicTextField(
                 value = textFieldValue,
                 onValueChange = { newValue ->
+                    val textChanged = newValue.text != textFieldValue.text
                     textFieldValue = newValue
-                    if (newValue.text != searchQuery) {
+                    if (textChanged && newValue.text != lastExternalQuery) {
+                        lastExternalQuery = newValue.text
                         onChangeSearchQuery(newValue.text)
                     }
                 },

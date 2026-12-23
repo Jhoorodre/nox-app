@@ -128,7 +128,7 @@ private fun LibraryRegularToolbar(
     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
     val headerBg = if (bgActive) Color.Transparent else MaterialTheme.colorScheme.surface
 
-    Surface(color = headerBg) {
+    Surface(color = headerBg, tonalElevation = if (bgActive) 0.dp else 0.dp) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (layoutStyle == AppLayoutStyle.YOKAI && searchQuery == null) {
                 YokaiPillLibraryHeader(
