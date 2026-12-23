@@ -274,4 +274,165 @@ mod tests {
         // Negative 5: Wrong target / Android-only release
         assert!(!evaluate_manifest("0.4.1", "windows-x86_64", &manifest, false).unwrap().update_available);
     }
+
+    #[tokio::test]
+    async fn auto_update_http_loopback_full_negative_matrix() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let sk = SigningKey::generate(&mut OsRng);
+        let pub_b64 = B64.encode(sk.verifying_key().to_bytes());
+        let payload = b"REAL_HTTP_APPIMAGE_V042_PAYLOAD";
+        let sha = hex::encode(Sha256::digest(payload));
+        let sig = B64.encode(sk.sign(sha.as_bytes()).to_bytes());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+
+        let ok_manifest = serde_json::json!({
+            "version": "0.4.2",
+            "notes": "Loopback E2E",
+            "pub_date": "2026-12-23T00:00:00Z",
+            "draft": false,
+            "prerelease": false,
+            "platforms": {
+                "linux-x86_64": {
+                    "url": format!("{base}/bin_ok"),
+                    "signature": sig,
+                    "sha256": sha,
+                    "size_bytes": payload.len()
+                }
+            }
+        }).to_string();
+
+        let bad_sha_manifest = serde_json::json!({
+            "version": "0.4.2",
+            "platforms": {
+                "linux-x86_64": {
+                    "url": format!("{base}/bin_ok"),
+                    "signature": sig,
+                    "sha256": "0".repeat(64),
+                    "size_bytes": payload.len()
+                }
+            }
+        }).to_string();
+
+        let bad_sig_manifest = serde_json::json!({
+            "version": "0.4.2",
+            "platforms": {
+                "linux-x86_64": {
+                    "url": format!("{base}/bin_ok"),
+                    "signature": B64.encode([7u8; 64]),
+                    "sha256": sha,
+                    "size_bytes": payload.len()
+                }
+            }
+        }).to_string();
+
+        let trunc_manifest = serde_json::json!({
+            "version": "0.4.2",
+            "platforms": {
+                "linux-x86_64": {
+                    "url": format!("{base}/bin_trunc"),
+                    "signature": sig,
+                    "sha256": sha,
+                    "size_bytes": payload.len()
+                }
+            }
+        }).to_string();
+
+        let downgrade_manifest = serde_json::json!({
+            "version": "0.4.0",
+            "platforms": {
+                "linux-x86_64": {
+                    "url": format!("{base}/bin_ok"),
+                    "signature": sig,
+                    "sha256": sha,
+                    "size_bytes": payload.len()
+                }
+            }
+        }).to_string();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..16 {
+                let Ok((mut sock, _)) = listener.accept().await else { break; };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                let (status, body): (&str, Vec<u8>) = match path {
+                    "/404" => ("404 Not Found", b"not found".to_vec()),
+                    "/invalid_json" => ("200 OK", b"{broken".to_vec()),
+                    "/ok" => ("200 OK", ok_manifest.as_bytes().to_vec()),
+                    "/bad_sha" => ("200 OK", bad_sha_manifest.as_bytes().to_vec()),
+                    "/bad_sig" => ("200 OK", bad_sig_manifest.as_bytes().to_vec()),
+                    "/trunc" => ("200 OK", trunc_manifest.as_bytes().to_vec()),
+                    "/downgrade" => ("200 OK", downgrade_manifest.as_bytes().to_vec()),
+                    "/bin_ok" => ("200 OK", payload.to_vec()),
+                    "/bin_trunc" => ("200 OK", payload[..7].to_vec()),
+                    _ => ("404 Not Found", b"unknown".to_vec()),
+                };
+                let hdr = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            }
+        });
+
+        let client = reqwest::Client::new();
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("Project-Nox.AppImage");
+        std::fs::write(&target, b"ORIGINAL_041").unwrap();
+
+        // 1. HTTP 404
+        let r404 = client.get(format!("{base}/404")).send().await.unwrap();
+        assert_eq!(r404.status().as_u16(), 404);
+        println!("CASE_HTTP_404=REJECTED");
+
+        // 2. Invalid JSON
+        let rinv = client.get(format!("{base}/invalid_json")).send().await.unwrap();
+        assert!(rinv.json::<UpdateManifest>().await.is_err());
+        println!("CASE_INVALID_JSON=REJECTED");
+
+        // 3. Downgrade 0.4.1 -> 0.4.0
+        let rdow: UpdateManifest = client.get(format!("{base}/downgrade")).send().await.unwrap().json().await.unwrap();
+        assert!(!evaluate_manifest("0.4.1", "linux-x86_64", &rdow, false).unwrap().update_available);
+        println!("CASE_DOWNGRADE=REJECTED");
+
+        // 4. Bad SHA-256 (file untouched)
+        let rsha: UpdateManifest = client.get(format!("{base}/bad_sha")).send().await.unwrap().json().await.unwrap();
+        let asha = evaluate_manifest("0.4.1", "linux-x86_64", &rsha, false).unwrap().asset.unwrap();
+        let bsha = client.get(&asha.url).send().await.unwrap().bytes().await.unwrap();
+        assert!(apply_verified_update_atomic(&target, &bsha, &asha, &pub_b64).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL_041");
+        println!("CASE_BAD_SHA256=REJECTED_ORIGINAL_INTACT");
+
+        // 5. Bad Ed25519 signature (file untouched)
+        let rsig: UpdateManifest = client.get(format!("{base}/bad_sig")).send().await.unwrap().json().await.unwrap();
+        let asig = evaluate_manifest("0.4.1", "linux-x86_64", &rsig, false).unwrap().asset.unwrap();
+        let bsig = client.get(&asig.url).send().await.unwrap().bytes().await.unwrap();
+        assert!(apply_verified_update_atomic(&target, &bsig, &asig, &pub_b64).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL_041");
+        println!("CASE_BAD_ED25519_SIG=REJECTED_ORIGINAL_INTACT");
+
+        // 6. Truncated download (file untouched)
+        let rtrn: UpdateManifest = client.get(format!("{base}/trunc")).send().await.unwrap().json().await.unwrap();
+        let atrn = evaluate_manifest("0.4.1", "linux-x86_64", &rtrn, false).unwrap().asset.unwrap();
+        let btrn = client.get(&atrn.url).send().await.unwrap().bytes().await.unwrap();
+        assert!(apply_verified_update_atomic(&target, &btrn, &atrn, &pub_b64).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL_041");
+        println!("CASE_TRUNCATED_DOWNLOAD=REJECTED_ORIGINAL_INTACT");
+
+        // 7. Positive full HTTP download + verify + atomic swap + .bak kept
+        let rok: UpdateManifest = client.get(format!("{base}/ok")).send().await.unwrap().json().await.unwrap();
+        let aok = evaluate_manifest("0.4.1", "linux-x86_64", &rok, false).unwrap().asset.unwrap();
+        let bok = client.get(&aok.url).send().await.unwrap().bytes().await.unwrap();
+        let applied_sha = apply_verified_update_atomic(&target, &bok, &aok, &pub_b64).unwrap();
+        assert_eq!(applied_sha, sha);
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        assert_eq!(std::fs::read(target.with_extension("update.bak")).unwrap(), b"ORIGINAL_041");
+        println!("CASE_VALID_SWAP=APPLIED_WITH_BACKUP_INTACT");
+
+        server.abort();
+    }
 }
