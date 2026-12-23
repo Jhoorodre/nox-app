@@ -1,0 +1,493 @@
+use flate2::read::GzDecoder;
+use prost::Message;
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::time::Duration;
+use url::Url;
+
+pub const MAX_CATALOG_BYTES: usize = 25 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoSource {
+    pub id: String,
+    pub name: String,
+    pub lang: String,
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoExtension {
+    pub name: String,
+    pub pkg_name: String,
+    pub apk_url: String,
+    pub version_name: String,
+    pub version_code: i64,
+    pub lang: String,
+    pub is_nsfw: bool,
+    pub sources: Vec<RepoSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoCatalog {
+    pub repo_url: String,
+    pub name: String,
+    pub format: String,
+    pub signing_key: String,
+    pub extension_count: usize,
+    pub extensions: Vec<RepoExtension>,
+}
+
+// Protobuf definitions matching data/src/main/java/mihon/data/extension/model/NetworkExtensionStore.kt (v0.4.0)
+#[derive(Clone, PartialEq, Message)]
+struct PbStore {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(string, tag = "2")]
+    badge_label: String,
+    #[prost(string, tag = "3")]
+    signing_key: String,
+    #[prost(message, optional, tag = "4")]
+    contact: Option<PbContact>,
+    #[prost(message, optional, tag = "101")]
+    extension_list: Option<PbExtensionList>,
+    #[prost(string, optional, tag = "102")]
+    extension_list_url: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PbContact {
+    #[prost(string, tag = "1")]
+    website: String,
+    #[prost(string, optional, tag = "2")]
+    discord: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PbExtensionList {
+    #[prost(message, repeated, tag = "1")]
+    extensions: Vec<PbExtension>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PbExtension {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(string, tag = "2")]
+    package_name: String,
+    #[prost(message, optional, tag = "3")]
+    resources: Option<PbResources>,
+    #[prost(string, tag = "4")]
+    extension_lib: String,
+    #[prost(int64, tag = "5")]
+    version_code: i64,
+    #[prost(string, tag = "6")]
+    version_name: String,
+    #[prost(int32, tag = "7")]
+    content_warning: i32,
+    #[prost(message, repeated, tag = "8")]
+    sources: Vec<PbSource>,
+    #[prost(bool, tag = "99")]
+    is_torrent: bool,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PbResources {
+    #[prost(string, tag = "1")]
+    apk_url: String,
+    #[prost(string, tag = "2")]
+    icon_url: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PbSource {
+    #[prost(int64, tag = "1")]
+    id: i64,
+    #[prost(string, tag = "2")]
+    name: String,
+    #[prost(string, tag = "3")]
+    language: String,
+    #[prost(string, tag = "4")]
+    home_url: String,
+    #[prost(string, repeated, tag = "5")]
+    mirror_urls: Vec<String>,
+    #[prost(string, optional, tag = "7")]
+    message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyRepoJson {
+    index_v2: Option<String>,
+    meta: LegacyRepoMeta,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyRepoMeta {
+    name: String,
+    #[serde(default)]
+    signing_key_fingerprint: String,
+    #[serde(rename = "signingKeyFingerprint", default)]
+    signing_key_fingerprint_camel: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyExtension {
+    name: String,
+    pkg: String,
+    apk: String,
+    lang: String,
+    code: i64,
+    version: String,
+    #[serde(default)]
+    nsfw: i32,
+    #[serde(default)]
+    sources: Vec<LegacySource>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacySource {
+    name: String,
+    lang: String,
+    id: serde_json::Value,
+    #[serde(rename = "baseUrl", default)]
+    base_url: String,
+}
+
+pub fn validate_repo_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed).map_err(|e| format!("URL inválida: {e}"))?;
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" => {
+            let host = parsed.host_str().unwrap_or("");
+            if host == "127.0.0.1" || host == "localhost" {
+                Ok(parsed)
+            } else {
+                Err("Somente URLs HTTPS são permitidas (HTTP restrito a localhost/127.0.0.1 em testes).".into())
+            }
+        }
+        other => Err(format!("Esquema de URL não suportado: {other}")),
+    }
+}
+
+pub fn build_http_client(timeout_sec: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_sec))
+        .connect_timeout(Duration::from_secs(timeout_sec.min(15)))
+        .user_agent("ProjectNoxDesktop/0.4.1")
+        .build()
+        .map_err(|e| format!("Falha ao criar cliente HTTP: {e}"))
+}
+
+async fn read_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Erro de leitura HTTP: {e}"))?
+    {
+        if out.len() + chunk.len() > max_bytes {
+            return Err(format!("Resposta excede limite de {} MiB.", max_bytes / (1024 * 1024)));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+fn maybe_decompress_gzip(raw: &[u8]) -> Result<Vec<u8>, String> {
+    if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+        let decoder = GzDecoder::new(raw);
+        let mut limited = decoder.take((MAX_CATALOG_BYTES + 1) as u64);
+        let mut out = Vec::new();
+        limited
+            .read_to_end(&mut out)
+            .map_err(|e| format!("Falha ao descomprimir GZIP: {e}"))?;
+        if out.len() > MAX_CATALOG_BYTES {
+            return Err("Payload descomprimido excede limite de segurança (25 MiB).".into());
+        }
+        Ok(out)
+    } else {
+        Ok(raw.to_vec())
+    }
+}
+
+fn first_non_ws(bytes: &[u8]) -> Option<u8> {
+    bytes.iter().copied().find(|b| !b.is_ascii_whitespace())
+}
+
+fn pb_store_to_extensions(pb: PbStore) -> (String, String, Vec<RepoExtension>, Option<String>) {
+    let exts = pb
+        .extension_list
+        .map(|l| {
+            l.extensions
+                .into_iter()
+                .map(|e| {
+                    let clean_name = e
+                        .name
+                        .split("Tachiyomi: ")
+                        .last()
+                        .unwrap_or(&e.name)
+                        .split("Aniyomi: ")
+                        .last()
+                        .unwrap_or(&e.name)
+                        .to_string();
+                    let langs: std::collections::HashSet<_> =
+                        e.sources.iter().map(|s| s.language.as_str()).collect();
+                    let lang = if langs.len() == 1 {
+                        (*langs.iter().next().unwrap()).to_string()
+                    } else {
+                        "all".to_string()
+                    };
+                    let apk_url = e.resources.map(|r| r.apk_url).unwrap_or_default();
+                    let sources = e
+                        .sources
+                        .into_iter()
+                        .map(|s| RepoSource {
+                            id: s.id.to_string(),
+                            name: s.name,
+                            lang: s.language,
+                            base_url: s.home_url,
+                        })
+                        .collect();
+                    RepoExtension {
+                        name: clean_name,
+                        pkg_name: e.package_name,
+                        apk_url,
+                        version_name: e.version_name,
+                        version_code: e.version_code,
+                        lang,
+                        is_nsfw: e.content_warning >= 2,
+                        sources,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (pb.name, pb.signing_key, exts, pb.extension_list_url)
+}
+
+pub async fn fetch_catalog(raw_url: &str, timeout_sec: u64) -> Result<RepoCatalog, String> {
+    let parsed = validate_repo_url(raw_url)?;
+    let client = build_http_client(timeout_sec)?;
+    let resp = client
+        .get(parsed.clone())
+        .send()
+        .await
+        .map_err(|e| format!("Falha ao acessar repositório: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} ao buscar repositório.", resp.status().as_u16()));
+    }
+    let raw = read_bounded(resp, MAX_CATALOG_BYTES).await?;
+    let payload = maybe_decompress_gzip(&raw)?;
+    let first = first_non_ws(&payload).ok_or("Catálogo vazio.")?;
+
+    if first == b'<' {
+        return Err("Recebido HTML/XML em vez de catálogo válido (index.min.json ou index.pb).".into());
+    }
+
+    if first == b'[' {
+        let legacy: Vec<LegacyExtension> = serde_json::from_slice(&payload)
+            .map_err(|e| format!("JSON de catálogo inválido: {e}"))?;
+        let base = parsed
+            .as_str()
+            .rsplit_once('/')
+            .map(|(b, _)| b.to_string())
+            .unwrap_or_else(|| parsed.to_string());
+
+        let mut repo_name = "Legacy Repo".to_string();
+        let mut signing_key = String::new();
+        let mut pb_apk_map: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+
+        // Check sibling repo.json (matches ExtensionStoreService.kt v0.4.0)
+        if let Ok(r_url) = validate_repo_url(&format!("{base}/repo.json")) {
+            if let Ok(r_resp) = client.get(r_url).send().await {
+                if r_resp.status().is_success() {
+                    if let Ok(r_bytes) = read_bounded(r_resp, 1024 * 1024).await {
+                        if let Ok(rj) = serde_json::from_slice::<LegacyRepoJson>(&r_bytes) {
+                            repo_name = rj.meta.name;
+                            signing_key = if !rj.meta.signing_key_fingerprint_camel.is_empty() {
+                                rj.meta.signing_key_fingerprint_camel
+                            } else {
+                                rj.meta.signing_key_fingerprint
+                            };
+                            // Project Nox manga-extensoes stores exact GitHub release tag APK URLs in index_v2 (index.pb)
+                            if let Some(v2_url) = rj.index_v2 {
+                                if let Ok(v2_parsed) = validate_repo_url(&v2_url) {
+                                    if let Ok(v2_resp) = client.get(v2_parsed).send().await {
+                                        if v2_resp.status().is_success() {
+                                            if let Ok(v2_raw) =
+                                                read_bounded(v2_resp, MAX_CATALOG_BYTES).await
+                                            {
+                                                if let Ok(v2_dec) = maybe_decompress_gzip(&v2_raw) {
+                                                    if let Ok(pb) = PbStore::decode(v2_dec.as_slice())
+                                                    {
+                                                        let (_, _, v2_exts, _) =
+                                                            pb_store_to_extensions(pb);
+                                                        for ve in v2_exts {
+                                                            if !ve.apk_url.is_empty() {
+                                                                pb_apk_map
+                                                                    .insert(ve.pkg_name, ve.apk_url);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let extensions: Vec<RepoExtension> = legacy
+            .into_iter()
+            .map(|e| {
+                let clean_name = e
+                    .name
+                    .split("Tachiyomi: ")
+                    .last()
+                    .unwrap_or(&e.name)
+                    .to_string();
+                let apk_url = if let Some(u) = pb_apk_map.get(&e.pkg) {
+                    u.clone()
+                } else if e.apk.starts_with("http://") || e.apk.starts_with("https://") {
+                    e.apk.clone()
+                } else {
+                    format!("{base}/apk/{}", e.apk)
+                };
+                let sources = e
+                    .sources
+                    .into_iter()
+                    .map(|s| {
+                        let id_str = match s.id {
+                            serde_json::Value::String(v) => v,
+                            serde_json::Value::Number(n) => n.to_string(),
+                            other => other.to_string(),
+                        };
+                        RepoSource {
+                            id: id_str,
+                            name: s.name,
+                            lang: s.lang,
+                            base_url: s.base_url,
+                        }
+                    })
+                    .collect();
+                RepoExtension {
+                    name: clean_name,
+                    pkg_name: e.pkg,
+                    apk_url,
+                    version_name: e.version,
+                    version_code: e.code,
+                    lang: e.lang,
+                    is_nsfw: e.nsfw != 0,
+                    sources,
+                }
+            })
+            .collect();
+
+        let count = extensions.len();
+        return Ok(RepoCatalog {
+            repo_url: parsed.to_string(),
+            name: repo_name,
+            format: if pb_apk_map.is_empty() {
+                "index.min.json (legado)".into()
+            } else {
+                "index.min.json + repo.json/index_v2".into()
+            },
+            signing_key,
+            extension_count: count,
+            extensions,
+        });
+    }
+
+    if first == b'{' {
+        // Check if user pasted repo.json directly
+        if let Ok(rj) = serde_json::from_slice::<LegacyRepoJson>(&payload) {
+            if let Some(v2) = rj.index_v2 {
+                return Box::pin(fetch_catalog(&v2, timeout_sec)).await;
+            }
+        }
+        return Err("Objeto JSON inesperado; informe URL de index.min.json ou index.pb.".into());
+    }
+
+    // Protobuf v2 (`index.pb`)
+    let pb = PbStore::decode(payload.as_slice())
+        .map_err(|e| format!("Protobuf index.pb inválido: {e}"))?;
+    let (name, signing_key, mut extensions, ext_list_url) = pb_store_to_extensions(pb);
+    if extensions.is_empty() {
+        if let Some(list_url) = ext_list_url {
+            let lu = validate_repo_url(&list_url)?;
+            let lr = client
+                .get(lu)
+                .send()
+                .await
+                .map_err(|e| format!("Erro ao buscar extensionListUrl: {e}"))?;
+            if lr.status().is_success() {
+                let lraw = read_bounded(lr, MAX_CATALOG_BYTES).await?;
+                let ldec = maybe_decompress_gzip(&lraw)?;
+                let plist = PbExtensionList::decode(ldec.as_slice())
+                    .map_err(|e| format!("Lista Protobuf inválida: {e}"))?;
+                let dummy = PbStore {
+                    name: name.clone(),
+                    badge_label: String::new(),
+                    signing_key: signing_key.clone(),
+                    contact: None,
+                    extension_list: Some(plist),
+                    extension_list_url: None,
+                };
+                extensions = pb_store_to_extensions(dummy).2;
+            }
+        }
+    }
+    if extensions.is_empty() {
+        return Err("Catálogo Protobuf não contém extensões válidas.".into());
+    }
+    let count = extensions.len();
+    let is_gz = raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b;
+    Ok(RepoCatalog {
+        repo_url: parsed.to_string(),
+        name: if name.is_empty() { "Nox Repo v2".into() } else { name },
+        format: if is_gz {
+            "index.pb (Protobuf GZIP v2)".into()
+        } else {
+            "index.pb (Protobuf v2)".into()
+        },
+        signing_key,
+        extension_count: count,
+        extensions,
+    })
+}
+
+pub async fn download_apk_to_file(
+    raw_url: &str,
+    dest: &std::path::Path,
+    timeout_sec: u64,
+) -> Result<String, String> {
+    let parsed = validate_repo_url(raw_url)?;
+    let client = build_http_client(timeout_sec)?;
+    let resp = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| format!("Falha ao baixar APK: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} ao baixar APK.", resp.status().as_u16()));
+    }
+    let bytes = read_bounded(resp, 100 * 1024 * 1024).await?;
+    if bytes.len() < 4 || &bytes[0..2] != b"PK" {
+        return Err("Arquivo baixado não é um APK/ZIP válido.".into());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Erro criando diretório: {e}"))?;
+    }
+    std::fs::write(dest, &bytes).map_err(|e| format!("Erro gravando APK: {e}"))?;
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(&bytes);
+    Ok(hex::encode(hash))
+}

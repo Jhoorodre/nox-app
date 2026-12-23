@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/jre/
+src-tauri/resources/bridge/*.jar
+jvm-bridge/build/
+jvm-bridge/.gradle/
+*.AppImage
+*.sha256

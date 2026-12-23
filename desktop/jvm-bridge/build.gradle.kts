@@ -1,0 +1,49 @@
+plugins {
+    kotlin("jvm") version "2.4.0"
+}
+
+group = "org.projectnox.desktop"
+version = "0.1.0"
+
+repositories {
+    mavenCentral()
+    maven("https://jitpack.io")
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+dependencies {
+    implementation("de.femtopedia.dex2jar:dex-translator:2.4.39")
+    implementation("com.squareup.okhttp3:okhttp-jvm:5.4.0")
+    implementation("com.squareup.okhttp3:okhttp-brotli:5.4.0")
+    implementation("com.squareup.okhttp3:okhttp-zstd:5.4.0")
+    implementation("org.jsoup:jsoup:1.18.3")
+    implementation("io.reactivex:rxjava:1.3.8")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio-jvm:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf-jvm:1.11.0")
+    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("org.json:json:20240303")
+}
+
+tasks.register<Jar>("fatJar") {
+    archiveBaseName.set("nox-ext-bridge")
+    archiveClassifier.set("")
+    archiveVersion.set("")
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes["Main-Class"] = "org.projectnox.desktop.bridge.MainKt"
+    }
+    from(sourceSets.main.get().output)
+    dependsOn(configurations.runtimeClasspath)
+    from({
+        configurations.runtimeClasspath.get()
+            .filter { it.name.endsWith(".jar") }
+            .map { zipTree(it) }
+    }) {
+        exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/versions/*/module-info.class", "module-info.class")
+    }
+}
