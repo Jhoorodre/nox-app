@@ -168,21 +168,51 @@ class NovelsViewModel(
     val batchSummary: StateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?> = _batchSummary.asStateFlow()
 
     private var batchInstallJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var failedBatchTargets: List<NovelExtension.Available> = emptyList()
+
+    fun availableLanguageGroups(context: android.content.Context): List<eu.kanade.presentation.browse.components.BatchInstallLanguageGroup> =
+        eu.kanade.presentation.browse.components.buildBatchLanguageGroups(
+            available = state.value.available,
+            idSelector = { it.plugin.id },
+            langSelector = { it.plugin.lang },
+            displayNameProvider = { lang ->
+                eu.kanade.tachiyomi.util.system.LocaleHelper.getSourceDisplayName(lang, context)
+            },
+        )
+
+    fun installExtensionsByLanguages(languages: Set<String>, concurrencyLimit: Int) {
+        if (languages.isEmpty()) return
+        val targets = state.value.available.filter { it.plugin.lang.ifBlank { "all" } in languages }
+        runBatchInstall(targets, concurrencyLimit)
+    }
 
     fun installAllVisibleExtensions(concurrencyLimit: Int) {
+        runBatchInstall(state.value.available, concurrencyLimit)
+    }
+
+    fun retryFailedBatchInstall(concurrencyLimit: Int) {
+        val retryTargets = failedBatchTargets
+        if (retryTargets.isEmpty()) return
+        runBatchInstall(retryTargets, concurrencyLimit)
+    }
+
+    private fun runBatchInstall(targets: List<NovelExtension.Available>, concurrencyLimit: Int) {
         if (batchInstallJob?.isActive == true) return
-        val targets = state.value.available.distinctBy { it.plugin.id }
-        if (targets.isEmpty()) return
-        val total = targets.size
+        val uniqueTargets = targets.distinctBy { it.plugin.id }
+        if (uniqueTargets.isEmpty()) return
+        val total = uniqueTargets.size
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
         val failed = java.util.concurrent.atomic.AtomicInteger(0)
+        val failedList = java.util.concurrent.ConcurrentLinkedQueue<NovelExtension.Available>()
+        failedBatchTargets = emptyList()
         _batchSummary.value = null
         _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "")
         batchInstallJob = viewModelScope.launch(Dispatchers.IO) {
             val semaphore = kotlinx.coroutines.sync.Semaphore(concurrencyLimit.coerceIn(1, 3))
             try {
                 kotlinx.coroutines.coroutineScope {
-                    targets.map { ext ->
+                    uniqueTargets.map { ext ->
                         async {
                             semaphore.acquire()
                             try {
@@ -192,11 +222,17 @@ class NovelsViewModel(
                                         if (cont.isActive) cont.resume(success) {}
                                     }
                                 }
-                                if (ok) completed.incrementAndGet() else failed.incrementAndGet()
+                                if (ok) {
+                                    completed.incrementAndGet()
+                                } else {
+                                    failed.incrementAndGet()
+                                    failedList.add(ext)
+                                }
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (_: Throwable) {
                                 failed.incrementAndGet()
+                                failedList.add(ext)
                             } finally {
                                 _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(
                                     total = total,
@@ -209,9 +245,11 @@ class NovelsViewModel(
                         }
                     }.forEach { it.await() }
                 }
+                failedBatchTargets = failedList.toList()
                 _batchSummary.value = eu.kanade.presentation.browse.components.BatchInstallSummary(
                     installed = completed.get(),
                     failed = failed.get(),
+                    canRetry = failedBatchTargets.isNotEmpty(),
                 )
             } finally {
                 _batchProgress.value = null

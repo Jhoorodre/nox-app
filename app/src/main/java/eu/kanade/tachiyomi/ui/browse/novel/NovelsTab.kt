@@ -13,8 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import eu.kanade.presentation.browse.components.BatchInstallActionBar
-import eu.kanade.presentation.browse.components.BatchInstallConfirmDialog
+import eu.kanade.presentation.browse.components.BatchInstallLanguageSheet
 import eu.kanade.presentation.browse.components.BatchInstallProgressBanner
 import eu.kanade.presentation.browse.components.BatchInstallSummaryDialog
 import eu.kanade.presentation.browse.components.batchInstallConcurrencyLimit
@@ -47,6 +46,7 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_filter
 import tachiyomi.i18n.empty_screen
+import tachiyomi.i18n.ext_batch_install_menu
 import tachiyomi.i18n.extensionStores
 import tachiyomi.i18n.label_extensions
 import tachiyomi.i18n.no_results_found
@@ -67,7 +67,7 @@ fun novelsTab(
     val searchQuery by viewModel.searchQuery.collectAsState()
     val batchProgress by viewModel.batchProgress.collectAsState()
     val batchSummary by viewModel.batchSummary.collectAsState()
-    var showBatchConfirm by remember { mutableStateOf(false) }
+    var showBatchSheet by remember { mutableStateOf(false) }
     var initialRefreshTriggered by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -82,6 +82,10 @@ fun novelsTab(
         badgeNumber = state.updates.size.takeIf { it > 0 },
         searchEnabled = false,
         actions = listOf(
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.ext_batch_install_menu),
+                onClick = { showBatchSheet = true },
+            ),
             AppBar.OverflowAction(
                 title = stringResource(MR.strings.action_filter),
                 onClick = {
@@ -151,25 +155,25 @@ fun novelsTab(
                                         progress = activeProgress,
                                         onCancel = viewModel::cancelBatchInstall,
                                     )
-                                } else if (state.available.isNotEmpty()) {
-                                    BatchInstallActionBar(
-                                        availableCount = state.available.distinctBy { it.plugin.id }.size,
-                                        isRunning = false,
-                                        onClickInstallAll = { showBatchConfirm = true },
-                                    )
                                 }
-                                if (showBatchConfirm) {
-                                    BatchInstallConfirmDialog(
-                                        count = state.available.distinctBy { it.plugin.id }.size,
-                                        onConfirm = {
-                                            viewModel.installAllVisibleExtensions(batchInstallConcurrencyLimit(context))
+                                if (showBatchSheet) {
+                                    val languageGroups = remember(state.available, context) {
+                                        viewModel.availableLanguageGroups(context)
+                                    }
+                                    BatchInstallLanguageSheet(
+                                        languageGroups = languageGroups,
+                                        onConfirmLanguages = { langs ->
+                                            viewModel.installExtensionsByLanguages(langs, batchInstallConcurrencyLimit(context))
                                         },
-                                        onDismiss = { showBatchConfirm = false },
+                                        onDismiss = { showBatchSheet = false },
                                     )
                                 }
                                 batchSummary?.let { summary ->
                                     BatchInstallSummaryDialog(
                                         summary = summary,
+                                        onRetryFailed = {
+                                            viewModel.retryFailedBatchInstall(batchInstallConcurrencyLimit(context))
+                                        },
                                         onDismiss = viewModel::dismissBatchSummary,
                                     )
                                 }

@@ -19,8 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
-import eu.kanade.presentation.browse.components.BatchInstallActionBar
-import eu.kanade.presentation.browse.components.BatchInstallConfirmDialog
+import eu.kanade.presentation.browse.components.BatchInstallLanguageSheet
 import eu.kanade.presentation.browse.components.BatchInstallProgressBanner
 import eu.kanade.presentation.browse.components.BatchInstallSummaryDialog
 import eu.kanade.presentation.browse.components.batchInstallConcurrencyLimit
@@ -38,6 +37,7 @@ import eu.kanade.tachiyomi.util.system.isPackageInstalled
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_filter
+import tachiyomi.i18n.ext_batch_install_menu
 import tachiyomi.i18n.ext_confirm_remove
 import tachiyomi.i18n.ext_remove
 import tachiyomi.i18n.extensionStores
@@ -55,21 +55,18 @@ fun animeExtensionsTab(
     val state by extensionsViewModel.state.collectAsState()
     val batchProgress by extensionsViewModel.batchProgress.collectAsState()
     val batchSummary by extensionsViewModel.batchSummary.collectAsState()
-    var showBatchConfirm by remember { mutableStateOf(false) }
+    var showBatchSheet by remember { mutableStateOf(false) }
     var privateExtensionToUninstall by remember { mutableStateOf<Extension?>(null) }
-    val availableCount = remember(state.items) {
-        state.items.values.flatten()
-            .map { it.extension }
-            .filterIsInstance<Extension.Available>()
-            .distinctBy { it.pkgName }
-            .size
-    }
 
     return TabContent(
         titleRes = MR.strings.label_extensions,
         badgeNumber = state.updates.takeIf { it > 0 },
         searchEnabled = false,
         actions = listOf(
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.ext_batch_install_menu),
+                onClick = { showBatchSheet = true },
+            ),
             AppBar.OverflowAction(
                 title = stringResource(MR.strings.action_filter),
                 onClick = {
@@ -103,19 +100,8 @@ fun animeExtensionsTab(
                             end = contentPadding.calculateEndPadding(layoutDirection),
                         ),
                     )
-                } else if (!state.isLoading && availableCount > 0) {
-                    BatchInstallActionBar(
-                        availableCount = availableCount,
-                        isRunning = false,
-                        onClickInstallAll = { showBatchConfirm = true },
-                        modifier = Modifier.padding(
-                            top = contentPadding.calculateTopPadding() + 4.dp,
-                            start = contentPadding.calculateStartPadding(layoutDirection),
-                            end = contentPadding.calculateEndPadding(layoutDirection),
-                        ),
-                    )
                 }
-                val innerPadding = if (activeProgress != null || (!state.isLoading && availableCount > 0)) {
+                val innerPadding = if (activeProgress != null) {
                     PaddingValues(
                         start = contentPadding.calculateStartPadding(layoutDirection),
                         end = contentPadding.calculateEndPadding(layoutDirection),
@@ -166,18 +152,24 @@ fun animeExtensionsTab(
             )
             }
 
-            if (showBatchConfirm) {
-                BatchInstallConfirmDialog(
-                    count = availableCount,
-                    onConfirm = {
-                        extensionsViewModel.installAllVisibleExtensions(batchInstallConcurrencyLimit(context))
+            if (showBatchSheet) {
+                val languageGroups = remember(state.items, context) {
+                    extensionsViewModel.availableLanguageGroups(context)
+                }
+                BatchInstallLanguageSheet(
+                    languageGroups = languageGroups,
+                    onConfirmLanguages = { langs ->
+                        extensionsViewModel.installExtensionsByLanguages(langs, batchInstallConcurrencyLimit(context))
                     },
-                    onDismiss = { showBatchConfirm = false },
+                    onDismiss = { showBatchSheet = false },
                 )
             }
             batchSummary?.let { summary ->
                 BatchInstallSummaryDialog(
                     summary = summary,
+                    onRetryFailed = {
+                        extensionsViewModel.retryFailedBatchInstall(batchInstallConcurrencyLimit(context))
+                    },
                     onDismiss = extensionsViewModel::dismissBatchSummary,
                 )
             }
