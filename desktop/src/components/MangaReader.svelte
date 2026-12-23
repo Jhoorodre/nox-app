@@ -9,6 +9,7 @@
     index: number;
     url: string;
     imageUrl?: string;
+    dataUrl?: string;
   }
 
   interface Props {
@@ -205,12 +206,15 @@
     imgErrors = nextErrs;
     try {
       const p = pages[idx];
-      const dto = await invoke<{ mime: string; dataBase64: string }>('fetch_page_image', {
-        pkgName,
-        sourceId,
-        page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
-      });
-      const src = `data:${dto.mime};base64,${dto.dataBase64}`;
+      let src = p.dataUrl || '';
+      if (!src) {
+        const dto = await invoke<{ mime: string; dataBase64: string }>('fetch_page_image', {
+          pkgName,
+          sourceId,
+          page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
+        });
+        src = `data:${dto.mime};base64,${dto.dataBase64}`;
+      }
       const nextCache: Record<number, string> = { ...imgCache, [idx]: src };
       // Bound cache to ~40 decoded data URLs around current index
       const keys = Object.keys(nextCache).map(Number);

@@ -90,17 +90,17 @@
     };
 
     const paintBackdrop = (bctx: CanvasRenderingContext2D, w: number, h: number) => {
+      if (isDark && isAmoled) {
+        // True pure AMOLED #000000 — zero banding, OLED pixels off, crisp white cosmic flakes only.
+        bctx.fillStyle = '#000000';
+        bctx.fillRect(0, 0, w, h);
+        return;
+      }
       const grad = bctx.createLinearGradient(0, 0, w, h);
       if (isDark) {
-        if (isAmoled) {
-          grad.addColorStop(0, '#000000');
-          grad.addColorStop(0.55, '#080312');
-          grad.addColorStop(1, '#020005');
-        } else {
-          grad.addColorStop(0, '#080412');
-          grad.addColorStop(0.5, '#100720');
-          grad.addColorStop(1, '#090414');
-        }
+        grad.addColorStop(0, '#080412');
+        grad.addColorStop(0.5, '#100720');
+        grad.addColorStop(1, '#090414');
       } else {
         grad.addColorStop(0, '#FAF8FF');
         grad.addColorStop(0.5, '#F3ECFF');
@@ -120,15 +120,9 @@
       const maxDim = Math.max(w, h);
       const minDim = Math.min(w, h);
       if (isDark) {
-        if (isAmoled) {
-          drawNebula(w * 0.5, h * 0.04, maxDim * 0.5, 'rgba(88, 28, 135, 0.12)');
-          drawNebula(w * 0.92, h * 0.45, minDim * 0.55, 'rgba(107, 33, 168, 0.09)');
-          drawNebula(w * 0.1, h * 0.88, minDim * 0.55, 'rgba(88, 28, 135, 0.09)');
-        } else {
-          drawNebula(w * 0.5, h * 0.04, maxDim * 0.52, 'rgba(124, 58, 237, 0.15)');
-          drawNebula(w * 0.92, h * 0.45, minDim * 0.58, 'rgba(147, 51, 234, 0.12)');
-          drawNebula(w * 0.1, h * 0.88, minDim * 0.58, 'rgba(124, 58, 237, 0.11)');
-        }
+        drawNebula(w * 0.5, h * 0.04, maxDim * 0.52, 'rgba(124, 58, 237, 0.15)');
+        drawNebula(w * 0.92, h * 0.45, minDim * 0.58, 'rgba(147, 51, 234, 0.12)');
+        drawNebula(w * 0.1, h * 0.88, minDim * 0.58, 'rgba(124, 58, 237, 0.11)');
       } else {
         drawNebula(w * 0.5, h * 0.04, maxDim * 0.48, 'rgba(147, 51, 234, 0.08)');
         drawNebula(w * 0.1, h * 0.9, minDim * 0.45, 'rgba(251, 191, 36, 0.07)');

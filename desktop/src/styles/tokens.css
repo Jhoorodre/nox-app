@@ -458,7 +458,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
-  padding: 6px 28px 116px;
+  padding: 6px 28px 152px;
 }
 .app.navpos-top .content-scroll {
   padding-bottom: 42px;
@@ -875,7 +875,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   align-items: center;
   gap: 16px;
   width: 100%;
-  padding: 14px 16px;
+  padding: 10px 16px;
   border: none;
   border-radius: var(--radius-md);
   background: transparent;

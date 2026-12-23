@@ -9,3 +9,8 @@ jvm-bridge/.gradle/
 *.AppImage
 *.sha256
 /target/
+src-tauri/resources/tdlib/
+src-tauri/resources/ocr/*.so*
+src-tauri/resources/ocr/det/*.onnx
+src-tauri/resources/ocr/rec/*.onnx
+src-tauri/resources/fonts/*.ttf

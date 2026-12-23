@@ -51,8 +51,8 @@
         class="nav-item"
         class:active={active === item.id}
         aria-current={active === item.id ? 'page' : undefined}
+        aria-label={item.label}
         onclick={() => onSelect(item.id)}
-        title={item.label}
       >
         <span class="nav-pill">
           <Icon name={item.icon} size={22} />

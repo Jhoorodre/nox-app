@@ -8,6 +8,7 @@ mod player;
 mod repo;
 mod sandbox;
 mod single_instance;
+mod storage;
 mod sync_service;
 mod telegram;
 mod translation;
@@ -979,14 +980,16 @@ fn mpv_set_render_size(state: State<'_, AppState>, width: usize, height: usize) 
 fn scan_local_folder(state: State<'_, AppState>, custom_path: Option<String>) -> Result<Vec<LocalItem>, String> {
     let root = custom_path
         .map(PathBuf::from)
-        .unwrap_or_else(|| state.data_root.join("local"));
+        .unwrap_or_else(|| PathBuf::from(&crate::storage::load_config(&state.data_root).base_dir).join("local"));
     std::fs::create_dir_all(&root).ok();
     scan_unified_local_folder(&root)
 }
 
 #[tauri::command]
 fn list_local_archive(state: State<'_, AppState>, path: String, root_override: Option<String>) -> Result<Vec<String>, String> {
-    let root = root_override.map(PathBuf::from).unwrap_or_else(|| state.data_root.join("local"));
+    let root = root_override
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(&crate::storage::load_config(&state.data_root).base_dir).join("local"));
     let safe = ensure_canonical_under_root(&root, std::path::Path::new(&path))?;
     list_archive_entries_safe(&safe)
 }
@@ -1350,6 +1353,174 @@ fn set_app_setting(state: State<'_, AppState>, key: String, value_json: String) 
 }
 
 #[tauri::command]
+fn storage_get_status(state: State<'_, AppState>) -> crate::storage::StorageStatusDto {
+    crate::storage::get_status(&state.data_root)
+}
+
+#[tauri::command]
+async fn storage_pick_folder(title: Option<String>, initial_dir: Option<String>) -> Option<String> {
+    crate::storage::pick_folder_native(
+        title.as_deref().unwrap_or("Selecionar pasta de armazenamento"),
+        initial_dir.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+fn storage_complete_onboarding(
+    state: State<'_, AppState>,
+    base_dir: String,
+    save_as_cbz: Option<bool>,
+) -> Result<crate::storage::StorageStatusDto, String> {
+    let trimmed = base_dir.trim();
+    if trimmed.is_empty() {
+        return Err("Informe um diretório válido.".into());
+    }
+    let bp = PathBuf::from(trimmed);
+    let st = crate::storage::probe_storage_dir(&bp);
+    if st != crate::storage::StorageState::Ok {
+        return Err(format!("Diretório indisponível ou sem permissão de escrita: {trimmed}"));
+    }
+    crate::storage::ensure_android_layout(&bp)?;
+    let mut cfg = crate::storage::load_config(&state.data_root);
+    cfg.base_dir = bp.to_string_lossy().into_owned();
+    cfg.onboarding_done = true;
+    if let Some(cbz) = save_as_cbz {
+        cfg.save_as_cbz = cbz;
+    }
+    crate::storage::save_config(&state.data_root, &cfg)?;
+    Ok(crate::storage::get_status(&state.data_root))
+}
+
+#[tauri::command]
+async fn storage_change_directory(
+    state: State<'_, AppState>,
+    target_kind: String,
+    new_dir: String,
+    mode: crate::storage::MigrationMode,
+) -> Result<crate::storage::MigrationResultDto, String> {
+    let dr = state.data_root.clone();
+    tokio::task::spawn_blocking(move || crate::storage::change_directory(&dr, &target_kind, &new_dir, mode))
+        .await
+        .map_err(|e| format!("Falha na thread de migração: {e}"))?
+}
+
+#[tauri::command]
+fn storage_set_cbz_mode(state: State<'_, AppState>, save_as_cbz: bool) -> Result<crate::storage::StorageStatusDto, String> {
+    let mut cfg = crate::storage::load_config(&state.data_root);
+    cfg.save_as_cbz = save_as_cbz;
+    crate::storage::save_config(&state.data_root, &cfg)?;
+    Ok(crate::storage::get_status(&state.data_root))
+}
+
+#[tauri::command]
+fn storage_restore_defaults(state: State<'_, AppState>) -> Result<crate::storage::StorageStatusDto, String> {
+    let def = crate::storage::recommended_default_base_dir();
+    crate::storage::ensure_android_layout(&def)?;
+    let mut cfg = crate::storage::load_config(&state.data_root);
+    cfg.base_dir = def.to_string_lossy().into_owned();
+    cfg.downloads_override_dir = None;
+    cfg.onboarding_done = true;
+    crate::storage::save_config(&state.data_root, &cfg)?;
+    Ok(crate::storage::get_status(&state.data_root))
+}
+
+#[tauri::command]
+fn storage_open_folder(state: State<'_, AppState>, which: Option<String>, custom_path: Option<String>) -> Result<(), String> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    let target = if let Some(cp) = custom_path.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(cp)
+    } else {
+        match which.as_deref().unwrap_or("downloads") {
+            "base" => PathBuf::from(&cfg.base_dir),
+            "anime" | "animes" => PathBuf::from(&cfg.base_dir).join("animes"),
+            "novel" | "novels" => PathBuf::from(&cfg.base_dir).join("novels"),
+            "backups" | "autobackup" => PathBuf::from(&cfg.base_dir).join("autobackup"),
+            "translations" => PathBuf::from(&cfg.base_dir).join("translations"),
+            "local" => PathBuf::from(&cfg.base_dir).join("local"),
+            _ => crate::storage::effective_downloads_root(&cfg),
+        }
+    };
+    crate::storage::open_in_file_manager(&target)
+}
+
+#[tauri::command]
+fn storage_index_downloads(state: State<'_, AppState>) -> Vec<crate::storage::IndexedDownloadDto> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    crate::storage::index_existing_downloads(&cfg)
+}
+
+#[tauri::command]
+fn storage_recover_migration(state: State<'_, AppState>) -> Result<String, String> {
+    crate::storage::recover_interrupted_migration(&state.data_root)
+}
+
+#[tauri::command]
+async fn download_chapter_offline(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    source_name: String,
+    media_type: String,
+    work_title: String,
+    chapter_name: String,
+    chapter_url: String,
+    save_as_cbz: Option<bool>,
+) -> Result<Value, String> {
+    let pages_val = get_page_list(state.clone(), pkg_name.clone(), source_id.clone(), chapter_url, chapter_name.clone()).await?;
+    let pages_arr = pages_val
+        .get("pages")
+        .and_then(|v| v.as_array())
+        .ok_or("Lista de páginas inválida")?
+        .clone();
+    if pages_arr.is_empty() {
+        return Err("Nenhuma página retornada pela fonte.".into());
+    }
+    let mut downloaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages_arr.len());
+    for (idx, p) in pages_arr.iter().enumerate() {
+        let p_url = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let p_img = p.get("imageUrl").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let dto = fetch_page_image(
+            state.clone(),
+            pkg_name.clone(),
+            source_id.clone(),
+            PageInput { index: idx as i32, url: p_url, image_url: p_img },
+        )
+        .await?;
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        let bytes = B64.decode(dto.data_base64).map_err(|e| format!("Imagem inválida p{idx}: {e}"))?;
+        let ext = match dto.mime.as_str() {
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => "jpg",
+        };
+        downloaded.push((ext.to_string(), bytes));
+    }
+    let cfg = crate::storage::load_config(&state.data_root);
+    let as_cbz = save_as_cbz.unwrap_or(cfg.save_as_cbz);
+    let saved_path = crate::storage::save_chapter_pages(
+        &cfg,
+        &media_type,
+        &source_name,
+        &work_title,
+        &chapter_name,
+        &downloaded,
+        as_cbz,
+    )?;
+    Ok(json!({
+        "savedPath": saved_path.to_string_lossy(),
+        "pagesCount": downloaded.len(),
+        "isCbz": as_cbz,
+    }))
+}
+
+#[tauri::command]
+fn read_offline_chapter(path: String) -> Result<Vec<crate::storage::OfflinePageDto>, String> {
+    crate::storage::read_offline_chapter_pages(&path)
+}
+
+#[tauri::command]
 fn get_app_info() -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -1526,6 +1697,17 @@ pub fn run() {
             check_for_updates,
             get_app_setting,
             set_app_setting,
+            storage_get_status,
+            storage_pick_folder,
+            storage_complete_onboarding,
+            storage_change_directory,
+            storage_set_cbz_mode,
+            storage_restore_defaults,
+            storage_open_folder,
+            storage_index_downloads,
+            storage_recover_migration,
+            download_chapter_offline,
+            read_offline_chapter,
             get_app_info,
             open_external_url,
         ])

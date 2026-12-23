@@ -14,6 +14,7 @@
     ExtensionRepoMeta,
     ExternalRepo,
     HistoryEntry,
+    IndexedDownloadDto,
     InstalledExt,
     LayoutStyle,
     LibraryItem,
@@ -27,6 +28,7 @@
     ReaderMode,
     RepoCatalog,
     RepoExtension,
+    StorageStatusDto,
     SyncOverview,
     ThemeMode,
     UiScaleMode,
@@ -40,6 +42,7 @@
   import StatusState from './components/StatusState.svelte';
   import SourceSettingsModal from './components/SourceSettingsModal.svelte';
   import MangaReader from './components/MangaReader.svelte';
+  import StoragePanel from './components/StoragePanel.svelte';
 
   // Core UI state (clean-install defaults strictly match Android v0.4.0/0.4.1)
   let activeTab = $state<NavTab>('library');
@@ -145,6 +148,15 @@
 
   // Downloads queue (real session queue)
   let downloads = $state<DownloadTask[]>([]);
+
+  // Adendo 6: Storage & Downloads Management
+  let storageStatus = $state<StorageStatusDto | null>(null);
+  let indexedDownloads = $state<IndexedDownloadDto[]>([]);
+  let showStorageOnboarding = $state(false);
+  let onboardDir = $state('');
+  let onboardCbz = $state(false);
+  let onboardBusy = $state(false);
+  let onboardErr = $state('');
 
   // Nox Sync (loaded lazily when Sync opens)
   let syncInfo = $state<SyncOverview | null>(null);
@@ -510,7 +522,94 @@
     invoke<LibraryItem[]>('list_library', { contentType: null }).then((v) => (libraryItems = v)).catch(() => {});
     invoke<InstalledExt[]>('list_installed_extensions').then((v) => (installed = v)).catch(() => {});
     invoke<any>('get_app_info').then((v) => (appInfo = v)).catch(() => {});
+    refreshStorage(true);
   });
+
+  async function refreshStorage(checkOnboarding = false) {
+    try {
+      const st = await invoke<StorageStatusDto>('storage_get_status');
+      storageStatus = st;
+      if (checkOnboarding && !st.config.onboardingDone) {
+        onboardDir = st.config.baseDir || st.recommendedDefaultDir;
+        onboardCbz = st.config.saveAsCbz;
+        showStorageOnboarding = true;
+      }
+      const idx = await invoke<IndexedDownloadDto[]>('storage_index_downloads');
+      indexedDownloads = idx;
+    } catch {}
+  }
+
+  async function completeStorageOnboarding() {
+    onboardBusy = true;
+    onboardErr = '';
+    try {
+      const st = await invoke<StorageStatusDto>('storage_complete_onboarding', {
+        baseDir: onboardDir.trim(),
+        saveAsCbz: onboardCbz,
+      });
+      storageStatus = st;
+      showStorageOnboarding = false;
+      notify('Pasta de armazenamento configurada com sucesso!');
+      await refreshStorage(false);
+    } catch (e) {
+      onboardErr = typeof e === 'string' ? e : 'Diretório inválido ou sem permissão de escrita.';
+    } finally {
+      onboardBusy = false;
+    }
+  }
+
+  async function openOfflineItem(item: IndexedDownloadDto) {
+    chapterOpening = true;
+    chapterError = null;
+    activeChapter = { name: item.chapterName, url: item.path };
+    selectedWork = { title: item.workTitle, url: item.path };
+    readerPageIdx = 0;
+    readerPages = [];
+    try {
+      const pages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>(
+        'read_offline_chapter',
+        { path: item.path }
+      );
+      readerPages = pages.map((p) => ({
+        index: p.index,
+        url: p.name,
+        dataUrl: `data:${p.mime};base64,${p.dataBase64}`,
+      }));
+    } catch (e) {
+      chapterError = toFriendlyError(e);
+    } finally {
+      chapterOpening = false;
+    }
+  }
+
+  async function downloadChapterNow(ch: any) {
+    const taskId = `${activeSourceId}:${ch.url}`;
+    downloads = [
+      { id: taskId, title: `${selectedWork?.title || 'Obra'} — ${ch.name}`, subtitle: activeSourceName, progress: 15, status: 'running' },
+      ...downloads.filter((d) => d.id !== taskId),
+    ];
+    try {
+      const res = await invoke<{ savedPath: string; pagesCount: number; isCbz: boolean }>('download_chapter_offline', {
+        pkgName: activeExtPkg,
+        sourceId: activeSourceId,
+        sourceName: activeSourceName || 'Fonte',
+        mediaType: mediaTab,
+        workTitle: selectedWork?.title || 'Obra',
+        chapterName: ch.name || 'Capítulo',
+        chapterUrl: ch.url,
+        saveAsCbz: null,
+      });
+      downloads = downloads.map((d) =>
+        d.id === taskId ? { ...d, progress: 100, status: 'done', subtitle: `${res.pagesCount} pág(s) • ${res.savedPath}` } : d
+      );
+      notify(`Capítulo salvo (${res.pagesCount} pág(s))!`);
+      await refreshStorage(false);
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : 'Erro no download.';
+      downloads = downloads.map((d) => (d.id === taskId ? { ...d, progress: 0, status: 'error', error: msg } : d));
+      notify(msg, 'err');
+    }
+  }
 
   function loadSetting(key: string, apply: (val: any) => void) {
     invoke<string | null>('get_app_setting', { key })
@@ -555,12 +654,14 @@
       invoke<SyncOverview>('nox_sync_overview').then((v) => (syncInfo = v)).catch(() => {});
     } else if (sec === 'local') {
       invoke<LocalItem[]>('scan_local_folder', { customPath: null }).then((v) => (localItems = v)).catch(() => {});
+      refreshStorage(false);
     } else if (sec === 'translation' && aiProviders.length === 0) {
       invoke<any[]>('list_ai_providers').then((v) => (aiProviders = v)).catch(() => {});
     } else if (sec === 'telegram') {
       invoke<any>('telegram_status').then((v) => (telegramInfo = v)).catch(() => {});
     } else if (sec === 'settings') {
       invoke<any>('get_bridge_status').then((v) => (bridgeInfo = v)).catch(() => {});
+      refreshStorage(false);
     }
   }
 
@@ -1225,15 +1326,28 @@
           {:else}
             <div class="chapter-list">
               {#each displayedChapters as ch (ch.url)}
-                <button class="chapter-row" onclick={() => openChapter(ch)}>
-                  <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
+                <div class="chapter-row" style="gap:8px">
+                  <button
+                    style="all:unset;cursor:pointer;display:flex;flex-direction:column;gap:3px;min-width:0;flex:1"
+                    onclick={() => openChapter(ch)}
+                  >
                     <span style="font-weight:600;font-size:0.96rem">{ch.name}</span>
                     <span style="font-size:0.8rem;color:var(--text-dim)">
                       {[ch.scanlator, ch.dateUpload > 0 ? new Date(ch.dateUpload).toLocaleDateString() : ''].filter(Boolean).join(' • ') || 'Disponível'}
                     </span>
-                  </div>
-                  <Icon name="forward" size={18} />
-                </button>
+                  </button>
+                  <button
+                    class="icon-btn"
+                    title="Baixar capítulo offline"
+                    aria-label="Baixar capítulo offline"
+                    onclick={(ev) => { ev.stopPropagation(); downloadChapterNow(ch); }}
+                  >
+                    <Icon name="download" size={18} />
+                  </button>
+                  <button class="icon-btn" aria-label="Abrir capítulo" onclick={() => openChapter(ch)}>
+                    <Icon name="forward" size={18} />
+                  </button>
+                </div>
               {/each}
             </div>
           {/if}
@@ -1800,40 +1914,46 @@
             </div>
 
           {:else if moreSection === 'local'}
-            <div class="toolbar-row">
-              <button class="btn btn-primary" onclick={async () => {
-                localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
-                notify(`${localItems.length} arquivos locais encontrados.`);
-              }}>
-                <Icon name="refresh" size={16} /> <span>Atualizar pasta</span>
-              </button>
-            </div>
-            {#if localItems.length === 0}
-              <div class="empty-state">
-                <div class="empty-icon-ring"><Icon name="folder" size={32} /></div>
-                <h3>Pasta local vazia</h3>
-                <p>Coloque arquivos CBZ, EPUB, MP4 ou MKV na sua pasta local unificada.</p>
+            <StoragePanel
+              status={storageStatus}
+              indexed={indexedDownloads}
+              onRefresh={() => refreshStorage(false)}
+              onOpenOffline={openOfflineItem}
+              onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+            />
+            <div class="surface-card" style="padding:18px;margin-top:14px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">
+                <h3 style="margin:0">Arquivos na pasta local ({localItems.length})</h3>
+                <button class="btn btn-tonal btn-sm" onclick={async () => {
+                  localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
+                  notify(`${localItems.length} arquivos locais encontrados.`);
+                }}>
+                  <Icon name="refresh" size={14} /> <span>Atualizar</span>
+                </button>
               </div>
-            {:else}
-              <div class="chapter-list">
-                {#each localItems as item}
-                  <div class="chapter-row">
-                    <div>
-                      <strong>{item.title}</strong>
-                      <div style="font-size:12px;color:var(--text-dim)">{item.kind} • {item.format.toUpperCase()}</div>
+              {#if localItems.length === 0}
+                <div style="font-size:0.86rem;color:var(--text-dim)">Coloque arquivos CBZ, EPUB, MP4 ou MKV em local/, localanime/ ou localnovel/.</div>
+              {:else}
+                <div class="chapter-list">
+                  {#each localItems as item}
+                    <div class="chapter-row">
+                      <div>
+                        <strong>{item.title}</strong>
+                        <div style="font-size:12px;color:var(--text-dim)">{item.kind} • {item.format.toUpperCase()}</div>
+                      </div>
+                      {#if item.format === 'mp4' || item.format === 'mkv' || item.format === 'webm'}
+                        <button class="btn btn-accent btn-sm" onclick={() => {
+                          playerOpenUrl = item.path;
+                          playerOpenTitle = item.title;
+                        }}>
+                          <Icon name="play" size={14} /> <span>Reproduzir</span>
+                        </button>
+                      {/if}
                     </div>
-                    {#if item.format === 'mp4' || item.format === 'mkv' || item.format === 'webm'}
-                      <button class="btn btn-accent btn-sm" onclick={() => {
-                        playerOpenUrl = item.path;
-                        playerOpenTitle = item.title;
-                      }}>
-                        <Icon name="play" size={14} /> <span>Reproduzir</span>
-                      </button>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-            {/if}
+                  {/each}
+                </div>
+              {/if}
+            </div>
 
           {:else if moreSection === 'telegram'}
             <div class="surface-card" style="display:flex;flex-direction:column;gap:10px">
@@ -2072,24 +2192,16 @@
               </div>
 
             {:else if settingsOpenTab === 'data'}
-              <div class="surface-card" style="display:flex;flex-direction:column;gap:14px;padding:20px">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-                  <div>
-                    <h3 style="margin:0">{t.localFolder}</h3>
-                    <div style="font-size:0.86rem;color:var(--text-dim)">Mangás (CBZ), Novels (EPUB) e Animes (MP4/MKV) locais</div>
-                  </div>
-                  <button class="btn btn-primary btn-sm" onclick={async () => {
-                    localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
-                    notify(`${localItems.length} arquivo(s) locais encontrados.`);
-                  }}>
-                    <Icon name="refresh" size={15} /> Atualizar
-                  </button>
-                </div>
-                <div class="pref-divider"></div>
-                <div>
-                  <h3 style="margin:0 0 4px">{t.backup}</h3>
-                  <p style="margin:0;color:var(--text-muted);font-size:0.9rem">Compatível com backups .tachibk do Project Nox Android.</p>
-                </div>
+              <StoragePanel
+                status={storageStatus}
+                indexed={indexedDownloads}
+                onRefresh={() => refreshStorage(false)}
+                onOpenOffline={openOfflineItem}
+                onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+              />
+              <div class="surface-card" style="padding:18px;margin-top:14px">
+                <h3 style="margin:0 0 4px">{t.backup}</h3>
+                <p style="margin:0;color:var(--text-muted);font-size:0.9rem">Compatível com backups .tachibk do Project Nox Android.</p>
               </div>
 
             {:else if settingsOpenTab === 'library'}
@@ -2461,6 +2573,59 @@
         <button class="pref-row" onclick={() => { showYokaiOverflow = false; activeTab = 'more'; openMoreSection('about'); }}>
           <span class="pref-icon"><Icon name="info" /></span><span class="pref-copy"><span class="pref-title">{t.about}</span></span>
         </button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- First-Launch Storage Onboarding Modal (Adendo 6) -->
+  {#if showStorageOnboarding && storageStatus}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="storage-onboarding-modal">
+      <div class="modal-card" style="max-width:560px">
+        <div class="modal-head">
+          <h2>Escolher pasta de armazenamento</h2>
+        </div>
+        <p style="margin:0;color:var(--text-muted);font-size:0.92rem;line-height:1.45">
+          Escolha onde o Project Nox salvará seus downloads de mangás, animes, light novels, traduções e backups — organizados exatamente como no Android para acesso fácil pelo gerenciador de arquivos.
+        </p>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="font-size:0.78rem;color:var(--text-dim)">Pasta recomendada: {storageStatus.recommendedDefaultDir}</div>
+          <div style="display:flex;gap:8px">
+            <input class="nox-input" style="flex:1" bind:value={onboardDir} placeholder="Ex.: /home/usuario/Project Nox" />
+            <button
+              class="btn btn-tonal btn-sm"
+              onclick={async () => {
+                const chosen = await invoke<string | null>('storage_pick_folder', {
+                  title: 'Selecionar pasta principal do Project Nox',
+                  initialDir: onboardDir || storageStatus?.recommendedDefaultDir || null,
+                });
+                if (chosen) onboardDir = chosen;
+              }}
+            >
+              <Icon name="folder" size={15} /> <span>Escolher pasta</span>
+            </button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <div>
+            <div style="font-weight:600;font-size:0.92rem">Salvar capítulos em arquivos .CBZ</div>
+            <div style="font-size:0.78rem;color:var(--text-dim)">Quando desligado, salva imagens diretamente em pastas acessíveis.</div>
+          </div>
+          <button aria-label="Salvar em CBZ" class="nox-switch" class:on={onboardCbz} onclick={() => (onboardCbz = !onboardCbz)}></button>
+        </div>
+        <div style="font-size:0.78rem;color:var(--text-dim);padding:10px 12px;border-radius:10px;background:rgba(139,92,246,0.08)">
+          Credenciais, tokens, banco de dados e chaves do Nox Sync permanecem privados e separados fora desta pasta.
+        </div>
+        {#if onboardErr}
+          <div style="font-size:0.84rem;color:var(--danger, #f87171)">{onboardErr}</div>
+        {/if}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-ghost btn-sm" disabled={onboardBusy} onclick={() => { onboardDir = storageStatus!.recommendedDefaultDir; }}>
+            Usar padrão recomendado
+          </button>
+          <button class="btn btn-accent" disabled={onboardBusy || !onboardDir.trim()} onclick={completeStorageOnboarding}>
+            {onboardBusy ? 'Configurando...' : 'Continuar'}
+          </button>
+        </div>
       </div>
     </div>
   {/if}

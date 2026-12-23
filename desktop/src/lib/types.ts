@@ -212,3 +212,72 @@ export interface DownloadTask {
   status: 'pending' | 'running' | 'done' | 'error';
   error?: string;
 }
+
+export type StorageHealthState = 'OK' | 'PERMISSION_LOST' | 'NOT_AVAILABLE';
+export type MigrationMode = 'migrate_move' | 'keep_previous' | 'new_downloads_only' | 'index_existing';
+
+export interface StorageConfig {
+  onboardingDone: boolean;
+  baseDir: string;
+  downloadsOverrideDir?: string | null;
+  saveAsCbz: boolean;
+}
+
+export interface StorageUsageBreakdown {
+  mangaBytes: number;
+  animeBytes: number;
+  novelBytes: number;
+  translationsBytes: number;
+  backupsBytes: number;
+  localBytes: number;
+  totalNoxBytes: number;
+}
+
+export interface MigrationJournal {
+  targetKind: string;
+  fromDir: string;
+  toDir: string;
+  mode: MigrationMode;
+  phase: string;
+  filesCopied: number;
+  filesVerified: number;
+  filesDeduped: number;
+  conflictsRenamed: number;
+  startedAt: string;
+}
+
+export interface StorageStatusDto {
+  config: StorageConfig;
+  recommendedDefaultDir: string;
+  effectiveDownloadsDir: string;
+  state: StorageHealthState;
+  downloadsState: StorageHealthState;
+  availableBytes: number;
+  totalDiskBytes: number;
+  usage: StorageUsageBreakdown;
+  pendingJournal?: MigrationJournal | null;
+  privateDataRoot: string;
+}
+
+export interface MigrationResultDto {
+  mode: MigrationMode;
+  newDir: string;
+  filesCopied: number;
+  filesVerified: number;
+  filesDeduped: number;
+  conflictsRenamed: number;
+  bytesTransferred: number;
+  originalsDeleted: boolean;
+  detail: string;
+}
+
+export interface IndexedDownloadDto {
+  mediaType: string;
+  sourceName: string;
+  workTitle: string;
+  chapterName: string;
+  path: string;
+  isArchive: boolean;
+  sizeBytes: number;
+  pageCount: number;
+}
