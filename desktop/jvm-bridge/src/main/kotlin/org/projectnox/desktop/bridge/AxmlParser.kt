@@ -107,8 +107,8 @@ object AxmlParser {
                                 val k = attrs["name"]?.toString() ?: ""
                                 val v = attrs["value"]
                                 when (k) {
-                                    "tachiyomi.extension.class" -> extClass = v?.toString() ?: extClass
-                                    "tachiyomi.extension.nsfw" -> nsfw = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: nsfw
+                                    "tachiyomi.extension.class", "tachiyomi.animeextension.class" -> extClass = v?.toString() ?: extClass
+                                    "tachiyomi.extension.nsfw", "tachiyomi.animeextension.nsfw" -> nsfw = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: nsfw
                                     "tachiyomix.contentWarning" -> contentWarning = (v as? Number)?.toInt() ?: v?.toString()?.toIntOrNull() ?: contentWarning
                                     "tachiyomix.extensionLib" -> extLib = v?.toString() ?: extLib
                                 }
