@@ -190,7 +190,7 @@ pub fn build_worker_command(
         .arg(format!("-Duser.home={}", origin_data_dir.display()))
         .arg("-jar")
         .arg(&res.bridge_jar)
-        .arg("--worker")
+        .arg("--serve")
         .arg("--data-dir")
         .arg(origin_data_dir)
         .arg("--idle-sec")
