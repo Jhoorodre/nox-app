@@ -165,3 +165,13 @@ open class AnimeFilter<V>(val name: String, var state: V) {
 data class AnimeFilterList(val list: List<AnimeFilter<*>>) : List<AnimeFilter<*>> by list {
     constructor(vararg fs: AnimeFilter<*>) : this(if (fs.isNotEmpty()) fs.asList() else emptyList())
 }
+
+enum class FetchType {
+    Episodes,
+    Seasons,
+}
+
+enum class AnimeUpdateStrategy {
+    ALWAYS_UPDATE,
+    ONLY_FETCH_ONCE,
+}

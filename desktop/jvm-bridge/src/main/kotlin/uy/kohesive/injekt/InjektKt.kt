@@ -2,6 +2,7 @@ package uy.kohesive.injekt
 
 import uy.kohesive.injekt.api.FullTypeReference
 import uy.kohesive.injekt.api.InjektScope
+import uy.kohesive.injekt.api.TypeReference
 import java.lang.reflect.Type
 import java.util.concurrent.ConcurrentHashMap
 
@@ -35,6 +36,7 @@ object InjektRegistry : InjektScope {
 object Injekt {
     inline fun <reified T : Any> get(): T = InjektRegistry.get(T::class.java)
     fun <T : Any> get(type: Type): T = InjektRegistry.get(type)
+    fun <T : Any> get(forType: TypeReference<T>): T = InjektRegistry.get(forType.type)
 }
 
 object InjektKt {
@@ -58,6 +60,12 @@ object InjektKt {
 
     @JvmStatic
     fun get(typeRef: FullTypeReference<*>): Any = InjektRegistry.get(typeRef.type)
+
+    @JvmStatic
+    fun get(scope: Any?, typeRef: TypeReference<*>): Any = InjektRegistry.get(typeRef.type)
+
+    @JvmStatic
+    fun get(typeRef: TypeReference<*>): Any = InjektRegistry.get(typeRef.type)
 
     @JvmStatic
     fun get(cls: Class<*>): Any = InjektRegistry.get(cls)

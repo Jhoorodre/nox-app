@@ -50,3 +50,5 @@ interface AnimeSourceFactory {
 interface ConfigurableAnimeSource : AnimeSource {
     fun setupPreferenceScreen(screen: PreferenceScreen)
 }
+
+interface UnmeteredSource
