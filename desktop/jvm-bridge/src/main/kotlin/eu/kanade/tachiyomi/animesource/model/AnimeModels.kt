@@ -12,6 +12,9 @@ interface SAnime : Serializable {
     var genre: String?
     var status: Int
     var thumbnail_url: String?
+    var background_url: String?
+    var update_strategy: AnimeUpdateStrategy
+    var fetch_type: FetchType
     var initialized: Boolean
 
     fun copyFrom(other: SAnime) {
@@ -20,7 +23,10 @@ interface SAnime : Serializable {
         if (other.description != null) description = other.description
         if (other.genre != null) genre = other.genre
         if (other.thumbnail_url != null) thumbnail_url = other.thumbnail_url
+        if (other.background_url != null) background_url = other.background_url
         status = other.status
+        update_strategy = other.update_strategy
+        fetch_type = other.fetch_type
         if (!initialized) initialized = other.initialized
     }
 
@@ -46,6 +52,9 @@ class SAnimeImpl : SAnime {
     override var genre: String? = null
     override var status: Int = 0
     override var thumbnail_url: String? = null
+    override var background_url: String? = null
+    override var update_strategy: AnimeUpdateStrategy = AnimeUpdateStrategy.ALWAYS_UPDATE
+    override var fetch_type: FetchType = FetchType.Episodes
     override var initialized: Boolean = false
 }
 
