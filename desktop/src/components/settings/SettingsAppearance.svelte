@@ -72,11 +72,11 @@
   let pureAmoled = $state(true);
 
   const LAYOUT_CARDS: Array<{ id: LayoutStyle; name: string; desc: string; cols: number; dock: string }> = [
-    { id: 'nox', name: 'Nox', desc: 'Identidade Obsidian com barra flutuante e destaque editorial', cols: 3, dock: 'pill' },
-    { id: 'yokai', name: 'Yōkai', desc: 'Compacto e direto, histórico integrado', cols: 3, dock: 'flat' },
-    { id: 'tadami', name: 'Tadami', desc: 'Clássico multi-mídia com capa lateral na obra', cols: 2, dock: 'pill' },
-    { id: 'komikku', name: 'Komikku', desc: 'Cabeçalho editorial e badges visuais ampliados', cols: 4, dock: 'flat' },
-    { id: 'mihon', name: 'Mihon', desc: 'Minimalista fiel ao Material 3 original', cols: 3, dock: 'm3' },
+    { id: 'Nox', name: 'Nox', desc: 'Identidade Obsidian com barra flutuante e destaque editorial', cols: 3, dock: 'pill' },
+    { id: 'Yōkai', name: 'Yōkai', desc: 'Compacto e direto, histórico integrado', cols: 3, dock: 'flat' },
+    { id: 'Tadami', name: 'Tadami', desc: 'Clássico multi-mídia com capa lateral na obra', cols: 2, dock: 'pill' },
+    { id: 'Komikku', name: 'Komikku', desc: 'Cabeçalho editorial e badges visuais ampliados', cols: 4, dock: 'flat' },
+    { id: 'Mihon', name: 'Mihon', desc: 'Minimalista fiel ao Material 3 original', cols: 3, dock: 'm3' },
   ];
 
   const THEME_PALETTES = [
@@ -230,7 +230,7 @@
     selectPalette('NOX_OBSIDIAN_PURPLE');
     selectAccent('');
     onThemeChange('amoled');
-    onLayoutChange('nox');
+    onLayoutChange('Nox');
     pureAmoled = true;
     save('ui.pureAmoled', true);
     bgAnimEnabled = true;
@@ -368,7 +368,7 @@
     <div class="pref-row" style="flex-wrap:wrap;gap:10px">
       <div class="pref-copy"><span class="pref-title">Posição da barra de navegação</span><span class="pref-sub">Preferência local deste computador</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        {#each [{id:'bottom',label:'Inferior flutuante'},{id:'top',label:'Superior'},{id:'left',label:'Esquerda'},{id:'right',label:'Direita'}] as np}
+        {#each [{id:'bottom_floating',label:'Inferior flutuante'},{id:'top',label:'Superior'},{id:'left',label:'Esquerda'},{id:'right',label:'Direita'}] as np}
           <button class="chip" class:active={navPosition === np.id} onclick={() => onNavPositionChange(np.id as NavPosition)}>{np.label}</button>
         {/each}
       </div>

@@ -1073,13 +1073,23 @@
     searchLoading = true;
     searchError = null;
     try {
-      const res: any = await invoke('search_manga', {
-        pkgName: activeExtPkg,
-        sourceId: activeSourceId,
-        query: browseQuery,
-        page: 1,
-      });
-      searchResults = res?.mangas ?? [];
+      if (mediaTab === 'anime') {
+        const res: any = await invoke('anime_search', {
+          pkgName: activeExtPkg,
+          sourceId: activeSourceId,
+          query: browseQuery,
+          page: 1,
+        });
+        searchResults = res?.animes ?? [];
+      } else {
+        const res: any = await invoke('search_manga', {
+          pkgName: activeExtPkg,
+          sourceId: activeSourceId,
+          query: browseQuery,
+          page: 1,
+        });
+        searchResults = res?.mangas ?? [];
+      }
       // Fetch ALL covers in gentle parallel batches (no 12-cover cap!)
       const urls = searchResults.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache[u]);
       (async () => {
@@ -1105,12 +1115,18 @@
     busy = true;
     if (work.thumbnailUrl) fetchCoverLazy(work.thumbnailUrl);
     try {
-      const details: any = await invoke('get_manga_details', {
-        pkgName: activeExtPkg,
-        sourceId: activeSourceId,
-        mangaUrl: work.url,
-        title: work.title || '',
-      }).catch(() => null);
+      const details: any = mediaTab === 'anime'
+        ? await invoke('anime_details', {
+            pkgName: activeExtPkg,
+            sourceId: activeSourceId,
+            url: work.url,
+          }).catch(() => null)
+        : await invoke('get_manga_details', {
+            pkgName: activeExtPkg,
+            sourceId: activeSourceId,
+            mangaUrl: work.url,
+            title: work.title || '',
+          }).catch(() => null);
       if (details) {
         const merged: any = { ...work };
         for (const [k, v] of Object.entries(details)) {
@@ -1123,13 +1139,22 @@
           fetchCoverLazy(merged.thumbnailUrl);
         }
       }
-      const chs: any = await invoke('get_chapter_list', {
-        pkgName: activeExtPkg,
-        sourceId: activeSourceId,
-        mangaUrl: work.url,
-        title: work.title || '',
-      });
-      workChapters = Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : [];
+      if (mediaTab === 'anime') {
+        const eps: any = await invoke('anime_episodes', {
+          pkgName: activeExtPkg,
+          sourceId: activeSourceId,
+          url: work.url,
+        });
+        workChapters = Array.isArray(eps?.episodes) ? eps.episodes : [];
+      } else {
+        const chs: any = await invoke('get_chapter_list', {
+          pkgName: activeExtPkg,
+          sourceId: activeSourceId,
+          mangaUrl: work.url,
+          title: work.title || '',
+        });
+        workChapters = Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : [];
+      }
     } catch (e) {
       chaptersError = toFriendlyError(e);
     } finally {
@@ -1175,6 +1200,48 @@
   }
 
   async function openChapter(ch: any) {
+    if (mediaTab === 'anime') {
+      busy = true;
+      try {
+        const res: any = await invoke('anime_videos', {
+          pkgName: activeExtPkg,
+          sourceId: activeSourceId,
+          url: ch.url,
+        });
+        const vids: any[] = res?.videos ?? [];
+        const playable = vids.find((v) => v?.url);
+        if (!playable) {
+          notify('Nenhum servidor de vídeo disponível para este episódio.', 'err');
+          return;
+        }
+        playerOpenUrl = playable.url;
+        playerOpenTitle = `${selectedWork?.title || ''} — ${ch.name || ''}`;
+        if (!incognitoMode) {
+          invoke('record_reading_history', {
+            item: {
+              contentType: 'anime',
+              mangaTitle: selectedWork?.title || '',
+              mangaUrl: selectedWork?.url || '',
+              chapterName: ch.name || '',
+              chapterUrl: ch.url,
+              sourcePkg: activeExtPkg,
+              sourceId: activeSourceId,
+              coverUrl: coverCache[selectedWork?.thumbnailUrl] || null,
+              pageIndex: 0,
+              readAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
+        }
+        activeTab = 'more';
+        moreSection = 'settings';
+        settingsCategory = 'player';
+      } catch (e) {
+        notify(typeof e === 'string' ? e : 'Falha ao extrair vídeo do episódio.', 'err');
+      } finally {
+        busy = false;
+      }
+      return;
+    }
     activeChapter = ch;
     readerPageIdx = 0;
     readerPages = [];

@@ -54,6 +54,11 @@
   let brightness = $state(100);
   let contrast = $state(100);
   let saturate = $state(100);
+  let grayscale = $state(false);
+  let invertedColors = $state(false);
+  let readerBgTheme = $state('black');
+  let webtoonSidePad = $state(0);
+  let showPageNumberPref = $state(true);
   let hudVisible = $state(true);
   let settingsOpen = $state(false);
   let ocrOpen = $state(false);
@@ -173,7 +178,35 @@
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
   const isContinuous = $derived(mode === 'webtoon' || mode === 'vertical_paged');
-  const activeFilter = $derived(`brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`);
+  const activeFilter = $derived(
+    `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`
+      + (grayscale ? ' grayscale(100%)' : '')
+      + (invertedColors ? ' invert(100%)' : '')
+  );
+
+  $effect(() => {
+    const loadR = (k: string, fn: (v: any) => void) =>
+      invoke<string | null>('get_app_setting', { key: k }).then((r) => { if (r !== null && r !== undefined) fn(JSON.parse(r)); }).catch(() => {});
+    loadR('reader.brightness', (v) => (brightness = Number(v)));
+    loadR('reader.contrast', (v) => (contrast = Number(v)));
+    loadR('reader.grayscale', (v) => (grayscale = Boolean(v)));
+    loadR('reader.invertedColors', (v) => (invertedColors = Boolean(v)));
+    loadR('reader.theme', (v) => (readerBgTheme = String(v)));
+    loadR('reader.webtoonSidePadding', (v) => (webtoonSidePad = Number(v)));
+    loadR('reader.showPageNumber', (v) => (showPageNumberPref = Boolean(v)));
+    const onPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'reader.brightness') brightness = Number(value);
+      else if (key === 'reader.contrast') contrast = Number(value);
+      else if (key === 'reader.grayscale') grayscale = Boolean(value);
+      else if (key === 'reader.invertedColors') invertedColors = Boolean(value);
+      else if (key === 'reader.theme') readerBgTheme = String(value);
+      else if (key === 'reader.webtoonSidePadding') webtoonSidePad = Number(value);
+      else if (key === 'reader.showPageNumber') showPageNumberPref = Boolean(value);
+    };
+    window.addEventListener('nox-reader-pref-changed', onPref);
+    return () => window.removeEventListener('nox-reader-pref-changed', onPref);
+  });
 
   function effectiveFitFor(idx: number): ReaderFitMode {
     if (fit !== 'auto') return fit;

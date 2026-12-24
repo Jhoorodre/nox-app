@@ -243,7 +243,7 @@
       <div class="more-group-card">
         <div class="pref-row" style="flex-wrap:wrap;gap:10px">
           <div class="pref-copy"><span class="pref-title">Token do Bot (BotFather)</span><span class="pref-sub">Armazenado localmente no cofre seguro</span></div>
-          <input type="password" class="nox-input" style="max-width:260px" placeholder="Cole o token do seu bot" bind:value={botToken} onblur={() => { if (botToken.trim()) invoke('save_api_secret', { provider: 'telegram_bot_token', secret: botToken.trim() }).then(() => onNotify('Token do bot salvo com segurança.', 'ok')).catch(() => {}); }} />
+          <input type="password" class="nox-input" style="max-width:260px" placeholder="Cole o token do seu bot" bind:value={botToken} onblur={() => { if (botToken.trim()) invoke('save_api_secret', { key: 'telegram_bot_token', value: botToken.trim() }).then(() => onNotify('Token do bot salvo com segurança.', 'ok')).catch(() => {}); }} />
         </div>
         <div class="pref-row" style="flex-wrap:wrap;gap:10px">
           <div class="pref-copy"><span class="pref-title">Grupo / Canal de destino</span></div>

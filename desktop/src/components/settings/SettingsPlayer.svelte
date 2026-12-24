@@ -63,13 +63,22 @@
         .then((r) => { if (r !== null && r !== undefined) prefs = { ...prefs, [k]: JSON.parse(r) }; })
         .catch(() => {});
     }
-    invoke<any>('torrent_get_policy').then((p) => { if (p) p2pEnabled = Boolean(p.enabled); }).catch(() => {});
+    invoke<any>('torrent_get_policy').then((p) => { if (p) p2pEnabled = Boolean(p.p2pEnabled ?? p.enabled); }).catch(() => {});
   });
 
   async function applyP2p(enable: boolean) {
     if (enable && !p2pAck) { onNotify('Confirme o aviso de consentimento P2P primeiro.', 'err'); return; }
     try {
-      await invoke('torrent_set_policy', { enabled: enable, consentConfirmed: p2pAck });
+      await invoke('torrent_set_policy', {
+        policy: {
+          p2pEnabled: enable,
+          privacyAcknowledged: p2pAck,
+          maxConnections: 40,
+          maxDownloadKbps: 0,
+          maxUploadKbps: 256,
+          maxCacheMb: 2048,
+        },
+      });
       p2pEnabled = enable;
       onNotify(enable ? 'Streaming P2P ativado (opcional).' : 'Streaming P2P desativado.', 'ok');
     } catch (e) { onNotify(String(e), 'err'); }
@@ -97,12 +106,12 @@
         <div class="pref-copy"><span class="pref-title">Reprodutor MPV incorporado</span><span class="pref-sub">Abra um arquivo local ou endereço de vídeo autorizado</span></div>
         <div style="display:flex;gap:8px;flex:1;min-width:260px">
           <input class="nox-input" style="flex:1;height:36px" placeholder="URL de vídeo (HTTPS) ou arquivo local..." bind:value={testUrl} />
-          <button class="btn btn-primary btn-sm" onclick={() => testUrl.trim() ? invoke('mpv_load', { url: testUrl.trim() }).catch((e) => onNotify(String(e), 'err')) : onNotify('Informe uma URL.', 'err')}>Abrir</button>
+          <button class="btn btn-primary btn-sm" onclick={() => testUrl.trim() ? invoke('mpv_load', { source: testUrl.trim(), title: 'Vídeo', startSeconds: 0, subtitlePaths: [], headers: {} }).catch((e) => onNotify(String(e), 'err')) : onNotify('Informe uma URL.', 'err')}>Abrir</button>
         </div>
       </div>
     </div>
     {#if playerOpenUrl || testUrl}
-      <VideoPlayer initialUrl={playerOpenUrl || testUrl} title={playerOpenTitle || 'Player MPV'} />
+      <VideoPlayer sourceUrl={playerOpenUrl || testUrl} title={playerOpenTitle || 'Player MPV'} />
     {/if}
     <div class="group-label">BitTorrent opcional (desativado por padrão)</div>
     <div class="more-group-card">
