@@ -13,6 +13,7 @@
     UiScaleMode,
   } from '../lib/types';
   import Icon from './Icon.svelte';
+  import AboutPanel from './AboutPanel.svelte';
   import StoragePanel from './StoragePanel.svelte';
   import SettingsAppearance from './settings/SettingsAppearance.svelte';
   import SettingsPerformance from './settings/SettingsPerformance.svelte';
@@ -20,6 +21,11 @@
   import SettingsReader from './settings/SettingsReader.svelte';
   import SettingsPlayer from './settings/SettingsPlayer.svelte';
   import SettingsTelegram from './settings/SettingsTelegram.svelte';
+  import SettingsDiscord from './settings/SettingsDiscord.svelte';
+  import SettingsTracking from './settings/SettingsTracking.svelte';
+  import SettingsSecurity from './settings/SettingsSecurity.svelte';
+  import SettingsNetworkAdvanced from './settings/SettingsNetworkAdvanced.svelte';
+  import SettingsTranslation from './settings/SettingsTranslation.svelte';
 
   let showSyncHelp = $state(false);
 
@@ -79,6 +85,7 @@
     appInfo: any;
     onOpenSync: () => void;
     onOpenSupport: () => void;
+    onOpenProfile?: () => void;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   }
 
@@ -131,6 +138,7 @@
     appInfo,
     onOpenSync,
     onOpenSupport,
+    onOpenProfile,
     onNotify,
   }: Props = $props();
 
@@ -262,6 +270,16 @@
     </div>
 
     <div class="more-group-card settings-list-card" style="margin-top:12px">
+      {#if onOpenProfile}
+        <button type="button" class="pref-row" onclick={onOpenProfile}>
+          <span class="pref-icon"><Icon name="stats" size={22} /></span>
+          <span class="pref-copy">
+            <span class="pref-title">Perfil e Vitrine</span>
+            <span class="pref-sub">Nível, XP, sequência diária, estatísticas e 116 conquistas</span>
+          </span>
+          <Icon name="forward" size={18} />
+        </button>
+      {/if}
       <div class="pref-row highlight" style="cursor:pointer" onclick={onOpenSync} role="button" tabindex="0" onkeydown={(e) => e.key === 'Enter' && onOpenSync()}>
         <span class="pref-icon"><Icon name="sync" size={22} /></span>
         <span class="pref-copy">
@@ -341,130 +359,18 @@
       <SettingsTelegram {telegramInfo} {onRefreshTelegram} {onNotify} />
 
     {:else if category === 'translation'}
-      <div class="surface-card settings-section-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-          <div style="font-weight:700">Ultra OCR (PP-OCRv6 local)</div>
-          <button class="btn btn-tonal btn-sm" onclick={async () => { ocrProbe = await invoke('ocr_probe'); }}>
-            Verificar PP-OCRv6
-          </button>
-        </div>
-        {#if ocrProbe}
-          <div class="surface-card" style="padding:10px;border-color:{ocrProbe.ready ? 'var(--ok)' : 'var(--err)'}">
-            <strong>{ocrProbe.backend}</strong>
-            <div class="setting-sub">{ocrProbe.detail}</div>
-          </div>
-        {/if}
-        <div class="pref-divider"></div>
-        <div style="font-weight:700">Provedor de tradução</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <select class="nox-select" bind:value={trApiProvider}>
-            {#each aiProviders as p}
-              <option value={p.id}>{p.name}</option>
-            {/each}
-            {#if aiProviders.length === 0}
-              <option value="openai">OpenAI</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="gemini">Google Gemini</option>
-              <option value="anthropic">Anthropic</option>
-            {/if}
-          </select>
-          <input class="nox-input" type="password" placeholder="API Key (salva localmente no cofre seguro)" bind:value={trApiKeyInput} style="flex:1;min-width:200px" />
-          <button class="btn btn-primary btn-sm" onclick={async () => {
-            if (!trApiKeyInput.trim()) return;
-            await invoke('save_api_secret', { key: `tr_${trApiProvider}_key`, value: trApiKeyInput.trim() });
-            trApiKeyInput = '';
-            onNotify(`Chave salva localmente para ${trApiProvider}.`);
-          }}>Salvar chave</button>
-        </div>
-        <div>
-          <div class="setting-sub" style="margin-bottom:4px">Glossário de termos (JSON)</div>
-          <textarea class="nox-textarea" rows="2" bind:value={trGlossaryJson}></textarea>
-        </div>
-        <div class="pref-divider"></div>
-        <div style="font-weight:700">{t.smartLangTitle}</div>
-        <textarea class="nox-textarea" rows="3" bind:value={sampleLangText}></textarea>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <select class="nox-select" bind:value={targetLangCode}>
-            {#each LOCALE_LIST as loc}
-              <option value={loc.code}>{loc.label}</option>
-            {/each}
-          </select>
-          <button class="btn btn-primary" onclick={async () => {
-            langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode });
-          }}>
-            <Icon name="translate" size={16} /> <span>{t.smartLangCheck}</span>
-          </button>
-        </div>
-        {#if langVerdict}
-          {@const skipped = langVerdict.decision === 'SKIPPED_SAME_LANGUAGE'}
-          <div class="surface-card" style="padding:12px;border-color:{skipped ? 'var(--ok)' : 'var(--accent)'}">
-            <strong>{skipped ? t.skippedSameLang : t.shouldTranslate}</strong>
-            <div class="setting-sub" style="margin-top:4px">
-              Idioma detectado: {langVerdict.detectedLang} (confiança {Math.round((langVerdict.confidence ?? 0) * 100)}%)
-            </div>
-          </div>
-        {/if}
-      </div>
+      <SettingsTranslation {t} {aiProviders} {onNotify} />
 
     {:else if category === 'tracking'}
-      <div class="surface-card settings-section-card">
-        <p class="setting-sub" style="margin:0">
-          Conecte suas contas de rastreamento para sincronizar progresso entre suas obras. Credenciais são armazenadas exclusivamente no cofre local.
-        </p>
-        {#each TRACKER_SERVICES as svc (svc.id)}
-          {@const acc = trackerFor(svc.id)}
-          <div class="chapter-row">
-            <div>
-              <strong>{svc.name}</strong>
-              <div class="setting-sub">{svc.desc}{acc?.connected ? ` • Conectado${acc.username ? ` como ${acc.username}` : ''}` : ''}</div>
-            </div>
-            <div style="display:flex;gap:6px">
-              {#if acc?.connected}
-                <button class="btn btn-danger btn-sm" onclick={async () => {
-                  await invoke('disconnect_tracker_account', { serviceId: svc.id });
-                  await loadTrackers();
-                  onNotify(`${svc.name} desconectado.`);
-                }}>Desconectar</button>
-              {:else}
-                <button class="btn btn-primary btn-sm" onclick={() => (editingTracker = { id: svc.id, name: svc.name, username: '', token: '' })}>Conectar</button>
-              {/if}
-            </div>
-          </div>
-        {/each}
-        {#if editingTracker}
-          <div class="surface-card" style="padding:14px;border-color:var(--accent);display:flex;flex-direction:column;gap:10px">
-            <strong>Conectar {editingTracker.name}</strong>
-            <input class="nox-input" placeholder="Usuário / perfil" bind:value={editingTracker.username} />
-            <input class="nox-input" type="password" placeholder="Token OAuth / API (opcional para vínculo local)" bind:value={editingTracker.token} />
-            <div style="display:flex;gap:8px;justify-content:flex-end">
-              <button class="btn btn-ghost btn-sm" onclick={() => (editingTracker = null)}>Cancelar</button>
-              <button class="btn btn-accent btn-sm" onclick={async () => {
-                if (!editingTracker) return;
-                await invoke('save_tracker_account', {
-                  serviceId: editingTracker.id,
-                  serviceName: editingTracker.name,
-                  username: editingTracker.username,
-                  token: editingTracker.token || null,
-                });
-                onNotify(`${editingTracker.name} conectado localmente!`);
-                editingTracker = null;
-                await loadTrackers();
-              }}>Salvar</button>
-            </div>
-          </div>
-        {/if}
-      </div>
+      <SettingsTracking
+        {trackerAccounts}
+        trackerServices={TRACKER_SERVICES}
+        onReloadTrackers={loadTrackers}
+        {onNotify}
+      />
 
     {:else if category === 'discord'}
-      <div class="surface-card settings-section-card">
-        <div class="setting-toggle-row">
-          <div>
-            <span>{t.nsfwShield}</span>
-            <div class="setting-sub">Oculta título e capa no Discord Rich Presence ao ler ou assistir obras +18.</div>
-          </div>
-          <button aria-label={t.nsfwShield} class="nox-switch" class:on={discordShieldNsfw} onclick={() => onDiscordShieldChange(!discordShieldNsfw)}></button>
-        </div>
-      </div>
+      <SettingsDiscord {t} {discordShieldNsfw} {onDiscordShieldChange} {onNotify} />
 
     {:else if category === 'browse'}
       <div class="surface-card settings-section-card">
@@ -507,16 +413,14 @@
       </div>
 
     {:else if category === 'security'}
-      <div class="surface-card settings-section-card">
-        <div><strong>Isolamento de extensões:</strong> {bridgeInfo?.sandboxAvailable ? 'Ativo (fail-closed)' : 'Indisponível'}</div>
-        <div class="setting-sub">Credenciais, tokens e chaves do Nox Sync ficam separados fora da pasta pública de downloads.</div>
-      </div>
+      <SettingsSecurity {bridgeInfo} {onNotify} />
 
     {:else if category === 'advanced'}
       <div class="surface-card settings-section-card">
         <div><strong>Versão:</strong> Project Nox v{appInfo?.version ?? '0.4.1'}</div>
         <div><strong>Isolamento de extensões:</strong> {bridgeInfo?.sandboxAvailable ? 'Ativo (fail-closed)' : 'Indisponível'}</div>
         <div><strong>Workers ativos:</strong> {bridgeInfo?.activeWorkers?.length ?? 0}</div>
+        <SettingsNetworkAdvanced {onNotify} />
         <div class="pref-divider"></div>
         <div>
           <strong>Keiyoushi Runtime</strong>
@@ -587,17 +491,12 @@
       </div>
 
     {:else if category === 'about'}
-      <div class="more-header">
-        <img src="/nox-logo.png" alt="Project Nox" class="more-logo" />
-        <div style="font-size:20px;font-weight:800">Project Nox Desktop</div>
-        <span class="more-ver-pill">v{appInfo?.version ?? '0.4.1'}</span>
-        <p style="max-width:480px;text-align:center;color:var(--text-dim);font-size:14px">
-          Leitor e gerenciador unificado de Mangás, Animes e Light Novels para Linux e Windows.
-        </p>
-        <button class="btn btn-accent" onclick={onOpenSupport}>
-          <Icon name="support" size={16} /> <span>{t.support}</span>
-        </button>
-      </div>
+      <AboutPanel
+        {appInfo}
+        supportLabel={t.support}
+        onOpenSupport={onOpenSupport}
+        onNotify={onNotify}
+      />
     {/if}
   {/if}
 </div>

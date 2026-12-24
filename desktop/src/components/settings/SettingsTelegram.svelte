@@ -311,7 +311,7 @@
           <option value="MULTI_WORK">Múltiplas obras por canal</option>
         </select>
       </div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Baixar somente em Wi-Fi</span></div><button class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Baixar somente em rede ilimitada (não tarifada)</span></div><button class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Cache local de arquivos</span><span class="pref-sub">Remove cópias temporárias de CBZ, PDF e EPUB</span></div>
         <button class="btn btn-ghost btn-sm" onclick={() => onNotify('Cache temporário do Telegram Extensão limpo.', 'ok')}>Limpar cache</button>

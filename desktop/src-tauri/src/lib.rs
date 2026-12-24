@@ -1119,10 +1119,10 @@ async fn fetch_cover_image(
     // Fast disk-cache hit (avoids waking JVM worker or hitting remote CDN repeatedly!)
     if let Ok(bytes) = std::fs::read(&data_path) {
         if !bytes.is_empty() {
-            let mime = std::fs::read_to_string(&mime_path)
+            let mime = std::fs::read_to_string(&mime_path).ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|_| "image/jpeg".into());
+                .unwrap_or_else(|| "image/jpeg".into());
             let size = bytes.len() as u64;
             return Ok(PageImageDto {
                 mime,

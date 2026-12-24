@@ -216,6 +216,7 @@ export interface SyncOverview {
   pendingOutbox: number;
   totalXp: number;
   listenPort: number;
+  lastSyncAt?: string | null;
   trustedPeers: SyncPeer[];
 }
 

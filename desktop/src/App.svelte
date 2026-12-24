@@ -1,5 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import AboutPanel from './components/AboutPanel.svelte';
+  import SyncPanel from './components/SyncPanel.svelte';
   import { LOCALES, LOCALE_LIST } from './lib/i18n';
   import {
     canonicalizeLang,
@@ -165,8 +167,9 @@
   let playerOpenUrl = $state('');
   let playerOpenTitle = $state('');
 
-  // Downloads queue (real session queue)
+  // Downloads queue (chapters/episodes ONLY — ext installs stay in extInstallTasks!)
   let downloads = $state<DownloadTask[]>([]);
+  let extInstallTasks = $state<DownloadTask[]>([]);
 
   // Adendo 6: Storage & Downloads Management
   let storageStatus = $state<StorageStatusDto | null>(null);
@@ -788,6 +791,9 @@
       downloads = downloads.map((d) =>
         d.id === taskId ? { ...d, progress: 100, status: 'done', subtitle: `${res.pagesCount} pág(s) • ${res.savedPath}` } : d
       );
+      setTimeout(() => {
+        downloads = downloads.filter((d) => !(d.id === taskId && d.status === 'done'));
+      }, 1800);
       notify(`Capítulo salvo (${res.pagesCount} pág(s))!`);
       await refreshStorage(false);
     } catch (e) {
@@ -914,9 +920,9 @@
   async function updateSingleExtensionSafe(ext: RepoExtension) {
     busy = true;
     const taskId = `ext-upd:${ext.pkgName}`;
-    downloads = [
+    extInstallTasks = [
       { id: taskId, title: `Atualizar ${ext.name}`, subtitle: `v${ext.versionName}`, progress: 30, status: 'running' },
-      ...downloads.filter((d) => d.id !== taskId),
+      ...extInstallTasks.filter((d) => d.id !== taskId),
     ];
     try {
       await invoke<InstalledExt>('update_extension', {
@@ -925,11 +931,11 @@
       });
       installed = await invoke<InstalledExt[]>('list_installed_extensions');
       extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => []);
-      downloads = downloads.map((d) => (d.id === taskId ? { ...d, progress: 100, status: 'done' } : d));
+      extInstallTasks = extInstallTasks.filter((d) => d.id !== taskId);
       notify(`${ext.name} atualizada para v${ext.versionName} (preferências preservadas)!`);
     } catch (e) {
       const msg = typeof e === 'string' ? e : 'Falha ao atualizar extensão (versão anterior mantida).';
-      downloads = downloads.map((d) => (d.id === taskId ? { ...d, status: 'error', error: msg } : d));
+      extInstallTasks = extInstallTasks.map((d) => (d.id === taskId ? { ...d, status: 'error', error: msg } : d));
       notify(msg, 'err');
     } finally {
       busy = false;
@@ -953,9 +959,9 @@
   async function installSingleExtension(ext: RepoExtension) {
     busy = true;
     const taskId = `ext:${ext.pkgName}`;
-    downloads = [
+    extInstallTasks = [
       { id: taskId, title: ext.name, subtitle: `v${ext.versionName}`, progress: 30, status: 'running' },
-      ...downloads.filter((d) => d.id !== taskId),
+      ...extInstallTasks.filter((d) => d.id !== taskId),
     ];
     try {
       await invoke<InstalledExt>('install_extension', {
@@ -963,11 +969,11 @@
         entry: ext,
       });
       installed = await invoke<InstalledExt[]>('list_installed_extensions');
-      downloads = downloads.map((d) => (d.id === taskId ? { ...d, progress: 100, status: 'done' } : d));
+      extInstallTasks = extInstallTasks.filter((d) => d.id !== taskId);
       notify(`${ext.name} instalada.`);
     } catch (e) {
       const msg = typeof e === 'string' ? e : 'Falha ao instalar extensão.';
-      downloads = downloads.map((d) => (d.id === taskId ? { ...d, status: 'error', error: msg } : d));
+      extInstallTasks = extInstallTasks.map((d) => (d.id === taskId ? { ...d, status: 'error', error: msg } : d));
       notify(msg, 'err');
     } finally {
       busy = false;
@@ -1229,7 +1235,7 @@
               chapterUrl: ch.url,
               sourcePkg: activeExtPkg,
               sourceId: activeSourceId,
-              coverUrl: coverCache[selectedWork?.thumbnailUrl] || null,
+              coverUrl: coverCache[selectedWork?.thumbnailUrl] || selectedWork?.thumbnailUrl || null,
               pageIndex: 0,
               readAt: new Date().toISOString(),
             },
@@ -1270,7 +1276,7 @@
             chapterUrl: ch.url,
             sourcePkg: activeExtPkg,
             sourceId: activeSourceId,
-            coverUrl: coverCache[selectedWork?.thumbnailUrl] || null,
+            coverUrl: coverCache[selectedWork?.thumbnailUrl] || selectedWork?.thumbnailUrl || null,
             pageIndex: 0,
             readAt: new Date().toISOString(),
           },
@@ -1523,15 +1529,33 @@
             <p>Suas leituras e episódios assistidos aparecerão automaticamente aqui.</p>
           </div>
         {:else}
-          <div class="chapter-list">
-            {#each historyItems as h}
-              <div class="chapter-row">
-                <div>
-                  <strong style="font-size:14px">{h.mangaTitle}</strong>
-                  <div style="font-size:12.5px;color:var(--text-dim)">{h.chapterName}</div>
+          {@const nowMs = Date.now()}
+          {@const dayMs = 86400000}
+          {@const groupedHistory = [
+            { label: 'Hoje', items: historyItems.filter((h) => nowMs - new Date(h.readAt).getTime() < dayMs) },
+            { label: 'Ontem', items: historyItems.filter((h) => { const d = nowMs - new Date(h.readAt).getTime(); return d >= dayMs && d < 2 * dayMs; }) },
+            { label: 'Esta semana', items: historyItems.filter((h) => { const d = nowMs - new Date(h.readAt).getTime(); return d >= 2 * dayMs && d < 7 * dayMs; }) },
+            { label: 'Anterior', items: historyItems.filter((h) => nowMs - new Date(h.readAt).getTime() >= 7 * dayMs) },
+          ].filter((g) => g.items.length > 0)}
+          <div class="chapter-list" style="max-width:860px;margin:0 auto">
+            {#each groupedHistory as group}
+              <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);padding:12px 4px 4px">{group.label}</div>
+              {#each group.items as h}
+                <div class="chapter-row" style="gap:12px;align-items:center">
+                  <div style="width:42px;height:60px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-2);display:flex;align-items:center;justify-content:center">
+                    {#if h.coverUrl}
+                      <img src={coverCache[h.coverUrl] || h.coverUrl} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" />
+                    {:else}
+                      <Icon name="manga" size={18} />
+                    {/if}
+                  </div>
+                  <div style="flex:1;min-width:0">
+                    <strong style="font-size:14px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{h.mangaTitle}</strong>
+                    <div style="font-size:12.5px;color:var(--text-dim)">{h.chapterName}</div>
+                  </div>
+                  <span style="font-size:12px;color:var(--text-dim);white-space:nowrap">{new Date(h.readAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                 </div>
-                <span style="font-size:12px;color:var(--text-dim)">{new Date(h.readAt).toLocaleString()}</span>
-              </div>
+              {/each}
             {/each}
           </div>
         {/if}
@@ -1989,14 +2013,6 @@
                 </span>
                 <Icon name="forward" size={18} />
               </button>
-              <button class="pref-row" onclick={() => { showShowcaseModal = true; }}>
-                <span class="pref-icon"><Icon name="stats" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">Perfil e Vitrine</span>
-                  <span class="pref-sub">Nível, XP, sequência diária, estatísticas reais e 116 conquistas</span>
-                </span>
-                <Icon name="forward" size={18} />
-              </button>
               <button class="pref-row" onclick={() => openMoreSection('stats')}>
                 <span class="pref-icon"><Icon name="stats" size={24} /></span>
                 <span class="pref-copy"><span class="pref-title">{t.stats}</span></span>
@@ -2040,140 +2056,20 @@
             </div>
 
           {:else if moreSection === 'sync'}
-            <div class="surface-card" style="display:flex;flex-direction:column;gap:14px">
-              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
-                <div>
-                  <div style="font-size:13.5px;color:var(--text-muted)">{t.syncSubtitle}</div>
-                </div>
-                <button class="btn btn-tonal" onclick={async () => {
-                  syncInfo = await invoke<SyncOverview>('nox_sync_renew_code');
-                }}>
-                  <Icon name="refresh" size={16} /> <span>{t.renewCode}</span>
-                </button>
-              </div>
-              {#if syncInfo}
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
-                  <div class="surface-card" style="padding:12px">
-                    <div style="font-size:12px;color:var(--text-dim)">{t.pairCode}</div>
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                      <div style="font-size:26px;font-weight:800;letter-spacing:0.14em;color:var(--accent)">{syncInfo.pairingCode}</div>
-                      <button class="btn btn-ghost btn-sm" onclick={() => { navigator.clipboard?.writeText(syncInfo!.pairingCode); notify('Código copiado!'); }}>Copiar</button>
-                    </div>
-                  </div>
-                  <div class="surface-card" style="padding:12px">
-                    <div style="font-size:12px;color:var(--text-dim)">Endereço na rede</div>
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px">
-                      <div style="font-size:14px;font-weight:600">{syncInfo.lanIps[0] ?? '127.0.0.1'}:{syncInfo.listenPort}</div>
-                      <button class="btn btn-ghost btn-sm" onclick={() => { navigator.clipboard?.writeText(`${syncInfo!.lanIps[0] ?? '127.0.0.1'}:${syncInfo!.listenPort}`); notify('Endereço copiado!'); }}>Copiar</button>
-                    </div>
-                  </div>
-                  <div class="surface-card" style="padding:12px">
-                    <div style="font-size:12px;color:var(--text-dim)">Alterações pendentes</div>
-                    <div style="font-size:22px;font-weight:700;margin-top:4px">{syncInfo.pendingOutbox}</div>
-                  </div>
-                </div>
-                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-                  <button class="btn btn-primary" onclick={async () => {
-                    lanPeers = await invoke<any[]>('nox_sync_scan_lan').catch(() => []);
-                  }}>
-                    <Icon name="search" size={16} /> <span>{t.scanLan}</span>
-                  </button>
-                  <button class="btn btn-tonal" onclick={async () => {
-                    syncSnapshots = await invoke<typeof syncSnapshots>('nox_sync_list_snapshots').catch(() => []);
-                  }}>Cópias de segurança ({syncSnapshots.length})</button>
-                  <button class="btn btn-tonal" onclick={() => (syncModalOpen = !syncModalOpen)}>
-                    Configurar primeira sincronização
-                  </button>
-                  <button class="icon-btn" title="Ajuda do Nox Sync" aria-label="Ajuda do Nox Sync" onclick={() => (showSyncHelp = true)}>
-                    <Icon name="info" size={18} />
-                  </button>
-                  <span style="font-size:13px;color:var(--text-dim)">{lanPeers.length} encontrados</span>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                  <input class="nox-input" placeholder="IP (ex: 192.168.1.50)" bind:value={pairHost} style="flex:2;min-width:140px" />
-                  <input class="nox-input" placeholder="Porta" bind:value={pairPort} style="width:90px" />
-                  <input class="nox-input" placeholder="Código alfanumérico" bind:value={pairInputCode} style="width:170px" />
-                  <button class="btn btn-accent btn-sm" onclick={async () => {
-                    try {
-                      await invoke('nox_sync_pair_peer', { host: pairHost.trim(), port: parseInt(pairPort, 10) || 49210, code: pairInputCode.trim() });
-                      syncInfo = await invoke<SyncOverview>('nox_sync_overview');
-                      notify('Dispositivo pareado com sucesso (PAKE + Ed25519)!');
-                    } catch (e) { notify(typeof e === 'string' ? e : 'Erro no pareamento.', 'err'); }
-                  }}>Parear IP</button>
-                </div>
-                {#if syncModalOpen}
-                  <div class="surface-card" style="padding:14px;border:1px solid var(--accent);display:flex;flex-direction:column;gap:10px">
-                    <strong>Decisão bilateral da 1ª sincronização (trava contra divergência)</strong>
-                    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-                      <label style="font-size:13px">Este PC:
-                        <select class="nox-select" bind:value={syncLocalChoice}>
-                          <option value="local">Manter este PC</option>
-                          <option value="remote">Usar o outro dispositivo</option>
-                          <option value="merge">Unificar ambos</option>
-                        </select>
-                      </label>
-                      <label style="font-size:13px">Par remoto:
-                        <select class="nox-select" bind:value={syncRemoteChoice}>
-                          <option value="local">Usar este PC</option>
-                          <option value="remote">Manter o outro dispositivo</option>
-                          <option value="merge">Unificar ambos</option>
-                        </select>
-                      </label>
-                      <button class="btn btn-primary btn-sm" onclick={async () => {
-                        try {
-                          const r = await invoke<any>('nox_sync_submit_first_choice', { localChoice: syncLocalChoice, remoteChoice: syncRemoteChoice });
-                          syncDecisionMsg = r.agreed
-                            ? `Acordo confirmado (${r.resolution})! Snapshot pré-sync: ${r.snapshotId}`
-                            : `TRAVADO POR DIVERGÊNCIA: os dois lados escolheram opções diferentes. Snapshot salvo: ${r.snapshotId}`;
-                        } catch (e) { syncDecisionMsg = String(e); }
-                      }}>Validar acordo</button>
-                    </div>
-                    {#if syncDecisionMsg}
-                      <div style="font-size:13px;color:var(--accent)">{syncDecisionMsg}</div>
-                    {/if}
-                  </div>
-                {/if}
-                {#if syncSnapshots.length > 0}
-                  <div class="chapter-list">
-                    {#each syncSnapshots as sn}
-                      <div class="chapter-row">
-                        <span style="font-size:13px">{sn.snapshotId} ({Math.round(sn.sizeBytes / 1024)} KB)</span>
-                        <button class="btn btn-tonal btn-sm" onclick={async () => {
-                          await invoke('nox_sync_restore_snapshot', { snapshotId: sn.snapshotId });
-                          notify(`Snapshot ${sn.snapshotId} restaurado!`);
-                        }}>Restaurar</button>
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
-                <div class="section-heading"><span>{t.pairedDevices}</span></div>
-                {#if syncInfo.trustedPeers.length === 0}
-                  <p style="margin:0;color:var(--text-dim);font-size:13.5px">{t.noPairedDevices}</p>
-                {:else}
-                  {#each syncInfo.trustedPeers as peer}
-                    <div class="chapter-row">
-                      <div>
-                        <strong>{peer.displayName}</strong>
-                        <div style="font-size:12px;color:var(--text-dim)">{peer.platform} • {peer.lastHost}:{peer.lastPort}</div>
-                      </div>
-                      {#if !peer.revoked}
-                        <button class="btn btn-danger btn-sm" onclick={async () => {
-                          await invoke('nox_sync_revoke_peer', { deviceId: peer.deviceId });
-                          syncInfo = await invoke<SyncOverview>('nox_sync_overview');
-                        }}>{t.revoke}</button>
-                      {/if}
-                    </div>
-                  {/each}
-                {/if}
-              {/if}
-            </div>
+            <SyncPanel
+              {syncInfo}
+              onRefresh={async () => {
+                syncInfo = await invoke<SyncOverview>('nox_sync_overview');
+              }}
+              onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+            />
 
           {:else if moreSection === 'downloads'}
             {#if downloads.length === 0}
               <div class="empty-state">
                 <div class="empty-icon-ring"><Icon name="download" size={32} /></div>
-                <h3>Fila vazia</h3>
-                <p>Extensões, capítulos e episódios em download aparecerão aqui.</p>
+                <h3>Nenhum download na fila.</h3>
+                <p>Capítulos e episódios em download aparecerão aqui e serão removidos automaticamente ao concluir.</p>
               </div>
             {:else}
               <div class="chapter-list">
@@ -2335,21 +2231,17 @@
               {appInfo}
               onOpenSync={() => openMoreSection('sync')}
               onOpenSupport={openSupportLivePix}
+              onOpenProfile={() => { showShowcaseModal = true; }}
               onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
             />
 
           {:else if moreSection === 'about'}
-            <div class="more-header">
-              <img src="/nox-logo.png" alt="Project Nox" class="more-logo" />
-              <div style="font-size:20px;font-weight:800">Project Nox Desktop</div>
-              <span class="more-ver-pill">v{appInfo.version}</span>
-              <p style="max-width:480px;text-align:center;color:var(--text-dim);font-size:14px">
-                Leitor e gerenciador unificado de Mangás, Animes e Light Novels para Linux e Windows.
-              </p>
-              <button class="btn btn-accent" onclick={openSupportLivePix}>
-                <Icon name="support" size={16} /> <span>{t.support}</span>
-              </button>
-            </div>
+            <AboutPanel
+              {appInfo}
+              supportLabel={t.support}
+              onOpenSupport={openSupportLivePix}
+              onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+            />
           {/if}
         </div>
       {/if}

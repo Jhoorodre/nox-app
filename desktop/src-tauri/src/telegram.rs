@@ -104,6 +104,26 @@ unsafe impl Sync for TdFfi {}
 impl TdFfi {
     fn load(path: &Path) -> Result<Self, String> {
         unsafe {
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::ffi::OsStrExt;
+                extern "system" {
+                    fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
+                }
+                if let Some(parent) = path.parent() {
+                    let wide: Vec<u16> = parent.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+                    let _ = SetDllDirectoryW(wide.as_ptr());
+                    // Also check sibling ../jre/bin where MSVCP140/VCRUNTIME140 live
+                    let res_dir = parent.parent();
+                    if let Some(rdir) = res_dir {
+                        let jre_bin = rdir.join("jre").join("bin");
+                        if jre_bin.is_dir() && !parent.join("VCRUNTIME140.dll").is_file() {
+                            let jw: Vec<u16> = jre_bin.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+                            let _ = SetDllDirectoryW(jw.as_ptr());
+                        }
+                    }
+                }
+            }
             let lib = Library::new(path).map_err(|e| format!("Falha carregando TDLib: {e}"))?;
             let create_client_id = *lib
                 .get::<unsafe extern "C" fn() -> c_int>(b"td_create_client_id\0")

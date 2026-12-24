@@ -473,18 +473,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 6px 28px 180px;
 }
 .app.navpos-top .content-scroll {
-  padding-bottom: 42px;
+  padding-bottom: 112px;
 }
 .app.navpos-left .content-scroll {
   padding-left: 128px;
-  padding-bottom: 42px;
+  padding-bottom: 112px;
 }
 .app.navpos-left .topbar {
   padding-left: 128px;
 }
 .app.navpos-right .content-scroll {
   padding-right: 128px;
-  padding-bottom: 42px;
+  padding-bottom: 112px;
 }
 .app.navpos-right .topbar {
   padding-right: 128px;

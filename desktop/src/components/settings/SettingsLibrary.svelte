@@ -131,7 +131,7 @@
         <option value="0">Manual (nunca)</option><option value="12">A cada 12 horas</option><option value="24">Diariamente (24h)</option><option value="48">A cada 2 dias</option><option value="72">A cada 3 dias</option><option value="168">Semanalmente</option>
       </select>
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Somente em rede não tarifada (Wi-Fi)</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateWifiOnly']} onclick={() => save('library.autoUpdateWifiOnly', !prefs['library.autoUpdateWifiOnly'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Somente em rede não tarifada (Wi-Fi/cabo)</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateWifiOnly']} onclick={() => save('library.autoUpdateWifiOnly', !prefs['library.autoUpdateWifiOnly'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Atualizar metadados automaticamente</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateMetadata']} onclick={() => save('library.autoUpdateMetadata', !prefs['library.autoUpdateMetadata'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar contador de atualizações</span></div><button class="nox-switch" class:on={prefs['library.showUpdatesCount']} onclick={() => save('library.showUpdatesCount', !prefs['library.showUpdatesCount'])}></button></div>
   </div>

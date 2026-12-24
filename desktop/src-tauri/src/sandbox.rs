@@ -63,11 +63,15 @@ pub fn resolve_resources() -> Result<ResourcePaths, String> {
 #[cfg(target_os = "linux")]
 fn find_bwrap_binary() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    // Prefer host / NixOS wrapper bwrap first (avoids cross-distro libselinux/SELinux mismatch
+    // Prefer host / Flatpak / NixOS wrapper bwrap first (avoids cross-distro libselinux/SELinux mismatch
     // and respects distro suid/userns policy); fall back to bundled $APPDIR/usr/bin/bwrap.
+    if Path::new("/.flatpak-info").is_file() {
+        candidates.push(PathBuf::from("/app/bin/bwrap"));
+    }
     for fixed in [
         "/run/wrappers/bin/bwrap",
         "/run/current-system/sw/bin/bwrap",
+        "/app/bin/bwrap",
     ] {
         candidates.push(PathBuf::from(fixed));
     }

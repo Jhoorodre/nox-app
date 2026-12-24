@@ -1,0 +1,563 @@
+<script lang="ts">
+  import { invoke } from '@tauri-apps/api/core';
+  import type { SyncOverview } from '../lib/types';
+  import Icon from './Icon.svelte';
+
+  let {
+    syncInfo,
+    onRefresh,
+    onNotify,
+  }: {
+    syncInfo: SyncOverview | null;
+    onRefresh: () => Promise<void> | void;
+    onNotify: (msg: string, kind?: 'ok' | 'err') => void;
+  } = $props();
+
+  let lanPeers = $state<any[]>([]);
+  let scanning = $state(false);
+  let showAdvanced = $state(false);
+  let showHelp = $state(false);
+  let pairHost = $state('');
+  let pairPort = $state('49210');
+  let pairCode = $state('');
+  let pairing = $state(false);
+  let snapshots = $state<Array<{ snapshotId: string; fileName: string; sizeBytes: number }>>([]);
+  let showSnapshots = $state(false);
+
+  // Automatic First-Sync Modal (default: Priorizar o celular — Recomendado)
+  let showFirstSyncModal = $state(false);
+  let firstSyncMode = $state<'remote' | 'local' | 'merge'>('remote');
+  let syncCats = $state({
+    library: true,
+    progress: true,
+    profile: true,
+    appearance: true,
+    settings: true,
+    extensions: true,
+    trackers: true,
+    downloads: false,
+  });
+  let firstSyncBusy = $state(false);
+  let firstSyncStatus = $state('');
+  let autoPromptedForPeer = $state('');
+
+  // Auto-open mandatory first-sync pop-up when a new trusted peer is paired and not yet synced
+  $effect(() => {
+    const info = syncInfo;
+    if (!info) return;
+    const activePeers = info.trustedPeers.filter((p) => !p.revoked);
+    if (activePeers.length > 0 && info.pendingOutbox === 0 && !info.lastSyncAt) {
+      const pid = activePeers[0].deviceId;
+      if (autoPromptedForPeer !== pid) {
+        autoPromptedForPeer = pid;
+        showFirstSyncModal = true;
+      }
+    }
+  });
+
+  async function scanLan() {
+    scanning = true;
+    try {
+      lanPeers = await invoke<any[]>('nox_sync_scan_lan').catch(() => []);
+      onNotify(
+        lanPeers.length > 0
+          ? `${lanPeers.length} dispositivo(s) encontrado(s) na rede local.`
+          : 'Nenhum dispositivo encontrado no momento. Verifique se ambos estão na mesma rede.',
+        'ok'
+      );
+    } finally {
+      scanning = false;
+    }
+  }
+
+  async function renewCode() {
+    await invoke<SyncOverview>('nox_sync_renew_code');
+    await onRefresh();
+    onNotify('Código de pareamento renovado.', 'ok');
+  }
+
+  async function pairByAddress(host: string, port: number, code: string) {
+    if (!host.trim() || !code.trim()) {
+      onNotify('Informe o endereço e o código de pareamento.', 'err');
+      return;
+    }
+    pairing = true;
+    try {
+      await invoke('nox_sync_pair_peer', {
+        host: host.trim(),
+        port: port || 49210,
+        code: code.trim(),
+      });
+      await onRefresh();
+      pairCode = '';
+      onNotify('Dispositivo conectado! Escolha como deseja fazer a primeira sincronização.', 'ok');
+      showFirstSyncModal = true;
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Não foi possível conectar ao dispositivo.', 'err');
+    } finally {
+      pairing = false;
+    }
+  }
+
+  async function loadSnapshots() {
+    snapshots = await invoke<typeof snapshots>('nox_sync_list_snapshots').catch(() => []);
+    showSnapshots = true;
+  }
+
+  async function confirmFirstSync() {
+    firstSyncBusy = true;
+    firstSyncStatus = '';
+    try {
+      const selectedCats = Object.entries(syncCats)
+        .filter(([, v]) => v)
+        .map(([k]) => k);
+      if (selectedCats.length === 0) {
+        firstSyncStatus = 'Selecione pelo menos uma categoria para sincronizar.';
+        return;
+      }
+      // Save user preference locally so bilateral confirmation tracks it cleanly
+      await invoke('set_app_setting', {
+        key: 'sync.categories',
+        valueJson: JSON.stringify(selectedCats),
+      }).catch(() => {});
+      const res = await invoke<any>('nox_sync_submit_first_choice', {
+        localChoice: firstSyncMode,
+        remoteChoice: firstSyncMode,
+      });
+      if (res?.agreed) {
+        const label =
+          firstSyncMode === 'remote'
+            ? 'Priorizar o celular'
+            : firstSyncMode === 'local'
+              ? 'Priorizar o computador'
+              : 'Unificar os dispositivos';
+        firstSyncStatus = `Tudo pronto! Cópia de segurança criada automaticamente antes de sincronizar (${label}).`;
+        onNotify('Primeira sincronização configurada com segurança.', 'ok');
+        await onRefresh();
+        setTimeout(() => {
+          showFirstSyncModal = false;
+          firstSyncStatus = '';
+        }, 1200);
+      } else {
+        firstSyncStatus =
+          'Os dois dispositivos escolheram opções diferentes. Escolha a mesma opção nos dois para continuar.';
+      }
+    } catch (e) {
+      firstSyncStatus = typeof e === 'string' ? e : 'Falha ao confirmar sincronização.';
+    } finally {
+      firstSyncBusy = false;
+    }
+  }
+</script>
+
+<div class="sync-shell">
+  <div class="sync-hero card">
+    <div class="sync-hero-copy">
+      <h3>Sincronização entre celular e computador</h3>
+      <p>
+        Mantenha sua biblioteca, histórico, progresso, conquistas, aparência e extensões alinhados
+        entre Android, Linux e Windows pela sua rede local — sem depender de nuvem.
+      </p>
+    </div>
+    <button type="button" class="icon-btn" title="Como funciona" aria-label="Ajuda" onclick={() => (showHelp = true)}>
+      <Icon name="info" size={18} />
+    </button>
+  </div>
+
+  {#if syncInfo}
+    <div class="sync-cards">
+      <div class="sync-stat card">
+        <span class="sync-label">Código para conectar</span>
+        <div class="sync-code-row">
+          <span class="sync-code">{syncInfo.pairingCode}</span>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            onclick={() => {
+              navigator.clipboard?.writeText(syncInfo!.pairingCode);
+              onNotify('Código copiado!', 'ok');
+            }}
+          >Copiar</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={renewCode} title="Gerar novo código">
+            <Icon name="refresh" size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div class="sync-stat card">
+        <span class="sync-label">Status</span>
+        <div class="sync-status-main">
+          {syncInfo.trustedPeers.filter((p) => !p.revoked).length} dispositivo(s) conectado(s)
+        </div>
+        <span class="sync-muted">
+          {syncInfo.pendingOutbox > 0
+            ? `${syncInfo.pendingOutbox} alteração(ões) aguardando envio`
+            : 'Tudo atualizado'}
+        </span>
+      </div>
+    </div>
+
+    <div class="sync-actions">
+      <button type="button" class="btn btn-primary" onclick={scanLan} disabled={scanning}>
+        <Icon name="search" size={16} />
+        <span>{scanning ? 'Procurando...' : 'Procurar dispositivos próximos'}</span>
+      </button>
+      <button type="button" class="btn btn-tonal" onclick={() => (showFirstSyncModal = true)}>
+        Configurar primeira sincronização
+      </button>
+      <button type="button" class="btn btn-ghost" onclick={loadSnapshots}>
+        Cópias de segurança
+      </button>
+    </div>
+
+    {#if lanPeers.length > 0}
+      <div class="card sync-list">
+        <h4>Dispositivos encontrados na sua rede</h4>
+        {#each lanPeers as peer}
+          <div class="sync-row">
+            <div>
+              <strong>{peer.displayName || 'Project Nox'}</strong>
+              <div class="sync-muted">{peer.platform || 'Dispositivo'}</div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-accent btn-sm"
+              onclick={() => {
+                pairHost = peer.host || '';
+                pairPort = String(peer.port || 49210);
+                showAdvanced = true;
+              }}
+            >Conectar</button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <div class="card sync-list">
+      <h4>Dispositivos conectados</h4>
+      {#if syncInfo.trustedPeers.filter((p) => !p.revoked).length === 0}
+        <p class="sync-muted" style="margin:0">
+          Nenhum dispositivo conectado ainda. Abra a sincronização no outro aparelho e use o código acima.
+        </p>
+      {:else}
+        {#each syncInfo.trustedPeers.filter((p) => !p.revoked) as peer}
+          <div class="sync-row">
+            <div>
+              <strong>{peer.displayName}</strong>
+              <div class="sync-muted">{peer.platform}</div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              onclick={async () => {
+                await invoke('nox_sync_revoke_peer', { deviceId: peer.deviceId });
+                await onRefresh();
+                onNotify('Dispositivo desconectado.', 'ok');
+              }}
+            >Desconectar</button>
+          </div>
+        {/each}
+      {/if}
+    </div>
+
+    <div class="card sync-advanced">
+      <button type="button" class="sync-adv-toggle" onclick={() => (showAdvanced = !showAdvanced)}>
+        <span>Conexão manual (avançado)</span>
+        <span class="sync-muted">{showAdvanced ? 'Ocultar' : 'Mostrar'}</span>
+      </button>
+      {#if showAdvanced}
+        <div class="sync-adv-body">
+          <div class="sync-muted">
+            Endereço deste computador na rede:
+            <strong>{syncInfo.lanIps[0] ?? '127.0.0.1'}:{syncInfo.listenPort}</strong>
+          </div>
+          <div class="sync-pair-form">
+            <input class="nox-input" placeholder="Endereço IP (ex.: 192.168.1.50)" bind:value={pairHost} />
+            <input class="nox-input" placeholder="Porta" bind:value={pairPort} style="max-width:100px" />
+            <input class="nox-input" placeholder="Código" bind:value={pairCode} style="max-width:170px" />
+            <button
+              type="button"
+              class="btn btn-accent btn-sm"
+              disabled={pairing}
+              onclick={() => pairByAddress(pairHost, parseInt(pairPort, 10) || 49210, pairCode)}
+            >{pairing ? 'Conectando...' : 'Conectar'}</button>
+          </div>
+        </div>
+      {/if}
+    </div>
+
+    {#if showSnapshots}
+      <div class="card sync-list">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h4 style="margin:0">Cópias de segurança automáticas</h4>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => (showSnapshots = false)}>Fechar</button>
+        </div>
+        {#if snapshots.length === 0}
+          <p class="sync-muted" style="margin:0">Nenhuma cópia criada ainda. Uma cópia é salva automaticamente antes da primeira sincronização.</p>
+        {:else}
+          {#each snapshots as sn}
+            <div class="sync-row">
+              <span style="font-size:13px">{sn.fileName || sn.snapshotId} · {Math.max(1, Math.round(sn.sizeBytes / 1024))} KB</span>
+              <button
+                type="button"
+                class="btn btn-tonal btn-sm"
+                onclick={async () => {
+                  await invoke('nox_sync_restore_snapshot', { snapshotId: sn.snapshotId });
+                  onNotify('Cópia restaurada com sucesso!', 'ok');
+                }}
+              >Restaurar</button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+  {/if}
+</div>
+
+{#if showFirstSyncModal}
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Primeira sincronização">
+    <div class="modal-card sync-modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+        <h3 style="margin:0">Como deseja fazer a primeira sincronização?</h3>
+        <button type="button" class="icon-btn" onclick={() => (showFirstSyncModal = false)} aria-label="Fechar">
+          <Icon name="close" size={18} />
+        </button>
+      </div>
+      <p class="sync-muted" style="margin:0">
+        Antes de alterar qualquer dado, o Project Nox cria automaticamente uma cópia de segurança
+        para você poder desfazer se precisar.
+      </p>
+
+      <div class="sync-mode-grid">
+        <button type="button" class="sync-mode" class:active={firstSyncMode === 'remote'} onclick={() => (firstSyncMode = 'remote')}>
+          <strong>Priorizar o celular — Recomendado</strong>
+          <span>Usa a biblioteca, progresso e configurações do celular como referência principal.</span>
+        </button>
+        <button type="button" class="sync-mode" class:active={firstSyncMode === 'local'} onclick={() => (firstSyncMode = 'local')}>
+          <strong>Priorizar o computador</strong>
+          <span>Mantém os dados deste computador como referência principal para os demais aparelhos.</span>
+        </button>
+        <button type="button" class="sync-mode" class:active={firstSyncMode === 'merge'} onclick={() => (firstSyncMode = 'merge')}>
+          <strong>Unificar os dispositivos</strong>
+          <span>Combina obras, histórico e progresso mais recente dos dois lados sem duplicar XP.</span>
+        </button>
+      </div>
+
+      <div class="sync-cats">
+        <div class="sync-label">O que sincronizar</div>
+        <div class="sync-cat-grid">
+          <label><input type="checkbox" bind:checked={syncCats.library} /> Biblioteca e categorias</label>
+          <label><input type="checkbox" bind:checked={syncCats.progress} /> Progresso e histórico</label>
+          <label><input type="checkbox" bind:checked={syncCats.profile} /> Perfil e 116 conquistas</label>
+          <label><input type="checkbox" bind:checked={syncCats.appearance} /> Aparência e tema</label>
+          <label><input type="checkbox" bind:checked={syncCats.settings} /> Preferências compatíveis</label>
+          <label><input type="checkbox" bind:checked={syncCats.extensions} /> Extensões e repositórios</label>
+          <label><input type="checkbox" bind:checked={syncCats.trackers} /> Rastreadores</label>
+          <label><input type="checkbox" bind:checked={syncCats.downloads} /> Downloads (opcional)</label>
+        </div>
+      </div>
+
+      {#if firstSyncStatus}
+        <div class="sync-feedback">{firstSyncStatus}</div>
+      {/if}
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
+        <button type="button" class="btn btn-ghost" onclick={() => (showFirstSyncModal = false)}>Cancelar</button>
+        <button type="button" class="btn btn-primary" disabled={firstSyncBusy} onclick={confirmFirstSync}>
+          {firstSyncBusy ? 'Criando cópia e confirmando...' : 'Confirmar sincronização'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showHelp}
+  <div class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card sync-modal">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h3 style="margin:0">Como funciona a sincronização</h3>
+        <button type="button" class="icon-btn" onclick={() => (showHelp = false)}><Icon name="close" size={18} /></button>
+      </div>
+      <p class="sync-muted" style="margin:0;line-height:1.6">
+        Conecte o Project Nox do celular e do computador na mesma rede local. Tudo é transferido de
+        forma direta e criptografada, sem enviar sua biblioteca para servidores externos.
+      </p>
+      <div style="display:flex;justify-content:flex-end">
+        <button type="button" class="btn btn-primary" onclick={() => (showHelp = false)}>Entendi</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .sync-shell {
+    width: 100%;
+    max-width: 820px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 16px 18px;
+  }
+  .sync-hero {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .sync-hero h3 {
+    margin: 0 0 6px;
+    font-size: 18px;
+  }
+  .sync-hero p {
+    margin: 0;
+    color: var(--text-dim);
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  .sync-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+  }
+  .sync-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sync-label {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-dim);
+  }
+  .sync-code-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .sync-code {
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    color: var(--accent);
+  }
+  .sync-status-main {
+    font-size: 18px;
+    font-weight: 700;
+  }
+  .sync-muted {
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  .sync-actions {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .sync-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .sync-list h4 {
+    margin: 0;
+    font-size: 14px;
+  }
+  .sync-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0;
+    border-top: 1px solid var(--border);
+  }
+  .sync-adv-toggle {
+    width: 100%;
+    background: transparent;
+    border: none;
+    color: var(--text);
+    font-weight: 600;
+    font-size: 13.5px;
+    display: flex;
+    justify-content: space-between;
+    cursor: pointer;
+    padding: 2px 0;
+  }
+  .sync-adv-body {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .sync-pair-form {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .sync-modal {
+    width: min(600px, 94vw);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .sync-mode-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sync-mode {
+    text-align: left;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--surface-2);
+    border: 1.5px solid var(--border);
+    color: var(--text);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .sync-mode.active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+  }
+  .sync-mode span {
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  .sync-cats {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sync-cat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px;
+    font-size: 13px;
+  }
+  .sync-cat-grid label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+  .sync-feedback {
+    font-size: 13px;
+    color: var(--accent);
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--surface-2);
+  }
+</style>
