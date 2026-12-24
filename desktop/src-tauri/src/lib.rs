@@ -20,7 +20,7 @@ mod webview;
 mod win_appcontainer;
 
 use crate::bridge::BridgeManager;
-use crate::db::{infer_extension_media_type, AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
+use crate::db::{infer_extension_media_type, is_extension_update_available, AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
 use crate::integrations::{
     load_local_secret, save_local_secret, send_discord_ipc_if_available,
     validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
@@ -99,6 +99,10 @@ struct ConvertedMeta {
     content_warning: i32,
     #[serde(default)]
     icon_path: Option<String>,
+    #[serde(default)]
+    bridge_sha256: String,
+    #[serde(default)]
+    converter_version: i64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -288,8 +292,8 @@ async fn perform_safe_extension_update(
             .output()
             .await
             .map_err(|e| format!("Falha ao executar conversor DEX→JAR isolado: {e}"))?;
-        let _ = std::fs::remove_file(&apk_path);
         if !out.status.success() {
+            let _ = std::fs::remove_file(&apk_path);
             let stderr = String::from_utf8_lossy(&out.stderr);
             let _ = std::fs::remove_file(ext_dir.join(&staging_jar_name));
             let _ = std::fs::remove_file(ext_dir.join(&staging_meta_name));
@@ -299,6 +303,9 @@ async fn perform_safe_extension_update(
                 stderr.chars().take(360).collect::<String>()
             ));
         }
+        let cached_apk = ext_dir.join(format!("{safe_pkg}.apk"));
+        let _ = std::fs::copy(&apk_path, &cached_apk);
+        let _ = std::fs::remove_file(&apk_path);
     }
 
     let staging_jar = ext_dir.join(&staging_jar_name);
@@ -395,7 +402,7 @@ async fn perform_safe_extension_update(
         pkg_name: meta.package_name,
         name: entry.name,
         version_name: if meta.version_name.is_empty() { entry.version_name } else { meta.version_name },
-        version_code: if meta.version_code == 0 { entry.version_code } else { meta.version_code },
+        version_code: entry.version_code.max(meta.version_code),
         apk_sha256: if meta.apk_sha256.is_empty() { apk_sha } else { meta.apk_sha256 },
         trust_origin,
         jar_path: final_jar.to_string_lossy().to_string(),
@@ -405,6 +412,12 @@ async fn perform_safe_extension_update(
         icon_path: persisted_icon_path,
         media_type: resolved_media,
         is_nsfw: resolved_nsfw,
+        bridge_sha256: if !state.bridge.bridge_sha256.is_empty() {
+            state.bridge.bridge_sha256.clone()
+        } else {
+            meta.bridge_sha256
+        },
+        converter_version: meta.converter_version.max(2),
         sources,
         installed_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -459,7 +472,12 @@ async fn check_extension_updates(
     let mut updates = Vec::new();
     for inst in installed {
         if let Some((repo_url, avail)) = best_by_pkg.get(&inst.pkg_name) {
-            if avail.version_code > inst.version_code {
+            if is_extension_update_available(
+                inst.version_code,
+                &inst.version_name,
+                avail.version_code,
+                &avail.version_name,
+            ) {
                 updates.push(ExtensionUpdateDto {
                     pkg_name: inst.pkg_name,
                     name: inst.name,
@@ -700,8 +718,8 @@ async fn install_extension(
             .output()
             .await
             .map_err(|e| format!("Falha ao executar conversor DEX→JAR isolado: {e}"))?;
-        let _ = std::fs::remove_file(&apk_path);
         if !out.status.success() {
+            let _ = std::fs::remove_file(&apk_path);
             let stderr = String::from_utf8_lossy(&out.stderr);
             return Err(format!(
                 "Conversão DEX→JAR falhou (exit {:?}): {}",
@@ -709,6 +727,9 @@ async fn install_extension(
                 stderr.chars().take(400).collect::<String>()
             ));
         }
+        let cached_apk = ext_dir.join(format!("{safe_pkg}.apk"));
+        let _ = std::fs::copy(&apk_path, &cached_apk);
+        let _ = std::fs::remove_file(&apk_path);
     }
 
     let meta_path = ext_dir.join(&meta_name);
@@ -799,11 +820,7 @@ async fn install_extension(
         } else {
             meta.version_name
         },
-        version_code: if meta.version_code == 0 {
-            entry.version_code
-        } else {
-            meta.version_code
-        },
+        version_code: entry.version_code.max(meta.version_code),
         apk_sha256: if meta.apk_sha256.is_empty() {
             apk_sha
         } else {
@@ -817,6 +834,12 @@ async fn install_extension(
         icon_path: persisted_icon_path,
         media_type: resolved_media,
         is_nsfw: resolved_nsfw,
+        bridge_sha256: if !state.bridge.bridge_sha256.is_empty() {
+            state.bridge.bridge_sha256.clone()
+        } else {
+            meta.bridge_sha256
+        },
+        converter_version: meta.converter_version.max(2),
         sources,
         installed_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -843,6 +866,120 @@ fn remove_extension(state: State<'_, AppState>, pkg_name: String) -> Result<(), 
     state.db.remove_extension(&pkg_name)
 }
 
+async fn maybe_auto_reconvert_extension(state: &AppState, mut ext: InstalledExtension) -> InstalledExtension {
+    let cur_sha = &state.bridge.bridge_sha256;
+    if cur_sha.is_empty() {
+        return ext;
+    }
+    if ext.bridge_sha256 == *cur_sha && ext.converter_version >= 2 {
+        return ext;
+    }
+    let Some(res) = state.bridge.resources.as_ref() else {
+        return ext;
+    };
+    let jar_path = PathBuf::from(&ext.jar_path);
+    let Some(ext_dir) = jar_path.parent() else {
+        return ext;
+    };
+    let safe_pkg: String = ext
+        .pkg_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let cached_apk = ext_dir.join(format!("{safe_pkg}.apk"));
+    let apk_to_use = if cached_apk.is_file() {
+        Some(cached_apk.clone())
+    } else {
+        // Fallback: re-download APK from cached catalog if user installed prior to APK caching
+        let catalogs = state.db.load_repo_catalog_caches(None).unwrap_or_default();
+        let mut found_url = None;
+        for raw in catalogs {
+            if let Ok(cat) = serde_json::from_str::<RepoCatalog>(&raw) {
+                if let Some(entry) = cat.extensions.into_iter().find(|e| e.pkg_name == ext.pkg_name) {
+                    if !entry.apk_url.is_empty() {
+                        found_url = Some(entry.apk_url);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(url) = found_url {
+            let timeout = std::env::var("NOX_HTTP_TIMEOUT_SEC")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(30);
+            if download_apk_to_file(&url, &cached_apk, timeout).await.is_ok() {
+                Some(cached_apk.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let Some(apk_path) = apk_to_use else {
+        return ext;
+    };
+    let staging_jar_name = format!("{safe_pkg}.reconv.jar");
+    let staging_meta_name = format!("{safe_pkg}.reconv.meta.json");
+    let final_jar_name = jar_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("{safe_pkg}.jar"));
+    let final_meta_name = format!("{safe_pkg}.meta.json");
+
+    #[cfg(target_os = "windows")]
+    let conv_ok = {
+        let res_c = res.clone();
+        let apk_c = apk_path.clone();
+        let ext_c = ext_dir.to_path_buf();
+        let jn = staging_jar_name.clone();
+        let mn = staging_meta_name.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::win_appcontainer::run_convert_in_appcontainer(&res_c, &apk_c, &ext_c, &jn, &mn)
+        })
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false)
+    };
+    #[cfg(not(target_os = "windows"))]
+    let conv_ok = {
+        match build_convert_command(res, &state.bridge.sandbox, &apk_path, ext_dir, &staging_jar_name, &staging_meta_name) {
+            Ok(mut cmd) => {
+                cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+                cmd.output().await.map(|o| o.status.success()).unwrap_or(false)
+            }
+            Err(_) => false,
+        }
+    };
+    let staging_jar = ext_dir.join(&staging_jar_name);
+    let staging_meta = ext_dir.join(&staging_meta_name);
+    if !conv_ok || !staging_jar.is_file() {
+        let _ = std::fs::remove_file(&staging_jar);
+        let _ = std::fs::remove_file(&staging_meta);
+        return ext;
+    }
+    state.bridge.unload_worker(&ext.trust_origin).await;
+    let final_jar = ext_dir.join(&final_jar_name);
+    let backup_jar = ext_dir.join(format!("{safe_pkg}.jar.bak"));
+    let _ = std::fs::remove_file(&backup_jar);
+    let had_bak = final_jar.is_file() && std::fs::rename(&final_jar, &backup_jar).is_ok();
+    if std::fs::rename(&staging_jar, &final_jar).is_err() {
+        if had_bak {
+            let _ = std::fs::rename(&backup_jar, &final_jar);
+        }
+        let _ = std::fs::remove_file(&staging_meta);
+        return ext;
+    }
+    let _ = std::fs::rename(&staging_meta, ext_dir.join(&final_meta_name));
+    let _ = std::fs::remove_file(&backup_jar);
+    ext.bridge_sha256 = cur_sha.clone();
+    ext.converter_version = 2;
+    let _ = state.db.upsert_extension(&ext);
+    ext
+}
+
 async fn call_ext(
     state: &AppState,
     pkg_name: &str,
@@ -850,6 +987,7 @@ async fn call_ext(
     params: Value,
 ) -> Result<Value, String> {
     let ext = state.db.get_extension(pkg_name)?;
+    let ext = maybe_auto_reconvert_extension(state, ext).await;
     let jar_name = BridgeManager::jar_filename(std::path::Path::new(&ext.jar_path))?;
     state
         .bridge
@@ -966,21 +1104,68 @@ async fn fetch_cover_image(
     source_id: String,
     url: String,
 ) -> Result<PageImageDto, String> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+
+    let clean_url = url.trim();
+    if clean_url.is_empty() {
+        return Err("URL de capa vazia".into());
+    }
+    let cache_key = hex::encode(Sha256::digest(format!("{source_id}\n{clean_url}").as_bytes()));
+    let covers_dir = state.data_root.join("cache").join("covers");
+    let data_path = covers_dir.join(format!("{cache_key}.bin"));
+    let mime_path = covers_dir.join(format!("{cache_key}.mime"));
+
+    // Fast disk-cache hit (avoids waking JVM worker or hitting remote CDN repeatedly!)
+    if let Ok(bytes) = std::fs::read(&data_path) {
+        if !bytes.is_empty() {
+            let mime = std::fs::read_to_string(&mime_path)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|_| "image/jpeg".into());
+            let size = bytes.len() as u64;
+            return Ok(PageImageDto {
+                mime,
+                size,
+                image_url: clean_url.to_string(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+        }
+    }
+
     let val = call_ext(
         &state,
         &pkg_name,
         "fetch_cover",
         json!({
             "sourceId": source_id,
-            "url": url,
+            "url": clean_url,
         }),
     )
     .await?;
+    let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+    let size = val.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+    let image_url = val.get("imageUrl").and_then(|v| v.as_str()).unwrap_or(clean_url).to_string();
+    let data_base64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+    if !data_base64.is_empty() {
+        if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(&data_base64) {
+            if !raw.is_empty() && raw.len() <= 8 * 1024 * 1024 {
+                let _ = std::fs::create_dir_all(&covers_dir);
+                let tmp = covers_dir.join(format!("{cache_key}.tmp"));
+                if std::fs::write(&tmp, &raw).is_ok() {
+                    let _ = std::fs::rename(&tmp, &data_path);
+                    let _ = std::fs::write(&mime_path, mime.as_bytes());
+                }
+            }
+        }
+    }
+
     Ok(PageImageDto {
-        mime: val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").into(),
-        size: val.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
-        image_url: val.get("imageUrl").and_then(|v| v.as_str()).unwrap_or("").into(),
-        data_base64: val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("").into(),
+        mime,
+        size,
+        image_url,
+        data_base64,
     })
 }
 

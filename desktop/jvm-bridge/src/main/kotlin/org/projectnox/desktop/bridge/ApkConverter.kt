@@ -69,6 +69,8 @@ data class ConvertedExtensionMeta(
     val hasNativeLibs: Boolean,
     val nativeLibs: List<String>,
     val iconPath: String? = null,
+    val converterVersion: Int = 2,
+    val bridgeSha256: String = "",
 )
 
 object ApkConverter {
@@ -204,7 +206,8 @@ object ApkConverter {
             }
             val repairedClasses = repairSkippedSuperConstructors(classBytesByEntry)
             val itfFixedClasses = repairInterfaceMethodRefs(repairedClasses)
-            val framedClasses = recomputeFramesWithDexHierarchy(itfFixedClasses)
+            val modFixedClasses = repairInterfaceMethodModifiers(itfFixedClasses)
+            val framedClasses = recomputeFramesWithDexHierarchy(modFixedClasses)
             val castFixedClasses = insertMissingCheckcastsForStrictVerification(framedClasses)
             val finalClasses = recomputeFramesWithDexHierarchy(castFixedClasses)
             ZipOutputStream(FileOutputStream(outJar)).use { zos ->
@@ -228,6 +231,13 @@ object ApkConverter {
             }
 
             val jarSha = sha256(outJar)
+            val selfBridgeSha = runCatching {
+                val loc = ApkConverter::class.java.protectionDomain?.codeSource?.location
+                if (loc != null) {
+                    val f = File(loc.toURI())
+                    if (f.isFile) sha256(f) else ""
+                } else ""
+            }.getOrDefault("")
             val meta = ConvertedExtensionMeta(
                 packageName = manifestMeta.packageName,
                 versionCode = manifestMeta.versionCode,
@@ -243,6 +253,8 @@ object ApkConverter {
                 hasNativeLibs = nativeLibs.isNotEmpty(),
                 nativeLibs = nativeLibs.sorted(),
                 iconPath = extractedIconPath,
+                converterVersion = 2,
+                bridgeSha256 = selfBridgeSha,
             )
             outMeta.parentFile?.mkdirs()
             outMeta.writeText(gson.toJson(meta), Charsets.UTF_8)
@@ -767,6 +779,66 @@ object ApkConverter {
         }
         if (patchedCalls > 0) {
             System.err.println("[CONVERT] Repaired $patchedCalls interface INVOKESTATIC Methodref -> InterfaceMethodref across $patchedClasses classes")
+        }
+        return out
+    }
+
+    /**
+     * Fixes dex2jar emitting illegal method modifiers on interface methods (e.g. ACC_PUBLIC=0x1
+     * without ACC_ABSTRACT or ACC_STATIC, causing ClassFormatError in `stremio` x8.a / `komga` o0.a).
+     */
+    private fun repairInterfaceMethodModifiers(
+        classBytesByEntry: Map<String, ByteArray>,
+    ): Map<String, ByteArray> {
+        val out = LinkedHashMap<String, ByteArray>(classBytesByEntry.size)
+        var patched = 0
+        for ((entryName, bytes) in classBytesByEntry) {
+            val node = ClassNode()
+            if (runCatching { ClassReader(bytes).accept(node, 0) }.isFailure) {
+                out[entryName] = bytes
+                continue
+            }
+            if ((node.access and Opcodes.ACC_INTERFACE) == 0) {
+                out[entryName] = bytes
+                continue
+            }
+            var changed = false
+            for (m in node.methods) {
+                if (m.name == "<clinit>") continue
+                val acc = m.access
+                val hasBody = m.instructions.size() > 0 && (acc and Opcodes.ACC_ABSTRACT) == 0
+                val isStatic = (acc and Opcodes.ACC_STATIC) != 0
+                if (isStatic) {
+                    val clean = (acc and (Opcodes.ACC_ABSTRACT or Opcodes.ACC_FINAL or Opcodes.ACC_PROTECTED).inv()) or Opcodes.ACC_PUBLIC
+                    if (clean != acc) { m.access = clean; changed = true }
+                } else if (hasBody) {
+                    // Java 8+ default or private interface method: strip illegal flags & ensure V1_8
+                    val isPrivate = (acc and Opcodes.ACC_PRIVATE) != 0
+                    val clean = if (isPrivate) {
+                        acc and (Opcodes.ACC_PUBLIC or Opcodes.ACC_PROTECTED or Opcodes.ACC_ABSTRACT or Opcodes.ACC_FINAL or Opcodes.ACC_SYNCHRONIZED).inv()
+                    } else {
+                        (acc and (Opcodes.ACC_PROTECTED or Opcodes.ACC_FINAL or Opcodes.ACC_SYNCHRONIZED or Opcodes.ACC_NATIVE).inv()) or Opcodes.ACC_PUBLIC
+                    }
+                    if (clean != acc) { m.access = clean; changed = true }
+                    val targetVer = if (isPrivate) Opcodes.V9 else Opcodes.V1_8
+                    if ((node.version and 0xFFFF) < targetVer) { node.version = targetVer; changed = true }
+                } else {
+                    // Abstract interface method: must be public abstract (or static)
+                    val clean = (acc and (Opcodes.ACC_PRIVATE or Opcodes.ACC_PROTECTED or Opcodes.ACC_FINAL or Opcodes.ACC_SYNCHRONIZED or Opcodes.ACC_NATIVE or Opcodes.ACC_STRICT).inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_ABSTRACT
+                    if (clean != acc) { m.access = clean; changed = true }
+                }
+            }
+            if (changed) {
+                val cw = ClassWriter(0)
+                node.accept(cw)
+                out[entryName] = cw.toByteArray()
+                patched++
+            } else {
+                out[entryName] = bytes
+            }
+        }
+        if (patched > 0) {
+            System.err.println("[CONVERT] Repaired illegal interface method modifiers in $patched interface class(es)")
         }
         return out
     }

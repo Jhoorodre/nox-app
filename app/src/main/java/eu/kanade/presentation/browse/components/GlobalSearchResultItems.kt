@@ -19,6 +19,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -83,8 +87,10 @@ fun GlobalSearchLoadingResultItem() {
 @Composable
 fun GlobalSearchErrorResultItem(
     message: String?,
+    technicalDetail: String? = null,
     onRetry: (() -> Unit)? = null,
 ) {
+    var showDetails by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .then(
@@ -108,6 +114,16 @@ fun GlobalSearchErrorResultItem(
             text = message ?: stringResource(MR.strings.unknown_error),
             textAlign = TextAlign.Center,
         )
+        if (!technicalDetail.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (showDetails) technicalDetail else "Detalhes técnicos",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.clickable { showDetails = !showDetails },
+            )
+        }
         if (onRetry != null) {
             Spacer(Modifier.height(4.dp))
             Text(

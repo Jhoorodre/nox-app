@@ -84,7 +84,16 @@ abstract class HttpSource : CatalogueSource {
             .asObservableSuccess()
             .map { response -> mangaDetailsParse(response).apply { initialized = true } }
 
-    open fun mangaDetailsRequest(manga: SManga): Request = GET(baseUrl + manga.url, headers)
+    protected fun joinBaseUrl(rel: String): String {
+        val trimmed = rel.trim()
+        if (trimmed.isEmpty()) return baseUrl
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
+        if (trimmed.startsWith("//")) return "https:$trimmed"
+        val base = baseUrl.trimEnd('/')
+        return if (trimmed.startsWith("/")) "$base$trimmed" else "$base/$trimmed"
+    }
+
+    open fun mangaDetailsRequest(manga: SManga): Request = GET(joinBaseUrl(manga.url), headers)
     protected open fun mangaDetailsParse(response: Response): SManga = throw UnsupportedOperationException("Not implemented")
 
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> =
@@ -92,7 +101,7 @@ abstract class HttpSource : CatalogueSource {
             .asObservableSuccess()
             .map { response -> chapterListParse(response) }
 
-    open fun chapterListRequest(manga: SManga): Request = GET(baseUrl + manga.url, headers)
+    open fun chapterListRequest(manga: SManga): Request = GET(joinBaseUrl(manga.url), headers)
     protected open fun chapterListParse(response: Response): List<SChapter> = throw UnsupportedOperationException("Not implemented")
 
     override fun fetchPageList(chapter: SChapter): Observable<List<Page>> =
@@ -100,7 +109,7 @@ abstract class HttpSource : CatalogueSource {
             .asObservableSuccess()
             .map { response -> pageListParse(response) }
 
-    open fun pageListRequest(chapter: SChapter): Request = GET(baseUrl + chapter.url, headers)
+    open fun pageListRequest(chapter: SChapter): Request = GET(joinBaseUrl(chapter.url), headers)
     protected open fun pageListParse(response: Response): List<Page> = throw UnsupportedOperationException("Not implemented")
 
     open suspend fun getImageUrl(page: Page): String = fetchImageUrl(page).let { obs ->

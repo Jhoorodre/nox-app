@@ -86,6 +86,7 @@ struct WorkerHandle {
     stdout: BufReader<PipeOut>,
     next_id: u64,
     loaded_jars: HashSet<String>,
+    last_used: std::time::Instant,
     stderr_tail: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
 
@@ -93,14 +94,27 @@ pub struct BridgeManager {
     pub resources: Option<ResourcePaths>,
     pub sandbox: SandboxStatus,
     pub data_root: PathBuf,
+    pub bridge_sha256: String,
     timeout_sec: u64,
     idle_sec: u64,
+    max_warm_workers: usize,
     workers: Mutex<HashMap<String, Arc<Mutex<WorkerHandle>>>>,
+}
+
+fn sha256_file_hex(path: &Path) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => hex::encode(Sha256::digest(&bytes)),
+        Err(_) => String::new(),
+    }
 }
 
 impl BridgeManager {
     pub fn new(data_root: PathBuf, resources: Option<ResourcePaths>) -> Self {
         let sandbox = check_sandbox();
+        let bridge_sha256 = resources
+            .as_ref()
+            .map(|r| sha256_file_hex(&r.bridge_jar))
+            .unwrap_or_default();
         let timeout_sec = std::env::var("NOX_BRIDGE_TIMEOUT_SEC")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -109,13 +123,20 @@ impl BridgeManager {
         let idle_sec = std::env::var("NOX_BRIDGE_IDLE_SEC")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(120);
+            .unwrap_or(180);
+        let max_warm_workers = std::env::var("NOX_BRIDGE_MAX_WORKERS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|v| *v >= 1 && *v <= 16)
+            .unwrap_or(4);
         Self {
             resources,
             sandbox,
             data_root,
+            bridge_sha256,
             timeout_sec,
             idle_sec,
+            max_warm_workers,
             workers: Mutex::new(HashMap::new()),
         }
     }
@@ -164,12 +185,47 @@ impl BridgeManager {
         if let Some(existing) = map.get(origin_hash) {
             let dead = {
                 let mut guard = existing.lock().await;
-                !guard.child.is_alive()
+                let alive = guard.child.is_alive();
+                if alive {
+                    guard.last_used = std::time::Instant::now();
+                }
+                !alive
             };
             if !dead {
                 return Ok(existing.clone());
             }
             map.remove(origin_hash);
+        }
+
+        // Prune dead workers and evict least-recently-used idle worker when pool is full
+        let mut dead_keys = Vec::new();
+        let mut lru_candidate: Option<(String, std::time::Instant)> = None;
+        for (k, w_arc) in map.iter() {
+            if let Ok(mut w) = w_arc.try_lock() {
+                if !w.child.is_alive() {
+                    dead_keys.push(k.clone());
+                } else if lru_candidate.as_ref().map(|(_, ts)| w.last_used < *ts).unwrap_or(true) {
+                    lru_candidate = Some((k.clone(), w.last_used));
+                }
+            }
+        }
+        for k in dead_keys {
+            map.remove(&k);
+        }
+        if map.len() >= self.max_warm_workers {
+            if let Some((evict_key, _)) = lru_candidate {
+                if let Some(evicted) = map.remove(&evict_key) {
+                    tokio::spawn(async move {
+                        let mut w = evicted.lock().await;
+                        let _ = w.stdin.write_all(b"{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n").await;
+                        let _ = w.stdin.flush().await;
+                        if tokio::time::timeout(Duration::from_secs(2), w.child.wait_brief()).await.is_err() {
+                            w.child.kill_proc().await;
+                            let _ = w.child.wait_brief().await;
+                        }
+                    });
+                }
+            }
         }
 
         let origin_data = self.sandbox_data_dir(origin_hash);
@@ -217,6 +273,7 @@ impl BridgeManager {
             let args = vec![
                 "-Dfile.encoding=UTF-8".into(),
                 "-Xmx256m".into(),
+                "-Xss8m".into(),
                 format!("-Duser.home={}", origin_data.display()),
                 "-jar".into(),
                 res.bridge_jar.to_string_lossy().into_owned(),
@@ -265,6 +322,7 @@ impl BridgeManager {
             stdout: BufReader::new(stdout),
             next_id: 1,
             loaded_jars: HashSet::new(),
+            last_used: std::time::Instant::now(),
             stderr_tail,
         }));
         map.insert(origin_hash.to_string(), handle.clone());

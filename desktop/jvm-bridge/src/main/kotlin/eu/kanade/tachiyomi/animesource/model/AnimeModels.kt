@@ -105,33 +105,124 @@ data class Track(
     val lang: String,
 )
 
+enum class ChapterType {
+    Opening,
+    Ending,
+    Recap,
+    MixedOp,
+    Other,
+}
+
+data class TimeStamp(
+    val start: Double,
+    val end: Double,
+    val name: String,
+    val type: ChapterType = ChapterType.Other,
+)
+
 open class Video(
-    val url: String,
-    val quality: String,
-    var videoUrl: String?,
+    var videoUrl: String = "",
+    val videoTitle: String = "",
+    val resolution: Int? = null,
+    val bitrate: Int? = null,
     val headers: Headers? = null,
+    val preferred: Boolean = false,
     val subtitleTracks: List<Track> = emptyList(),
     val audioTracks: List<Track> = emptyList(),
+    val timestamps: List<TimeStamp> = emptyList(),
+    val mpvArgs: List<Pair<String, String>> = emptyList(),
+    val ffmpegStreamArgs: List<Pair<String, String>> = emptyList(),
+    val ffmpegVideoArgs: List<Pair<String, String>> = emptyList(),
+    val internalData: String = "",
+    val initialized: Boolean = false,
 ) {
+    private var videoPageUrl: String = ""
+
+    val quality: String
+        get() = videoTitle
+
+    val url: String
+        get() = videoPageUrl
+
     constructor(
-        videoUrl: String,
-        videoTitle: String,
+        url: String,
+        quality: String,
+        videoUrl: String?,
         headers: Headers? = null,
         subtitleTracks: List<Track> = emptyList(),
         audioTracks: List<Track> = emptyList(),
-    ) : this(videoUrl, videoTitle, videoUrl, headers, subtitleTracks, audioTracks)
+    ) : this(
+        videoUrl = videoUrl ?: "null",
+        videoTitle = quality,
+        headers = headers,
+        subtitleTracks = subtitleTracks,
+        audioTracks = audioTracks,
+    ) {
+        this.videoPageUrl = url
+    }
 
-    val videoTitle: String get() = quality
-    val initialized: Boolean get() = !videoUrl.isNullOrBlank()
+    @Suppress("UNUSED_PARAMETER")
+    constructor(
+        url: String,
+        quality: String,
+        videoUrl: String?,
+        uri: android.net.Uri? = null,
+        headers: Headers? = null,
+    ) : this(url, quality, videoUrl, headers)
+
+    @Volatile
+    var status: State = State.Queue
+
+    sealed interface State {
+        data object Queue : State
+        data object LoadVideo : State
+        data object Ready : State
+        data class Error(val error: Throwable) : State
+    }
+
+    companion object {
+        const val MPV_ARGS_TAG = "ANIYOMI_MPV_ARGS"
+    }
 }
 
 open class Hoster(
-    val hosterUrl: String,
-    val hosterName: String,
+    val hosterUrl: String = "",
+    val hosterName: String = "",
     val videoList: List<Video>? = null,
     val internalData: String = "",
     val lazy: Boolean = false,
-)
+) {
+    @Transient
+    @Volatile
+    var status: State = State.IDLE
+
+    enum class State {
+        IDLE,
+        LOADING,
+        READY,
+        ERROR,
+    }
+
+    fun copy(
+        hosterUrl: String = this.hosterUrl,
+        hosterName: String = this.hosterName,
+        videoList: List<Video>? = this.videoList,
+        internalData: String = this.internalData,
+        lazy: Boolean = this.lazy,
+    ): Hoster = Hoster(hosterUrl, hosterName, videoList, internalData, lazy)
+
+    companion object {
+        const val NO_HOSTER_LIST = "no_hoster_list"
+
+        fun List<Video>.toHosterList(): List<Hoster> = listOf(
+            Hoster(
+                hosterUrl = "",
+                hosterName = NO_HOSTER_LIST,
+                videoList = this,
+            ),
+        )
+    }
+}
 
 /**
  * Minimal compatible Aniyomi HttpServer base class for anime extensions

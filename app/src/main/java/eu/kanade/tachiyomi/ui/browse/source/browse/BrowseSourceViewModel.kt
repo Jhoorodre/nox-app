@@ -132,9 +132,31 @@ class BrowseSourceViewModel(
     val hub: StateFlow<HubState> = _hub.asStateFlow()
     private var hubJob: Job? = null
 
+    private fun safeGetFilterList(reportWarning: Boolean = false): FilterList {
+        return try {
+            source.getFilterList()
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (e: LinkageError) {
+            logcat(LogPriority.ERROR, e) {
+                "[Issue93][BrowseSource] Incompatible getFilterList() isolated for ${source.name} (${source.id})"
+            }
+            if (reportWarning) {
+                val compat = eu.kanade.tachiyomi.network.ExtensionCompatibilityException(source.name, e)
+                mutableState.update { it.copy(filterWarning = compat.friendlyMessage) }
+            }
+            FilterList()
+        } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) {
+                "[BrowseSource] getFilterList() failed for ${source.name} (${source.id})"
+            }
+            FilterList()
+        }
+    }
+
     init {
         val initStartNs = System.nanoTime()
-        val defaultFilters = source.getFilterList()
+        val defaultFilters = safeGetFilterList(reportWarning = true)
         val initialSaved = initialSavedSearchId?.let(savedSearchPreferences::getById)
             ?.takeIf { it.sourceId == sourceId }
         val initialReport = initialSaved?.let { saved ->
@@ -227,7 +249,7 @@ class BrowseSourceViewModel(
 
     fun openListing(listing: Listing) {
         mutableState.update {
-            it.copy(listing = listing, filters = source.getFilterList(), showHub = false, toolbarQuery = null)
+            it.copy(listing = listing, filters = safeGetFilterList(reportWarning = true), showHub = false, toolbarQuery = null)
         }
     }
 
@@ -238,12 +260,12 @@ class BrowseSourceViewModel(
     fun hasActiveFilters(): Boolean {
         return SourceFilterSerializer.hasActiveDifferences(
             current = state.value.filters,
-            defaults = source.getFilterList(),
+            defaults = safeGetFilterList(),
         )
     }
 
     fun currentFilterSummary(): String {
-        val json = SourceFilterSerializer.serialize(state.value.filters, source.getFilterList())
+        val json = SourceFilterSerializer.serialize(state.value.filters, safeGetFilterList())
         return SourceFilterSerializer.summarize(json)
     }
 
@@ -259,7 +281,7 @@ class BrowseSourceViewModel(
             .orEmpty()
         val filtersJson = SourceFilterSerializer.serialize(
             filters = state.value.filters,
-            defaults = source.getFilterList(),
+            defaults = safeGetFilterList(),
         )
         if (query.isBlank() && filtersJson.isBlank()) return null
         val saved = savedSearchPreferences.add(
@@ -280,7 +302,7 @@ class BrowseSourceViewModel(
     }
 
     fun applySavedSearch(saved: SavedSearch): FilterApplyReport {
-        val freshFilters = source.getFilterList()
+        val freshFilters = safeGetFilterList(reportWarning = true)
         val report = SourceFilterSerializer.applyTo(freshFilters, saved.filtersJson)
         val cleanQuery = saved.query.takeIf { it.isNotBlank() }
         val warning = formatFilterWarning(report)
@@ -389,7 +411,7 @@ class BrowseSourceViewModel(
     }
 
     fun resetFilters() {
-        mutableState.update { it.copy(filters = source.getFilterList()) }
+        mutableState.update { it.copy(filters = safeGetFilterList(reportWarning = true)) }
     }
 
     fun setListing(listing: Listing) {
@@ -406,7 +428,7 @@ class BrowseSourceViewModel(
 
     fun search(query: String? = null, filters: FilterList? = null) {
         val input = state.value.listing as? Listing.Search
-            ?: Listing.Search(query = null, filters = source.getFilterList())
+            ?: Listing.Search(query = null, filters = safeGetFilterList(reportWarning = true))
 
         mutableState.update {
             it.copy(
@@ -421,7 +443,7 @@ class BrowseSourceViewModel(
     }
 
     fun searchGenre(genreName: String) {
-        val defaultFilters = source.getFilterList()
+        val defaultFilters = safeGetFilterList(reportWarning = true)
         var genreExists = false
 
         filter@ for (sourceFilter in defaultFilters) {
@@ -598,7 +620,7 @@ class BrowseSourceViewModel(
         mutableState.update {
             it.copy(
                 refreshNonce = it.refreshNonce + 1L,
-                filters = source.getFilterList(),
+                filters = safeGetFilterList(reportWarning = true),
             )
         }
         loadHub(force = true)

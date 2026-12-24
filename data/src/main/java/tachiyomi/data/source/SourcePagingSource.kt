@@ -1,9 +1,12 @@
 package tachiyomi.data.source
 
 import androidx.paging.PagingState
+import eu.kanade.tachiyomi.network.ExtensionCompatibilityException
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import logcat.LogPriority
 import mihon.domain.manga.model.toDomainManga
 import tachiyomi.core.common.util.lang.withIOContext
@@ -92,6 +95,23 @@ abstract class BaseSourcePagingSource(
                 prevKey = null,
                 nextKey = if (mangasPage.hasNextPage) page + 1 else null,
             )
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                val tTotalMs = (System.nanoTime() - t0) / 1_000_000L
+                logcat(LogPriority.INFO) {
+                    "[NoxPerf][SourcePaging] source=${source.id} (${source.name}) page=$page error=TimeoutCancellationException total=${tTotalMs}ms"
+                }
+                return LoadResult.Error(e)
+            }
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (e: LinkageError) {
+            val tTotalMs = (System.nanoTime() - t0) / 1_000_000L
+            logcat(LogPriority.ERROR, e) {
+                "[Issue93][SourcePaging] source=${source.id} (${source.name}) page=$page incompatible=${e::class.simpleName} total=${tTotalMs}ms"
+            }
+            LoadResult.Error(ExtensionCompatibilityException(source.name, e))
         } catch (e: Throwable) {
             val tTotalMs = (System.nanoTime() - t0) / 1_000_000L
             logcat(LogPriority.INFO) {

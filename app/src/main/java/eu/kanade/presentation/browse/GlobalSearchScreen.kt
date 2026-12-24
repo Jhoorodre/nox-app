@@ -101,8 +101,11 @@ internal fun GlobalSearchContent(
                             )
                         }
                         is SearchItemResult.Error -> {
+                            val err = result.throwable
+                            val compat = err as? eu.kanade.tachiyomi.network.ExtensionCompatibilityException
                             GlobalSearchErrorResultItem(
-                                message = result.throwable.message,
+                                message = compat?.friendlyMessage ?: err.message,
+                                technicalDetail = compat?.technicalDetail,
                                 onRetry = onRetrySource?.let { { it(source) } },
                             )
                         }

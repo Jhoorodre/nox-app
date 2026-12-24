@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animesource
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -15,6 +16,9 @@ interface AnimeSource {
 
     suspend fun getAnimeDetails(anime: SAnime): SAnime = throw NotImplementedError("getAnimeDetails")
     suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = throw NotImplementedError("getEpisodeList")
+    suspend fun getSeasonList(anime: SAnime): List<SAnime> = emptyList()
+    suspend fun getHosterList(episode: SEpisode): List<Hoster> = throw IllegalStateException("Not used")
+    suspend fun getVideoList(hoster: Hoster): List<Video> = throw IllegalStateException("Not used")
     suspend fun getVideoList(episode: SEpisode): List<Video> = throw NotImplementedError("getVideoList")
     suspend fun getRelatedAnimeList(anime: SAnime): List<SAnime> = emptyList()
 

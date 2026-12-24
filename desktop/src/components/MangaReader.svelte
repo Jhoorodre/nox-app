@@ -37,7 +37,7 @@
     initialIndex = 0,
     initialMode = 'webtoon',
     initialFit = 'auto',
-    initialWidthPct = 68,
+    initialWidthPct = 78,
     onClose,
     onPageChange,
     onModeChange,
@@ -175,6 +175,9 @@
   let dragging = false;
   let dragStartX = 0;
   let dragStartY = 0;
+  let clickStartX = 0;
+  let clickStartY = 0;
+  let clickStartTime = 0;
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
   const isContinuous = $derived(mode === 'webtoon' || mode === 'vertical_paged');
@@ -268,10 +271,10 @@
     }
   }
 
-  // Prefetch window around currentIndex
+  // Prefetch window around currentIndex (current + 3 ahead minimum)
   $effect(() => {
     const idx = currentIndex;
-    const ahead = isContinuous ? 4 : 2;
+    const ahead = isContinuous ? 4 : 3;
     loadPage(idx);
     for (let i = 1; i <= ahead; i++) loadPage(idx + i);
     if (mode === 'double_page') loadPage(idx + 1);
@@ -322,6 +325,9 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    clickStartX = e.clientX;
+    clickStartY = e.clientY;
+    clickStartTime = Date.now();
     if (zoom <= 1 && e.button !== 1) return;
     dragging = true;
     dragStartX = e.clientX - panX;
@@ -333,6 +339,44 @@
     panY = e.clientY - dragStartY;
   }
   function onPointerUp() { dragging = false; }
+
+  function onStageClick(e: MouseEvent) {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, select, textarea, .reader-hud, .reader-panel, .page-placeholder')) {
+      return;
+    }
+    const dx = Math.abs(e.clientX - clickStartX);
+    const dy = Math.abs(e.clientY - clickStartY);
+    const dt = Date.now() - clickStartTime;
+    if (dx > 8 || dy > 8 || dt > 450) return;
+
+    const stage = scrollEl;
+    if (!stage) {
+      if (hideTimer) clearTimeout(hideTimer);
+      hudVisible = !hudVisible;
+      return;
+    }
+    const rect = stage.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+    if (!isContinuous && relX < 0.28) {
+      stepPage(mode === 'rtl' ? 1 : -1);
+      return;
+    }
+    if (!isContinuous && relX > 0.72) {
+      stepPage(mode === 'rtl' ? -1 : 1);
+      return;
+    }
+    // Center tap toggles immersive HUD cleanly without auto-locking on mousemove
+    if (hideTimer) clearTimeout(hideTimer);
+    if (settingsOpen || ocrOpen) {
+      settingsOpen = false;
+      ocrOpen = false;
+      hudVisible = true;
+    } else {
+      hudVisible = !hudVisible;
+    }
+  }
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
@@ -350,6 +394,11 @@
       zoom = 1; panX = 0; panY = 0;
     } else if (e.key.toLowerCase() === 'f') {
       toggleFullscreen();
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      if (hideTimer) clearTimeout(hideTimer);
+      hudVisible = !hudVisible;
+      return;
     }
     showHud();
   }
@@ -393,8 +442,7 @@
 
 <div
   class="reader-root"
-  class:hud-hidden={!hudVisible && !settingsOpen}
-  onmousemove={showHud}
+  class:hud-hidden={!hudVisible && !settingsOpen && !ocrOpen}
   onwheel={onWheel}
   role="region"
   aria-label={`Leitor: ${title} - ${chapterName}`}
@@ -561,11 +609,13 @@
     onpointermove={onPointerMove}
     onpointerup={onPointerUp}
     onpointercancel={onPointerUp}
+    onclick={onStageClick}
+    role="presentation"
   >
     {#if isContinuous}
       <div
         class="webtoon-stack"
-        style={`width: ${widthPct}%; max-width: ${mode === 'webtoon' ? '1280px' : '100%'}; transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px); transform-origin: top center; filter: ${activeFilter};`}
+        style={`width: ${widthPct}%; max-width: ${mode === 'webtoon' ? '1120px' : '100%'}; transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px); transform-origin: top center; filter: ${activeFilter};`}
       >
         {#each pages as p, idx (idx)}
           <div class="webtoon-slot" data-page-idx={idx}>

@@ -305,7 +305,7 @@ private fun requireAnimeSource(params: JsonObject): AnimeSource {
     return loadedAnimeSources[id] ?: throw IllegalStateException("AnimeSource $id not loaded")
 }
 
-private fun animeToJson(a: SAnime): JsonObject = buildJsonObject {
+private fun animeToJson(a: SAnime, baseUrl: String = ""): JsonObject = buildJsonObject {
     put("url", a.url)
     put("title", a.title)
     put("author", a.author ?: "")
@@ -313,7 +313,16 @@ private fun animeToJson(a: SAnime): JsonObject = buildJsonObject {
     put("description", a.description ?: "")
     put("genre", a.genre ?: "")
     put("status", a.status)
-    put("thumbnailUrl", a.thumbnail_url ?: "")
+    val rawThumb = a.thumbnail_url.orEmpty().trim()
+    val normThumb = when {
+        rawThumb.isEmpty() -> ""
+        rawThumb.startsWith("http://") || rawThumb.startsWith("https://") -> rawThumb
+        rawThumb.startsWith("//") -> "https:$rawThumb"
+        rawThumb.startsWith("/") && baseUrl.isNotBlank() -> baseUrl.trimEnd('/') + rawThumb
+        baseUrl.isNotBlank() -> baseUrl.trimEnd('/') + "/" + rawThumb
+        else -> rawThumb
+    }
+    put("thumbnailUrl", normThumb)
     put("initialized", a.initialized)
 }
 
@@ -321,10 +330,11 @@ private fun animePopular(params: JsonObject): JsonObject {
     val source = requireAnimeSource(params)
     val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
     val cat = source as? AnimeCatalogueSource ?: throw IllegalStateException("AnimeSource is not catalogue-capable")
+    val base = if (source is AnimeHttpSource) source.baseUrl else ""
     val res = runBlocking { cat.getPopularAnime(page) }
     return buildJsonObject {
         put("hasNextPage", res.hasNextPage)
-        put("animes", buildJsonArray { for (a in res.animes) add(animeToJson(a)) })
+        put("animes", buildJsonArray { for (a in res.animes) add(animeToJson(a, base)) })
     }
 }
 
@@ -333,12 +343,13 @@ private fun animeSearch(params: JsonObject): JsonObject {
     val query = params["query"]?.jsonPrimitive?.content ?: ""
     val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
     val cat = source as? AnimeCatalogueSource ?: throw IllegalStateException("AnimeSource is not catalogue-capable")
+    val base = if (source is AnimeHttpSource) source.baseUrl else ""
     val res = runBlocking {
         if (query.isBlank()) cat.getPopularAnime(page) else cat.getSearchAnime(page, query, AnimeFilterList())
     }
     return buildJsonObject {
         put("hasNextPage", res.hasNextPage)
-        put("animes", buildJsonArray { for (a in res.animes) add(animeToJson(a)) })
+        put("animes", buildJsonArray { for (a in res.animes) add(animeToJson(a, base)) })
     }
 }
 
@@ -346,8 +357,9 @@ private fun animeDetails(params: JsonObject): JsonObject {
     val source = requireAnimeSource(params)
     val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
     val target = SAnime.create().apply { this.url = url }
+    val base = if (source is AnimeHttpSource) source.baseUrl else ""
     val res = runBlocking { source.getAnimeDetails(target) }
-    return animeToJson(res)
+    return animeToJson(res, base)
 }
 
 private fun animeEpisodes(params: JsonObject): JsonObject {
@@ -375,15 +387,100 @@ private fun animeEpisodes(params: JsonObject): JsonObject {
 
 private fun animeVideos(params: JsonObject): JsonObject {
     val source = requireAnimeSource(params)
-    val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
+    val url = params["url"]?.jsonPrimitive?.content
+        ?: params["episodeUrl"]?.jsonPrimitive?.content
+        ?: throw IllegalArgumentException("Missing url")
     val ep = SEpisode.create().apply { this.url = url }
-    val vids = runBlocking { source.getVideoList(ep) }
+
+    val hostersMeta = mutableListOf<JsonObject>()
+    val resolvedVideos = mutableListOf<eu.kanade.tachiyomi.animesource.model.Video>()
+
+    // 1. Prefer Aniyomi extensions-lib 16 hoster flow (fixes animesfhd.net463 / redetoons.applogin!)
+    var hosterError: Throwable? = null
+    val hosters = runBlocking {
+        try {
+            source.getHosterList(ep)
+        } catch (e: Throwable) {
+            val isNotUsed = e is NotImplementedError ||
+                e is AbstractMethodError ||
+                e is UnsupportedOperationException ||
+                (e is IllegalStateException && (e.message?.contains("Not used", ignoreCase = true) == true))
+            if (!isNotUsed) {
+                hosterError = e
+                System.err.println("[BRIDGE] getHosterList failed for $url: ${e.javaClass.simpleName}: ${e.message}")
+            }
+            emptyList()
+        }
+    }
+
+    if (hosters.isNotEmpty()) {
+        for (h in hosters) {
+            hostersMeta.add(buildJsonObject {
+                put("name", h.hosterName)
+                put("url", h.hosterUrl)
+                put("lazy", h.lazy)
+            })
+            val existingList = h.videoList
+            val hVids = if (!existingList.isNullOrEmpty()) {
+                existingList
+            } else {
+                runBlocking {
+                    runCatching { source.getVideoList(h) }
+                        .onFailure { System.err.println("[BRIDGE] getVideoList(hoster=${h.hosterName}) failed: ${it.message}") }
+                        .getOrDefault(emptyList())
+                }
+            }
+            for (v in hVids) {
+                val resolved = if (source is AnimeHttpSource) {
+                    runBlocking {
+                        runCatching {
+                            val r = source.resolveVideo(v) ?: v
+                            if (r.videoUrl.isBlank()) {
+                                val u = source.getVideoUrl(r)
+                                if (!u.isNullOrBlank()) r.videoUrl = u
+                            }
+                            r
+                        }.getOrDefault(v)
+                    }
+                } else v
+                resolvedVideos.add(resolved)
+                // Stop after first hoster yields playable URLs unless caller asks for all
+                if (params["allHosters"]?.jsonPrimitive?.content != "true" && resolvedVideos.size >= 4) break
+            }
+            if (params["allHosters"]?.jsonPrimitive?.content != "true" && resolvedVideos.isNotEmpty()) break
+        }
+    }
+
+    // 2. Fallback to legacy getVideoList(episode) for extensions-lib 14/15 sources
+    if (resolvedVideos.isEmpty()) {
+        val legacyVids = try {
+            runBlocking { source.getVideoList(ep) }
+        } catch (e: Throwable) {
+            // If getHosterList already threw a meaningful error (e.g. WebView login required), surface it!
+            val herr = hosterError
+            if (herr != null && (e is AbstractMethodError || e is NotImplementedError || e is UnsupportedOperationException)) {
+                throw herr
+            }
+            throw e
+        }
+        for (v in legacyVids) {
+            val resolved = if (source is AnimeHttpSource) {
+                runBlocking { runCatching { source.resolveVideo(v) ?: v }.getOrDefault(v) }
+            } else v
+            resolvedVideos.add(resolved)
+        }
+    }
+
     return buildJsonObject {
+        put("hosters", buildJsonArray { for (hm in hostersMeta) add(hm) })
         put("videos", buildJsonArray {
-            for (v in vids) {
+            for (v in resolvedVideos) {
                 add(buildJsonObject {
-                    put("url", v.videoUrl ?: v.url)
-                    put("quality", v.quality)
+                    put("url", v.videoUrl.ifBlank { v.url })
+                    put("quality", v.videoTitle.ifBlank { v.quality })
+                    if (v.resolution != null) put("resolution", v.resolution)
+                    if (v.bitrate != null) put("bitrate", v.bitrate)
+                    put("preferred", v.preferred)
                     put("headers", buildJsonObject {
                         v.headers?.forEach { (k, valStr) -> put(k, valStr) }
                     })
@@ -515,27 +612,51 @@ private fun fetchImage(params: JsonObject): JsonObject {
 }
 
 private fun fetchCover(params: JsonObject): JsonObject {
-    val source = requireSource(params)
+    val rawId = params["sourceId"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing sourceId")
+    val sid = rawId.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId: $rawId")
+    val mangaSource = loadedSources[sid]
+    val animeSource = loadedAnimeSources[sid]
+    if (mangaSource == null && animeSource == null) {
+        throw IllegalStateException("Source $sid not loaded (manga or anime)")
+    }
     val rawUrl = params["url"]?.jsonPrimitive?.content?.trim().orEmpty()
     require(rawUrl.isNotEmpty()) { "Empty cover URL" }
-    val baseUrl = if (source is HttpSource) source.baseUrl.trim() else ""
+    val baseUrl = when {
+        mangaSource is HttpSource -> mangaSource.baseUrl.trim()
+        animeSource is AnimeHttpSource -> animeSource.baseUrl.trim()
+        else -> ""
+    }
     val coverUrl = when {
         rawUrl.startsWith("https://") || rawUrl.startsWith("http://") -> rawUrl
         rawUrl.startsWith("//") -> "https:$rawUrl"
         rawUrl.startsWith("/") && baseUrl.isNotEmpty() -> baseUrl.trimEnd('/') + rawUrl
-        baseUrl.isNotEmpty() -> baseUrl.toHttpUrlOrNull()?.resolve(rawUrl)?.toString() ?: rawUrl
+        baseUrl.isNotEmpty() -> baseUrl.toHttpUrlOrNull()?.resolve(rawUrl)?.toString() ?: (baseUrl.trimEnd('/') + "/" + rawUrl)
         else -> rawUrl
     }
     require(coverUrl.startsWith("https://") || coverUrl.startsWith("http://")) { "Invalid cover URL: $coverUrl" }
 
     val maxCoverBytes = 8 * 1024 * 1024
-    val client = if (source is HttpSource) source.client else okhttp3.OkHttpClient()
+    val client = when {
+        mangaSource is HttpSource -> mangaSource.client
+        animeSource is AnimeHttpSource -> animeSource.client
+        else -> okhttp3.OkHttpClient()
+    }
+    val srcHeaders = when {
+        mangaSource is HttpSource -> mangaSource.headers
+        animeSource is AnimeHttpSource -> animeSource.headers
+        else -> null
+    }
     val reqBuilder = okhttp3.Request.Builder().url(coverUrl)
-    if (source is HttpSource) {
-        reqBuilder.headers(source.headers)
-        if (source.headers["Referer"].isNullOrBlank() && baseUrl.isNotEmpty()) {
+    if (srcHeaders != null) {
+        reqBuilder.headers(srcHeaders)
+        if (srcHeaders["Referer"].isNullOrBlank() && baseUrl.isNotEmpty()) {
             reqBuilder.header("Referer", baseUrl.trimEnd('/') + "/")
         }
+    } else if (baseUrl.isNotEmpty()) {
+        reqBuilder.header("Referer", baseUrl.trimEnd('/') + "/")
+    }
+    if (srcHeaders?.get("User-Agent").isNullOrBlank()) {
+        reqBuilder.header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
     }
     client.newCall(reqBuilder.build()).execute().use { resp ->
         if (resp.code == 401 || resp.code == 403 || resp.code == 503) {

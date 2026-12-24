@@ -27,6 +27,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf-jvm:1.11.0")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("org.json:json:20240303")
+    implementation("org.mozilla:rhino:1.8.0")
 }
 
 tasks.register<Jar>("fatJar") {

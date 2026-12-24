@@ -157,7 +157,7 @@
   let readerImgSrc = $state('');
   let readerMode = $state<ReaderMode>('webtoon');
   let readerFit = $state<ReaderFitMode>('auto');
-  let readerWidthPct = $state(68);
+  let readerWidthPct = $state(78);
   let readerBrightness = $state(100);
   let readerContrast = $state(100);
 
@@ -386,7 +386,10 @@
   const updatesExtensionsFiltered = $derived(
     filteredExtensions.filter((e) => {
       const inst = installedByPkg.get(e.pkgName);
-      return inst && e.versionCode > inst.versionCode;
+      if (!inst) return false;
+      if (e.versionName && inst.versionName && e.versionName.trim() === inst.versionName.trim()) return false;
+      if (e.versionCode >= 100000 && inst.versionCode < 100000 && e.versionCode % 100000 === inst.versionCode) return false;
+      return e.versionCode > inst.versionCode;
     })
   );
 

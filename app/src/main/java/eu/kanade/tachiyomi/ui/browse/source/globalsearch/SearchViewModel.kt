@@ -6,10 +6,12 @@ import androidx.compose.runtime.produceState
 import androidx.lifecycle.viewModelScope
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.network.ExtensionCompatibilityException
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -22,10 +24,13 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import logcat.LogPriority
+import tachiyomi.core.common.util.system.logcat
 import mihon.core.viewmodel.StateViewModel
 import mihon.domain.manga.model.toDomainManga
 import tachiyomi.core.common.preference.toggle
@@ -240,23 +245,33 @@ abstract class SearchViewModel(
         }
     }
 
+    private val searchExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is VirtualMachineError) throw throwable
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        logcat(LogPriority.ERROR, throwable) {
+            "[Issue93][GlobalSearch] Uncaught child failure isolated from search scope"
+        }
+    }
+
     private fun launchSourceSearches(
         generation: Long,
         sources: List<Source>,
         query: String,
         semaphore: Semaphore,
     ): Job {
-        return viewModelScope.launch(ioDispatcher) {
-            sources.map { source ->
-                async {
-                    executeSourceSearch(
-                        generation = generation,
-                        source = source,
-                        query = query,
-                        semaphore = semaphore,
-                    )
-                }
-            }.awaitAll()
+        return viewModelScope.launch(ioDispatcher + searchExceptionHandler) {
+            supervisorScope {
+                sources.map { source ->
+                    async {
+                        executeSourceSearch(
+                            generation = generation,
+                            source = source,
+                            query = query,
+                            semaphore = semaphore,
+                        )
+                    }
+                }.awaitAll()
+            }
         }
     }
 
@@ -309,6 +324,20 @@ abstract class SearchViewModel(
                     return
                 }
                 throw e
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: LinkageError) {
+                logcat(LogPriority.ERROR, e) {
+                    "[Issue93][GlobalSearch] Incompatible extension isolated: ${source.name} (${source.id})"
+                }
+                if (currentCoroutineContext().isActive && searchGeneration.get() == generation) {
+                    updateItemIfCurrent(
+                        generation,
+                        source,
+                        SearchItemResult.Error(ExtensionCompatibilityException(source.name, e)),
+                    )
+                }
+                return
             } catch (e: Throwable) {
                 if (!currentCoroutineContext().isActive || searchGeneration.get() != generation) return
 
@@ -335,6 +364,8 @@ abstract class SearchViewModel(
 
     private fun isTransientError(error: Throwable): Boolean {
         if (error is CancellationException) return false
+        if (error is Error) return false
+        if (error is ExtensionCompatibilityException) return false
         if (error is UnsupportedOperationException) return false
         var current: Throwable? = error
         while (current != null) {

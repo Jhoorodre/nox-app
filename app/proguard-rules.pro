@@ -33,8 +33,8 @@
 -keep class eu.kanade.tachiyomi.network.interceptor.RateLimitInterceptorKt { public protected *; }
 -keep class eu.kanade.tachiyomi.network.interceptor.SpecificHostRateLimitInterceptorKt { public protected *; }
 -keep class eu.kanade.tachiyomi.network.NetworkHelper { public protected *; }
--keep class eu.kanade.tachiyomi.network.OkHttpExtensionsKt { public protected *; }
--keep class eu.kanade.tachiyomi.network.RequestsKt { public protected *; }
+-keep class eu.kanade.tachiyomi.network.OkHttpExtensionsKt { *; }
+-keep class eu.kanade.tachiyomi.network.RequestsKt { *; }
 -keep class eu.kanade.tachiyomi.network.HttpException { *; }
 -keep class eu.kanade.tachiyomi.network.ProgressListener { *; }
 -keep class eu.kanade.tachiyomi.network.JavaScriptEngine { *; }

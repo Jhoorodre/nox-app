@@ -32,4 +32,6 @@ public class Context {
         throw new ActivityNotFoundException("startActivity not available in headless desktop extension bridge");
     }
     public String getPackageName() { return "org.projectnox.desktop"; }
+    public android.content.res.Resources getResources() { return android.content.res.Resources.getSystem(); }
+    public android.content.res.Resources.Theme getTheme() { return null; }
 }

@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animesource.online
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -31,6 +32,15 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     open val headers: Headers by lazy { headersBuilder().build() }
     open val client: OkHttpClient get() = network.client
+
+    protected fun joinBaseUrl(rel: String): String {
+        val trimmed = rel.trim()
+        if (trimmed.isEmpty()) return baseUrl
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
+        if (trimmed.startsWith("//")) return "https:$trimmed"
+        val base = baseUrl.trimEnd('/')
+        return if (trimmed.startsWith("/")) "$base$trimmed" else "$base/$trimmed"
+    }
 
     protected fun generateId(name: String, lang: String, versionId: Int): Long {
         val key = "${name.lowercase()}/$lang/$versionId"
@@ -80,7 +90,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
             }
         }
 
-    protected open fun animeDetailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+    protected open fun animeDetailsRequest(anime: SAnime): Request = GET(joinBaseUrl(anime.url), headers)
     protected abstract fun animeDetailsParse(response: Response): SAnime
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> =
@@ -92,8 +102,36 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
             client.newCall(episodeListRequest(anime)).execute().use { episodeListParse(it) }
         }
 
-    protected open fun episodeListRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+    protected open fun episodeListRequest(anime: SAnime): Request = GET(joinBaseUrl(anime.url), headers)
     protected abstract fun episodeListParse(response: Response): List<SEpisode>
+
+    override suspend fun getSeasonList(anime: SAnime): List<SAnime> =
+        client.newCall(seasonListRequest(anime)).awaitSuccess().use { seasonListParse(it) }
+
+    protected open fun seasonListRequest(anime: SAnime): Request = GET(joinBaseUrl(anime.url), headers)
+    protected open fun seasonListParse(response: Response): List<SAnime> = emptyList()
+
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
+        client.newCall(hosterListRequest(episode)).awaitSuccess().use { hosterListParse(it) }
+
+    protected open fun hosterListRequest(episode: SEpisode): Request = GET(joinBaseUrl(episode.url), headers)
+    protected open fun hosterListParse(response: Response): List<Hoster> =
+        throw IllegalStateException("Not used")
+
+    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+        val url = joinBaseUrl(hoster.hosterUrl)
+        val req = runCatching { videoListRequest(hoster) }.getOrElse { GET(url, headers) }
+        return client.newCall(req).awaitSuccess().use { response ->
+            runCatching { videoListParse(response, hoster) }
+                .getOrElse { videoListParse(response) }
+        }
+    }
+
+    protected open fun videoListRequest(hoster: Hoster): Request = GET(joinBaseUrl(hoster.hosterUrl), headers)
+    protected open fun videoListParse(response: Response, hoster: Hoster): List<Video> = videoListParse(response)
+
+    open suspend fun resolveVideo(video: Video): Video? = video
+    open suspend fun getVideoUrl(video: Video): String? = video.videoUrl ?: video.url
 
     override suspend fun getVideoList(episode: SEpisode): List<Video> =
         client.newCall(videoListRequest(episode)).awaitSuccess().use { videoListParse(it) }
@@ -104,11 +142,11 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
             client.newCall(videoListRequest(episode)).execute().use { videoListParse(it) }
         }
 
-    protected open fun videoListRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
+    protected open fun videoListRequest(episode: SEpisode): Request = GET(joinBaseUrl(episode.url), headers)
     protected abstract fun videoListParse(response: Response): List<Video>
 
-    open fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url
-    open fun getEpisodeUrl(episode: SEpisode): String = baseUrl + episode.url
+    open fun getAnimeUrl(anime: SAnime): String = joinBaseUrl(anime.url)
+    open fun getEpisodeUrl(episode: SEpisode): String = joinBaseUrl(episode.url)
     open fun createHttpServer(): eu.kanade.tachiyomi.animesource.model.HttpServer? = null
 
     open fun List<Video>.sort(): List<Video> = this

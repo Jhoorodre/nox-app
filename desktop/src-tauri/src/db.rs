@@ -24,8 +24,31 @@ pub struct InstalledExtension {
     pub media_type: String,
     #[serde(default)]
     pub is_nsfw: bool,
+    #[serde(default)]
+    pub bridge_sha256: String,
+    #[serde(default)]
+    pub converter_version: i64,
     pub sources: Vec<RepoSource>,
     pub installed_at: String,
+}
+
+/// Returns true only when `avail` is genuinely newer than `inst`.
+/// Prevents infinite update loops on Aniyomi v2 indexes where `anime.pb` encodes
+/// `version_code = lib_ver * 100000 + manifest_vc` (e.g. `1600007`) while the APK
+/// `AndroidManifest.xml` reports `versionCode = 7` for the exact same `version_name` (`16.7`).
+pub fn is_extension_update_available(inst_vc: i64, inst_vn: &str, avail_vc: i64, avail_vn: &str) -> bool {
+    let iv = inst_vn.trim();
+    let av = avail_vn.trim();
+    if !iv.is_empty() && !av.is_empty() && iv == av {
+        return false;
+    }
+    if avail_vc <= inst_vc {
+        return false;
+    }
+    if avail_vc >= 100_000 && inst_vc < 100_000 && (avail_vc % 100_000) == inst_vc {
+        return false;
+    }
+    true
 }
 
 fn default_media_type() -> String {
@@ -164,6 +187,8 @@ impl AppDb {
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_path TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN is_nsfw INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN bridge_sha256 TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN converter_version INTEGER NOT NULL DEFAULT 0", []);
         // Reclassify legacy installed extensions safely by pkg_name / repo_url / ext_class
         let _ = conn.execute(
             "UPDATE installed_extensions SET media_type = 'anime'
@@ -373,13 +398,13 @@ impl AppDb {
             "INSERT INTO installed_extensions (
                 pkg_name, name, version_name, version_code, apk_sha256,
                 trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
-                icon_url, icon_path, media_type, is_nsfw
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             ON CONFLICT(pkg_name) DO UPDATE SET
                 name=?2, version_name=?3, version_code=?4, apk_sha256=?5,
                 trust_origin=?6, jar_path=?7, ext_class=?8, repo_url=?9,
                 sources_json=?10, installed_at=?11, icon_url=?12, icon_path=?13,
-                media_type=?14, is_nsfw=?15",
+                media_type=?14, is_nsfw=?15, bridge_sha256=?16, converter_version=?17",
             params![
                 ext.pkg_name,
                 ext.name,
@@ -395,7 +420,9 @@ impl AppDb {
                 ext.icon_url,
                 ext.icon_path,
                 media,
-                if ext.is_nsfw { 1i64 } else { 0i64 }
+                if ext.is_nsfw { 1i64 } else { 0i64 },
+                ext.bridge_sha256,
+                ext.converter_version
             ],
         )
         .map_err(|e| format!("Erro salvando extensão: {e}"))?;
@@ -431,6 +458,8 @@ impl AppDb {
                 icon_url: row.get(11).unwrap_or_default(),
                 icon_path: row.get(12).unwrap_or_default(),
                 is_nsfw: row.get::<_, i64>(14).unwrap_or(0) != 0,
+                bridge_sha256: row.get(15).unwrap_or_default(),
+                converter_version: row.get(16).unwrap_or(0),
             })
         };
         let mut out = Vec::new();
@@ -439,7 +468,7 @@ impl AppDb {
                 .prepare(
                     "SELECT pkg_name, name, version_name, version_code, apk_sha256,
                             trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
-                            icon_url, icon_path, media_type, is_nsfw
+                            icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version
                      FROM installed_extensions WHERE media_type = ?1 ORDER BY name ASC",
                 )
                 .map_err(|e| format!("Erro preparando query: {e}"))?;
@@ -450,7 +479,7 @@ impl AppDb {
                 .prepare(
                     "SELECT pkg_name, name, version_name, version_code, apk_sha256,
                             trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
-                            icon_url, icon_path, media_type, is_nsfw
+                            icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version
                      FROM installed_extensions ORDER BY name ASC",
                 )
                 .map_err(|e| format!("Erro preparando query: {e}"))?;
@@ -799,4 +828,25 @@ pub struct HistoryEntryDto {
     pub cover_url: Option<String>,
     pub page_index: i64,
     pub read_at: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_extension_update_available;
+
+    #[test]
+    fn prevents_infinite_update_on_aniyomi_encoded_version_code() {
+        // AnimesFHD v16.7: anime.pb has 1600007, manifest has 7
+        assert!(!is_extension_update_available(7, "16.7", 1600007, "16.7"));
+        assert!(!is_extension_update_available(7, "", 1600007, "16.7"));
+        assert!(!is_extension_update_available(1600007, "16.7", 1600007, "16.7"));
+        // RedeToons v16.8: anime.pb has 1600008, manifest has 8
+        assert!(!is_extension_update_available(8, "16.8", 1600008, "16.8"));
+        // Real version bumps MUST still trigger update
+        assert!(is_extension_update_available(1600007, "16.7", 1600008, "16.8"));
+        assert!(is_extension_update_available(7, "16.7", 1600008, "16.8"));
+        assert!(is_extension_update_available(10, "1.6.1", 11, "1.6.2"));
+        // Downgrade never triggers update
+        assert!(!is_extension_update_available(1600008, "16.8", 1600007, "16.7"));
+    }
 }
