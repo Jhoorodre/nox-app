@@ -45,6 +45,7 @@ import org.objectweb.asm.tree.VarInsnNode
 import org.objectweb.asm.tree.analysis.Analyzer
 import org.objectweb.asm.tree.analysis.BasicValue
 import org.objectweb.asm.tree.analysis.SimpleVerifier
+import org.objectweb.asm.tree.analysis.SourceInterpreter
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -202,7 +203,8 @@ object ApkConverter {
                 }
             }
             val repairedClasses = repairSkippedSuperConstructors(classBytesByEntry)
-            val framedClasses = recomputeFramesWithDexHierarchy(repairedClasses)
+            val itfFixedClasses = repairInterfaceMethodRefs(repairedClasses)
+            val framedClasses = recomputeFramesWithDexHierarchy(itfFixedClasses)
             val castFixedClasses = insertMissingCheckcastsForStrictVerification(framedClasses)
             val finalClasses = recomputeFramesWithDexHierarchy(castFixedClasses)
             ZipOutputStream(FileOutputStream(outJar)).use { zos ->
@@ -613,8 +615,19 @@ object ApkConverter {
             if (directSuper !in nodes) continue
             for (method in cls.methods) {
                 if (method.name != "<init>") continue
-                var cur = method.instructions.first
-                while (cur != null) {
+                val hasCandidate = method.instructions.iterator().asSequence().any {
+                    it is MethodInsnNode &&
+                        it.opcode == Opcodes.INVOKESPECIAL &&
+                        it.name == "<init>" &&
+                        it.owner != cls.name &&
+                        it.owner != directSuper &&
+                        isStrictAncestor(directSuper, it.owner)
+                }
+                if (!hasCandidate) continue
+                val frames = runCatching { Analyzer(SourceInterpreter()).analyze(cls.name, method) }.getOrNull()
+                val insns = method.instructions.toArray()
+                for (i in insns.indices) {
+                    val cur = insns[i]
                     if (cur is MethodInsnNode &&
                         cur.opcode == Opcodes.INVOKESPECIAL &&
                         cur.name == "<init>" &&
@@ -622,9 +635,17 @@ object ApkConverter {
                         cur.owner != directSuper &&
                         isStrictAncestor(directSuper, cur.owner)
                     ) {
-                        var p = cur.previous
-                        while (p != null && p.opcode < 0) p = p.previous
-                        if (p is VarInsnNode && p.opcode == Opcodes.ALOAD && p.`var` == 0) {
+                        val argCount = Type.getArgumentTypes(cur.desc).size
+                        val isThisReceiver = if (frames != null && frames[i] != null && frames[i].stackSize > argCount) {
+                            val recv = frames[i].getStack(frames[i].stackSize - 1 - argCount)
+                            recv.insns.any { it is VarInsnNode && it.opcode == Opcodes.ALOAD && it.`var` == 0 }
+                        } else {
+                            // Fallback for unanalyzable frames: simple previous-instruction check
+                            var p = cur.previous
+                            while (p != null && p.opcode < 0) p = p.previous
+                            p is VarInsnNode && p.opcode == Opcodes.ALOAD && p.`var` == 0
+                        }
+                        if (isThisReceiver) {
                             val oldOwner = cur.owner
                             cur.owner = directSuper
                             needForward.putIfAbsent(directSuper to cur.desc, oldOwner)
@@ -632,7 +653,6 @@ object ApkConverter {
                             System.err.println("[CONVERT] Rewrote skipped super <init> in ${cls.name}.<init>: $oldOwner -> $directSuper (${cur.desc})")
                         }
                     }
-                    cur = cur.next
                 }
             }
         }
@@ -674,6 +694,79 @@ object ApkConverter {
             val cw = ClassWriter(0)
             node.accept(cw)
             out[entry] = cw.toByteArray()
+        }
+        return out
+    }
+
+    /**
+     * Fixes dex2jar emitting CONSTANT_Methodref (itf=false) instead of CONSTANT_InterfaceMethodref
+     * (itf=true) for INVOKESTATIC/INVOKESPECIAL calls targeting interface methods (e.g. Kotlin 2.x
+     * `kotlinx.coroutines.Job.cancel$default`), which causes IncompatibleClassChangeError on JVM 21.
+     */
+    private fun repairInterfaceMethodRefs(
+        classBytesByEntry: Map<String, ByteArray>,
+    ): Map<String, ByteArray> {
+        val interfaceCache = HashMap<String, Boolean>(classBytesByEntry.size)
+        for ((entryName, bytes) in classBytesByEntry) {
+            runCatching {
+                val cr = ClassReader(bytes)
+                interfaceCache[cr.className] = (cr.access and Opcodes.ACC_INTERFACE) != 0
+            }
+        }
+        val cl = ApkConverter::class.java.classLoader
+        fun isInterface(internalName: String): Boolean {
+            interfaceCache[internalName]?.let { return it }
+            val result = runCatching {
+                cl.getResourceAsStream("$internalName.class")?.use { stream ->
+                    val cr = ClassReader(stream)
+                    (cr.access and Opcodes.ACC_INTERFACE) != 0
+                } ?: false
+            }.getOrDefault(false)
+            interfaceCache[internalName] = result
+            return result
+        }
+
+        val out = LinkedHashMap<String, ByteArray>(classBytesByEntry.size)
+        var patchedCalls = 0
+        var patchedClasses = 0
+        for ((entryName, bytes) in classBytesByEntry) {
+            val node = ClassNode()
+            val parsed = runCatching { ClassReader(bytes).accept(node, 0) }.isSuccess
+            if (!parsed) {
+                out[entryName] = bytes
+                continue
+            }
+            var changed = false
+            for (method in node.methods) {
+                var cur = method.instructions.first
+                while (cur != null) {
+                    if (cur is MethodInsnNode &&
+                        !cur.itf &&
+                        cur.opcode == Opcodes.INVOKESTATIC &&
+                        isInterface(cur.owner)
+                    ) {
+                        cur.itf = true
+                        changed = true
+                        patchedCalls++
+                    }
+                    cur = cur.next
+                }
+            }
+            if (changed) {
+                // CONSTANT_InterfaceMethodref on INVOKESTATIC requires class file version >= 52 (Java 8).
+                if ((node.version and 0xFFFF) < Opcodes.V1_8) {
+                    node.version = Opcodes.V1_8
+                }
+                val cw = ClassWriter(0)
+                node.accept(cw)
+                out[entryName] = cw.toByteArray()
+                patchedClasses++
+            } else {
+                out[entryName] = bytes
+            }
+        }
+        if (patchedCalls > 0) {
+            System.err.println("[CONVERT] Repaired $patchedCalls interface INVOKESTATIC Methodref -> InterfaceMethodref across $patchedClasses classes")
         }
         return out
     }

@@ -109,6 +109,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     open fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url
     open fun getEpisodeUrl(episode: SEpisode): String = baseUrl + episode.url
+    open fun createHttpServer(): eu.kanade.tachiyomi.animesource.model.HttpServer? = null
 
     open fun List<Video>.sort(): List<Video> = this
 

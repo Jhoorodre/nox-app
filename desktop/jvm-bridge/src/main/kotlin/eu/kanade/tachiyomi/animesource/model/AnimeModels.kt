@@ -124,6 +124,22 @@ open class Hoster(
     val lazy: Boolean = false,
 )
 
+/**
+ * Minimal compatible Aniyomi HttpServer base class for anime extensions
+ * that optionally expose an embedded loopback HTTP proxy.
+ */
+abstract class HttpServer {
+    open fun getListeningPort(): Int = -1
+    open fun start(port: Int = 0) {}
+    open fun stop() {}
+    open fun serve(
+        uri: String,
+        method: String = "GET",
+        headers: Map<String, String> = emptyMap(),
+        params: Map<String, String> = emptyMap(),
+    ): Any? = null
+}
+
 open class AnimeFilter<V>(val name: String, var state: V) {
     open class Header(name: String) : AnimeFilter<Any>(name, 0)
     open class Separator(name: String = "") : AnimeFilter<Any>(name, 0)
