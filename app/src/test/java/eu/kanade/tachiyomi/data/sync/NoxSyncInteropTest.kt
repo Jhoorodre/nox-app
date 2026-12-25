@@ -136,6 +136,21 @@ class NoxSyncInteropTest {
                 works = works,
                 progress = progress,
                 xpEvents = xps,
+                selection = SyncCategorySelectionDto(),
+                profile = ProfileSyncPayloadDto(nickname = "NoxAndroid", bio = "E2E", privacyHideNsfw = true, updatedAtMs = 20_000L),
+                workTrackers = listOf(
+                    WorkTrackerRecordDto(
+                        workKey = mangaKey,
+                        serviceId = "anilist",
+                        remoteId = "30013",
+                        remoteTitle = "Shared Title",
+                        status = "reading",
+                        progress = 10L,
+                        totalUnits = 100L,
+                        score = 9.0,
+                        revision = RevisionMetaDto(201L, 20_000L, id.deviceId),
+                    ),
+                ),
                 isFinal = false,
             )
 

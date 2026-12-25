@@ -1,6 +1,7 @@
 use nox_core_domain::{
     CategoryRecord, ChapterOrEpisodeProgress, ExtensionRef, HistoryRecord, LibrarySummary,
-    RepoRef, SharedPreferencesPatch, WorkRecord, XpEvent,
+    ProfileSyncPayload, RepoRef, SharedPreferencesPatch, SourcePrefRecord,
+    SyncCategorySelection, WorkRecord, WorkTrackerRecord, XpEvent,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -179,6 +180,14 @@ pub enum SyncPayload {
         repos: Vec<RepoRef>,
         extensions: Vec<ExtensionRef>,
         prefs: Option<SharedPreferencesPatch>,
+        #[serde(default)]
+        selection: Option<SyncCategorySelection>,
+        #[serde(default)]
+        profile: Option<ProfileSyncPayload>,
+        #[serde(default)]
+        source_prefs: Vec<SourcePrefRecord>,
+        #[serde(default)]
+        work_trackers: Vec<WorkTrackerRecord>,
         is_final: bool,
     },
     DeltaAck {

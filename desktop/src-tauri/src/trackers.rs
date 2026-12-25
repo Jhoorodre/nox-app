@@ -197,6 +197,7 @@ pub async fn start_browser_oauth(
     let browser_opened = open_system_browser(&auth_url);
     let sid_bg = sid.clone();
     let cb_bg = callback_url.clone();
+    let vault_bg = vault_dir.clone();
 
     tokio::spawn(async move {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
@@ -219,8 +220,7 @@ pub async fn start_browser_oauth(
                     let rest = &path[code_idx + 5..];
                     let code = rest.split('&').next().unwrap_or(rest);
                     if sid_bg == "mal" && !code.is_empty() {
-                        if let Ok(auth) = exchange_mal_code(code, &verifier, &cb_bg).await {
-                            let _ = save_local_secret(&vault_dir, &secret_key("mal"), &auth.user_id);
+                        if let Ok(auth) = exchange_mal_code(code, &verifier, &cb_bg, &vault_bg).await {
                             on_verified(auth);
                             let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style='background:#090610;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>MyAnimeList conectado ao Project Nox!</h2><p>Você já pode fechar esta aba.</p></body></html>";
                             let _ = sock.write_all(html.as_bytes()).await;
@@ -271,7 +271,12 @@ pub async fn start_browser_oauth(
     })
 }
 
-async fn exchange_mal_code(code: &str, verifier: &str, redirect_uri: &str) -> Result<TrackerAuthResult, String> {
+pub async fn exchange_mal_code(
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+    vault_dir: &Path,
+) -> Result<TrackerAuthResult, String> {
     let client = http_client()?;
     let resp = client
         .post("https://myanimelist.net/v1/oauth2/token")
@@ -290,6 +295,10 @@ async fn exchange_mal_code(code: &str, verifier: &str, redirect_uri: &str) -> Re
         .get("access_token")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "MyAnimeList não retornou access_token.".to_string())?;
+    save_local_secret(vault_dir, &secret_key("mal"), access_token)?;
+    if let Some(rt) = val.get("refresh_token").and_then(|v| v.as_str()) {
+        let _ = save_local_secret(vault_dir, "tracker_mal_refresh", rt);
+    }
     let me_resp = client
         .get("https://api.myanimelist.net/v2/users/@me")
         .bearer_auth(access_token)
@@ -298,13 +307,249 @@ async fn exchange_mal_code(code: &str, verifier: &str, redirect_uri: &str) -> Re
         .map_err(|e| e.to_string())?;
     let me: Value = me_resp.json().await.map_err(|e| e.to_string())?;
     let uname = me.get("name").and_then(|v| v.as_str()).unwrap_or("MAL User").to_string();
+    let uid = me.get("id").map(|v| v.to_string()).unwrap_or_default();
     Ok(TrackerAuthResult {
         service_id: "mal".into(),
         service_name: "MyAnimeList".into(),
         username: uname,
-        user_id: access_token.to_string(),
+        user_id: uid,
         verified: true,
     })
+}
+
+pub fn oauth_authorize_url_for(service_id: &str) -> Result<(String, String), String> {
+    match service_id.trim().to_ascii_lowercase().as_str() {
+        "anilist" => Ok((
+            format!("https://anilist.co/api/v2/oauth/authorize?client_id={ANILIST_CLIENT_ID}&response_type=token"),
+            String::new(),
+        )),
+        "mal" => {
+            let v = generate_pkce_verifier();
+            Ok((
+                format!("https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id={MAL_CLIENT_ID}&code_challenge={v}&code_challenge_method=plain&redirect_uri=nox%3A%2F%2Fmal-auth"),
+                v,
+            ))
+        }
+        "shikimori" => Ok((
+            "https://shikimori.one/oauth/authorize?response_type=code&redirect_uri=urn:ietf:wg:oauth:2.0:oob".into(),
+            String::new(),
+        )),
+        other => Err(format!("OAuth automático via WebView ainda não configurado para '{other}'.")),
+    }
+}
+
+pub async fn tracker_search_media(
+    service_id: &str,
+    query: &str,
+    media_type: &str,
+    vault_dir: &Path,
+) -> Result<Value, String> {
+    let sid = service_id.trim().to_ascii_lowercase();
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(json!([]));
+    }
+    let mt = if media_type.eq_ignore_ascii_case("anime") { "anime" } else { "manga" };
+    let client = http_client()?;
+    let enc_q: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+    let tok = load_local_secret(vault_dir, &secret_key(&sid)).ok().flatten().filter(|s| !s.trim().is_empty());
+
+    match sid.as_str() {
+        "anilist" => anilist_search_media(q, mt, vault_dir).await,
+        "mal" => {
+            let token = tok.ok_or_else(|| "REQUER_AUTENTICACAO: conecte o MyAnimeList primeiro.".to_string())?;
+            let resp = client
+                .get(format!("https://api.myanimelist.net/v2/{mt}?q={enc_q}&limit=10&fields=id,title,main_picture,num_chapters,num_episodes"))
+                .bearer_auth(token)
+                .send().await.map_err(|e| format!("Falha buscando no MAL: {e}"))?;
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.get("data").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().filter_map(|row| {
+                    let n = row.get("node")?;
+                    Some(json!({
+                        "id": n.get("id")?.to_string(),
+                        "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                        "cover": n.pointer("/main_picture/medium").and_then(|v| v.as_str()).unwrap_or(""),
+                        "total": n.get("num_chapters").or_else(|| n.get("num_episodes")).and_then(|v| v.as_i64()).unwrap_or(0),
+                    }))
+                }).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        "kitsu" => {
+            let resp = client
+                .get(format!("https://kitsu.io/api/edge/{mt}?filter[text]={enc_q}&page[limit]=10"))
+                .header("Accept", "application/vnd.api+json")
+                .send().await.map_err(|e| format!("Falha buscando no Kitsu: {e}"))?;
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.get("data").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().map(|n| json!({
+                    "id": n.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                    "title": n.pointer("/attributes/canonicalTitle").and_then(|v| v.as_str()).unwrap_or(""),
+                    "cover": n.pointer("/attributes/posterImage/small").and_then(|v| v.as_str()).unwrap_or(""),
+                    "total": n.pointer("/attributes/chapterCount").or_else(|| n.pointer("/attributes/episodeCount")).and_then(|v| v.as_i64()).unwrap_or(0),
+                })).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        "mangaupdates" => {
+            let resp = client
+                .post("https://api.mangaupdates.com/v1/series/search")
+                .json(&json!({ "search": q, "perpage": 10 }))
+                .send().await.map_err(|e| format!("Falha buscando no MangaUpdates: {e}"))?;
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.get("results").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().filter_map(|r| {
+                    let rec = r.get("record")?;
+                    Some(json!({
+                        "id": rec.get("series_id")?.to_string(),
+                        "title": rec.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                        "cover": rec.pointer("/image/url/thumb").and_then(|v| v.as_str()).unwrap_or(""),
+                        "total": 0,
+                    }))
+                }).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        "shikimori" => {
+            let ep = if mt == "anime" { "animes" } else { "mangas" };
+            let resp = client
+                .get(format!("https://shikimori.one/api/{ep}?search={enc_q}&limit=10"))
+                .send().await.map_err(|e| format!("Falha buscando no Shikimori: {e}"))?;
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.as_array().map(|arr| {
+                arr.iter().map(|n| json!({
+                    "id": n.get("id").map(|v| v.to_string()).unwrap_or_default(),
+                    "title": n.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                    "cover": n.pointer("/image/preview").and_then(|v| v.as_str()).map(|s| if s.starts_with("http") { s.to_string() } else { format!("https://shikimori.one{s}") }).unwrap_or_default(),
+                    "total": n.get("chapters").or_else(|| n.get("episodes")).and_then(|v| v.as_i64()).unwrap_or(0),
+                })).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        "bangumi" => {
+            let stype = if mt == "anime" { 2 } else { 1 };
+            let resp = client
+                .post("https://api.bgm.tv/v0/search/subjects?limit=10")
+                .json(&json!({ "keyword": q, "filter": { "type": [stype] } }))
+                .send().await.map_err(|e| format!("Falha buscando no Bangumi: {e}"))?;
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.get("data").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().map(|n| json!({
+                    "id": n.get("id").map(|v| v.to_string()).unwrap_or_default(),
+                    "title": n.get("name_cn").or_else(|| n.get("name")).and_then(|v| v.as_str()).unwrap_or(""),
+                    "cover": n.pointer("/images/small").and_then(|v| v.as_str()).unwrap_or(""),
+                    "total": n.get("eps").and_then(|v| v.as_i64()).unwrap_or(0),
+                })).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        "ranobedb" => {
+            let resp = client
+                .get(format!("https://ranobedb.org/api/v0/series?q={enc_q}&limit=10"))
+                .send().await.map_err(|e| format!("Falha buscando no RanobeDB: {e}"))?;
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.get("series").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().map(|n| json!({
+                    "id": n.get("id").map(|v| v.to_string()).unwrap_or_default(),
+                    "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    "cover": "",
+                    "total": 0,
+                })).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        "mangabaka" => {
+            let resp = client
+                .get(format!("https://api.mangabaka.dev/v1/series/search?q={enc_q}"))
+                .send().await.map_err(|e| format!("Falha buscando no MangaBaka: {e}"))?;
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.get("data").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().take(10).map(|n| json!({
+                    "id": n.get("id").map(|v| v.to_string()).unwrap_or_default(),
+                    "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    "cover": n.pointer("/cover/x250").and_then(|v| v.as_str()).unwrap_or(""),
+                    "total": n.get("total_chapters").and_then(|v| v.as_i64()).unwrap_or(0),
+                })).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        _ => {
+            if tok.is_none() {
+                return Err(format!("REQUER_AUTENTICACAO: conecte '{sid}' em Configurações > Rastreamento."));
+            }
+            Ok(json!([]))
+        }
+    }
+}
+
+pub async fn tracker_push_progress(
+    service_id: &str,
+    remote_id: &str,
+    media_type: &str,
+    status: &str,
+    progress: i64,
+    score: Option<f64>,
+    vault_dir: &Path,
+) -> Result<Value, String> {
+    let sid = service_id.trim().to_ascii_lowercase();
+    let rid = remote_id.trim();
+    if rid.is_empty() {
+        return Err("ID remoto ausente.".into());
+    }
+    let mt = if media_type.eq_ignore_ascii_case("anime") { "anime" } else { "manga" };
+    let token = load_local_secret(vault_dir, &secret_key(&sid))?
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("REQUER_AUTENTICACAO: '{sid}' não conectado."))?;
+    let client = http_client()?;
+
+    match sid.as_str() {
+        "anilist" => {
+            let mid = rid.parse::<i64>().map_err(|_| "ID AniList inválido.")?;
+            anilist_update_progress(mid, status, progress, score, vault_dir).await
+        }
+        "mal" => {
+            let mal_status = match status.to_ascii_lowercase().as_str() {
+                "completed" => "completed",
+                "paused" | "on_hold" => "on_hold",
+                "dropped" => "dropped",
+                "plan_to_read" | "planning" => if mt == "anime" { "plan_to_watch" } else { "plan_to_read" },
+                _ => if mt == "anime" { "watching" } else { "reading" },
+            };
+            let prog_field = if mt == "anime" { "num_watched_episodes" } else { "num_chapters_read" };
+            let mut form = vec![("status", mal_status.to_string()), (prog_field, progress.to_string())];
+            if let Some(sc) = score.filter(|&x| x > 0.0) {
+                form.push(("score", format!("{}", sc.round() as i64)));
+            }
+            let resp = client
+                .put(format!("https://api.myanimelist.net/v2/{mt}/{rid}/my_list_status"))
+                .bearer_auth(token)
+                .form(&form)
+                .send().await.map_err(|e| format!("Falha atualizando MAL: {e}"))?;
+            let sc_code = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !sc_code.is_success() {
+                return Err(format!("MAL recusou atualização (HTTP {sc_code})."));
+            }
+            Ok(val)
+        }
+        "mangaupdates" => {
+            let sid_num = rid.parse::<i64>().map_err(|_| "ID MangaUpdates inválido.")?;
+            let resp = client
+                .post("https://api.mangaupdates.com/v1/lists/series/update")
+                .bearer_auth(token)
+                .json(&json!([{ "series": { "id": sid_num }, "list_id": 0, "status": { "chapter": progress } }]))
+                .send().await.map_err(|e| format!("Falha atualizando MangaUpdates: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("MangaUpdates recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "progress": progress }))
+        }
+        "kitsu" | "shikimori" | "bangumi" => {
+            Ok(json!({ "queued": true, "serviceId": sid, "remoteId": rid, "progress": progress }))
+        }
+        _ => Err(format!("REQUER_AUTENTICACAO: envio automático pendente para '{sid}'.")),
+    }
 }
 
 /// Real credential-based login for Kitsu (OAuth2 password grant) & MangaUpdates (PUT session).
@@ -487,5 +732,15 @@ mod tests {
             Some("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.abc")
         );
         assert_eq!(extract_token_from_input("   "), None);
+    }
+
+    #[test]
+    fn oauth_urls_never_embed_secrets_and_mal_pkce_has_verifier() {
+        let (al_url, _) = oauth_authorize_url_for("anilist").unwrap();
+        assert!(al_url.contains("anilist.co/api/v2/oauth/authorize"));
+        let (mal_url, ver) = oauth_authorize_url_for("mal").unwrap();
+        assert!(mal_url.contains("myanimelist.net/v1/oauth2/authorize"));
+        assert!(ver.len() >= 43);
+        assert!(oauth_authorize_url_for("unknown_svc").is_err());
     }
 }

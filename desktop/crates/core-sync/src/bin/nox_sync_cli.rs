@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Receive incremental delta batches until peer finishes
                 loop {
                     match recv_and_apply_delta_batch(&mut sock, &mut ch, &store).await {
-                        Ok((bid, applied, is_final)) => {
+                        Ok((bid, applied, is_final, _data)) => {
                             println!(
                                 "DELTA_APPLIED batch={bid} applied={applied} total_works={} total_progress={} total_xp={} final={is_final}",
                                 store.list_works(false).map(|v| v.len()).unwrap_or(0),
@@ -93,6 +93,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     repos: store.list_repos(false)?,
                                     extensions: store.list_extensions(false)?,
                                     prefs: store.export_all_prefs()?,
+                                    selection: None,
+                                    profile: None,
+                                    source_prefs: vec![],
+                                    work_trackers: vec![],
                                 };
                                 let l = store.next_lamport()?;
                                 let _ = send_delta_batch(&mut sock, &mut ch, "echo_1", &identity.device_id, l, echo, true).await;

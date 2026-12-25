@@ -1,8 +1,9 @@
 use crate::protocol::{FirstSyncChoice, FirstSyncDecision, SyncError};
 use crate::store::SyncStore;
 use nox_core_domain::{
-    CategoryRecord, ChapterOrEpisodeProgress, ExtensionRef, HistoryRecord, RepoRef,
-    SharedPreferencesPatch, WorkRecord, XpEvent,
+    CategoryRecord, ChapterOrEpisodeProgress, ExtensionRef, HistoryRecord, ProfileSyncPayload,
+    RepoRef, SharedPreferencesPatch, SourcePrefRecord, SyncCategorySelection, WorkRecord,
+    WorkTrackerRecord, XpEvent,
 };
 use std::path::{Component, Path, PathBuf};
 
@@ -55,6 +56,10 @@ pub struct DeltaPayloadData {
     pub repos: Vec<RepoRef>,
     pub extensions: Vec<ExtensionRef>,
     pub prefs: Option<SharedPreferencesPatch>,
+    pub selection: Option<SyncCategorySelection>,
+    pub profile: Option<ProfileSyncPayload>,
+    pub source_prefs: Vec<SourcePrefRecord>,
+    pub work_trackers: Vec<WorkTrackerRecord>,
 }
 
 /// Applies an incoming delta batch idempotently and updates the local Lamport clock.

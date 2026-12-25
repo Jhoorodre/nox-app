@@ -18,7 +18,8 @@ pub use protocol::{
     PlainHandshakeMsg, SyncError, SyncPayload, SyncStatus, MDNS_SERVICE_TYPE, PROTOCOL_VERSION,
 };
 pub use server::{
-    negotiate_first_sync, pair_as_initiator, pair_as_responder, recv_and_apply_delta_batch,
-    recv_media_resumable, send_delta_batch, send_media_resumable,
+    negotiate_first_sync, pair_as_initiator, pair_as_responder, pair_as_responder_with_start,
+    recv_and_apply_delta_batch, recv_media_resumable, resume_as_initiator, resume_as_responder,
+    send_delta_batch, send_media_resumable,
 };
 pub use store::{OutboxEntry, SnapshotRecord, SyncStore, TrustedPeer};

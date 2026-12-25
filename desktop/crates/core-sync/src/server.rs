@@ -7,6 +7,9 @@ use crate::protocol::{
 use crate::spake2_p256::Spake2P256Side;
 use crate::store::{SyncStore, TrustedPeer};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use hkdf::Hkdf;
+use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::io::SeekFrom;
 use std::path::Path;
@@ -137,7 +140,7 @@ pub async fn pair_as_initiator(
     Ok((trusted, channel))
 }
 
-/// Responder side of SPAKE2 + Ed25519 authenticated pairing over TCP.
+/// Responder side of SPAKE2 + Ed25519 authenticated pairing over TCP (reads first frame).
 pub async fn pair_as_responder(
     stream: &mut TcpStream,
     identity: &DeviceIdentity,
@@ -148,6 +151,37 @@ pub async fn pair_as_responder(
     peer_addr: &str,
     peer_port: u16,
     now_ms: i64,
+) -> Result<(TrustedPeer, CipherChannel), SyncError> {
+    let start_raw = read_frame(stream).await?;
+    let start: PlainHandshakeMsg = serde_json::from_slice(&start_raw)?;
+    pair_as_responder_with_start(
+        stream,
+        identity,
+        display_name,
+        platform,
+        store,
+        active_code,
+        peer_addr,
+        peer_port,
+        now_ms,
+        start,
+    )
+    .await
+}
+
+/// Responder side of SPAKE2 + Ed25519 authenticated pairing given an already-peeked `PairStart`.
+#[allow(clippy::too_many_arguments)]
+pub async fn pair_as_responder_with_start(
+    stream: &mut TcpStream,
+    identity: &DeviceIdentity,
+    display_name: &str,
+    platform: &str,
+    store: &SyncStore,
+    active_code: &PairingCode,
+    peer_addr: &str,
+    peer_port: u16,
+    now_ms: i64,
+    start: PlainHandshakeMsg,
 ) -> Result<(TrustedPeer, CipherChannel), SyncError> {
     store.check_pairing_rate_limit(peer_addr, now_ms)?;
     if active_code.is_expired(now_ms) {
@@ -162,8 +196,6 @@ pub async fn pair_as_responder(
         return Err(SyncError::PairingExpired);
     }
 
-    let start_raw = read_frame(stream).await?;
-    let start: PlainHandshakeMsg = serde_json::from_slice(&start_raw)?;
     let (init_id, init_name, init_plat, init_spake_b64) = match start {
         PlainHandshakeMsg::PairStart {
             protocol_version,
@@ -299,6 +331,128 @@ pub async fn negotiate_first_sync(
     }
 }
 
+/// Initiator side of resumed encrypted session for an already-paired peer (no pairing code needed).
+pub async fn resume_as_initiator(
+    stream: &mut TcpStream,
+    identity: &DeviceIdentity,
+    store: &SyncStore,
+    peer_device_id: &str,
+) -> Result<(TrustedPeer, CipherChannel), SyncError> {
+    let peer = store
+        .get_trusted_peer(peer_device_id)?
+        .ok_or_else(|| SyncError::Protocol(format!("Unknown peer {peer_device_id}")))?;
+    if peer.revoked {
+        return Err(SyncError::PeerRevoked);
+    }
+    let mut client_nonce = [0u8; 32];
+    OsRng.fill_bytes(&mut client_nonce);
+    let sig_c = identity.sign_bytes(&client_nonce);
+    let msg = PlainHandshakeMsg::ResumeStart {
+        protocol_version: PROTOCOL_VERSION,
+        sender_device_id: identity.device_id.clone(),
+        client_nonce_b64: B64.encode(client_nonce),
+        signature_b64: sig_c,
+    };
+    write_frame(stream, &serde_json::to_vec(&msg)?).await?;
+
+    let reply_raw = read_frame(stream).await?;
+    let reply: PlainHandshakeMsg = serde_json::from_slice(&reply_raw)?;
+    let (resp_id, server_nonce_b64, sig_s) = match reply {
+        PlainHandshakeMsg::ResumeReply {
+            protocol_version,
+            responder_device_id,
+            server_nonce_b64,
+            signature_b64,
+        } => {
+            if protocol_version != PROTOCOL_VERSION {
+                return Err(SyncError::Protocol(format!("Unsupported protocol version {protocol_version}")));
+            }
+            (responder_device_id, server_nonce_b64, signature_b64)
+        }
+        PlainHandshakeMsg::Error { message, .. } => return Err(SyncError::Protocol(message)),
+        _ => return Err(SyncError::Protocol("Expected ResumeReply".into())),
+    };
+    if resp_id != peer.device_id {
+        return Err(SyncError::Protocol("Resume responder device_id mismatch".into()));
+    }
+    let server_nonce = B64
+        .decode(server_nonce_b64)
+        .map_err(|e| SyncError::Crypto(format!("Invalid server nonce: {e}")))?;
+    let mut verify_buf = Vec::with_capacity(client_nonce.len() + server_nonce.len());
+    verify_buf.extend_from_slice(&client_nonce);
+    verify_buf.extend_from_slice(&server_nonce);
+    DeviceIdentity::verify_bytes(&peer.ed25519_pubkey_b64, &verify_buf, &sig_s)?;
+
+    let mut ikm = Vec::with_capacity(verify_buf.len() + 64);
+    ikm.extend_from_slice(&verify_buf);
+    ikm.extend_from_slice(&B64.decode(&peer.ed25519_pubkey_b64).unwrap_or_default());
+    ikm.extend_from_slice(&identity.verifying_key().to_bytes());
+    let hk = Hkdf::<Sha256>::new(Some(b"nox-sync-resume-v1"), &ikm);
+    let mut root_key = [0u8; 32];
+    hk.expand(b"session-root", &mut root_key)
+        .map_err(|_| SyncError::Crypto("HKDF expand failed".into()))?;
+    let chan = CipherChannel::from_root_key(root_key, true, &verify_buf)?;
+    Ok((peer, chan))
+}
+
+/// Responder side of resumed encrypted session for an already-paired peer.
+pub async fn resume_as_responder(
+    stream: &mut TcpStream,
+    identity: &DeviceIdentity,
+    store: &SyncStore,
+    start: PlainHandshakeMsg,
+) -> Result<(TrustedPeer, CipherChannel), SyncError> {
+    let (sender_id, client_nonce_b64, sig_c) = match start {
+        PlainHandshakeMsg::ResumeStart {
+            protocol_version,
+            sender_device_id,
+            client_nonce_b64,
+            signature_b64,
+        } => {
+            if protocol_version != PROTOCOL_VERSION {
+                return Err(SyncError::Protocol(format!("Unsupported protocol version {protocol_version}")));
+            }
+            (sender_device_id, client_nonce_b64, signature_b64)
+        }
+        _ => return Err(SyncError::Protocol("Expected ResumeStart".into())),
+    };
+    let peer = store
+        .get_trusted_peer(&sender_id)?
+        .ok_or_else(|| SyncError::Protocol("Unknown peer on resume".into()))?;
+    if peer.revoked {
+        return Err(SyncError::PeerRevoked);
+    }
+    let client_nonce = B64
+        .decode(client_nonce_b64)
+        .map_err(|e| SyncError::Crypto(format!("Invalid client nonce: {e}")))?;
+    DeviceIdentity::verify_bytes(&peer.ed25519_pubkey_b64, &client_nonce, &sig_c)?;
+
+    let mut server_nonce = [0u8; 32];
+    OsRng.fill_bytes(&mut server_nonce);
+    let mut verify_buf = Vec::with_capacity(client_nonce.len() + server_nonce.len());
+    verify_buf.extend_from_slice(&client_nonce);
+    verify_buf.extend_from_slice(&server_nonce);
+    let sig_s = identity.sign_bytes(&verify_buf);
+    let reply = PlainHandshakeMsg::ResumeReply {
+        protocol_version: PROTOCOL_VERSION,
+        responder_device_id: identity.device_id.clone(),
+        server_nonce_b64: B64.encode(server_nonce),
+        signature_b64: sig_s,
+    };
+    write_frame(stream, &serde_json::to_vec(&reply)?).await?;
+
+    let mut ikm = Vec::with_capacity(verify_buf.len() + 64);
+    ikm.extend_from_slice(&verify_buf);
+    ikm.extend_from_slice(&identity.verifying_key().to_bytes());
+    ikm.extend_from_slice(&B64.decode(&peer.ed25519_pubkey_b64).unwrap_or_default());
+    let hk = Hkdf::<Sha256>::new(Some(b"nox-sync-resume-v1"), &ikm);
+    let mut root_key = [0u8; 32];
+    hk.expand(b"session-root", &mut root_key)
+        .map_err(|_| SyncError::Crypto("HKDF expand failed".into()))?;
+    let chan = CipherChannel::from_root_key(root_key, false, &verify_buf)?;
+    Ok((peer, chan))
+}
+
 /// Sends a full incremental delta batch and waits for ACK.
 pub async fn send_delta_batch(
     stream: &mut TcpStream,
@@ -324,6 +478,10 @@ pub async fn send_delta_batch(
             repos: data.repos,
             extensions: data.extensions,
             prefs: data.prefs,
+            selection: data.selection,
+            profile: data.profile,
+            source_prefs: data.source_prefs,
+            work_trackers: data.work_trackers,
             is_final,
         },
     )
@@ -339,7 +497,7 @@ pub async fn recv_and_apply_delta_batch(
     stream: &mut TcpStream,
     channel: &mut CipherChannel,
     store: &SyncStore,
-) -> Result<(String, u64, bool), SyncError> {
+) -> Result<(String, u64, bool, DeltaPayloadData), SyncError> {
     match recv_encrypted(stream, channel).await? {
         SyncPayload::DeltaBatch {
             batch_id,
@@ -352,6 +510,10 @@ pub async fn recv_and_apply_delta_batch(
             repos,
             extensions,
             prefs,
+            selection,
+            profile,
+            source_prefs,
+            work_trackers,
             is_final,
             ..
         } => {
@@ -364,6 +526,10 @@ pub async fn recv_and_apply_delta_batch(
                 repos,
                 extensions,
                 prefs,
+                selection,
+                profile,
+                source_prefs,
+                work_trackers,
             };
             let (applied, new_lamport) = apply_delta_batch(store, lamport, &data)?;
             send_encrypted(
@@ -376,7 +542,7 @@ pub async fn recv_and_apply_delta_batch(
                 },
             )
             .await?;
-            Ok((batch_id, applied, is_final))
+            Ok((batch_id, applied, is_final, data))
         }
         _ => Err(SyncError::Protocol("Expected DeltaBatch".into())),
     }

@@ -300,6 +300,98 @@ pub struct LibrarySummary {
     pub repo_count: u64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Granular per-category sync selection shared across Android, Linux, and Windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncCategorySelection {
+    #[serde(default = "default_true")]
+    pub library: bool,
+    #[serde(default = "default_true")]
+    pub categories: bool,
+    #[serde(default = "default_true")]
+    pub progress: bool,
+    #[serde(default = "default_true")]
+    pub history: bool,
+    #[serde(default = "default_true")]
+    pub profile_xp: bool,
+    #[serde(default = "default_true")]
+    pub repos_extensions: bool,
+    #[serde(default = "default_true")]
+    pub preferences: bool,
+    #[serde(default = "default_true")]
+    pub source_prefs: bool,
+    #[serde(default = "default_true")]
+    pub trackers: bool,
+    #[serde(default = "default_true")]
+    pub media_assets: bool,
+}
+
+impl Default for SyncCategorySelection {
+    fn default() -> Self {
+        Self {
+            library: true,
+            categories: true,
+            progress: true,
+            history: true,
+            profile_xp: true,
+            repos_extensions: true,
+            preferences: true,
+            source_prefs: true,
+            trackers: true,
+            media_assets: true,
+        }
+    }
+}
+
+/// Syncable non-secret user profile showcase metadata + relative asset refs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProfileSyncPayload {
+    pub nickname: String,
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub avatar_rel_path: Option<String>,
+    #[serde(default)]
+    pub banner_rel_path: Option<String>,
+    #[serde(default)]
+    pub wallpaper_rel_path: Option<String>,
+    #[serde(default)]
+    pub privacy_hide_nsfw: bool,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+/// Syncable non-secret per-source preference (strictly excluding cookies/tokens).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourcePrefRecord {
+    pub source_pkg: String,
+    pub content_type: ContentType,
+    pub key: String,
+    pub value_json: String,
+    pub revision: RevisionMeta,
+}
+
+/// Syncable external tracker linkage (AniList, MAL, Kitsu, etc. — zero auth tokens).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkTrackerRecord {
+    pub work_key: WorkKey,
+    pub service_id: String,
+    pub remote_id: String,
+    pub remote_title: String,
+    pub status: String,
+    pub progress: i64,
+    pub total_units: i64,
+    pub score: f64,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: String,
+    pub revision: RevisionMeta,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -95,17 +95,22 @@
     if (svc.id === 'anilist' || svc.id === 'mal') {
       busy = true;
       try {
-        const res = await invoke<any>('tracker_start_oauth', { serviceId: svc.id });
-        oauthPending = {
-          id: svc.id,
-          name: svc.name,
-          instructions: res.instructions,
-          authorizeUrl: res.authorizeUrl,
-          rawInput: '',
-        };
-        onNotify(`Navegador aberto para conectar ${svc.name}.`, 'ok');
-      } catch (e) {
-        onNotify(typeof e === 'string' ? e : 'Falha iniciando OAuth no navegador.', 'err');
+        await invoke<any>('tracker_start_webview_oauth', { serviceId: svc.id });
+        onNotify(`Janela de login de ${svc.name} aberta. Ao autorizar, a conexão será concluída automaticamente!`, 'ok');
+      } catch {
+        try {
+          const res = await invoke<any>('tracker_start_oauth', { serviceId: svc.id });
+          oauthPending = {
+            id: svc.id,
+            name: svc.name,
+            instructions: res.instructions,
+            authorizeUrl: res.authorizeUrl,
+            rawInput: '',
+          };
+          onNotify(`Navegador aberto para conectar ${svc.name}.`, 'ok');
+        } catch (e) {
+          onNotify(typeof e === 'string' ? e : 'Falha iniciando OAuth.', 'err');
+        }
       } finally {
         busy = false;
       }

@@ -1957,6 +1957,103 @@ async fn tracker_anilist_update(
 }
 
 #[tauri::command]
+async fn tracker_search_media(
+    state: State<'_, AppState>,
+    service_id: String,
+    query: String,
+    media_type: String,
+) -> Result<Value, String> {
+    let vault_dir = state.data_root.join("vault");
+    crate::trackers::tracker_search_media(&service_id, &query, &media_type, &vault_dir).await
+}
+
+#[tauri::command]
+async fn tracker_push_progress(
+    state: State<'_, AppState>,
+    service_id: String,
+    remote_id: String,
+    media_type: String,
+    status: String,
+    progress: i64,
+    score: Option<f64>,
+) -> Result<Value, String> {
+    let vault_dir = state.data_root.join("vault");
+    crate::trackers::tracker_push_progress(&service_id, &remote_id, &media_type, &status, progress, score, &vault_dir).await
+}
+
+#[tauri::command]
+async fn tracker_start_webview_oauth(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    service_id: String,
+) -> Result<Value, String> {
+    let sid = service_id.trim().to_ascii_lowercase();
+    let (auth_url_str, verifier) = crate::trackers::oauth_authorize_url_for(&sid)?;
+    let auth_url = url::Url::parse(&auth_url_str).map_err(|e| e.to_string())?;
+    let label = format!("nox_oauth_{sid}");
+    if let Some(existing) = tauri::Manager::get_webview_window(&app, &label) {
+        let _ = existing.close();
+    }
+    let app_cb = app.clone();
+    let label_cb = label.clone();
+    let sid_cb = sid.clone();
+    let vault_dir = state.data_root.join("vault");
+    let db_path = state.data_root.join("nox_desktop.db");
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let done_cb = done_flag.clone();
+
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(auth_url))
+        .title(format!("Conectar {}", sid.to_uppercase()))
+        .inner_size(520.0, 680.0)
+        .center()
+        .on_navigation(move |url| {
+            let s = url.as_str();
+            let is_cb = s.starts_with("nox://") || s.starts_with("mihon://") || s.contains("access_token=");
+            if !is_cb {
+                return true;
+            }
+            if done_cb.swap(true, Ordering::SeqCst) {
+                return false;
+            }
+            let s_owned = s.to_string();
+            let app_t = app_cb.clone();
+            let lbl_t = label_cb.clone();
+            let sid_t = sid_cb.clone();
+            let v_t = vault_dir.clone();
+            let dbp_t = db_path.clone();
+            let ver_t = verifier.clone();
+            tauri::async_runtime::spawn(async move {
+                let auth_res = if sid_t == "anilist" {
+                    crate::trackers::complete_token_login("anilist", "AniList", &s_owned, "", &v_t).await
+                } else if sid_t == "mal" {
+                    if let Some(pos) = s_owned.find("code=") {
+                        let code = s_owned[pos + 5..].split('&').next().unwrap_or("").to_string();
+                        crate::trackers::exchange_mal_code(&code, &ver_t, "nox://mal-auth", &v_t).await
+                    } else {
+                        Err("Código OAuth ausente na URL de retorno.".into())
+                    }
+                } else {
+                    crate::trackers::complete_token_login(&sid_t, &sid_t, &s_owned, "", &v_t).await
+                };
+                if let Ok(auth) = auth_res {
+                    if let Ok(db) = AppDb::open(&dbp_t) {
+                        let _ = db.upsert_tracker_account(&auth.service_id, &auth.service_name, &auth.username, true);
+                    }
+                    let _ = app_t.emit("tracker-auth-updated", &auth);
+                }
+                if let Some(w) = tauri::Manager::get_webview_window(&app_t, &lbl_t) {
+                    let _ = w.close();
+                }
+            });
+            false
+        })
+        .build()
+        .map_err(|e| format!("Falha abrindo janela OAuth: {e}"))?;
+
+    Ok(json!({ "opened": true, "serviceId": sid, "authorizeUrl": auth_url_str }))
+}
+
+#[tauri::command]
 fn get_saved_searches(state: State<'_, AppState>) -> Result<Value, String> {
     let raw = state.db.get_setting("feed.savedSearches")?.unwrap_or_else(|| "[]".into());
     Ok(serde_json::from_str(&raw).unwrap_or_else(|_| json!([])))
@@ -2800,6 +2897,18 @@ fn nox_sync_restore_snapshot(state: State<'_, AppState>, snapshot_id: String) ->
 }
 
 #[tauri::command]
+async fn nox_sync_execute_sync(
+    state: State<'_, AppState>,
+    peer_id: String,
+    selection: Option<nox_core_domain::SyncCategorySelection>,
+) -> Result<Value, String> {
+    state
+        .sync
+        .execute_sync_with_peer(&peer_id, selection.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
 async fn check_for_updates(state: State<'_, AppState>, manifest_url: String, allow_prerelease: bool) -> Result<UpdateCheckResult, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
@@ -3288,6 +3397,9 @@ pub fn run() {
             tracker_login_credentials,
             tracker_anilist_search,
             tracker_anilist_update,
+            tracker_start_webview_oauth,
+            tracker_search_media,
+            tracker_push_progress,
             search_manga,
             get_manga_details,
             get_chapter_list,
@@ -3382,6 +3494,7 @@ pub fn run() {
             nox_sync_submit_first_choice,
             nox_sync_list_snapshots,
             nox_sync_restore_snapshot,
+            nox_sync_execute_sync,
             check_for_updates,
             check_official_updates,
             get_all_app_settings,

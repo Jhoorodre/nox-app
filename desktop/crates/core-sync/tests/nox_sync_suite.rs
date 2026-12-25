@@ -1,14 +1,15 @@
 use nox_core_domain::{
     CategoryRecord, ChapterOrEpisodeProgress, ContentType, NovelSemanticPosition,
-    ReadStateChange, RepoRef, RevisionMeta, SharedPreferencesPatch, WorkKey, WorkRecord, XpEvent,
+    ProfileSyncPayload, ReadStateChange, RepoRef, RevisionMeta, SharedPreferencesPatch,
+    SyncCategorySelection, WorkKey, WorkRecord, WorkTrackerRecord, XpEvent,
 };
 use nox_core_sync::{
     apply_delta_batch, detect_case_collision, evaluate_bilateral_decision, is_usable_lan_ip,
     negotiate_first_sync, pair_as_initiator, pair_as_responder, recv_and_apply_delta_batch,
-    recv_media_resumable, safe_join_media_path, send_delta_batch, send_media_resumable,
-    BilateralResolution, CipherChannel, DeltaPayloadData, DeviceIdentity, FirstSyncChoice,
-    FirstSyncDecision, FirstSyncScope, PairingCode, QrPairingPayload, Spake2PairingSide,
-    SyncError, SyncStore,
+    recv_media_resumable, resume_as_initiator, resume_as_responder, safe_join_media_path,
+    send_delta_batch, send_media_resumable, BilateralResolution, CipherChannel,
+    DeltaPayloadData, DeviceIdentity, FirstSyncChoice, FirstSyncDecision, FirstSyncScope,
+    PairingCode, PlainHandshakeMsg, QrPairingPayload, Spake2PairingSide, SyncError, SyncStore,
 };
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -326,6 +327,30 @@ async fn sync_01_to_12_offline_120_chapters_3_devices_and_resumable_media() {
             entries: dirty_prefs,
             revision: Some(rev(201, 201_000, "dev_a", false)),
         }),
+        selection: Some(SyncCategorySelection::default()),
+        profile: Some(ProfileSyncPayload {
+            nickname: "NoxReader".into(),
+            bio: "Testing granular sync".into(),
+            avatar_rel_path: Some("profile/avatar.png".into()),
+            banner_rel_path: None,
+            wallpaper_rel_path: None,
+            privacy_hide_nsfw: true,
+            updated_at_ms: 201_000,
+        }),
+        source_prefs: vec![],
+        work_trackers: vec![WorkTrackerRecord {
+            work_key: w_m.key.clone(),
+            service_id: "anilist".into(),
+            remote_id: "30013".into(),
+            remote_title: "One Piece".into(),
+            status: "reading".into(),
+            progress: 1100,
+            total_units: 1120,
+            score: 9.5,
+            started_at: String::new(),
+            finished_at: String::new(),
+            revision: rev(202, 202_000, "dev_a", false),
+        }],
     };
 
     // Real TCP encrypted sync A -> B
@@ -341,10 +366,12 @@ async fn sync_01_to_12_offline_120_chapters_3_devices_and_resumable_media() {
     let server = tokio::spawn(async move {
         let (mut sock, peer) = listener.accept().await.unwrap();
         let (_, mut ch) = pair_as_responder(&mut sock, &id_b, "B", "linux", &dev_b, &code_c, &peer.ip().to_string(), peer.port(), now).await.unwrap();
-        let (_bid, applied, is_final) = recv_and_apply_delta_batch(&mut sock, &mut ch, &dev_b).await.unwrap();
+        let (_bid, applied, is_final, rx_data) = recv_and_apply_delta_batch(&mut sock, &mut ch, &dev_b).await.unwrap();
         assert!(applied > 0 && is_final);
+        assert_eq!(rx_data.profile.as_ref().map(|p| p.nickname.as_str()), Some("NoxReader"));
+        assert_eq!(rx_data.work_trackers.len(), 1);
         // Simulate retransmission — MUST be 100% idempotent (0 duplicates, XP still 1200)
-        let (_bid2, applied2, _) = recv_and_apply_delta_batch(&mut sock, &mut ch, &dev_b).await.unwrap();
+        let (_bid2, applied2, _, _) = recv_and_apply_delta_batch(&mut sock, &mut ch, &dev_b).await.unwrap();
         assert_eq!(applied2, 0);
         // Resumable media transfer starting at byte 300_000
         std::fs::create_dir_all(&media_root).unwrap();
@@ -388,6 +415,10 @@ async fn sync_01_to_12_offline_120_chapters_3_devices_and_resumable_media() {
         repos: dev_b.list_repos(true).unwrap(),
         extensions: vec![],
         prefs: None,
+        selection: None,
+        profile: None,
+        source_prefs: vec![],
+        work_trackers: vec![],
     };
     // 3rd device converges identically without duplicating XP
     apply_delta_batch(&dev_c, 600, &delta_b_to_c).unwrap();
@@ -408,4 +439,48 @@ async fn sync_01_to_12_offline_120_chapters_3_devices_and_resumable_media() {
     assert!(safe_join_media_path(tmp.path(), "C:\\Windows\\evil.cbz").is_err());
     assert!(safe_join_media_path(tmp.path(), "/etc/passwd").is_err());
     assert!(detect_case_collision(&["Manga/Ch1.cbz".into()], "manga/ch1.cbz"));
+}
+
+#[tokio::test]
+async fn resume_session_exchanges_encrypted_delta_without_pairing_code() {
+    let tmp = TempDir::new().unwrap();
+    let store_a = make_store(&tmp, "res_a");
+    let store_b = make_store(&tmp, "res_b");
+    let id_a = DeviceIdentity::generate("dev_a".into());
+    let id_b = DeviceIdentity::generate("dev_b".into());
+    let code = PairingCode::generate(6);
+    let now = chrono::Utc::now().timestamp_millis();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let code_c = code.clone();
+    let id_b_pub = id_b.public_key_b64();
+    let server = tokio::spawn(async move {
+        let (mut s1, p1) = listener.accept().await.unwrap();
+        let _ = pair_as_responder(&mut s1, &id_b, "B", "linux", &store_b, &code_c, &p1.ip().to_string(), p1.port(), now).await.unwrap();
+        drop(s1);
+        let (mut s2, _) = listener.accept().await.unwrap();
+        let raw = nox_core_sync::protocol::read_frame(&mut s2).await.unwrap();
+        let hs: PlainHandshakeMsg = serde_json::from_slice(&raw).unwrap();
+        let (_, mut ch) = resume_as_responder(&mut s2, &id_b, &store_b, hs).await.unwrap();
+        let (_, applied, _, rx) = recv_and_apply_delta_batch(&mut s2, &mut ch, &store_b).await.unwrap();
+        (applied, rx.profile.unwrap().nickname)
+    });
+
+    let mut c1 = TcpStream::connect(addr).await.unwrap();
+    let _ = pair_as_initiator(&mut c1, &id_a, "A", "android", &store_a, &code.code, "127.0.0.1", addr.port(), now).await.unwrap();
+    drop(c1);
+    assert!(!id_b_pub.is_empty());
+
+    let mut c2 = TcpStream::connect(addr).await.unwrap();
+    let (_, mut ch2) = resume_as_initiator(&mut c2, &id_a, &store_a, "dev_b").await.unwrap();
+    let delta = DeltaPayloadData {
+        works: vec![sample_work(ContentType::Manga, 99, "/m/99", "Frieren", 10, "dev_a")],
+        profile: Some(ProfileSyncPayload { nickname: "LO".into(), ..Default::default() }),
+        ..Default::default()
+    };
+    send_delta_batch(&mut c2, &mut ch2, "res_batch_1", "dev_a", 10, delta, true).await.unwrap();
+    let (applied, nick) = server.await.unwrap();
+    assert_eq!(applied, 1);
+    assert_eq!(nick, "LO");
 }

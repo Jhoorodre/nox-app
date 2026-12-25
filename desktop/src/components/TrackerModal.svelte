@@ -46,6 +46,26 @@
   let score = $state(0);
   let startedAt = $state('');
   let finishedAt = $state('');
+  let searchResults = $state<any[]>([]);
+  let searching = $state(false);
+
+  async function searchRemote() {
+    if (!remoteTitle.trim()) return;
+    searching = true;
+    try {
+      const res = await invoke<any>('tracker_search_media', {
+        serviceId: selectedService,
+        query: remoteTitle.trim(),
+        mediaType: mediaTab,
+      });
+      searchResults = Array.isArray(res) ? res : [];
+      if (searchResults.length === 0) onNotify('Nenhum título encontrado no serviço.');
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro pesquisando no tracker.', 'err');
+    } finally {
+      searching = false;
+    }
+  }
 
   $effect(() => {
     remoteTitle = workTitle;
@@ -75,6 +95,16 @@
     };
     try {
       await invoke('upsert_work_tracker', { item: dto });
+      if (dto.remoteId) {
+        invoke('tracker_push_progress', {
+          serviceId: dto.serviceId,
+          remoteId: dto.remoteId,
+          mediaType: mediaTab,
+          status: dto.status,
+          progress: dto.progress,
+          score: dto.score > 0 ? dto.score : null,
+        }).catch(() => {});
+      }
       await loadItems();
       onNotify(`Rastreamento salvo em ${selectedService.toUpperCase()}!`);
     } catch (e) {
@@ -148,10 +178,24 @@
           onchange={(v) => (status = String(v))}
         />
       </div>
-      <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
-        <input class="nox-input" placeholder="Título no serviço" bind:value={remoteTitle} />
+      <div style="display:grid;grid-template-columns:2fr 1fr auto;gap:8px">
+        <input class="nox-input" placeholder="Título no serviço" bind:value={remoteTitle} onkeydown={(e) => e.key === 'Enter' && searchRemote()} />
         <input class="nox-input" placeholder="ID externo" bind:value={remoteId} />
+        <button type="button" class="btn btn-tonal btn-sm" disabled={searching} onclick={searchRemote}>{searching ? '...' : 'Buscar'}</button>
       </div>
+      {#if searchResults.length > 0}
+        <div style="max-height:160px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+          {#each searchResults as sr}
+            <button type="button" class="chapter-row" style="text-align:start;cursor:pointer;padding:6px 10px" onclick={() => {
+              remoteId = String(sr.id || '');
+              remoteTitle = sr.title?.romaji || sr.title?.english || sr.title || remoteTitle;
+              searchResults = [];
+            }}>
+              <span style="font-size:13px"><strong>{sr.title?.romaji || sr.title?.english || sr.title}</strong> (#{sr.id})</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <label style="font-size:0.82rem;color:var(--text-dim)">Progresso
           <input class="nox-input" type="number" min="0" bind:value={progress} style="margin-top:4px;width:100%" />

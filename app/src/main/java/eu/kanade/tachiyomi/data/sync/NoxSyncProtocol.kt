@@ -242,6 +242,55 @@ data class FirstSyncDecisionPayload(
 )
 
 @Serializable
+data class SyncCategorySelectionDto(
+    val library: Boolean = true,
+    val categories: Boolean = true,
+    val progress: Boolean = true,
+    val history: Boolean = true,
+    @SerialName("profile_xp") val profileXp: Boolean = true,
+    @SerialName("repos_extensions") val reposExtensions: Boolean = true,
+    val preferences: Boolean = true,
+    @SerialName("source_prefs") val sourcePrefs: Boolean = true,
+    val trackers: Boolean = true,
+    @SerialName("media_assets") val mediaAssets: Boolean = true,
+)
+
+@Serializable
+data class ProfileSyncPayloadDto(
+    val nickname: String = "",
+    val bio: String = "",
+    @SerialName("avatar_rel_path") val avatarRelPath: String? = null,
+    @SerialName("banner_rel_path") val bannerRelPath: String? = null,
+    @SerialName("wallpaper_rel_path") val wallpaperRelPath: String? = null,
+    @SerialName("privacy_hide_nsfw") val privacyHideNsfw: Boolean = false,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+data class SourcePrefRecordDto(
+    @SerialName("source_pkg") val sourcePkg: String,
+    @SerialName("content_type") val contentType: SyncContentType,
+    val key: String,
+    @SerialName("value_json") val valueJson: String,
+    val revision: RevisionMetaDto,
+)
+
+@Serializable
+data class WorkTrackerRecordDto(
+    @SerialName("work_key") val workKey: WorkKeyDto,
+    @SerialName("service_id") val serviceId: String,
+    @SerialName("remote_id") val remoteId: String,
+    @SerialName("remote_title") val remoteTitle: String,
+    val status: String,
+    val progress: Long,
+    @SerialName("total_units") val totalUnits: Long,
+    val score: Double,
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("finished_at") val finishedAt: String = "",
+    val revision: RevisionMetaDto,
+)
+
+@Serializable
 data class DeltaBatchPayload(
     val kind: String = "delta_batch",
     @SerialName("batch_id") val batchId: String,
@@ -255,6 +304,10 @@ data class DeltaBatchPayload(
     val repos: List<RepoRefDto> = emptyList(),
     val extensions: List<ExtensionRefDto> = emptyList(),
     val prefs: kotlinx.serialization.json.JsonObject? = null,
+    val selection: SyncCategorySelectionDto? = null,
+    val profile: ProfileSyncPayloadDto? = null,
+    @SerialName("source_prefs") val sourcePrefs: List<SourcePrefRecordDto> = emptyList(),
+    @SerialName("work_trackers") val workTrackers: List<WorkTrackerRecordDto> = emptyList(),
     @SerialName("is_final") val isFinal: Boolean = true,
 )
 

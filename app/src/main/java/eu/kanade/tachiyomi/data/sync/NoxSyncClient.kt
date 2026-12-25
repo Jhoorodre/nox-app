@@ -194,6 +194,76 @@ class NoxSyncClient(
         return channel.decrypt(env).toString(StandardCharsets.UTF_8)
     }
 
+    fun resumeAndConnect(
+        host: String,
+        port: Int,
+        peer: TrustedSyncPeer,
+        timeoutMs: Int = 10_000,
+    ): ConnectedSession {
+        require(!peer.revoked) { "Peer is revoked" }
+        val sock = Socket()
+        sock.connect(InetSocketAddress(host, port), timeoutMs)
+        sock.soTimeout = 20_000
+        val input = DataInputStream(sock.getInputStream())
+        val output = DataOutputStream(sock.getOutputStream())
+        try {
+            val clientNonce = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            val sigC = identity.signBytes(clientNonce)
+            val startJson = """{"type":"resume_start","protocol_version":$NOX_SYNC_PROTOCOL_VERSION,"sender_device_id":"${identity.deviceId}","client_nonce_b64":"${NoxSyncCrypto.b64Encode(clientNonce)}","signature_b64":"$sigC"}"""
+            NoxSyncFraming.writeFrame(output, startJson.toByteArray(StandardCharsets.UTF_8))
+
+            val replyRaw = NoxSyncFraming.readFrame(input).toString(StandardCharsets.UTF_8)
+            val replyObj = noxSyncJson.parseToJsonElement(replyRaw).jsonObject
+            val rType = replyObj["type"]?.jsonPrimitive?.content.orEmpty()
+            if (rType == "error") {
+                throw IllegalStateException(replyObj["message"]?.jsonPrimitive?.content ?: "Resume rejected")
+            }
+            require(rType == "resume_reply") { "Expected resume_reply, got $rType" }
+            val respId = replyObj["responder_device_id"]?.jsonPrimitive?.content.orEmpty()
+            require(respId == peer.deviceId) { "Resume responder device_id mismatch" }
+            val serverNonce = NoxSyncCrypto.b64Decode(replyObj["server_nonce_b64"]?.jsonPrimitive?.content.orEmpty())
+            val sigS = replyObj["signature_b64"]?.jsonPrimitive?.content.orEmpty()
+            val verifyBuf = clientNonce + serverNonce
+            require(NoxSyncCrypto.DeviceIdentity.verifyBytes(peer.ed25519PubkeyB64, verifyBuf, sigS)) {
+                "Resume Ed25519 signature failed"
+            }
+            val ikm = verifyBuf + NoxSyncCrypto.b64Decode(peer.ed25519PubkeyB64) + NoxSyncCrypto.b64Decode(identity.publicKeyB64)
+            val rootKey = NoxSyncCrypto.hkdfSha256(
+                salt = "nox-sync-resume-v1".toByteArray(StandardCharsets.UTF_8),
+                ikm = ikm,
+                info = "session-root".toByteArray(StandardCharsets.UTF_8),
+                outLen = 32,
+            )
+            val channel = NoxSyncCrypto.CipherChannel.fromRootKey(rootKey, isInitiator = true, transcriptMaterial = verifyBuf)
+            return ConnectedSession(sock, input, output, channel, peer)
+        } catch (t: Throwable) {
+            runCatching { sock.close() }
+            throw t
+        }
+    }
+
+    fun sendMediaResumable(session: ConnectedSession, transferId: String, relativePath: String, bytes: ByteArray) {
+        val shaHex = NoxSyncCrypto.bytesToHex(NoxSyncCrypto.sha256(bytes))
+        val manifest = """{"kind":"media_manifest","transfer_id":"$transferId","relative_path":"$relativePath","total_size":${bytes.size},"sha256_hex":"$shaHex"}"""
+        sendEncrypted(session.output, session.channel, manifest)
+        val reqRaw = recvEncrypted(session.input, session.channel)
+        val reqObj = noxSyncJson.parseToJsonElement(reqRaw).jsonObject
+        var offset = (reqObj["offset"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L).coerceIn(0L, bytes.size.toLong()).toInt()
+        val chunkSize = 256 * 1024
+        while (offset < bytes.size || bytes.isEmpty()) {
+            val end = (offset + chunkSize).coerceAtMost(bytes.size)
+            val slice = if (bytes.isEmpty()) ByteArray(0) else bytes.copyOfRange(offset, end)
+            val isLast = end >= bytes.size
+            val msg = """{"kind":"media_chunk","transfer_id":"$transferId","offset":$offset,"data_b64":"${NoxSyncCrypto.b64Encode(slice)}","is_last":$isLast}"""
+            sendEncrypted(session.output, session.channel, msg)
+            offset = end
+            if (isLast) break
+        }
+        val doneRaw = recvEncrypted(session.input, session.channel)
+        val doneObj = noxSyncJson.parseToJsonElement(doneRaw).jsonObject
+        require(doneObj["verified_sha256"]?.jsonPrimitive?.content == "true") { "Media SHA-256 verification failed" }
+    }
+
     suspend fun pairAndTestAsync(host: String, port: Int, code: String): Result<TrustedSyncPeer> =
         withContext(Dispatchers.IO) {
             runCatching {

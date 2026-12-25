@@ -134,7 +134,28 @@
             : firstSyncMode === 'local'
               ? 'Priorizar o computador'
               : 'Unificar os dispositivos';
-        firstSyncStatus = `Tudo pronto! Cópia de segurança criada automaticamente antes de sincronizar (${label}).`;
+        let extra = '';
+        if (activePeer?.deviceId) {
+          try {
+            const exec = await invoke<any>('nox_sync_execute_sync', {
+              peerId: activePeer.deviceId,
+              selection: {
+                library: syncCats.library,
+                categories: syncCats.library,
+                progress: syncCats.progress,
+                history: syncCats.progress,
+                profile_xp: syncCats.profile,
+                repos_extensions: syncCats.extensions,
+                preferences: syncCats.settings || syncCats.appearance,
+                source_prefs: syncCats.settings,
+                trackers: syncCats.trackers,
+                media_assets: syncCats.profile || syncCats.downloads,
+              },
+            });
+            extra = ` (${exec.sentWorks ?? 0} obras enviadas, ${exec.receivedApplied ?? 0} recebidas)`;
+          } catch {}
+        }
+        firstSyncStatus = `Tudo pronto! Cópia de segurança criada automaticamente antes de sincronizar (${label})${extra}.`;
         onNotify('Primeira sincronização configurada com segurança.', 'ok');
         await onRefresh();
         setTimeout(() => {
@@ -249,15 +270,44 @@
               <strong>{peer.displayName}</strong>
               <div class="sync-muted">{peer.platform}</div>
             </div>
-            <button
-              type="button"
-              class="btn btn-danger btn-sm"
-              onclick={async () => {
-                await invoke('nox_sync_revoke_peer', { deviceId: peer.deviceId });
-                await onRefresh();
-                onNotify('Dispositivo desconectado.', 'ok');
-              }}
-            >Desconectar</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                onclick={async () => {
+                  try {
+                    const exec = await invoke<any>('nox_sync_execute_sync', {
+                      peerId: peer.deviceId,
+                      selection: {
+                        library: syncCats.library,
+                        categories: syncCats.library,
+                        progress: syncCats.progress,
+                        history: syncCats.progress,
+                        profile_xp: syncCats.profile,
+                        repos_extensions: syncCats.extensions,
+                        preferences: syncCats.settings || syncCats.appearance,
+                        source_prefs: syncCats.settings,
+                        trackers: syncCats.trackers,
+                        media_assets: syncCats.profile || syncCats.downloads,
+                      },
+                    });
+                    await onRefresh();
+                    onNotify(`Sincronizado! ${exec.sentWorks ?? 0} enviadas, ${exec.receivedApplied ?? 0} recebidas, ${exec.mediaTransferred ?? 0} mídias.`, 'ok');
+                  } catch (e) {
+                    onNotify(typeof e === 'string' ? e : 'Dispositivo offline ou indisponível.', 'err');
+                  }
+                }}
+              >Sincronizar agora</button>
+              <button
+                type="button"
+                class="btn btn-danger btn-sm"
+                onclick={async () => {
+                  await invoke('nox_sync_revoke_peer', { deviceId: peer.deviceId });
+                  await onRefresh();
+                  onNotify('Dispositivo desconectado.', 'ok');
+                }}
+              >Desconectar</button>
+            </div>
           </div>
         {/each}
       {/if}
