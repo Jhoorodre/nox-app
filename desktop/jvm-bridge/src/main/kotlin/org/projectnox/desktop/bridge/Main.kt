@@ -231,6 +231,56 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     else -> throw IllegalArgumentException("Unknown method: $method")
 }
 
+private class SafeRegexClassLoader(
+    urls: Array<java.net.URL>,
+    parent: ClassLoader
+) : URLClassLoader(urls, parent) {
+    override fun findClass(name: String): Class<*> {
+        val path = name.replace('.', '/') + ".class"
+        val res = findResource(path) ?: return super.findClass(name)
+        val raw = res.openStream().use { it.readBytes() }
+        val patched = rewriteRecursiveRegexLiterals(raw)
+        return defineClass(name, patched, 0, patched.size)
+    }
+}
+
+internal fun rewriteRecursiveRegexLiterals(classBytes: ByteArray): ByteArray {
+    var changed = false
+    val cr = org.objectweb.asm.ClassReader(classBytes)
+    val cw = org.objectweb.asm.ClassWriter(cr, 0)
+    val cv = object : org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9, cw) {
+        override fun visitMethod(
+            access: Int,
+            name: String?,
+            descriptor: String?,
+            signature: String?,
+            exceptions: Array<out String>?
+        ): org.objectweb.asm.MethodVisitor {
+            val mv = super.visitMethod(access, name, descriptor, signature, exceptions)
+            return object : org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9, mv) {
+                override fun visitLdcInsn(value: Any?) {
+                    if (value is String) {
+                        var v = value
+                        if (v.contains("(?:[^'\\\\]|\\\\.)*")) {
+                            v = v.replace("(?:[^'\\\\]|\\\\.)*", "(?:[^'\\\\]++|\\\\.)*+")
+                            changed = true
+                        }
+                        if (v.contains("(?:[^\"\\\\]|\\\\.)*")) {
+                            v = v.replace("(?:[^\"\\\\]|\\\\.)*", "(?:[^\"\\\\]++|\\\\.)*+")
+                            changed = true
+                        }
+                        super.visitLdcInsn(v)
+                    } else {
+                        super.visitLdcInsn(value)
+                    }
+                }
+            }
+        }
+    }
+    cr.accept(cv, 0)
+    return if (changed) cw.toByteArray() else classBytes
+}
+
 private fun loadExtension(params: JsonObject): JsonObject {
     val jarPath = params["jarPath"]?.jsonPrimitive?.content
         ?: throw IllegalArgumentException("Missing jarPath")
@@ -242,7 +292,7 @@ private fun loadExtension(params: JsonObject): JsonObject {
     val jarFile = File(jarPath)
     require(jarFile.isFile) { "Extension JAR not found: $jarPath" }
 
-    val cl = URLClassLoader(arrayOf(jarFile.toURI().toURL()), HttpSource::class.java.classLoader)
+    val cl = SafeRegexClassLoader(arrayOf(jarFile.toURI().toURL()), HttpSource::class.java.classLoader)
     classLoaders.add(cl)
 
     val cls = Class.forName(extClass, true, cl)

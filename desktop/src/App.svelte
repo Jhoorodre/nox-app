@@ -1202,6 +1202,7 @@
             sourceId: activeSourceId,
             mangaUrl: work.url,
             title: work.title || '',
+            memoJson: work.memoJson || null,
           }).catch(() => null);
       if (details) {
         const merged: any = { ...work };
@@ -1228,6 +1229,7 @@
           sourceId: activeSourceId,
           mangaUrl: work.url,
           title: work.title || '',
+          memoJson: work.memoJson || (selectedWork?.memoJson ?? null),
         });
         workChapters = Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : [];
       }
@@ -1402,6 +1404,7 @@
         sourceId: activeSourceId,
         chapterUrl: ch.url,
         chapterName: ch.name || '',
+        memoJson: ch.memoJson || null,
       });
       readerPages = Array.isArray(list) ? list : Array.isArray(list?.pages) ? list.pages : [];
       if (!incognitoMode && selectedWork?.title && selectedWork?.url) {

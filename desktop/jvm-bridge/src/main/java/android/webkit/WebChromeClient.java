@@ -8,4 +8,5 @@ public class WebChromeClient {
     public interface CustomViewCallback { void onCustomViewHidden(); }
     public void onShowCustomView(View view, CustomViewCallback callback) {}
     public void onHideCustomView() {}
+    public boolean onConsoleMessage(ConsoleMessage consoleMessage) { return false; }
 }

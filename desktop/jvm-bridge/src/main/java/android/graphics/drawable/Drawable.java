@@ -1,6 +1,7 @@
 package android.graphics.drawable;
 
+/** Minimal Android Drawable base stub. */
 public abstract class Drawable {
     public void setAlpha(int alpha) {}
-    public void setBounds(int left, int top, int right, int bottom) {}
+    public int getAlpha() { return 255; }
 }

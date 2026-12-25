@@ -288,6 +288,7 @@ pub fn build_worker_command(
     origin_data_dir: &Path,
     _ext_jars_dir: &Path,
     idle_sec: u64,
+    wv_rpc: Option<(&str, &str)>,
 ) -> Result<Command, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -300,6 +301,10 @@ pub fn build_worker_command(
         if let Ok(v) = std::env::var(k) {
             cmd.env(k, v);
         }
+    }
+    if let Some((url, token)) = wv_rpc {
+        cmd.env("NOX_WEBVIEW_RPC_URL", url);
+        cmd.env("NOX_WEBVIEW_RPC_TOKEN", token);
     }
     cmd.arg("-Dfile.encoding=UTF-8")
         .arg("-Xmx384m")
@@ -388,6 +393,7 @@ pub fn build_worker_command(
     origin_data_dir: &Path,
     ext_jars_dir: &Path,
     idle_sec: u64,
+    wv_rpc: Option<(&str, &str)>,
 ) -> Result<Command, String> {
     let bwrap = sandbox
         .bwrap_path
@@ -433,6 +439,12 @@ pub fn build_worker_command(
         "--setenv",
         "LC_ALL",
         "C.UTF-8",
+    ]);
+    if let Some((url, token)) = wv_rpc {
+        cmd.args(["--setenv", "NOX_WEBVIEW_RPC_URL", url]);
+        cmd.args(["--setenv", "NOX_WEBVIEW_RPC_TOKEN", token]);
+    }
+    cmd.args([
         "--",
         "/opt/nox-jre/bin/java",
         "-Dfile.encoding=UTF-8",
@@ -468,6 +480,7 @@ pub fn build_worker_command(
     _origin_data_dir: &Path,
     _ext_jars_dir: &Path,
     _idle_sec: u64,
+    _wv_rpc: Option<(&str, &str)>,
 ) -> Result<Command, String> {
     Err(format!("Sandbox indisponível: {}", sandbox.detail))
 }

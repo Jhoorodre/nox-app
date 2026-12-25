@@ -153,9 +153,12 @@ abstract class HttpSource : CatalogueSource {
             var out = uri.path ?: ""
             if (!uri.query.isNullOrEmpty()) out += "?${uri.query}"
             if (!uri.fragment.isNullOrEmpty()) out += "#${uri.fragment}"
+            if (out.isNotEmpty() && !out.startsWith("/") && !out.startsWith("?") && !out.startsWith("#") && !out.startsWith("http")) {
+                out = "/$out"
+            }
             out
         } catch (_: Exception) {
-            orig
+            if (orig.isNotEmpty() && !orig.startsWith("/") && !orig.startsWith("?") && !orig.startsWith("#") && !orig.startsWith("http")) "/$orig" else orig
         }
     }
 

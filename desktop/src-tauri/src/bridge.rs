@@ -99,6 +99,7 @@ pub struct BridgeManager {
     idle_sec: u64,
     max_warm_workers: usize,
     workers: Mutex<HashMap<String, Arc<Mutex<WorkerHandle>>>>,
+    wv_rpc: std::sync::Mutex<Option<crate::webview_rpc::WebViewRpcConfig>>,
 }
 
 fn sha256_file_hex(path: &Path) -> String {
@@ -138,7 +139,18 @@ impl BridgeManager {
             idle_sec,
             max_warm_workers,
             workers: Mutex::new(HashMap::new()),
+            wv_rpc: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn set_webview_rpc_config(&self, cfg: crate::webview_rpc::WebViewRpcConfig) {
+        if let Ok(mut g) = self.wv_rpc.lock() {
+            *g = Some(cfg);
+        }
+    }
+
+    fn get_webview_rpc_config(&self) -> Option<crate::webview_rpc::WebViewRpcConfig> {
+        self.wv_rpc.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn origin_hash(trust_origin: &str) -> String {
@@ -233,9 +245,12 @@ impl BridgeManager {
         let stderr_tail: Arc<Mutex<std::collections::VecDeque<String>>> =
             Arc::new(Mutex::new(std::collections::VecDeque::with_capacity(40)));
 
+        let wv_cfg = self.get_webview_rpc_config();
+        let wv_pair = wv_cfg.as_ref().map(|c| (c.url.as_str(), c.token.as_str()));
+
         #[cfg(not(target_os = "windows"))]
         let (child, stdin, stdout) = {
-            let mut cmd = build_worker_command(res, &self.sandbox, &origin_data, &ext_dir, self.idle_sec)?;
+            let mut cmd = build_worker_command(res, &self.sandbox, &origin_data, &ext_dir, self.idle_sec, wv_pair)?;
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -270,11 +285,17 @@ impl BridgeManager {
         let (child, stdin, stdout) = {
             std::fs::create_dir_all(&origin_data).map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&ext_dir).map_err(|e| e.to_string())?;
-            let args = vec![
+            let mut args = vec![
                 "-Dfile.encoding=UTF-8".into(),
                 "-Xmx256m".into(),
                 "-Xss8m".into(),
                 format!("-Duser.home={}", origin_data.display()),
+            ];
+            if let Some((url, token)) = wv_pair {
+                args.push(format!("-Dnox.wv.rpc.url={url}"));
+                args.push(format!("-Dnox.wv.rpc.token={token}"));
+            }
+            args.extend([
                 "-jar".into(),
                 res.bridge_jar.to_string_lossy().into_owned(),
                 "--serve".into(),
@@ -282,7 +303,7 @@ impl BridgeManager {
                 origin_data.to_string_lossy().into_owned(),
                 "--idle-sec".into(),
                 self.idle_sec.to_string(),
-            ];
+            ]);
             let mut proc = crate::win_appcontainer::spawn_jvm_in_appcontainer(
                 "ProjectNox.ExtWorker",
                 "Project Nox Extension Worker",

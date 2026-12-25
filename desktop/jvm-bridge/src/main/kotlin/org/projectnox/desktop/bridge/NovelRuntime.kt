@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 object NovelRuntime {
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(eu.kanade.tachiyomi.network.NoxDns)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -42,7 +43,10 @@ object NovelRuntime {
     fun httpFetch(url: String, method: String?, headersJson: String?, bodyStr: String?): String {
         val m = (method ?: "GET").uppercase()
         return try {
-            val reqBuilder = Request.Builder().url(url).header("User-Agent", DEFAULT_UA)
+            val reqBuilder = Request.Builder().url(url)
+                .header("User-Agent", DEFAULT_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
             var explicitCt: String? = null
             if (!headersJson.isNullOrBlank()) {
                 runCatching {
@@ -295,6 +299,8 @@ object NovelRuntime {
           var m = s.match(/^(https?:)\/\/([^\/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/i);
           this.protocol = m ? m[1] : 'https:';
           this.host = m ? m[2] : '';
+          this.hostname = this.host.split(':')[0];
+          this.port = this.host.indexOf(':') !== -1 ? this.host.split(':')[1] : '';
           this.origin = m ? (m[1] + '//' + m[2]) : '';
           this.pathname = m ? (m[3] || '/') : '/';
           this.search = m ? (m[4] || '') : '';
@@ -327,6 +333,109 @@ object NovelRuntime {
         }
         var fetch = __noxFetch;
 
+        // Proper JS DOM node wrapper so .attribs / .name / .type work without NativeJavaObject errors
+        function __noxWrapDomNode(el) {
+          if (!el) return null;
+          if (el._noxWrapped) return el;
+          var at = {};
+          try {
+            if (el.attributes) {
+              var attrs = el.attributes();
+              if (attrs) {
+                var it = attrs.iterator();
+                while (it.hasNext()) { var a = it.next(); at[String(a.getKey())] = String(a.getValue()); }
+              }
+            }
+          } catch (_e) {}
+          var nodeType = 'tag';
+          var tagName = '';
+          try { tagName = String(el.tagName ? el.tagName() : (el.nodeName ? el.nodeName() : '')).toLowerCase(); } catch (_e) {}
+          if (tagName === '#text') nodeType = 'text';
+          else if (tagName === '#comment') nodeType = 'comment';
+          else if (tagName === '#document' || tagName === '#root') nodeType = 'root';
+          return {
+            _noxWrapped: true,
+            _el: el,
+            type: nodeType,
+            name: tagName,
+            tagName: tagName,
+            attribs: at,
+            data: (nodeType === 'text' || nodeType === 'comment') ? String(el.text ? el.text() : '') : '',
+            select: function(s){ return el.select(s); },
+            text: function(){ return el.text ? String(el.text()) : ''; },
+            html: function(){ return el.html ? String(el.html()) : ''; },
+            outerHtml: function(){ return el.outerHtml ? String(el.outerHtml()) : ''; },
+            attr: function(n, v){ return v !== undefined ? el.attr(String(n), String(v)) : (el.hasAttr && el.hasAttr(String(n)) ? String(el.attr(String(n))) : undefined); },
+            hasAttr: function(n){ return el.hasAttr ? !!el.hasAttr(String(n)) : false; },
+            removeAttr: function(n){ if (el.removeAttr) el.removeAttr(String(n)); },
+            hasClass: function(c){ return el.hasClass ? !!el.hasClass(String(c)) : false; },
+            is: function(s){ return el.is ? !!el.is(String(s)) : false; },
+            remove: function(){ if (el.remove) el.remove(); },
+            empty: function(){ if (el.empty) el.empty(); },
+            before: function(h){ if (el.before) el.before(h); },
+            after: function(h){ if (el.after) el.after(h); },
+            append: function(h){ if (el.append) el.append(h); },
+            prepend: function(h){ if (el.prepend) el.prepend(h); },
+            closest: function(s){ return el.closest ? el.closest(String(s)) : null; },
+            siblingElements: function(){ return el.siblingElements ? el.siblingElements() : null; },
+            nextElementSibling: function(){ return el.nextElementSibling ? el.nextElementSibling() : null; },
+            previousElementSibling: function(){ return el.previousElementSibling ? el.previousElementSibling() : null; },
+            children: function(){ return el.children ? el.children() : null; },
+            parent: function(){ return el.parent ? el.parent() : null; }
+          };
+        }
+        var __noxStorageMap = {};
+        var __noxStorage = {
+          get: function(k) { return Object.prototype.hasOwnProperty.call(__noxStorageMap, String(k)) ? __noxStorageMap[String(k)] : undefined; },
+          set: function(k, v) { __noxStorageMap[String(k)] = v; },
+          delete: function(k) { delete __noxStorageMap[String(k)]; },
+          clearAll: function() { __noxStorageMap = {}; },
+          getAllKeys: function() { return Object.keys(__noxStorageMap); }
+        };
+        var localStorage = {
+          getItem: function(k) { var v = __noxStorage.get(k); return v === undefined ? null : String(v); },
+          setItem: function(k, v) { __noxStorage.set(k, String(v)); },
+          removeItem: function(k) { __noxStorage.delete(k); },
+          clear: function() { __noxStorage.clearAll(); }
+        };
+        var sessionStorage = localStorage;
+
+        function __noxHtmlParser2Walk(node, cbs) {
+          if (!node || !cbs) return;
+          var nn = '';
+          try { nn = String(node.nodeName ? node.nodeName() : '').toLowerCase(); } catch (_e) {}
+          if (nn === '#text') {
+            if (cbs.ontext) { try { cbs.ontext(String(node.getWholeText ? node.getWholeText() : node.text())); } catch (_e) {} }
+            return;
+          }
+          if (nn === '#comment') {
+            if (cbs.oncomment) { try { cbs.oncomment(String(node.getData ? node.getData() : '')); } catch (_e) {} }
+            return;
+          }
+          var isElem = (nn !== '#document' && nn !== '#root' && nn !== '');
+          if (isElem) {
+            var at = {};
+            try {
+              var attrs = node.attributes();
+              if (attrs) {
+                var it = attrs.iterator();
+                while (it.hasNext()) { var a = it.next(); at[String(a.getKey())] = String(a.getValue()); }
+              }
+            } catch (_e) {}
+            if (cbs.onopentag) { try { cbs.onopentag(nn, at); } catch (_e) {} }
+            if (cbs.onattribute) {
+              try { for (var ak in at) if (Object.prototype.hasOwnProperty.call(at, ak)) cbs.onattribute(ak, at[ak]); } catch (_e) {}
+            }
+          }
+          try {
+            var cnodes = node.childNodes ? node.childNodes() : null;
+            if (cnodes) {
+              for (var ci = 0; ci < cnodes.size(); ci++) __noxHtmlParser2Walk(cnodes.get(ci), cbs);
+            }
+          } catch (_e) {}
+          if (isElem && cbs.onclosetag) { try { cbs.onclosetag(nn); } catch (_e) {} }
+        }
+
         // Jsoup-backed Cheerio implementation
         function __noxCheerioLoad(html, opts) {
           var doc = __noxJava.jsoupParse(String(html || ''), '');
@@ -346,22 +455,36 @@ object NovelRuntime {
               _els: arr,
               find: function(sel) {
                 var out = [];
+                var s = String(sel || '').trim();
+                if (s.charAt(0) === '>') {
+                  var childSel = s.slice(1).trim();
+                  for (var i = 0; i < arr.length; i++) {
+                    var chs = arr[i].children();
+                    for (var j = 0; j < chs.size(); j++) {
+                      var ch = chs.get(j);
+                      if (!childSel || ch.is(childSel)) out.push(ch);
+                    }
+                  }
+                  return wrap(out);
+                }
                 for (var i = 0; i < arr.length; i++) {
-                  var f = arr[i].select(String(sel));
+                  var f = arr[i].select(s);
                   for (var j = 0; j < f.size(); j++) out.push(f.get(j));
                 }
                 return wrap(out);
               },
               each: function(fn) {
                 for (var i = 0; i < arr.length; i++) {
-                  if (fn.call(arr[i], i, arr[i]) === false) break;
+                  var wn = __noxWrapDomNode(arr[i]);
+                  if (fn.call(wn, i, wn) === false) break;
                 }
                 return obj;
               },
               map: function(fn) {
                 var out = [];
                 for (var i = 0; i < arr.length; i++) {
-                  var r = fn.call(arr[i], i, arr[i]);
+                  var wn = __noxWrapDomNode(arr[i]);
+                  var r = fn.call(wn, i, wn);
                   if (r !== null && r !== undefined) out.push(r);
                 }
                 var mapped = wrap([]);
@@ -372,16 +495,23 @@ object NovelRuntime {
               filter: function(sel) {
                 var out = [];
                 for (var i = 0; i < arr.length; i++) {
-                  if (typeof sel === 'function') { if (sel.call(arr[i], i, arr[i])) out.push(arr[i]); }
-                  else if (arr[i].is(String(sel))) out.push(arr[i]);
+                  if (typeof sel === 'function') {
+                    var wn = __noxWrapDomNode(arr[i]);
+                    if (sel.call(wn, i, wn)) out.push(arr[i]);
+                  } else if (arr[i].is(String(sel))) {
+                    out.push(arr[i]);
+                  }
                 }
                 return wrap(out);
               },
               first: function() { return wrap(arr.length > 0 ? [arr[0]] : []); },
               last: function() { return wrap(arr.length > 0 ? [arr[arr.length - 1]] : []); },
               eq: function(idx) { var i = idx < 0 ? arr.length + idx : idx; return wrap(arr[i] ? [arr[i]] : []); },
-              get: function(idx) { return idx === undefined ? arr : arr[idx]; },
-              toArray: function() { return arr; },
+              get: function(idx) {
+                if (idx === undefined) return arr.map(__noxWrapDomNode);
+                return __noxWrapDomNode(arr[idx]);
+              },
+              toArray: function() { return arr.map(__noxWrapDomNode); },
               text: function() {
                 var s = '';
                 for (var i = 0; i < arr.length; i++) s += String(arr[i].text());
@@ -397,6 +527,25 @@ object NovelRuntime {
                 var el = arr[0];
                 if (!el.hasAttr(String(name))) return undefined;
                 return String(el.attr(String(name)));
+              },
+              removeAttr: function(name) {
+                for (var i = 0; i < arr.length; i++) {
+                  if (arr[i].removeAttr) arr[i].removeAttr(String(name));
+                }
+                return obj;
+              },
+              parents: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var ps = arr[i].parents ? arr[i].parents() : null;
+                  if (ps) {
+                    for (var j = 0; j < ps.size(); j++) {
+                      var p = ps.get(j);
+                      if (!sel || p.is(String(sel))) out.push(p);
+                    }
+                  }
+                }
+                return wrap(out);
               },
               data: function(name) { return obj.attr('data-' + String(name)); },
               val: function() { return obj.attr('value') || ''; },
@@ -481,14 +630,20 @@ object NovelRuntime {
                 for (var i = 0; i < arr.length; i++) { var p = arr[i].parent(); if (p) out.push(p); }
                 return wrap(out);
               },
-              next: function() {
+              next: function(sel) {
                 var out = [];
-                for (var i = 0; i < arr.length; i++) { var n = arr[i].nextElementSibling(); if (n) out.push(n); }
+                for (var i = 0; i < arr.length; i++) {
+                  var n = arr[i].nextElementSibling();
+                  if (n && (!sel || n.is(String(sel)))) out.push(n);
+                }
                 return wrap(out);
               },
-              prev: function() {
+              prev: function(sel) {
                 var out = [];
-                for (var i = 0; i < arr.length; i++) { var n = arr[i].previousElementSibling(); if (n) out.push(n); }
+                for (var i = 0; i < arr.length; i++) {
+                  var n = arr[i].previousElementSibling();
+                  if (n && (!sel || n.is(String(sel)))) out.push(n);
+                }
                 return wrap(out);
               },
               contents: function() { return obj.children(); },
@@ -499,19 +654,7 @@ object NovelRuntime {
               removeClass: function(){ return obj; }
             };
             for (var k = 0; k < arr.length; k++) {
-              var rawEl = arr[k];
-              if (rawEl && !rawEl.attribs && rawEl.attributes) {
-                try {
-                  var at = {};
-                  var attrs = rawEl.attributes();
-                  if (attrs) {
-                    var it = attrs.iterator();
-                    while (it.hasNext()) { var a = it.next(); at[String(a.getKey())] = String(a.getValue()); }
-                  }
-                  rawEl.attribs = at;
-                } catch (_e) {}
-              }
-              obj[k] = rawEl;
+              obj[k] = __noxWrapDomNode(arr[k]);
             }
             return obj;
           }
@@ -527,6 +670,7 @@ object NovelRuntime {
               return wrap(doc.select(s));
             }
             if (sel._els) return sel;
+            if (sel._el) return wrap([sel._el]);
             return wrap(sel);
           };
           dollar.html = function(el) {
@@ -579,11 +723,25 @@ object NovelRuntime {
             }
           };
           if (name === '@libs/isAbsoluteUrl') return { isUrlAbsolute: function(u){ return /^https?:\/\//i.test(String(u || '')); } };
+          if (name === '@libs/storage') return { storage: __noxStorage, localStorage: localStorage, sessionStorage: sessionStorage };
           if (name === '@libs/defaultCover') return { defaultCover: '' };
           if (name === 'dayjs' || String(name).indexOf('dayjs/') === 0) return __makeDayjs;
           if (name === 'urlencode') return { encode: __noxJava.encodeUriSafe, decode: __noxJava.decodeUriSafe };
           if (name === 'htmlparser2') {
-            return { Parser: function(cbs){ this._cbs = cbs; this._buf = ''; this.write = function(s){ this._buf += s; }; this.end = function(){}; } };
+            return {
+              Parser: function(cbs) {
+                this._cbs = cbs || {};
+                this._buf = '';
+                this.write = function(s) { this._buf += String(s || ''); };
+                this.end = function(s) {
+                  if (s !== undefined) this._buf += String(s || '');
+                  var doc = __noxJava.jsoupParse(this._buf, '');
+                  var body = doc.body();
+                  __noxHtmlParser2Walk(body, this._cbs);
+                  if (this._cbs.onend) { try { this._cbs.onend(); } catch (_e) {} }
+                };
+              }
+            };
           }
           return {};
         }

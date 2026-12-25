@@ -18,6 +18,7 @@ mod trackers;
 mod translation;
 mod updater;
 mod webview;
+mod webview_rpc;
 #[cfg(target_os = "windows")]
 mod win_appcontainer;
 
@@ -1150,14 +1151,13 @@ async fn get_manga_details(
     source_id: String,
     manga_url: String,
     title: String,
+    memo_json: Option<String>,
 ) -> Result<Value, String> {
-    call_ext(
-        &state,
-        &pkg_name,
-        "manga_details",
-        json!({ "sourceId": source_id, "mangaUrl": manga_url, "title": title }),
-    )
-    .await
+    let mut params = json!({ "sourceId": source_id, "mangaUrl": manga_url, "title": title });
+    if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
+        params["memoJson"] = json!(m);
+    }
+    call_ext(&state, &pkg_name, "manga_details", params).await
 }
 
 #[tauri::command]
@@ -1167,14 +1167,13 @@ async fn get_chapter_list(
     source_id: String,
     manga_url: String,
     title: String,
+    memo_json: Option<String>,
 ) -> Result<Value, String> {
-    call_ext(
-        &state,
-        &pkg_name,
-        "chapter_list",
-        json!({ "sourceId": source_id, "mangaUrl": manga_url, "title": title }),
-    )
-    .await
+    let mut params = json!({ "sourceId": source_id, "mangaUrl": manga_url, "title": title });
+    if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
+        params["memoJson"] = json!(m);
+    }
+    call_ext(&state, &pkg_name, "chapter_list", params).await
 }
 
 #[tauri::command]
@@ -1184,14 +1183,13 @@ async fn get_page_list(
     source_id: String,
     chapter_url: String,
     chapter_name: String,
+    memo_json: Option<String>,
 ) -> Result<Value, String> {
-    call_ext(
-        &state,
-        &pkg_name,
-        "page_list",
-        json!({ "sourceId": source_id, "chapterUrl": chapter_url, "chapterName": chapter_name }),
-    )
-    .await
+    let mut params = json!({ "sourceId": source_id, "chapterUrl": chapter_url, "chapterName": chapter_name });
+    if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
+        params["memoJson"] = json!(m);
+    }
+    call_ext(&state, &pkg_name, "page_list", params).await
 }
 
 #[tauri::command]
@@ -2776,7 +2774,7 @@ async fn download_chapter_offline(
     chapter_url: String,
     save_as_cbz: Option<bool>,
 ) -> Result<Value, String> {
-    let pages_val = get_page_list(state.clone(), pkg_name.clone(), source_id.clone(), chapter_url, chapter_name.clone()).await?;
+    let pages_val = get_page_list(state.clone(), pkg_name.clone(), source_id.clone(), chapter_url, chapter_name.clone(), None).await?;
     let pages_arr = pages_val
         .get("pages")
         .and_then(|v| v.as_array())
@@ -2864,7 +2862,13 @@ pub fn run() {
     let sync_for_exit = sync.clone();
     let resources = resolve_resources().ok();
     let bridge = Arc::new(BridgeManager::new(data_root.clone(), resources));
+    let bridge_for_setup = bridge.clone();
     let bridge_for_exit = bridge.clone();
+    let data_root_for_wv = data_root.clone();
+    let wv_rpc_slot: Arc<tokio::sync::Mutex<Option<Arc<webview_rpc::WebViewRpcServer>>>> =
+        Arc::new(tokio::sync::Mutex::new(None));
+    let wv_rpc_for_setup = wv_rpc_slot.clone();
+    let wv_rpc_for_exit = wv_rpc_slot.clone();
     let mpv = Arc::new(EmbeddedMpvController::new());
     let ocr = Arc::new(DesktopOcrService::new());
     let tdlib = Arc::new(telegram::TdlibClient::new(data_root.join("tdlib_session")));
@@ -2879,6 +2883,19 @@ pub fn run() {
     tauri::Builder::default()
         .setup(move |app| {
             sync_for_setup.start_background();
+            let app_handle_wv = app.handle().clone();
+            let dr_wv = data_root_for_wv.clone();
+            let b_wv = bridge_for_setup.clone();
+            let slot_wv = wv_rpc_for_setup.clone();
+            tauri::async_runtime::spawn(async move {
+                match webview_rpc::WebViewRpcServer::start(app_handle_wv, dr_wv).await {
+                    Ok(srv) => {
+                        b_wv.set_webview_rpc_config(srv.config());
+                        *slot_wv.lock().await = Some(srv);
+                    }
+                    Err(e) => eprintln!("[NOX] WebView RPC server disabled: {e}"),
+                }
+            });
             #[cfg(target_os = "windows")]
             if let Some(win) = app.get_webview_window("main") {
                 if let Ok(hwnd) = win.hwnd() {
@@ -3132,11 +3149,15 @@ pub fn run() {
                 let m = mpv_for_exit.clone();
                 let tor = torrent_for_exit.clone();
                 let sy = sync_for_exit.clone();
+                let wv = wv_rpc_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
                     sy.stop_background();
                     m.shutdown();
                     tor.stop_all().await;
                     b.shutdown_all().await;
+                    if let Some(srv) = wv.lock().await.take() {
+                        srv.shutdown().await;
+                    }
                 });
             }
         });

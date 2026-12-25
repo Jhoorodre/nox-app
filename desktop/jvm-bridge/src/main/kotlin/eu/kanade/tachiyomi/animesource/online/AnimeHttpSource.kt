@@ -160,9 +160,12 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
             var out = uri.rawPath ?: orig
             if (uri.rawQuery != null) out += "?${uri.rawQuery}"
             if (uri.rawFragment != null) out += "#${uri.rawFragment}"
+            if (out.isNotEmpty() && !out.startsWith("/") && !out.startsWith("?") && !out.startsWith("#") && !out.startsWith("http")) {
+                out = "/$out"
+            }
             out
         } catch (_: Exception) {
-            orig
+            if (orig.isNotEmpty() && !orig.startsWith("/") && !orig.startsWith("?") && !orig.startsWith("#") && !orig.startsWith("http")) "/$orig" else orig
         }
     }
 
