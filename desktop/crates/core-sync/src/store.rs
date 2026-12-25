@@ -814,3 +814,51 @@ fn is_newer(incoming: &RevisionMeta, cur_lamport: u64, cur_ts: i64, cur_device: 
     (incoming.lamport, incoming.updated_at_ms, incoming.updated_by_device.as_str())
         > (cur_lamport, cur_ts, cur_device)
 }
+
+#[cfg(test)]
+mod issue94_tests {
+    use super::*;
+
+    #[test]
+    fn issue94_sync_preserves_homonymous_manga_and_anime_tomato() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SyncStore::open(&dir.path().join("sync_issue94.db"), &dir.path().join("snaps")).unwrap();
+
+        let manga_ext = ExtensionRef {
+            pkg_name: "eu.kanade.tachiyomi.extension.pt.tomato".into(),
+            content_type: ContentType::Manga,
+            source_ids: vec![3298973071492789784],
+            repo_url: "https://raw.githubusercontent.com/ProjectNox-org/manga-extensoes/repo/index.min.json".into(),
+            version_name: "1.6.2".into(),
+            enabled: true,
+            revision: RevisionMeta {
+                lamport: 1,
+                updated_at_ms: 1_700_000_000_001,
+                updated_by_device: "android-1".into(),
+                deleted: false,
+            },
+        };
+        let anime_ext = ExtensionRef {
+            pkg_name: "eu.kanade.tachiyomi.animeextension.pt.tomato".into(),
+            content_type: ContentType::Anime,
+            source_ids: vec![3298973071492789784],
+            repo_url: "https://raw.githubusercontent.com/ProjectNox-org/anime-extensoes/repo/index.min.json".into(),
+            version_name: "16.19".into(),
+            enabled: true,
+            revision: RevisionMeta {
+                lamport: 2,
+                updated_at_ms: 1_700_000_000_002,
+                updated_by_device: "android-1".into(),
+                deleted: false,
+            },
+        };
+
+        assert!(store.put_extension(&manga_ext, true).unwrap());
+        assert!(store.put_extension(&anime_ext, true).unwrap());
+
+        let exts = store.list_extensions(false).unwrap();
+        assert_eq!(exts.len(), 2, "Both Tomato Manga and Tomato Anime must coexist after sync");
+        assert!(exts.iter().any(|e| e.pkg_name == "eu.kanade.tachiyomi.extension.pt.tomato" && e.content_type == ContentType::Manga));
+        assert!(exts.iter().any(|e| e.pkg_name == "eu.kanade.tachiyomi.animeextension.pt.tomato" && e.content_type == ContentType::Anime));
+    }
+}

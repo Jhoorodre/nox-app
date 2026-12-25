@@ -194,7 +194,8 @@
   let historyScrollTop = 0;
 
   function activeNovelPluginUrl(): string {
-    const ext = installed.find((e) => e.pkgName === activeExtPkg || e.sources.some((s) => s.id === activeSourceId));
+    const ext = installed.find((e) => e.pkgName === activeExtPkg)
+      || installed.find((e) => (e.mediaType || 'manga') === 'novel' && e.sources.some((s) => s.id === activeSourceId));
     return ext?.repoUrl || ext?.jarPath || '';
   }
 
@@ -1433,9 +1434,10 @@
     if (scrollEl) historyScrollTop = scrollEl.scrollTop;
     activeExtPkg = h.sourcePkg;
     activeSourceId = h.sourceId;
-    const extObj = installed.find((e) => e.pkgName === h.sourcePkg || e.sources.some((s) => s.id === h.sourceId));
-    activeSourceName = extObj?.name || h.sourcePkg.split('.').pop() || 'Fonte';
     const targetMedia = (h.contentType === 'anime' || h.contentType === 'novel' ? h.contentType : 'manga') as MediaTab;
+    const extObj = installed.find((e) => e.pkgName === h.sourcePkg)
+      || installed.find((e) => (e.mediaType || 'manga') === targetMedia && e.sources.some((s) => s.id === h.sourceId));
+    activeSourceName = extObj?.name || h.sourcePkg.split('.').pop() || 'Fonte';
     mediaTab = targetMedia;
     selectedWork = {
       title: h.mangaTitle,
@@ -1655,7 +1657,8 @@
             {#each filteredLibrary as item}
               <button class="media-card" onclick={() => {
                 pushNavHistory();
-                const matchExt = installed.find((ex) => ex.sources.some((s) => String(s.id) === String(item.sourceId)));
+                const itemMedia = item.contentType || mediaTab || 'manga';
+                const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
                 if (matchExt) {
                   activeExtPkg = matchExt.pkgName;
                   activeSourceId = String(item.sourceId);

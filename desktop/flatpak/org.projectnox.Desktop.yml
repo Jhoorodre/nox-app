@@ -19,11 +19,17 @@ modules:
   - name: project-nox-desktop
     buildsystem: simple
     build-commands:
-      - install -Dm755 project-nox-desktop /app/bin/project-nox-desktop
-      - install -Dm755 libtdjson.so /app/lib/libtdjson.so
-      - cp -a resources /app/share/project-nox-desktop/
+      - install -Dm755 usr/bin/project-nox-desktop /app/bin/project-nox-desktop
+      - install -Dm755 usr/bin/bwrap /app/bin/bwrap
+      - mkdir -p /app/lib
+      - cp -a usr/lib/mpv /app/lib/mpv
+      - cp -a usr/lib/bwrap /app/lib/bwrap
+      - install -Dm755 usr/share/project-nox-desktop/resources/tdlib/libtdjson.so /app/lib/libtdjson.so
+      - mkdir -p /app/share/project-nox-desktop
+      - cp -a usr/share/project-nox-desktop/resources /app/share/project-nox-desktop/resources
       - install -Dm644 project-nox-desktop.desktop /app/share/applications/org.projectnox.Desktop.desktop
+      - sed -i 's/^Icon=.*/Icon=org.projectnox.Desktop/' /app/share/applications/org.projectnox.Desktop.desktop
       - install -Dm644 project-nox-desktop.png /app/share/icons/hicolor/256x256/apps/org.projectnox.Desktop.png
     sources:
       - type: dir
-        path: ../release-linux/AppDir-glibc235/usr/share/project-nox-desktop/resources
+        path: ../release-linux/AppDir-glibc235

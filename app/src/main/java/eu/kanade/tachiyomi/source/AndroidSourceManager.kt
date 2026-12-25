@@ -124,6 +124,10 @@ class AndroidSourceManager(
         }
 
         scope.launch {
+            migrateLegacyCollidingAnimeRows()
+        }
+
+        scope.launch {
             combine(
                 extensionManager.installedExtensionsFlow,
                 novelExtensionManager.installedExtensions,
@@ -135,9 +139,14 @@ class AndroidSourceManager(
                 val nextLegacyAliases = HashMap<Long, Source>(32)
 
                 mangaExtensions.forEach { extension ->
-                    extension.sources.forEach {
+                    extension.sources.forEach { rawSource ->
                         try {
-                            val isAnime = it is eu.kanade.tachiyomi.animesource.AnimeSource
+                            val isAnime = rawSource is eu.kanade.tachiyomi.animesource.AnimeSource || extension.isAnime
+                            val it = if (isAnime) {
+                                eu.kanade.tachiyomi.animesource.online.wrapAnimeSourceIfNeeded(rawSource)
+                            } else {
+                                rawSource
+                            }
                             val existing = mutableMap[it.id]
                             if (existing != null && (existing is eu.kanade.tachiyomi.animesource.AnimeSource) != isAnime) {
                                 logcat(LogPriority.WARN) {
@@ -156,7 +165,7 @@ class AndroidSourceManager(
                             val bucket = if (isAnime) "Anime" else "Manga"
                             updatedFastMeta[it.id] = FastSourceMeta(bucket, it.lang, it.name)
                         } catch (e: Throwable) {
-                            logcat(LogPriority.ERROR, e) { "Failed to register source ${it.name}" }
+                            logcat(LogPriority.ERROR, e) { "Failed to register source ${rawSource.name}" }
                         }
                     }
                 }
@@ -206,6 +215,39 @@ class AndroidSourceManager(
                     persistFastMetaChanges(updatedFastMeta)
                 }
             }
+        }
+    }
+
+    private suspend fun migrateLegacyCollidingAnimeRows() {
+        runCatching {
+            val prefs = context.getSharedPreferences(FAST_META_PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(MIGRATION_ISSUE94_KEY, false)) return
+            val mediaRepo = Injekt.get<tachiyomi.domain.manga.repository.EntryMediaTypeRepository>()
+            val mangaRepo = Injekt.get<tachiyomi.domain.manga.repository.MangaRepository>()
+            val allTypes = mediaRepo.all()
+            var migrated = 0
+            for ((mangaId, contentType) in allTypes) {
+                if (contentType != tachiyomi.domain.merge.model.ContentType.ANIME) continue
+                val row = runCatching { mangaRepo.getMangaById(mangaId) }.getOrNull() ?: continue
+                if (row.source > 0L) {
+                    val namespaced = eu.kanade.tachiyomi.animesource.online.AnimeHttpSource.toAnimeSourceId(row.source)
+                    if (namespaced != row.source) {
+                        mangaRepo.update(
+                            tachiyomi.domain.manga.model.MangaUpdate(
+                                id = mangaId,
+                                source = namespaced,
+                            ),
+                        )
+                        migrated++
+                    }
+                }
+            }
+            prefs.edit().putBoolean(MIGRATION_ISSUE94_KEY, true).apply()
+            if (migrated > 0) {
+                logcat(LogPriority.INFO) { "Issue #94 migration: namespaced $migrated legacy anime rows without altering manga rows" }
+            }
+        }.onFailure { e ->
+            logcat(LogPriority.WARN, e) { "Issue #94 migration skipped/deferred" }
         }
     }
 
@@ -357,5 +399,6 @@ class AndroidSourceManager(
 
     companion object {
         private const val FAST_META_PREFS_NAME = "source_fast_meta_v1"
+        private const val MIGRATION_ISSUE94_KEY = "migrated_issue94_anime_ids_v1"
     }
 }

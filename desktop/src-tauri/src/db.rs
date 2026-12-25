@@ -1387,4 +1387,115 @@ mod tests {
             read_at: String::new(),
         }).is_err());
     }
+
+    #[test]
+    fn issue94_tomato_manga_and_anime_coexist_independently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = AppDb::open(&tmp.path().join("nox_issue94.db")).unwrap();
+        let shared_sid = "3298973071492789784";
+
+        let tomato_manga = InstalledExtension {
+            pkg_name: "eu.kanade.tachiyomi.extension.pt.tomato".into(),
+            name: "Tomato".into(),
+            version_name: "1.6.2".into(),
+            version_code: 106002,
+            apk_sha256: "deadbeef".into(),
+            trust_origin: "raw.githubusercontent.com:eu.kanade.tachiyomi.extension.pt.tomato".into(),
+            jar_path: "/tmp/tomato_manga.jar".into(),
+            ext_class: "keiyoushi.source.Generated".into(),
+            repo_url: "https://raw.githubusercontent.com/ProjectNox-org/manga-extensoes/repo/index.min.json".into(),
+            sources: vec![RepoSource {
+                id: shared_sid.into(),
+                name: "Tomato".into(),
+                lang: "pt-BR".into(),
+                base_url: "https://prod-api.tomatoanimes.com".into(),
+            }],
+            installed_at: "2026-12-25T00:00:00Z".into(),
+            icon_url: String::new(),
+            icon_path: String::new(),
+            media_type: "manga".into(),
+            is_nsfw: true,
+            bridge_sha256: "test".into(),
+            converter_version: 2,
+        };
+        let tomato_anime = InstalledExtension {
+            pkg_name: "eu.kanade.tachiyomi.animeextension.pt.tomato".into(),
+            name: "Tomato".into(),
+            version_name: "16.19".into(),
+            version_code: 19,
+            apk_sha256: "cafebabe".into(),
+            trust_origin: "raw.githubusercontent.com:eu.kanade.tachiyomi.animeextension.pt.tomato".into(),
+            jar_path: "/tmp/tomato_anime.jar".into(),
+            ext_class: ".ExtensionGenerated".into(),
+            repo_url: "https://raw.githubusercontent.com/ProjectNox-org/anime-extensoes/repo/index.min.json".into(),
+            sources: vec![RepoSource {
+                id: shared_sid.into(),
+                name: "Tomato".into(),
+                lang: "pt-BR".into(),
+                base_url: "https://prod-api.tomatoanimes.com".into(),
+            }],
+            installed_at: "2026-12-25T00:00:01Z".into(),
+            icon_url: String::new(),
+            icon_path: String::new(),
+            media_type: "anime".into(),
+            is_nsfw: false,
+            bridge_sha256: "test".into(),
+            converter_version: 2,
+        };
+
+        // Scenario 1 (Manga -> Anime) & Scenario 2 (Anime -> Manga)
+        db.upsert_extension(&tomato_manga).unwrap();
+        db.upsert_extension(&tomato_anime).unwrap();
+        assert_eq!(db.list_extensions_by_media(Some("manga")).unwrap().len(), 1);
+        assert_eq!(db.list_extensions_by_media(Some("anime")).unwrap().len(), 1);
+        assert_eq!(db.list_extensions().unwrap().len(), 2);
+
+        // Scenario 6: Separate reading_history despite identical source_id
+        db.record_history(&HistoryEntryDto {
+            content_type: "manga".into(),
+            manga_title: "Tomato Manga Work".into(),
+            manga_url: "/m/1".into(),
+            chapter_name: "Cap 1".into(),
+            chapter_url: "/m/1/c1".into(),
+            source_pkg: tomato_manga.pkg_name.clone(),
+            source_id: shared_sid.into(),
+            cover_url: None,
+            page_index: 3,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            read_at: "2026-12-25T01:00:00Z".into(),
+        }).unwrap();
+        db.record_history(&HistoryEntryDto {
+            content_type: "anime".into(),
+            manga_title: "Tomato Anime Work".into(),
+            manga_url: "/a/1".into(),
+            chapter_name: "Ep 1".into(),
+            chapter_url: "/a/1/e1".into(),
+            source_pkg: tomato_anime.pkg_name.clone(),
+            source_id: shared_sid.into(),
+            cover_url: None,
+            page_index: 0,
+            position_sec: 42.5,
+            duration_sec: 1400.0,
+            read_at: "2026-12-25T01:05:00Z".into(),
+        }).unwrap();
+        assert_eq!(db.list_history(Some("manga")).unwrap().len(), 1);
+        assert_eq!(db.list_history(Some("anime")).unwrap().len(), 1);
+        assert_eq!(db.list_history(Some("manga")).unwrap()[0].manga_title, "Tomato Manga Work");
+        assert_eq!(db.list_history(Some("anime")).unwrap()[0].manga_title, "Tomato Anime Work");
+
+        // Scenario 4: Independent update of Manga does not affect Anime
+        let mut manga_v2 = tomato_manga.clone();
+        manga_v2.version_name = "1.6.3".into();
+        manga_v2.version_code = 106003;
+        db.upsert_extension(&manga_v2).unwrap();
+        assert_eq!(db.get_extension(&tomato_manga.pkg_name).unwrap().version_name, "1.6.3");
+        assert_eq!(db.get_extension(&tomato_anime.pkg_name).unwrap().version_name, "16.19");
+
+        // Scenario 5: Independent uninstall of Anime leaves Manga intact
+        db.remove_extension(&tomato_anime.pkg_name).unwrap();
+        assert!(db.get_extension(&tomato_anime.pkg_name).is_err());
+        assert_eq!(db.get_extension(&tomato_manga.pkg_name).unwrap().media_type, "manga");
+        assert_eq!(db.list_history(Some("manga")).unwrap().len(), 1);
+    }
 }

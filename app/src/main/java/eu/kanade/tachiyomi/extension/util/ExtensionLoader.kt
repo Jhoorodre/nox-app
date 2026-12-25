@@ -539,6 +539,13 @@ internal object ExtensionLoader {
                         }
                     }
                 }
+                .map { loadedSource ->
+                    if (isAnime) {
+                        eu.kanade.tachiyomi.animesource.online.wrapAnimeSourceIfNeeded(loadedSource)
+                    } else {
+                        loadedSource
+                    }
+                }
 
             val langs = sources.map { it.lang }.toSet()
             val lang = when (langs.size) {

@@ -635,13 +635,33 @@ private fun fetchImage(params: JsonObject): JsonObject {
     }
 }
 
+private fun resolveSourceByMedia(params: JsonObject): Any {
+    val rawId = params["sourceId"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing sourceId")
+    val sid = rawId.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId: $rawId")
+    val mediaType = params["mediaType"]?.jsonPrimitive?.content?.lowercase().orEmpty()
+    val preferred = if (mediaType == "anime") {
+        loadedAnimeSources[sid] ?: loadedSources[sid]
+    } else {
+        loadedSources[sid] ?: loadedAnimeSources[sid]
+    }
+    return preferred ?: throw IllegalStateException("Source $sid ($mediaType) not loaded")
+}
+
 private fun fetchCover(params: JsonObject): JsonObject {
     val rawId = params["sourceId"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing sourceId")
     val sid = rawId.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId: $rawId")
-    val mangaSource = loadedSources[sid]
-    val animeSource = loadedAnimeSources[sid]
+    val mediaType = params["mediaType"]?.jsonPrimitive?.content?.lowercase().orEmpty()
+    val mangaSource: Source?
+    val animeSource: AnimeSource?
+    if (mediaType == "anime") {
+        animeSource = loadedAnimeSources[sid]
+        mangaSource = if (animeSource == null) loadedSources[sid] else null
+    } else {
+        mangaSource = loadedSources[sid]
+        animeSource = if (mangaSource == null) loadedAnimeSources[sid] else null
+    }
     if (mangaSource == null && animeSource == null) {
-        throw IllegalStateException("Source $sid not loaded (manga or anime)")
+        throw IllegalStateException("Source $sid ($mediaType) not loaded (manga or anime)")
     }
     val rawUrl = params["url"]?.jsonPrimitive?.content?.trim().orEmpty()
     require(rawUrl.isNotEmpty()) { "Empty cover URL" }
@@ -730,9 +750,15 @@ private fun detectImageMime(bytes: ByteArray): String? {
 }
 
 private fun getSourcePreferencesRpc(params: JsonObject): JsonObject {
-    val source = requireSource(params)
-    val baseUrl = if (source is HttpSource) source.baseUrl else ""
-    if (source !is ConfigurableSource) {
+    val source = resolveSourceByMedia(params)
+    val baseUrl = when (source) {
+        is HttpSource -> source.baseUrl
+        is AnimeHttpSource -> source.baseUrl
+        else -> ""
+    }
+    val isCfgManga = source is ConfigurableSource
+    val isCfgAnime = source is ConfigurableAnimeSource
+    if (!isCfgManga && !isCfgAnime) {
         return buildJsonObject {
             put("configurable", false)
             put("baseUrl", baseUrl)
@@ -741,9 +767,19 @@ private fun getSourcePreferencesRpc(params: JsonObject): JsonObject {
     }
     val app = InjektRegistry.get<Application>(Application::class.java)
     val screen = PreferenceScreen(app)
-    val prefs = source.getSourcePreferences()
-    runCatching { source.setupPreferenceScreen(screen) }.onFailure { err ->
-        System.err.println("[BRIDGE] setupPreferenceScreen error for source ${source.id}: ${err::class.simpleName}: ${err.message}")
+    val prefs = when (source) {
+        is ConfigurableSource -> source.getSourcePreferences()
+        is ConfigurableAnimeSource -> source.getSourcePreferences()
+        else -> throw IllegalStateException("Unreachable")
+    }
+    runCatching {
+        when (source) {
+            is ConfigurableSource -> source.setupPreferenceScreen(screen)
+            is ConfigurableAnimeSource -> source.setupPreferenceScreen(screen)
+        }
+    }.onFailure { err ->
+        val sid = params["sourceId"]?.jsonPrimitive?.content ?: "?"
+        System.err.println("[BRIDGE] setupPreferenceScreen error for source $sid: ${err::class.simpleName}: ${err.message}")
     }
     val arr = buildJsonArray {
         for (p in screen.preferences) {
@@ -850,17 +886,29 @@ private fun getSourcePreferencesRpc(params: JsonObject): JsonObject {
 }
 
 private fun setSourcePreferenceRpc(params: JsonObject): JsonObject {
-    val source = requireSource(params)
-    if (source !is ConfigurableSource) {
-        throw IllegalArgumentException("Source ${source.id} is not configurable")
+    val source = resolveSourceByMedia(params)
+    val isCfgManga = source is ConfigurableSource
+    val isCfgAnime = source is ConfigurableAnimeSource
+    if (!isCfgManga && !isCfgAnime) {
+        val sid = params["sourceId"]?.jsonPrimitive?.content ?: "?"
+        throw IllegalArgumentException("Source $sid is not configurable")
     }
     val key = params["key"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing key")
     val type = params["type"]?.jsonPrimitive?.content ?: "string"
     val valueEl = params["value"] ?: JsonNull
-    val prefs = source.getSourcePreferences()
+    val prefs = when (source) {
+        is ConfigurableSource -> source.getSourcePreferences()
+        is ConfigurableAnimeSource -> source.getSourcePreferences()
+        else -> throw IllegalStateException("Unreachable")
+    }
     val app = InjektRegistry.get<Application>(Application::class.java)
     val screen = PreferenceScreen(app)
-    runCatching { source.setupPreferenceScreen(screen) }
+    runCatching {
+        when (source) {
+            is ConfigurableSource -> source.setupPreferenceScreen(screen)
+            is ConfigurableAnimeSource -> source.setupPreferenceScreen(screen)
+        }
+    }
     val prefObj: Preference? = screen.preferences.firstOrNull { it.key == key }
     val newValObj: Any = when (type) {
         "switch", "checkbox", "boolean" -> valueEl.jsonPrimitive.booleanOrNull ?: false

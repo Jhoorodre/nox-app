@@ -122,11 +122,26 @@ class ExtensionManager(
 
     fun getExtensionPackage(sourceId: Long): String? {
         sourceIdToPkgCache[sourceId]?.let { return it }
-        val altAnimeId = if (sourceId > 0L) sourceId or Long.MIN_VALUE else sourceId
-        return installedExtensionsFlow.value.find { extension ->
+        val all = installedExtensionsFlow.value
+        val exactMatch = all.find { extension ->
             extension.sources.any {
                 try {
-                    it.id == sourceId || (altAnimeId != sourceId && it.id == altAnimeId)
+                    it.id == sourceId
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+        if (exactMatch != null) {
+            sourceIdToPkgCache[sourceId] = exactMatch.pkgName
+            return exactMatch.pkgName
+        }
+        val altAnimeId = if (sourceId > 0L) sourceId or Long.MIN_VALUE else sourceId
+        if (altAnimeId == sourceId) return null
+        return all.find { extension ->
+            extension.sources.any {
+                try {
+                    it.id == altAnimeId
                 } catch (_: Throwable) {
                     false
                 }
@@ -159,13 +174,24 @@ class ExtensionManager(
             extensions.find { extension ->
                 extension.sources.any {
                     try {
-                        it.id == sourceId || (altAnimeId != sourceId && it.id == altAnimeId)
+                        it.id == sourceId
                     } catch (_: Throwable) {
                         false
                     }
                 }
+            }?.pkgName ?: if (altAnimeId != sourceId) {
+                extensions.find { extension ->
+                    extension.sources.any {
+                        try {
+                            it.id == altAnimeId
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                }?.pkgName
+            } else {
+                null
             }
-                ?.pkgName
         }
     }
 
@@ -183,7 +209,16 @@ class ExtensionManager(
     private fun setupAvailableExtensionsSourcesDataMap(extensions: List<Extension.Available>) {
         if (extensions.isEmpty()) return
         availableExtensionsSourcesData = extensions
-            .flatMap { ext -> ext.sources.map { it.toStubSource() } }
+            .flatMap { ext ->
+                ext.sources.map { src ->
+                    val stub = src.toStubSource()
+                    if (ext.isAnime && stub.id >= 0L) {
+                        stub.copy(id = eu.kanade.tachiyomi.animesource.online.AnimeHttpSource.toAnimeSourceId(stub.id))
+                    } else {
+                        stub
+                    }
+                }
+            }
             .associateBy { it.id }
     }
 

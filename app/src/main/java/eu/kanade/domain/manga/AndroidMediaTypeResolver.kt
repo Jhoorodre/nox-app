@@ -13,12 +13,13 @@ class AndroidMediaTypeResolver(
 ) : MediaTypeResolver {
 
     override suspend fun contentTypeOf(sourceId: Long, mangaId: Long): ContentType? {
-        val source = sourceManager.get(sourceId)
-            ?: return entryMediaTypeRepository.get(mangaId)
+        val stored = entryMediaTypeRepository.get(mangaId)
+        if (stored == ContentType.ANIME || stored == ContentType.NOVEL) return stored
+        val source = sourceManager.get(sourceId) ?: return stored
         return when {
             source is AnimeSource -> ContentType.ANIME
             source is INovelSource -> ContentType.NOVEL
-            else -> ContentType.MANGA
+            else -> stored ?: ContentType.MANGA
         }
     }
 }

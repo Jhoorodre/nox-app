@@ -1325,7 +1325,8 @@ async fn fetch_cover_image(
             let sid = source_id.clone();
             let u = url_owned.clone();
             async move {
-                let val = call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u })).await?;
+                let mt = st.db.get_extension(&pkg).ok().map(|e| e.media_type).unwrap_or_else(|| "manga".into());
+                let val = call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u, "mediaType": mt })).await?;
                 let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
                 let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -1403,7 +1404,8 @@ async fn resolve_cover_url(
                     let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
                     return Ok(CachedBlob { mime, bytes });
                 }
-                let val = call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u })).await?;
+                let mt = st.db.get_extension(&pkg).ok().map(|e| e.media_type).unwrap_or_else(|| "manga".into());
+                let val = call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u, "mediaType": mt })).await?;
                 let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
                 let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -1480,11 +1482,12 @@ async fn get_source_preferences(
     pkg_name: String,
     source_id: String,
 ) -> Result<Value, String> {
+    let mt = state.db.get_extension(&pkg_name).ok().map(|e| e.media_type).unwrap_or_else(|| "manga".into());
     call_ext(
         &state,
         &pkg_name,
         "get_source_preferences",
-        json!({ "sourceId": source_id }),
+        json!({ "sourceId": source_id, "mediaType": mt }),
     )
     .await
 }
@@ -1498,11 +1501,12 @@ async fn set_source_preference(
     pref_type: String,
     value: Value,
 ) -> Result<Value, String> {
+    let mt = state.db.get_extension(&pkg_name).ok().map(|e| e.media_type).unwrap_or_else(|| "manga".into());
     call_ext(
         &state,
         &pkg_name,
         "set_source_preference",
-        json!({ "sourceId": source_id, "key": key, "type": pref_type, "value": value }),
+        json!({ "sourceId": source_id, "mediaType": mt, "key": key, "type": pref_type, "value": value }),
     )
     .await
 }
