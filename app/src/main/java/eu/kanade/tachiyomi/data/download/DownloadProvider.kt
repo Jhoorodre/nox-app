@@ -167,9 +167,11 @@ class DownloadProvider(
     private suspend fun findChapterDirs(chapters: List<Chapter>, mangaDir: UniFile): Map<Long, UniFile> {
         val isDocumentTree = mangaDir.uri.scheme == ContentResolver.SCHEME_CONTENT
         if (isDocumentTree && chapters.size >= LIST_CHAPTER_DIRS_MIN_CHAPTERS) {
-            val chapterDirs = mangaDir.listFiles().orEmpty()
-                .filter { it.name != null }
-                .associateByTo(sortedMapOf(String.CASE_INSENSITIVE_ORDER)) { it.name!! }
+            val chapterDirs = sortedMapOf<String, UniFile>(String.CASE_INSENSITIVE_ORDER)
+            mangaDir.listFiles().orEmpty().forEach { file ->
+                val name = file.name ?: return@forEach
+                chapterDirs[name] = file
+            }
             return chapters
                 .mapNotNull { chapter -> chapter.findDir { chapterDirs[it] }?.let { chapter.id to it } }
                 .toMap()

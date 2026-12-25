@@ -415,6 +415,7 @@
 
   // Downloads queue (chapters/episodes ONLY — ext installs stay in extInstallTasks!)
   let downloads = $state<DownloadTask[]>([]);
+  let bulkDownloadBusy = $state(false);
   let extInstallTasks = $state<DownloadTask[]>([]);
 
   // Adendo 6: Storage & Downloads Management
@@ -541,6 +542,9 @@
   }
 
   function notify(msg: string, kind: 'ok' | 'err' = 'ok') {
+    if (kind === 'err' && toastKind === 'err' && toastMsg === msg) {
+      return;
+    }
     toastMsg = msg;
     toastKind = kind;
     if (toastTimer) clearTimeout(toastTimer);
@@ -1162,6 +1166,10 @@
 
   async function downloadChapterNow(ch: any) {
     const taskId = `${activeSourceId}:${ch.url}`;
+    const existing = downloads.find((d) => d.id === taskId);
+    if (existing?.status === 'running') {
+      return;
+    }
     downloads = [
       { id: taskId, title: `${selectedWork?.title || 'Obra'} — ${ch.name}`, subtitle: activeSourceName, progress: 15, status: 'running' },
       ...downloads.filter((d) => d.id !== taskId),
@@ -1179,7 +1187,7 @@
         saveAsCbz: null,
       });
       downloads = downloads.map((d) =>
-        d.id === taskId ? { ...d, progress: 100, status: 'done', subtitle: `${res.pagesCount} pág(s) • ${res.savedPath}` } : d
+        d.id === taskId ? { ...d, progress: 100, status: 'done', subtitle: `${res.pagesCount} pág(s) • ${res.savedPath}`, error: undefined } : d
       );
       if (downloadsAutoRemove) {
         setTimeout(() => {
@@ -1193,7 +1201,126 @@
     } catch (e) {
       const msg = typeof e === 'string' ? e : 'Erro no download.';
       downloads = downloads.map((d) => (d.id === taskId ? { ...d, progress: 0, status: 'error', error: msg } : d));
+      if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
       notify(msg, 'err');
+    }
+  }
+
+  function nextChaptersToDownload(limit: number): any[] {
+    if (workChapters.length === 0) return [];
+    const chrono = [...workChapters].reverse();
+    const lastUrl = historyItems.find((h) => h.mangaUrl === selectedWork?.url)?.chapterUrl || '';
+    let startIdx = 0;
+    if (lastUrl) {
+      const foundIdx = chrono.findIndex((c) => c.url === lastUrl);
+      if (foundIdx >= 0) {
+        startIdx = foundIdx + 1 < chrono.length ? foundIdx + 1 : foundIdx;
+      }
+    }
+    return chrono.slice(startIdx, startIdx + limit);
+  }
+
+  async function downloadChaptersBulk(chapters: any[]) {
+    if (bulkDownloadBusy || !selectedWork || !activeSourceId || !activeExtPkg) return;
+    const unique: any[] = [];
+    const seen = new Set<string>();
+    for (const ch of chapters) {
+      if (!ch?.url || seen.has(ch.url)) continue;
+      const tid = `${activeSourceId}:${ch.url}`;
+      if (downloads.some((d) => d.id === tid && d.status === 'running')) continue;
+      seen.add(ch.url);
+      unique.push(ch);
+    }
+    if (unique.length === 0) {
+      notify('Todos os capítulos selecionados já estão em download.');
+      return;
+    }
+    bulkDownloadBusy = true;
+    const workTitle = selectedWork?.title || 'Obra';
+    const srcName = activeSourceName || 'Fonte';
+    const newTasks: DownloadTask[] = unique.map((ch) => ({
+      id: `${activeSourceId}:${ch.url}`,
+      title: `${workTitle} — ${ch.name || 'Capítulo'}`,
+      subtitle: srcName,
+      progress: 10,
+      status: 'running',
+    }));
+    const newIds = new Set(newTasks.map((t) => t.id));
+    downloads = [...newTasks, ...downloads.filter((d) => !newIds.has(d.id))];
+    if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
+    try {
+      const res = await invoke<{
+        total: number;
+        succeeded: number;
+        failed: number;
+        items: Array<{
+          chapterName: string;
+          chapterUrl: string;
+          ok: boolean;
+          error?: string | null;
+          savedPath?: string | null;
+          pagesCount?: number;
+        }>;
+      }>('download_chapters_bulk', {
+        pkgName: activeExtPkg,
+        sourceId: activeSourceId,
+        sourceName: srcName,
+        mediaType: mediaTab,
+        workTitle,
+        chapters: unique.map((ch) => ({
+          chapterName: ch.name || 'Capítulo',
+          chapterUrl: ch.url,
+        })),
+        saveAsCbz: null,
+      });
+      const byUrl = new Map(res.items.map((it) => [it.chapterUrl, it]));
+      downloads = downloads.map((d) => {
+        if (!newIds.has(d.id)) return d;
+        const chUrl = d.id.slice(activeSourceId.length + 1);
+        const item = byUrl.get(chUrl);
+        if (!item) return d;
+        if (item.ok) {
+          return {
+            ...d,
+            progress: 100,
+            status: 'done',
+            subtitle: `${item.pagesCount ?? 0} pág(s) • ${item.savedPath ?? ''}`,
+            error: undefined,
+          };
+        }
+        return {
+          ...d,
+          progress: 0,
+          status: 'error',
+          error: item.error || 'Erro no download.',
+        };
+      });
+      if (downloadsAutoRemove) {
+        const doneIds = new Set(
+          res.items.filter((it) => it.ok).map((it) => `${activeSourceId}:${it.chapterUrl}`)
+        );
+        if (doneIds.size > 0) {
+          setTimeout(() => {
+            downloads = downloads.filter((d) => !(doneIds.has(d.id) && d.status === 'done'));
+            if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
+          }, 1800);
+        }
+      }
+      if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
+      notify(
+        `Baixados: ${res.succeeded} | Falhas: ${res.failed}`,
+        res.failed > 0 ? 'err' : 'ok'
+      );
+      if (res.succeeded > 0) await refreshStorage(false);
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : 'Erro no download em lote.';
+      downloads = downloads.map((d) =>
+        newIds.has(d.id) ? { ...d, progress: 0, status: 'error', error: msg } : d
+      );
+      if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
+      notify(msg, 'err');
+    } finally {
+      bulkDownloadBusy = false;
     }
   }
 
@@ -2422,6 +2549,26 @@
         {/if}
 
         {#if activeSourceId && selectedWork}
+          {#if mediaTab === 'manga' && workChapters.length > 0}
+            <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+              <button
+                type="button"
+                class="btn btn-tonal btn-sm"
+                disabled={bulkDownloadBusy}
+                onclick={() => downloadChaptersBulk(nextChaptersToDownload(5))}
+              >
+                <Icon name="download" size={14} /> <span>Baixar próximos 5</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                disabled={bulkDownloadBusy}
+                onclick={() => downloadChaptersBulk([...workChapters].reverse())}
+              >
+                <Icon name="download" size={14} /> <span>Baixar todos ({workChapters.length})</span>
+              </button>
+            </div>
+          {/if}
           <WorkDetail
             work={selectedWork}
             {mediaTab}

@@ -28,6 +28,19 @@ import tachiyomi.i18n.download_notifier_unknown_error
 import uy.kohesive.injekt.injectLazy
 import java.util.regex.Pattern
 
+internal data class DownloadNotificationActionSpec(
+    val icon: Int,
+    val title: String,
+    val intent: PendingIntent?,
+)
+
+internal fun deduplicateNotificationActions(
+    actions: List<DownloadNotificationActionSpec>,
+): List<DownloadNotificationActionSpec> {
+    val seen = HashSet<String>(actions.size)
+    return actions.filter { seen.add(it.title) }
+}
+
 /**
  * DownloadNotifier is used to show notifications when downloading one or multiple chapters.
  *
@@ -37,6 +50,8 @@ internal class DownloadNotifier(private val context: Context) {
 
     private val preferences: SecurityPreferences by injectLazy()
 
+    private val lock = Any()
+
     private val progressNotificationBuilder by lazy {
         context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_PROGRESS) {
             setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_nox_large))
@@ -45,15 +60,10 @@ internal class DownloadNotifier(private val context: Context) {
         }
     }
 
-    private val errorNotificationBuilder by lazy {
-        context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_ERROR) {
-            setAutoCancel(false)
-        }
-    }
-
     /**
      * Status of download. Used for correct notification icon.
      */
+    @Volatile
     private var isDownloading = false
 
     /**
@@ -65,12 +75,29 @@ internal class DownloadNotifier(private val context: Context) {
         context.notify(id, build())
     }
 
+    private fun NotificationCompat.Builder.addDeduplicatedActions(actions: List<DownloadNotificationActionSpec>) {
+        deduplicateNotificationActions(actions).forEach { action ->
+            addAction(action.icon, action.title, action.intent)
+        }
+    }
+
+    private fun buildErrorNotificationTitle(chapter: String?, mangaTitle: String?): String {
+        return when {
+            !mangaTitle.isNullOrBlank() && !chapter.isNullOrBlank() -> "$mangaTitle: $chapter"
+            !mangaTitle.isNullOrBlank() -> mangaTitle
+            else -> context.stringResource(MR.strings.download_notifier_downloader_title)
+        }
+    }
+
     /**
      * Dismiss the downloader's notification. Downloader error notifications use a different id, so
      * those can only be dismissed by the user.
      */
     fun dismissProgress() {
-        context.cancelNotification(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
+        synchronized(lock) {
+            context.cancelNotification(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
+            isDownloading = false
+        }
     }
 
     /**
@@ -79,50 +106,59 @@ internal class DownloadNotifier(private val context: Context) {
      * @param download download object containing download information.
      */
     fun onProgressChange(download: Download) {
-        with(progressNotificationBuilder) {
-            if (!isDownloading) {
-                setSmallIcon(android.R.drawable.stat_sys_download)
-                clearActions()
-                // Open download manager when clicked
-                setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-                isDownloading = true
-                // Pause action
-                addAction(
-                    R.drawable.ic_pause_24dp,
-                    context.stringResource(MR.strings.action_pause),
-                    NotificationReceiver.pauseDownloadsPendingBroadcast(context),
+        synchronized(lock) {
+            val pagesSnapshot = download.pages
+            val totalPages = pagesSnapshot?.size ?: 0
+            val downloadedImages = download.downloadedImages
+
+            with(progressNotificationBuilder) {
+                if (!isDownloading) {
+                    setSmallIcon(android.R.drawable.stat_sys_download)
+                    clearActions()
+                    // Open download manager when clicked
+                    setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
+                    isDownloading = true
+                    addDeduplicatedActions(
+                        listOf(
+                            DownloadNotificationActionSpec(
+                                R.drawable.ic_pause_24dp,
+                                context.stringResource(MR.strings.action_pause),
+                                NotificationReceiver.pauseDownloadsPendingBroadcast(context),
+                            ),
+                            DownloadNotificationActionSpec(
+                                R.drawable.ic_book_24dp,
+                                context.stringResource(MR.strings.action_show_manga),
+                                NotificationReceiver.openEntryPendingActivity(context, download.manga.id),
+                            ),
+                        ),
+                    )
+                }
+
+                val downloadingProgressText = context.stringResource(
+                    MR.strings.chapter_downloading_progress,
+                    downloadedImages,
+                    totalPages,
                 )
-                addAction(
-                    R.drawable.ic_book_24dp,
-                    context.stringResource(MR.strings.action_show_manga),
-                    NotificationReceiver.openEntryPendingActivity(context, download.manga.id),
-                )
+
+                if (preferences.hideNotificationContent.get()) {
+                    setContentTitle(downloadingProgressText)
+                    setContentText(null)
+                } else {
+                    val title = download.manga.title.chop(15)
+                    val quotedTitle = Pattern.quote(title)
+                    val chapter = download.chapter.name.replaceFirst(
+                        "$quotedTitle[\\s]*[-]*[\\s]*".toRegex(RegexOption.IGNORE_CASE),
+                        "",
+                    )
+                    setContentTitle("$title - $chapter".chop(30))
+                    setContentText(downloadingProgressText)
+                }
+
+                setProgress(totalPages, downloadedImages, false)
+                setOngoing(true)
+
+                show(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
             }
-
-            val downloadingProgressText = context.stringResource(
-                MR.strings.chapter_downloading_progress,
-                download.downloadedImages,
-                download.pages!!.size,
-            )
-
-            if (preferences.hideNotificationContent.get()) {
-                setContentTitle(downloadingProgressText)
-                setContentText(null)
-            } else {
-                val title = download.manga.title.chop(15)
-                val quotedTitle = Pattern.quote(title)
-                val chapter = download.chapter.name.replaceFirst(
-                    "$quotedTitle[\\s]*[-]*[\\s]*".toRegex(RegexOption.IGNORE_CASE),
-                    "",
-                )
-                setContentTitle("$title - $chapter".chop(30))
-                setContentText(downloadingProgressText)
-            }
-
-            setProgress(download.pages!!.size, download.downloadedImages, false)
-            setOngoing(true)
-
-            show(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
         }
     }
 
@@ -130,43 +166,49 @@ internal class DownloadNotifier(private val context: Context) {
      * Show notification when download is paused.
      */
     fun onPaused() {
-        with(progressNotificationBuilder) {
-            setContentTitle(context.stringResource(MR.strings.chapter_paused))
-            setContentText(context.stringResource(MR.strings.download_notifier_download_paused))
-            setSmallIcon(R.drawable.ic_pause_24dp)
-            setProgress(0, 0, false)
-            setOngoing(false)
-            clearActions()
-            // Open download manager when clicked
-            setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-            // Resume action
-            addAction(
-                R.drawable.ic_play_arrow_24dp,
-                context.stringResource(MR.strings.action_resume),
-                NotificationReceiver.resumeDownloadsPendingBroadcast(context),
-            )
-            // Clear action
-            addAction(
-                R.drawable.ic_close_24dp,
-                context.stringResource(MR.strings.action_cancel_all),
-                NotificationReceiver.clearDownloadsPendingBroadcast(context),
-            )
+        synchronized(lock) {
+            with(progressNotificationBuilder) {
+                setContentTitle(context.stringResource(MR.strings.chapter_paused))
+                setContentText(context.stringResource(MR.strings.download_notifier_download_paused))
+                setSmallIcon(R.drawable.ic_pause_24dp)
+                setProgress(0, 0, false)
+                setOngoing(false)
+                clearActions()
+                // Open download manager when clicked
+                setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
+                addDeduplicatedActions(
+                    listOf(
+                        DownloadNotificationActionSpec(
+                            R.drawable.ic_play_arrow_24dp,
+                            context.stringResource(MR.strings.action_resume),
+                            NotificationReceiver.resumeDownloadsPendingBroadcast(context),
+                        ),
+                        DownloadNotificationActionSpec(
+                            R.drawable.ic_close_24dp,
+                            context.stringResource(MR.strings.action_cancel_all),
+                            NotificationReceiver.clearDownloadsPendingBroadcast(context),
+                        ),
+                    ),
+                )
 
-            show(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
+                show(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
+            }
+
+            // Reset initial values
+            isDownloading = false
         }
-
-        // Reset initial values
-        isDownloading = false
     }
 
     /**
      * Resets the state once downloads are completed.
      */
     fun onComplete() {
-        dismissProgress()
+        synchronized(lock) {
+            context.cancelNotification(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
 
-        // Reset states to default
-        isDownloading = false
+            // Reset states to default
+            isDownloading = false
+        }
     }
 
     /**
@@ -178,29 +220,29 @@ internal class DownloadNotifier(private val context: Context) {
      * Only works on Android 8+.
      */
     fun onWarning(reason: String, timeout: Long? = null, contentIntent: PendingIntent? = null, mangaId: Long? = null) {
-        with(errorNotificationBuilder) {
-            setContentTitle(context.stringResource(MR.strings.download_notifier_downloader_title))
-            setStyle(NotificationCompat.BigTextStyle().bigText(reason))
-            setSmallIcon(R.drawable.ic_warning_white_24dp)
-            setAutoCancel(true)
-            clearActions()
-            setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-            if (mangaId != null) {
-                addAction(
-                    R.drawable.ic_book_24dp,
-                    context.stringResource(MR.strings.action_show_manga),
-                    NotificationReceiver.openEntryPendingActivity(context, mangaId),
-                )
+        synchronized(lock) {
+            val builder = context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_ERROR) {
+                setContentTitle(context.stringResource(MR.strings.download_notifier_downloader_title))
+                setStyle(NotificationCompat.BigTextStyle().bigText(reason))
+                setSmallIcon(R.drawable.ic_warning_white_24dp)
+                setAutoCancel(true)
+                setContentIntent(contentIntent ?: NotificationHandler.openDownloadManagerPendingActivity(context))
+                if (mangaId != null) {
+                    addDeduplicatedActions(
+                        listOf(
+                            DownloadNotificationActionSpec(
+                                R.drawable.ic_book_24dp,
+                                context.stringResource(MR.strings.action_show_manga),
+                                NotificationReceiver.openEntryPendingActivity(context, mangaId),
+                            ),
+                        ),
+                    )
+                }
+                setProgress(0, 0, false)
+                timeout?.let { setTimeoutAfter(it) }
             }
-            setProgress(0, 0, false)
-            timeout?.let { setTimeoutAfter(it) }
-            contentIntent?.let { setContentIntent(it) }
-
-            show(Notifications.ID_DOWNLOAD_CHAPTER_ERROR)
+            builder.show(Notifications.ID_DOWNLOAD_CHAPTER_ERROR)
         }
-
-        // Reset download information
-        isDownloading = false
     }
 
     /**
@@ -212,28 +254,30 @@ internal class DownloadNotifier(private val context: Context) {
      * @param mangaId the id of the entry that the error occurred on
      */
     fun onError(error: String? = null, chapter: String? = null, mangaTitle: String? = null, mangaId: Long? = null) {
-        // Create notification
-        with(errorNotificationBuilder) {
-            setContentTitle(
-                mangaTitle?.plus(": $chapter") ?: context.stringResource(MR.strings.download_notifier_downloader_title),
-            )
-            setContentText(error ?: context.stringResource(MR.strings.download_notifier_unknown_error))
-            setSmallIcon(R.drawable.ic_warning_white_24dp)
-            clearActions()
-            setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-            if (mangaId != null) {
-                addAction(
-                    R.drawable.ic_book_24dp,
-                    context.stringResource(MR.strings.action_show_manga),
-                    NotificationReceiver.openEntryPendingActivity(context, mangaId),
-                )
+        synchronized(lock) {
+            val message = error?.takeIf { it.isNotBlank() }
+                ?: context.stringResource(MR.strings.download_notifier_unknown_error)
+            val builder = context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_ERROR) {
+                setContentTitle(buildErrorNotificationTitle(chapter, mangaTitle))
+                setContentText(message)
+                setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                setSmallIcon(R.drawable.ic_warning_white_24dp)
+                setAutoCancel(false)
+                setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
+                if (mangaId != null) {
+                    addDeduplicatedActions(
+                        listOf(
+                            DownloadNotificationActionSpec(
+                                R.drawable.ic_book_24dp,
+                                context.stringResource(MR.strings.action_show_manga),
+                                NotificationReceiver.openEntryPendingActivity(context, mangaId),
+                            ),
+                        ),
+                    )
+                }
+                setProgress(0, 0, false)
             }
-            setProgress(0, 0, false)
-
-            show(Notifications.ID_DOWNLOAD_CHAPTER_ERROR)
+            builder.show(Notifications.ID_DOWNLOAD_CHAPTER_ERROR)
         }
-
-        // Reset download information
-        isDownloading = false
     }
 }

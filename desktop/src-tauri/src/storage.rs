@@ -16,9 +16,32 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
+
+static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
+static CHAPTER_SWAP_LOCK: Mutex<()> = Mutex::new(());
+
+struct TempCleanupGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl Drop for TempCleanupGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        if self.path.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.path);
+        } else if self.path.exists() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
 
 const MIN_MIGRATION_HEADROOM_BYTES: u64 = 50 * 1024 * 1024;
 const WRITE_PROBE_NAME: &str = ".nox_write_probe";
@@ -624,6 +647,15 @@ pub fn save_chapter_pages(
     pages: &[(String, Vec<u8>)],
     save_as_cbz: bool,
 ) -> Result<PathBuf, String> {
+    if pages.is_empty() {
+        return Err("Nenhuma página para salvar.".into());
+    }
+    for (idx, (_, bytes)) in pages.iter().enumerate() {
+        if bytes.is_empty() {
+            return Err(format!("Página {} está vazia e não pode ser salva.", idx + 1));
+        }
+    }
+
     let root = match media_type.to_lowercase().as_str() {
         "anime" => PathBuf::from(&cfg.base_dir).join("animes"),
         "novel" => PathBuf::from(&cfg.base_dir).join("novels"),
@@ -634,10 +666,13 @@ pub fn save_chapter_pages(
         .join(sanitize_segment(work_title));
     std::fs::create_dir_all(&work_dir).map_err(|e| format!("Erro criando pasta da obra: {e}"))?;
     let ch_seg = sanitize_segment(chapter_name);
+    let pid = std::process::id();
+    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
 
     if save_as_cbz {
         let dst = work_dir.join(format!("{ch_seg}.cbz"));
-        let tmp = work_dir.join(format!("{ch_seg}.cbz.noxtmp"));
+        let tmp = work_dir.join(format!("{ch_seg}.cbz.noxtmp.{pid}.{nonce}"));
+        let mut guard = TempCleanupGuard { path: tmp.clone(), active: true };
         let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
         let mut zw = ZipWriter::new(f);
         let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -646,18 +681,44 @@ pub fn save_chapter_pages(
             zw.start_file(entry_name, opts).map_err(|e| e.to_string())?;
             zw.write_all(bytes).map_err(|e| e.to_string())?;
         }
-        zw.finish().map_err(|e| e.to_string())?;
+        let mut f = zw.finish().map_err(|e| e.to_string())?;
+        f.flush().map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        drop(f);
         std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+        guard.active = false;
         Ok(dst)
     } else {
         let ch_dir = work_dir.join(&ch_seg);
-        std::fs::create_dir_all(&ch_dir).map_err(|e| e.to_string())?;
+        let tmp_dir = work_dir.join(format!("{ch_seg}.noxtmp.{pid}.{nonce}"));
+        std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+        let mut tmp_guard = TempCleanupGuard { path: tmp_dir.clone(), active: true };
         for (idx, (ext, bytes)) in pages.iter().enumerate() {
             let fname = format!("{:03}.{}", idx + 1, ext.trim_start_matches('.'));
-            let dst = ch_dir.join(&fname);
-            let tmp = ch_dir.join(format!("{fname}.noxtmp"));
-            std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+            let p = tmp_dir.join(&fname);
+            let mut f = std::fs::File::create(&p).map_err(|e| e.to_string())?;
+            f.write_all(bytes).map_err(|e| e.to_string())?;
+            f.flush().map_err(|e| e.to_string())?;
+            let _ = f.sync_all();
+        }
+        let _swap_guard = CHAPTER_SWAP_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if ch_dir.exists() {
+            let old_tmp = work_dir.join(format!("{ch_seg}.noxold.{pid}.{nonce}"));
+            let mut old_guard = TempCleanupGuard { path: old_tmp.clone(), active: false };
+            std::fs::rename(&ch_dir, &old_tmp)
+                .map_err(|e| format!("Falha ao preparar substituição da pasta do capítulo: {e}"))?;
+            old_guard.active = true;
+            if let Err(e) = std::fs::rename(&tmp_dir, &ch_dir) {
+                let _ = std::fs::rename(&old_tmp, &ch_dir);
+                old_guard.active = false;
+                return Err(format!("Falha ao substituir pasta do capítulo: {e}"));
+            }
+            tmp_guard.active = false;
+        } else {
+            std::fs::rename(&tmp_dir, &ch_dir).map_err(|e| e.to_string())?;
+            tmp_guard.active = false;
         }
         Ok(ch_dir)
     }
@@ -1018,5 +1079,114 @@ mod tests {
         assert!(rec.contains("1 arquivo(s)"));
         assert!(!leftover.exists());
         assert!(load_journal(&data_root).is_none());
+    }
+
+    #[test]
+    fn save_chapter_pages_rejects_empty_chapter_and_empty_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = StorageConfig {
+            onboarding_done: true,
+            base_dir: tmp.path().join("base").to_string_lossy().into_owned(),
+            downloads_override_dir: None,
+            save_as_cbz: false,
+        };
+        assert!(save_chapter_pages(&cfg, "manga", "Src", "Work", "Ch Empty", &[], false).is_err());
+        assert!(save_chapter_pages(
+            &cfg,
+            "manga",
+            "Src",
+            "Work",
+            "Ch Bad",
+            &[("jpg".into(), b"OK".to_vec()), ("jpg".into(), Vec::new())],
+            true
+        )
+        .is_err());
+        assert!(save_chapter_pages(
+            &cfg,
+            "manga",
+            "Src",
+            "Work",
+            "Ch Bad Dir",
+            &[("png".into(), Vec::new())],
+            false
+        )
+        .is_err());
+        assert!(!effective_downloads_root(&cfg).exists());
+    }
+
+    #[test]
+    fn save_chapter_pages_concurrent_distinct_and_same_chapter_zero_debris() {
+        for as_cbz in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let cfg = std::sync::Arc::new(StorageConfig {
+                onboarding_done: true,
+                base_dir: tmp.path().join("base").to_string_lossy().into_owned(),
+                downloads_override_dir: None,
+                save_as_cbz: as_cbz,
+            });
+            let mut handles = Vec::new();
+            // 8 concurrent different chapters
+            for i in 0..8 {
+                let c = cfg.clone();
+                handles.push(std::thread::spawn(move || {
+                    let pages = vec![
+                        ("png".into(), format!("CH{i}-P1").into_bytes()),
+                        ("jpg".into(), format!("CH{i}-P2").into_bytes()),
+                    ];
+                    save_chapter_pages(&c, "manga", "Cerise", "Obra Teste", &format!("Ch {i:02}"), &pages, as_cbz)
+                        .expect("distinct concurrent save must succeed")
+                }));
+            }
+            // 4 concurrent saves to the exact same chapter
+            for j in 0..4 {
+                let c = cfg.clone();
+                handles.push(std::thread::spawn(move || {
+                    let pages = vec![
+                        ("png".into(), format!("SAME-{j}-P1").into_bytes()),
+                        ("png".into(), format!("SAME-{j}-P2").into_bytes()),
+                        ("webp".into(), format!("SAME-{j}-P3").into_bytes()),
+                    ];
+                    save_chapter_pages(&c, "manga", "Cerise", "Obra Teste", "Ch Same", &pages, as_cbz)
+                        .expect("same-chapter concurrent save must succeed")
+                }));
+            }
+            let paths: Vec<PathBuf> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            for p in &paths {
+                let read_back = read_offline_chapter_pages(&p.to_string_lossy()).expect("saved output must be readable");
+                assert!(read_back.len() == 2 || read_back.len() == 3);
+            }
+            let work_dir = effective_downloads_root(&cfg).join("Cerise").join("Obra Teste");
+            for entry in WalkDir::new(&work_dir).into_iter().flatten() {
+                let name = entry.file_name().to_string_lossy();
+                assert!(!name.contains(".noxtmp"), "leftover noxtmp found: {name}");
+                assert!(!name.contains(".noxold"), "leftover noxold found: {name}");
+            }
+            // Verify distinct chapters all contain expected payloads
+            for i in 0..8 {
+                let path = if as_cbz {
+                    work_dir.join(format!("Ch {i:02}.cbz"))
+                } else {
+                    work_dir.join(format!("Ch {i:02}"))
+                };
+                let pages = read_offline_chapter_pages(&path.to_string_lossy()).unwrap();
+                assert_eq!(pages.len(), 2);
+                assert_eq!(B64.decode(&pages[0].data_base64).unwrap(), format!("CH{i}-P1").as_bytes());
+                assert_eq!(B64.decode(&pages[1].data_base64).unwrap(), format!("CH{i}-P2").as_bytes());
+            }
+            // Verify same-chapter output isn't mixed across writers
+            let same_path = if as_cbz {
+                work_dir.join("Ch Same.cbz")
+            } else {
+                work_dir.join("Ch Same")
+            };
+            let same_pages = read_offline_chapter_pages(&same_path.to_string_lossy()).unwrap();
+            assert_eq!(same_pages.len(), 3);
+            let p1 = String::from_utf8(B64.decode(&same_pages[0].data_base64).unwrap()).unwrap();
+            let p2 = String::from_utf8(B64.decode(&same_pages[1].data_base64).unwrap()).unwrap();
+            let p3 = String::from_utf8(B64.decode(&same_pages[2].data_base64).unwrap()).unwrap();
+            let writer_prefix = p1.strip_suffix("-P1").expect("valid p1 marker");
+            assert_eq!(p2, format!("{writer_prefix}-P2"));
+            assert_eq!(p3, format!("{writer_prefix}-P3"));
+        }
     }
 }

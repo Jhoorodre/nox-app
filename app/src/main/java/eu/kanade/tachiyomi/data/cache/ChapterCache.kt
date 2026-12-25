@@ -89,7 +89,9 @@ class ChapterCache(
         val key = DiskUtil.hashKeyForDisk(getKey(chapter))
 
         // Convert JSON string to list of objects. Throws an exception if snapshot is null
-        return ensureDiskCache().get(key).use {
+        val snapshot = ensureDiskCache().get(key)
+            ?: throw IOException("Page list cache miss")
+        return snapshot.use {
             json.decodeFromString(it.getString(0))
         }
     }
@@ -171,6 +173,19 @@ class ChapterCache(
         // Get file from md5 key.
         val imageName = DiskUtil.hashKeyForDisk(imageUrl) + ".0"
         return File(cacheDir, imageName)
+    }
+
+    /**
+     * Safely removes an image entry from DiskLruCache without deleting files behind its back.
+     */
+    fun removeImageFromCache(imageUrl: String) {
+        synchronized(cacheLock) {
+            runCatching {
+                ensureDiskCache().remove(DiskUtil.hashKeyForDisk(imageUrl))
+            }.onFailure { e ->
+                logcat(LogPriority.WARN, e) { "Failed to remove image from cache" }
+            }
+        }
     }
 
     /**

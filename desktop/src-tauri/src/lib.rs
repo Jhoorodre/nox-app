@@ -78,6 +78,7 @@ struct AppState {
     ocr: Arc<DesktopOcrService>,
     tdlib: Arc<telegram::TdlibClient>,
     torrent: Arc<nox_core_torrent::TorrentSessionManager>,
+    in_flight_downloads: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
     update_cancel: Arc<AtomicBool>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
@@ -3380,6 +3381,380 @@ fn storage_recover_migration(state: State<'_, AppState>) -> Result<String, Strin
     crate::storage::recover_interrupted_migration(&state.data_root)
 }
 
+const DOWNLOAD_MAX_ATTEMPTS: usize = 3;
+const DOWNLOAD_BACKOFF_MS: &[u64] = &[500, 1500, 3000];
+const DOWNLOAD_MAX_CONCURRENT_PAGES: usize = 4;
+const DOWNLOAD_MAX_CONCURRENT_CHAPTERS: usize = 2;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkChapterItem {
+    chapter_name: String,
+    chapter_url: String,
+}
+
+#[derive(Clone)]
+struct DownloadContext {
+    bridge: Arc<BridgeManager>,
+    cache: Arc<GlobalCacheManager>,
+    in_flight_downloads: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
+    data_root: PathBuf,
+    trust_origin: String,
+    jar_name: String,
+    ext_pkg_name: String,
+    ext_class: String,
+    source_id: String,
+    source_name: String,
+    media_type: String,
+    work_title: String,
+    save_as_cbz: Option<bool>,
+}
+
+struct DownloadKeyGuard {
+    set: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for DownloadKeyGuard {
+    fn drop(&mut self) {
+        if self.key.is_empty() {
+            return;
+        }
+        let key = std::mem::take(&mut self.key);
+        if let Ok(mut g) = self.set.try_lock() {
+            g.remove(&key);
+            return;
+        }
+        let set = self.set.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                set.lock().await.remove(&key);
+            });
+        }
+    }
+}
+
+pub(crate) fn is_transient_download_error(err: &str) -> bool {
+    let low = err.to_lowercase();
+    for perm in [
+        "http 400",
+        "http error 400",
+        "http 401",
+        "http error 401",
+        "http 403",
+        "http error 403",
+        "http 404",
+        "http error 404",
+        "http 410",
+        "http error 410",
+        "auth_required",
+        "auth_or_challenge_required",
+        "nenhuma página",
+        "inválida",
+        "invalido",
+        "inválido",
+        "permissão",
+        "permissao",
+        "espaço",
+        "espaco",
+        "já está em andamento",
+        "ja esta em andamento",
+        "página html",
+        "url da imagem vazia",
+        "url da imagem ausente",
+    ] {
+        if low.contains(perm) {
+            return false;
+        }
+    }
+    for tok in low.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if matches!(tok, "400" | "401" | "403" | "404" | "410") {
+            return false;
+        }
+    }
+    for tr in [
+        "408",
+        "425",
+        "429",
+        "500",
+        "502",
+        "503",
+        "504",
+        "timeout",
+        "timed out",
+        "connection reset",
+        "broken pipe",
+        "unexpected eof",
+        "eof",
+        "temporarily unavailable",
+        "dns",
+        "try again",
+        "getclass()",
+        "null object reference",
+    ] {
+        if low.contains(tr) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn run_with_transient_retry<T, F, Fut>(
+    max_attempts: usize,
+    backoffs_ms: &[u64],
+    mut op: F,
+) -> Result<(T, u32), String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let attempts = max_attempts.max(1);
+    let mut retries_used: u32 = 0;
+    let mut last_err = String::new();
+    for attempt in 0..attempts {
+        match op().await {
+            Ok(val) => return Ok((val, retries_used)),
+            Err(e) => {
+                let can_retry = attempt + 1 < attempts && is_transient_download_error(&e);
+                if !can_retry {
+                    return Err(e);
+                }
+                retries_used += 1;
+                last_err = e;
+                let delay = backoffs_ms
+                    .get(attempt)
+                    .copied()
+                    .or_else(|| backoffs_ms.last().copied())
+                    .unwrap_or(500);
+                if delay > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn build_download_context(
+    state: &AppState,
+    pkg_name: &str,
+    source_id: String,
+    source_name: String,
+    media_type: String,
+    work_title: String,
+    save_as_cbz: Option<bool>,
+) -> Result<DownloadContext, String> {
+    let ext = state.db.get_extension(pkg_name)?;
+    let ext = maybe_auto_reconvert_extension(state, ext).await;
+    let jar_name = BridgeManager::jar_filename(std::path::Path::new(&ext.jar_path))?;
+    Ok(DownloadContext {
+        bridge: state.bridge.clone(),
+        cache: state.cache.clone(),
+        in_flight_downloads: state.in_flight_downloads.clone(),
+        data_root: state.data_root.clone(),
+        trust_origin: ext.trust_origin,
+        jar_name,
+        ext_pkg_name: ext.pkg_name,
+        ext_class: ext.ext_class,
+        source_id,
+        source_name,
+        media_type,
+        work_title,
+        save_as_cbz,
+    })
+}
+
+async fn download_chapter_offline_with_ctx(
+    ctx: DownloadContext,
+    chapter_name: String,
+    chapter_url: String,
+) -> Result<Value, String> {
+    let dedup_key = format!("{}:{}:{}", ctx.media_type, ctx.source_id, chapter_url);
+    {
+        let mut active = ctx.in_flight_downloads.lock().await;
+        if !active.insert(dedup_key.clone()) {
+            return Err("Download já está em andamento para este capítulo.".into());
+        }
+    }
+    let _key_guard = DownloadKeyGuard {
+        set: ctx.in_flight_downloads.clone(),
+        key: dedup_key,
+    };
+
+    let (pages_val, list_retries) = run_with_transient_retry(
+        DOWNLOAD_MAX_ATTEMPTS,
+        DOWNLOAD_BACKOFF_MS,
+        || {
+            let bridge = ctx.bridge.clone();
+            let trust = ctx.trust_origin.clone();
+            let jar = ctx.jar_name.clone();
+            let pkg = ctx.ext_pkg_name.clone();
+            let cls = ctx.ext_class.clone();
+            let sid = ctx.source_id.clone();
+            let cu = chapter_url.clone();
+            let cn = chapter_name.clone();
+            async move {
+                bridge
+                    .ensure_loaded_and_call(
+                        &trust,
+                        &jar,
+                        &pkg,
+                        &cls,
+                        "page_list",
+                        json!({
+                            "sourceId": sid,
+                            "chapterUrl": cu,
+                            "chapterName": cn,
+                        }),
+                    )
+                    .await
+            }
+        },
+    )
+    .await?;
+
+    let pages_arr = pages_val
+        .get("pages")
+        .and_then(|v| v.as_array())
+        .ok_or("Lista de páginas inválida")?
+        .clone();
+    if pages_arr.is_empty() {
+        return Err("Nenhuma página retornada pela fonte.".into());
+    }
+
+    let total_pages = pages_arr.len();
+    let sem = Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_MAX_CONCURRENT_PAGES));
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for (idx, p) in pages_arr.into_iter().enumerate() {
+        let p_url = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let p_img = p.get("imageUrl").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let sem = sem.clone();
+        let ctx_p = ctx.clone();
+        join_set.spawn(async move {
+            let _permit = sem
+                .acquire()
+                .await
+                .map_err(|_| "Semáforo de download cancelado.".to_string())?;
+            let (dto, page_retries) = run_with_transient_retry(
+                DOWNLOAD_MAX_ATTEMPTS,
+                DOWNLOAD_BACKOFF_MS,
+                || {
+                    let bridge = ctx_p.bridge.clone();
+                    let cache = ctx_p.cache.clone();
+                    let trust = ctx_p.trust_origin.clone();
+                    let jar = ctx_p.jar_name.clone();
+                    let pkg = ctx_p.ext_pkg_name.clone();
+                    let cls = ctx_p.ext_class.clone();
+                    let sid = ctx_p.source_id.clone();
+                    let page_url = p_url.clone();
+                    let img_url = p_img.clone();
+                    async move {
+                        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+                        let cache_key = GlobalCacheManager::hash_key(
+                            "page",
+                            &format!("{sid}\n{page_url}\n{img_url}"),
+                        );
+                        let blob = cache
+                            .get_or_fetch("pages", &cache_key, || async move {
+                                let val = bridge
+                                    .ensure_loaded_and_call(
+                                        &trust,
+                                        &jar,
+                                        &pkg,
+                                        &cls,
+                                        "fetch_image",
+                                        json!({
+                                            "sourceId": sid,
+                                            "index": idx as i32,
+                                            "url": page_url,
+                                            "imageUrl": img_url,
+                                        }),
+                                    )
+                                    .await?;
+                                let mime = val
+                                    .get("mime")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("image/jpeg")
+                                    .to_string();
+                                let b64 = val
+                                    .get("dataBase64")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let bytes = B64
+                                    .decode(b64)
+                                    .map_err(|e| format!("Imagem inválida p{}: {e}", idx + 1))?;
+                                if bytes.is_empty() {
+                                    return Err(format!("Imagem vazia retornada na página {}", idx + 1));
+                                }
+                                Ok(CachedBlob { mime, bytes })
+                            })
+                            .await?;
+                        if blob.bytes.is_empty() {
+                            return Err(format!("Imagem vazia retornada na página {}", idx + 1));
+                        }
+                        let ext = match blob.mime.as_str() {
+                            "image/png" => "png",
+                            "image/webp" => "webp",
+                            "image/gif" => "gif",
+                            _ => "jpg",
+                        };
+                        Ok((ext.to_string(), blob.bytes))
+                    }
+                },
+            )
+            .await?;
+            Ok::<(usize, (String, Vec<u8>), u32), String>((idx, dto, page_retries))
+        });
+    }
+
+    let mut ordered: Vec<Option<(String, Vec<u8>)>> = vec![None; total_pages];
+    let mut total_retries = list_retries;
+    while let Some(joined) = join_set.join_next().await {
+        match joined {
+            Ok(Ok((idx, page_data, page_retries))) => {
+                total_retries += page_retries;
+                ordered[idx] = Some(page_data);
+            }
+            Ok(Err(e)) => {
+                join_set.abort_all();
+                return Err(e);
+            }
+            Err(e) => {
+                join_set.abort_all();
+                return Err(format!("Tarefa de download interrompida: {e}"));
+            }
+        }
+    }
+
+    let mut downloaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(total_pages);
+    for (idx, slot) in ordered.into_iter().enumerate() {
+        let item = slot.ok_or_else(|| format!("Página {} ausente após download.", idx + 1))?;
+        if item.1.is_empty() {
+            return Err(format!("Página {} está vazia após download.", idx + 1));
+        }
+        downloaded.push(item);
+    }
+
+    let cfg = crate::storage::load_config(&ctx.data_root);
+    let as_cbz = ctx.save_as_cbz.unwrap_or(cfg.save_as_cbz);
+    let saved_path = crate::storage::save_chapter_pages(
+        &cfg,
+        &ctx.media_type,
+        &ctx.source_name,
+        &ctx.work_title,
+        &chapter_name,
+        &downloaded,
+        as_cbz,
+    )?;
+    Ok(json!({
+        "savedPath": saved_path.to_string_lossy(),
+        "pagesCount": downloaded.len(),
+        "isCbz": as_cbz,
+        "retriesUsed": total_retries,
+    }))
+}
+
 #[tauri::command]
 async fn download_chapter_offline(
     state: State<'_, AppState>,
@@ -3392,51 +3767,106 @@ async fn download_chapter_offline(
     chapter_url: String,
     save_as_cbz: Option<bool>,
 ) -> Result<Value, String> {
-    let pages_val = get_page_list(state.clone(), pkg_name.clone(), source_id.clone(), chapter_url, chapter_name.clone(), None).await?;
-    let pages_arr = pages_val
-        .get("pages")
-        .and_then(|v| v.as_array())
-        .ok_or("Lista de páginas inválida")?
-        .clone();
-    if pages_arr.is_empty() {
-        return Err("Nenhuma página retornada pela fonte.".into());
+    let ctx = build_download_context(
+        &state,
+        &pkg_name,
+        source_id,
+        source_name,
+        media_type,
+        work_title,
+        save_as_cbz,
+    )
+    .await?;
+    download_chapter_offline_with_ctx(ctx, chapter_name, chapter_url).await
+}
+
+#[tauri::command]
+async fn download_chapters_bulk(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    source_name: String,
+    media_type: String,
+    work_title: String,
+    chapters: Vec<BulkChapterItem>,
+    save_as_cbz: Option<bool>,
+) -> Result<Value, String> {
+    if chapters.is_empty() {
+        return Ok(json!({
+            "total": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "items": [],
+        }));
     }
-    let mut downloaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages_arr.len());
-    for (idx, p) in pages_arr.iter().enumerate() {
-        let p_url = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let p_img = p.get("imageUrl").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let dto = fetch_page_image(
-            state.clone(),
-            pkg_name.clone(),
-            source_id.clone(),
-            PageInput { index: idx as i32, url: p_url, image_url: p_img },
-        )
-        .await?;
-        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-        let bytes = B64.decode(dto.data_base64).map_err(|e| format!("Imagem inválida p{idx}: {e}"))?;
-        let ext = match dto.mime.as_str() {
-            "image/png" => "png",
-            "image/webp" => "webp",
-            "image/gif" => "gif",
-            _ => "jpg",
-        };
-        downloaded.push((ext.to_string(), bytes));
+    let ctx = build_download_context(
+        &state,
+        &pkg_name,
+        source_id,
+        source_name,
+        media_type,
+        work_title,
+        save_as_cbz,
+    )
+    .await?;
+    let total = chapters.len();
+    let sem = Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_MAX_CONCURRENT_CHAPTERS));
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for (idx, item) in chapters.into_iter().enumerate() {
+        let sem = sem.clone();
+        let ctx_c = ctx.clone();
+        join_set.spawn(async move {
+            let _permit = sem.acquire().await;
+            let res = download_chapter_offline_with_ctx(
+                ctx_c,
+                item.chapter_name.clone(),
+                item.chapter_url.clone(),
+            )
+            .await;
+            let row = match res {
+                Ok(val) => json!({
+                    "chapterName": item.chapter_name,
+                    "chapterUrl": item.chapter_url,
+                    "ok": true,
+                    "error": Value::Null,
+                    "savedPath": val.get("savedPath").cloned().unwrap_or(Value::Null),
+                    "pagesCount": val.get("pagesCount").cloned().unwrap_or(json!(0)),
+                    "isCbz": val.get("isCbz").cloned().unwrap_or(Value::Null),
+                    "retriesUsed": val.get("retriesUsed").cloned().unwrap_or(json!(0)),
+                }),
+                Err(e) => json!({
+                    "chapterName": item.chapter_name,
+                    "chapterUrl": item.chapter_url,
+                    "ok": false,
+                    "error": e,
+                    "savedPath": Value::Null,
+                    "pagesCount": 0,
+                    "isCbz": Value::Null,
+                    "retriesUsed": 0,
+                }),
+            };
+            (idx, row)
+        });
     }
-    let cfg = crate::storage::load_config(&state.data_root);
-    let as_cbz = save_as_cbz.unwrap_or(cfg.save_as_cbz);
-    let saved_path = crate::storage::save_chapter_pages(
-        &cfg,
-        &media_type,
-        &source_name,
-        &work_title,
-        &chapter_name,
-        &downloaded,
-        as_cbz,
-    )?;
+
+    let mut ordered: Vec<Option<Value>> = vec![None; total];
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok((idx, row)) = joined {
+            ordered[idx] = Some(row);
+        }
+    }
+    let items: Vec<Value> = ordered
+        .into_iter()
+        .flatten()
+        .collect();
+    let succeeded = items.iter().filter(|v| v.get("ok").and_then(|x| x.as_bool()) == Some(true)).count();
+    let failed = items.len().saturating_sub(succeeded);
     Ok(json!({
-        "savedPath": saved_path.to_string_lossy(),
-        "pagesCount": downloaded.len(),
-        "isCbz": as_cbz,
+        "total": total,
+        "succeeded": succeeded,
+        "failed": failed,
+        "items": items,
     }))
 }
 
@@ -3538,6 +3968,7 @@ pub fn run() {
     let tdlib = Arc::new(telegram::TdlibClient::new(data_root.join("tdlib_session")));
     let torrent = Arc::new(nox_core_torrent::TorrentSessionManager::new(data_root.join("torrent_cache")));
     let torrent_for_exit = torrent.clone();
+    let in_flight_downloads = Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new()));
     let update_cancel = Arc::new(AtomicBool::new(false));
     let mpv_for_proto = mpv.clone();
     let mpv_for_exit = mpv.clone();
@@ -3674,6 +4105,7 @@ pub fn run() {
             ocr,
             tdlib,
             torrent,
+            in_flight_downloads,
             update_cancel,
             data_root,
             _instance_guard: instance_guard,
@@ -3831,6 +4263,7 @@ pub fn run() {
             storage_index_downloads,
             storage_recover_migration,
             download_chapter_offline,
+            download_chapters_bulk,
             read_offline_chapter,
             get_app_info,
             open_external_url,
@@ -3883,4 +4316,93 @@ pub fn run() {
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn transient_error_classification_respects_permanent_vs_retryable() {
+        assert!(!is_transient_download_error("HTTP 400 Bad Request"));
+        assert!(!is_transient_download_error("HTTP 401 Unauthorized"));
+        assert!(!is_transient_download_error("HTTP 403 Forbidden"));
+        assert!(!is_transient_download_error("HTTP error 404"));
+        assert!(!is_transient_download_error("HTTP 410 Gone"));
+        assert!(!is_transient_download_error("AUTH_REQUIRED: login necessário"));
+        assert!(!is_transient_download_error("Nenhuma página retornada pela fonte."));
+        assert!(!is_transient_download_error("Imagem inválida p2"));
+        assert!(!is_transient_download_error("Sem permissão de escrita"));
+        assert!(!is_transient_download_error("Sem espaço em disco"));
+        assert!(!is_transient_download_error("Download já está em andamento para este capítulo."));
+
+        assert!(is_transient_download_error("HTTP 408 Request Timeout"));
+        assert!(is_transient_download_error("HTTP 425 Too Early"));
+        assert!(is_transient_download_error("HTTP 429 Too Many Requests"));
+        assert!(is_transient_download_error("HTTP 500 Internal Server Error"));
+        assert!(is_transient_download_error("HTTP 502 Bad Gateway"));
+        assert!(is_transient_download_error("HTTP 503 Service Unavailable"));
+        assert!(is_transient_download_error("HTTP 504 Gateway Timeout"));
+        assert!(is_transient_download_error("operation timed out"));
+        assert!(is_transient_download_error("Connection reset by peer"));
+        assert!(is_transient_download_error("broken pipe"));
+        assert!(is_transient_download_error("unexpected eof"));
+        assert!(is_transient_download_error("temporarily unavailable"));
+        assert!(is_transient_download_error("failed dns lookup"));
+        assert!(is_transient_download_error("please try again"));
+        assert!(is_transient_download_error(
+            "Attempt to invoke virtual method 'java.lang.Class java.lang.Object.getClass()' on a null object reference"
+        ));
+    }
+
+    #[tokio::test]
+    async fn run_with_transient_retry_recovers_and_stops_on_permanent() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let (val, retries) = run_with_transient_retry(3, &[0, 0, 0], move || {
+            let h = hits_c.clone();
+            async move {
+                let n = h.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Err("Attempt to invoke virtual method 'java.lang.Class java.lang.Object.getClass()' on a null object reference".into())
+                } else {
+                    Ok("ok")
+                }
+            }
+        })
+        .await
+        .expect("should recover on second attempt");
+        assert_eq!(val, "ok");
+        assert_eq!(retries, 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        let perm_hits = Arc::new(AtomicUsize::new(0));
+        let perm_c = perm_hits.clone();
+        let err = run_with_transient_retry(3, &[0, 0, 0], move || {
+            let h = perm_c.clone();
+            async move {
+                h.fetch_add(1, Ordering::SeqCst);
+                Err::<&str, String>("HTTP 404 Not Found".into())
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("404"));
+        assert_eq!(perm_hits.load(Ordering::SeqCst), 1, "must not retry permanent 404");
+
+        let perm403_hits = Arc::new(AtomicUsize::new(0));
+        let perm403_c = perm403_hits.clone();
+        let err403 = run_with_transient_retry(3, &[0, 0, 0], move || {
+            let h = perm403_c.clone();
+            async move {
+                h.fetch_add(1, Ordering::SeqCst);
+                Err::<&str, String>("HTTP 403 Forbidden".into())
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(err403.contains("403"));
+        assert_eq!(perm403_hits.load(Ordering::SeqCst), 1, "must not retry permanent 403");
+    }
 }

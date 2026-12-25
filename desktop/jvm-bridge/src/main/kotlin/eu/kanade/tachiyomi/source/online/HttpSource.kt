@@ -134,7 +134,11 @@ abstract class HttpSource : CatalogueSource {
     open fun fetchImage(page: Page): Observable<Response> =
         client.newCall(imageRequest(page)).asObservableSuccess()
 
-    open fun imageRequest(page: Page): Request = GET(page.imageUrl!!, headers)
+    open fun imageRequest(page: Page): Request {
+        val url = page.imageUrl?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("URL da imagem ausente para página ${page.index + 1}")
+        return GET(url, headers)
+    }
 
     open fun getMangaUrl(manga: SManga): String = mangaDetailsRequest(manga).url.toString()
     open fun getChapterUrl(chapter: SChapter): String = pageListRequest(chapter).url.toString()

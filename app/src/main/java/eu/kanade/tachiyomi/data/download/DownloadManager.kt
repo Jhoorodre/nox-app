@@ -47,6 +47,7 @@ class DownloadManager(
      * Downloader whose only task is to download chapters.
      */
     private val downloader = Downloader(context, provider, cache)
+    private val queueLock = Any()
 
     val isRunning: Boolean
         get() = downloader.isRunning
@@ -127,10 +128,12 @@ class DownloadManager(
         val existingDownload = getQueuedDownloadOrNull(chapterId)
         // If not in queue try to start a new download
         val toAdd = existingDownload ?: runBlocking { Download.fromChapterId(chapterId) } ?: return
-        queueState.value.toMutableList().apply {
-            existingDownload?.let { remove(it) }
-            add(0, toAdd)
-            reorderQueue(this)
+        synchronized(queueLock) {
+            queueState.value.toMutableList().apply {
+                removeAll { it.chapter.id == toAdd.chapter.id }
+                add(0, toAdd)
+                reorderQueue(this)
+            }
         }
         startDownloads()
     }
@@ -162,9 +165,11 @@ class DownloadManager(
      */
     fun addDownloadsToStartOfQueue(downloads: List<Download>) {
         if (downloads.isEmpty()) return
-        queueState.value.toMutableList().apply {
-            addAll(0, downloads)
-            reorderQueue(this)
+        synchronized(queueLock) {
+            val distinctIncoming = deduplicateQueuePreserveOrder(downloads)
+            val incomingIds = distinctIncoming.mapTo(HashSet()) { it.chapter.id }
+            val updated = distinctIncoming + queueState.value.filterNot { it.chapter.id in incomingIds }
+            reorderQueue(updated)
         }
         if (!DownloadJob.isRunning(context)) startDownloads()
     }
@@ -186,9 +191,10 @@ class DownloadManager(
             throw Exception(context.stringResource(MR.strings.page_list_empty_error))
         }
 
-        return files.sortedBy { it.name }
-            .mapIndexed { i, file ->
-                file.name!! to Page(i, uri = file.uri).apply { status = Page.State.Ready }
+        return files.mapNotNull { file -> file.name?.let { it to file } }
+            .sortedBy { it.first }
+            .mapIndexed { i, (name, file) ->
+                name to Page(i, uri = file.uri).apply { status = Page.State.Ready }
             }
     }
 

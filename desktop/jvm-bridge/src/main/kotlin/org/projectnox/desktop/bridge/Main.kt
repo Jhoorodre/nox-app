@@ -1031,18 +1031,70 @@ private fun pageList(params: JsonObject): JsonObject {
             }
         }
     }
-    val pages = runBlocking { source.getPageList(ch) }
+    @Suppress("SENSELESS_COMPARISON", "USELESS_ELVIS")
+    val pages = (runBlocking { source.getPageList(ch) } ?: emptyList()).filter { it != null }
     return buildJsonObject {
         put("pages", buildJsonArray {
             for ((idx, p) in pages.withIndex()) {
+                val pUrl = safeGet { p.url } ?: ""
+                val pImageUrl = safeGet { p.imageUrl } ?: ""
                 add(buildJsonObject {
                     put("index", idx)
-                    put("url", p.url)
-                    put("imageUrl", p.imageUrl ?: "")
+                    put("url", pUrl)
+                    put("imageUrl", pImageUrl)
                 })
             }
         })
     }
+}
+
+private fun isTransientFetchImageError(t: Throwable): Boolean {
+    var cur: Throwable? = t
+    var depth = 0
+    while (cur != null && depth < 5) {
+        if (cur is UnsupportedDesktopApiException || cur is IllegalArgumentException) return false
+        if (cur is eu.kanade.tachiyomi.network.HttpException) {
+            return cur.code in setOf(408, 425, 429, 500, 502, 503, 504)
+        }
+        val msg = cur.message?.lowercase().orEmpty()
+        if (
+            msg.contains("http 400") || msg.contains("http error 400") ||
+            msg.contains("http 401") || msg.contains("http error 401") ||
+            msg.contains("http 403") || msg.contains("http error 403") ||
+            msg.contains("http 404") || msg.contains("http error 404") ||
+            msg.contains("http 410") || msg.contains("http error 410") ||
+            msg.contains("página html") || msg.contains("url da imagem vazia") ||
+            msg.contains("url da imagem ausente")
+        ) {
+            return false
+        }
+        if (cur is java.io.IOException) return true
+        if (cur is NullPointerException && (msg.contains("getclass()") || msg.contains("null object reference"))) {
+            return true
+        }
+        if (
+            msg.contains("http 408") || msg.contains("http error 408") ||
+            msg.contains("http 425") || msg.contains("http error 425") ||
+            msg.contains("http 429") || msg.contains("http error 429") ||
+            msg.contains("http 500") || msg.contains("http error 500") ||
+            msg.contains("http 502") || msg.contains("http error 502") ||
+            msg.contains("http 503") || msg.contains("http error 503") ||
+            msg.contains("http 504") || msg.contains("http error 504")
+        ) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
+
+private fun isHtmlPayload(bytes: ByteArray): Boolean {
+    if (bytes.isEmpty()) return false
+    val head = String(bytes, 0, minOf(bytes.size, 64), Charsets.UTF_8)
+        .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        .lowercase()
+    return head.startsWith("<!doctype html") || head.startsWith("<html")
 }
 
 private fun fetchImage(params: JsonObject): JsonObject {
@@ -1055,36 +1107,68 @@ private fun fetchImage(params: JsonObject): JsonObject {
     if (source !is HttpSource) {
         throw UnsupportedDesktopApiException("Non-HttpSource image fetching")
     }
-    if (page.imageUrl.isNullOrBlank()) {
-        val resolved = runBlocking { source.getImageUrl(page) }
-        page.imageUrl = resolved
-    }
-    val response = runBlocking { source.getImage(page) }
-    response.use { resp ->
-        val mime = resp.header("Content-Type")?.substringBefore(';')?.trim() ?: "application/octet-stream"
-        val body = resp.body
-        val len = body.contentLength()
-        if (len > MAX_IMAGE_BYTES) {
-            throw IllegalArgumentException("Image exceeds ${MAX_IMAGE_BYTES / (1024 * 1024)} MB safety limit")
-        }
-        val bytes = body.byteStream().use { input ->
-            val out = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0L
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                total += n
-                if (total > MAX_IMAGE_BYTES) throw IllegalArgumentException("Image stream exceeds safety limit")
-                out.write(buf, 0, n)
+    val backoffsMs = longArrayOf(400L, 1200L)
+    var attempt = 0
+    while (true) {
+        try {
+            if (page.imageUrl.isNullOrBlank()) {
+                val resolved = runBlocking { source.getImageUrl(page) }.trim()
+                if (resolved.isBlank()) {
+                    throw IllegalStateException("URL da imagem vazia para página ${index + 1}")
+                }
+                page.imageUrl = resolved
             }
-            out.toByteArray()
-        }
-        return buildJsonObject {
-            put("mime", mime)
-            put("size", bytes.size)
-            put("imageUrl", page.imageUrl ?: "")
-            put("dataBase64", Base64.getEncoder().encodeToString(bytes))
+            val response = runBlocking { source.getImage(page) }
+            return response.use { resp ->
+                if (!resp.isSuccessful) {
+                    throw java.io.IOException("HTTP ${resp.code}")
+                }
+                val rawMime = resp.header("Content-Type")?.substringBefore(';')?.trim() ?: "application/octet-stream"
+                @Suppress("UNNECESSARY_SAFE_CALL", "USELESS_ELVIS")
+                val body = resp.body ?: throw java.io.IOException("Resposta de imagem sem corpo para página ${index + 1}")
+                val len = body.contentLength()
+                if (len > MAX_IMAGE_BYTES) {
+                    throw IllegalArgumentException("Image exceeds ${MAX_IMAGE_BYTES / (1024 * 1024)} MB safety limit")
+                }
+                val bytes = body.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_IMAGE_BYTES) throw IllegalArgumentException("Image stream exceeds safety limit")
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+                if (bytes.isEmpty()) {
+                    throw java.io.IOException("Imagem vazia recebida para página ${index + 1}")
+                }
+                if (isHtmlPayload(bytes)) {
+                    throw IllegalStateException("Servidor retornou página HTML em vez de imagem (página ${index + 1}, Content-Type: $rawMime)")
+                }
+                val mime = detectImageMime(bytes) ?: rawMime
+                buildJsonObject {
+                    put("mime", mime)
+                    put("size", bytes.size)
+                    put("imageUrl", page.imageUrl ?: "")
+                    put("dataBase64", Base64.getEncoder().encodeToString(bytes))
+                }
+            }
+        } catch (t: Throwable) {
+            if (attempt < backoffsMs.size && isTransientFetchImageError(t)) {
+                try {
+                    Thread.sleep(backoffsMs[attempt])
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw t
+                }
+                attempt++
+                continue
+            }
+            throw t
         }
     }
 }

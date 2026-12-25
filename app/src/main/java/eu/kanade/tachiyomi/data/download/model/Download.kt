@@ -24,6 +24,7 @@ data class Download(
     val manga: Manga,
     val chapter: Chapter,
 ) {
+    @Volatile
     var pages: List<Page>? = null
 
     val totalProgress: Int
@@ -45,16 +46,18 @@ data class Download(
 
     @Transient
     val progressFlow = flow {
-        if (pages == null) {
+        var currentPages = pages
+        if (currentPages == null) {
             emit(0)
             // Polling every 50ms for every queued item kept the CPU awake: with N queued
             // downloads that was 20*N wakeups per second for no visible progress.
-            while (pages == null) {
+            while (currentPages == null) {
                 delay(250.milliseconds)
+                currentPages = pages
             }
         }
 
-        val progressFlows = pages!!.map(Page::progressFlow)
+        val progressFlows = currentPages.map(Page::progressFlow)
         emitAll(combine(progressFlows) { it.average().toInt() })
     }
         .distinctUntilChanged()

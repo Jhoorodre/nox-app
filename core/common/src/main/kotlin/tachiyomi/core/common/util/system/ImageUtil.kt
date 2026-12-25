@@ -28,6 +28,7 @@ import okio.Buffer
 import okio.BufferedSource
 import tachiyomi.decoder.Format
 import tachiyomi.decoder.ImageDecoder
+import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
 import kotlin.math.abs
@@ -238,7 +239,8 @@ object ImageUtil {
                 // Remove pre-existing split if exists (this split shouldn't exist under normal circumstances)
                 tmpDir.findFile(splitImageName)?.delete()
 
-                val splitFile = tmpDir.createFile(splitImageName)!!
+                val splitFile = tmpDir.createFile(splitImageName)
+                    ?: throw IOException("Falha ao criar arquivo dividido: $splitImageName")
 
                 val region = Rect(0, splitData.topOffset, splitData.splitWidth, splitData.bottomOffset)
 

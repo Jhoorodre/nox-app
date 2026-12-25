@@ -8,6 +8,8 @@ import androidx.core.content.ContextCompat
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.data.animedownload.model.AnimeDownload
+import eu.kanade.tachiyomi.data.download.DownloadNotificationActionSpec
+import eu.kanade.tachiyomi.data.download.deduplicateNotificationActions
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.notification.Notifications
@@ -40,6 +42,8 @@ internal class AnimeDownloadNotifier(private val context: Context) {
 
     private val preferences: SecurityPreferences by injectLazy()
 
+    private val lock = Any()
+
     private val progressNotificationBuilder by lazy {
         context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_PROGRESS) {
             setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_nox_large))
@@ -48,16 +52,10 @@ internal class AnimeDownloadNotifier(private val context: Context) {
         }
     }
 
-    private val errorNotificationBuilder by lazy {
-        context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_ERROR) {
-            setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_nox_large))
-            setAutoCancel(false)
-        }
-    }
-
     /**
      * Status of download. Used for correct notification icon.
      */
+    @Volatile
     private var isDownloading = false
 
     /**
@@ -69,21 +67,40 @@ internal class AnimeDownloadNotifier(private val context: Context) {
         context.notify(id, build())
     }
 
+    private fun NotificationCompat.Builder.addDeduplicatedActions(actions: List<DownloadNotificationActionSpec>) {
+        deduplicateNotificationActions(actions).forEach { action ->
+            addAction(action.icon, action.title, action.intent)
+        }
+    }
+
+    private fun buildErrorNotificationTitle(chapter: String?, mangaTitle: String?): String {
+        return when {
+            !mangaTitle.isNullOrBlank() && !chapter.isNullOrBlank() -> "$mangaTitle: $chapter"
+            !mangaTitle.isNullOrBlank() -> mangaTitle
+            else -> context.stringResource(MR.strings.download_notifier_downloader_title)
+        }
+    }
+
     /**
      * Dismiss the downloader's progress and paused notifications. Error notifications use a
      * different id, so those can only be dismissed by the user.
      */
     fun dismissProgress() {
-        context.cancelNotification(Notifications.ID_DOWNLOAD_EPISODE_PROGRESS)
-        // KMK -->
-        context.cancelNotification(Notifications.ID_DOWNLOAD_EPISODE_PAUSED)
+        synchronized(lock) {
+            context.cancelNotification(Notifications.ID_DOWNLOAD_EPISODE_PROGRESS)
+            // KMK -->
+            context.cancelNotification(Notifications.ID_DOWNLOAD_EPISODE_PAUSED)
+            isDownloading = false
+        }
     }
 
     /**
      * Dismiss the pause notification. Called when resuming downloads.
      */
     fun dismissPaused() {
-        context.cancelNotification(Notifications.ID_DOWNLOAD_EPISODE_PAUSED)
+        synchronized(lock) {
+            context.cancelNotification(Notifications.ID_DOWNLOAD_EPISODE_PAUSED)
+        }
         // KMK <--
     }
 
@@ -93,53 +110,58 @@ internal class AnimeDownloadNotifier(private val context: Context) {
      * @param download download object containing download information.
      */
     fun onProgressChange(download: AnimeDownload) {
-        with(progressNotificationBuilder) {
-            if (!isDownloading) {
-                setSmallIcon(android.R.drawable.stat_sys_download)
-                clearActions()
-                // Open download manager when clicked
-                setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-                isDownloading = true
-                // Pause action
-                addAction(
-                    R.drawable.ic_pause_24dp,
-                    context.stringResource(AYMR.strings.action_stop),
-                    NotificationReceiver.pauseAnimeDownloadsPendingBroadcast(context),
-                )
-                addAction(
-                    R.drawable.ic_book_24dp,
-                    context.stringResource(AYMR.strings.action_show_anime),
-                    NotificationReceiver.openEntryPendingActivity(context, download.manga.id),
-                )
-            }
+        synchronized(lock) {
+            with(progressNotificationBuilder) {
+                if (!isDownloading) {
+                    setSmallIcon(android.R.drawable.stat_sys_download)
+                    clearActions()
+                    // Open download manager when clicked
+                    setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
+                    isDownloading = true
+                    addDeduplicatedActions(
+                        listOf(
+                            DownloadNotificationActionSpec(
+                                R.drawable.ic_pause_24dp,
+                                context.stringResource(AYMR.strings.action_stop),
+                                NotificationReceiver.pauseAnimeDownloadsPendingBroadcast(context),
+                            ),
+                            DownloadNotificationActionSpec(
+                                R.drawable.ic_book_24dp,
+                                context.stringResource(AYMR.strings.action_show_anime),
+                                NotificationReceiver.openEntryPendingActivity(context, download.manga.id),
+                            ),
+                        ),
+                    )
+                }
 
-            val downloadingProgressText = if (download.progress == 0) {
-                context.stringResource(MR.strings.update_check_notification_download_in_progress)
-            } else {
-                context.stringResource(AYMR.strings.episode_downloading_progress, download.progress)
-            }
+                val downloadingProgressText = if (download.progress == 0) {
+                    context.stringResource(MR.strings.update_check_notification_download_in_progress)
+                } else {
+                    context.stringResource(AYMR.strings.episode_downloading_progress, download.progress)
+                }
 
-            if (preferences.hideNotificationContent.get()) {
-                setContentTitle(downloadingProgressText)
-                setContentText(null)
-            } else {
-                val title = download.manga.title.chop(15)
-                val quotedTitle = Pattern.quote(title)
-                val chapter = download.chapter.name.replaceFirst(
-                    "$quotedTitle\\s*-*\\s*".toRegex(RegexOption.IGNORE_CASE),
-                    "",
-                )
-                setContentTitle("$title - $chapter".chop(30))
-                setContentText(downloadingProgressText)
-            }
-            if (download.progress == 0) {
-                setProgress(100, download.progress, true)
-            } else {
-                setProgress(100, download.progress, false)
-            }
-            setOngoing(true)
+                if (preferences.hideNotificationContent.get()) {
+                    setContentTitle(downloadingProgressText)
+                    setContentText(null)
+                } else {
+                    val title = download.manga.title.chop(15)
+                    val quotedTitle = Pattern.quote(title)
+                    val chapter = download.chapter.name.replaceFirst(
+                        "$quotedTitle\\s*-*\\s*".toRegex(RegexOption.IGNORE_CASE),
+                        "",
+                    )
+                    setContentTitle("$title - $chapter".chop(30))
+                    setContentText(downloadingProgressText)
+                }
+                if (download.progress == 0) {
+                    setProgress(100, download.progress, true)
+                } else {
+                    setProgress(100, download.progress, false)
+                }
+                setOngoing(true)
 
-            show(Notifications.ID_DOWNLOAD_EPISODE_PROGRESS)
+                show(Notifications.ID_DOWNLOAD_EPISODE_PROGRESS)
+            }
         }
     }
 
@@ -147,35 +169,39 @@ internal class AnimeDownloadNotifier(private val context: Context) {
      * Show notification when download is paused.
      */
     fun onPaused() {
-        with(progressNotificationBuilder) {
-            setContentTitle(context.stringResource(AYMR.strings.download_paused))
-            setContentText(context.stringResource(AYMR.strings.download_notifier_download_paused_episodes))
-            setSmallIcon(R.drawable.ic_pause_24dp)
-            setProgress(0, 0, false)
-            setOngoing(false)
-            clearActions()
-            // Open download manager when clicked
-            setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-            // Resume action
-            addAction(
-                R.drawable.ic_play_arrow_24dp,
-                context.stringResource(MR.strings.action_resume),
-                NotificationReceiver.resumeAnimeDownloadsPendingBroadcast(context),
-            )
-            // Clear action
-            addAction(
-                R.drawable.ic_close_24dp,
-                context.stringResource(MR.strings.action_cancel_all),
-                NotificationReceiver.clearAnimeDownloadsPendingBroadcast(context),
-            )
+        synchronized(lock) {
+            with(progressNotificationBuilder) {
+                setContentTitle(context.stringResource(AYMR.strings.download_paused))
+                setContentText(context.stringResource(AYMR.strings.download_notifier_download_paused_episodes))
+                setSmallIcon(R.drawable.ic_pause_24dp)
+                setProgress(0, 0, false)
+                setOngoing(false)
+                clearActions()
+                // Open download manager when clicked
+                setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
+                addDeduplicatedActions(
+                    listOf(
+                        DownloadNotificationActionSpec(
+                            R.drawable.ic_play_arrow_24dp,
+                            context.stringResource(MR.strings.action_resume),
+                            NotificationReceiver.resumeAnimeDownloadsPendingBroadcast(context),
+                        ),
+                        DownloadNotificationActionSpec(
+                            R.drawable.ic_close_24dp,
+                            context.stringResource(MR.strings.action_cancel_all),
+                            NotificationReceiver.clearAnimeDownloadsPendingBroadcast(context),
+                        ),
+                    ),
+                )
 
-            // KMK -->
-            show(Notifications.ID_DOWNLOAD_EPISODE_PAUSED)
-            // KMK <--
+                // KMK -->
+                show(Notifications.ID_DOWNLOAD_EPISODE_PAUSED)
+                // KMK <--
+            }
+
+            // Reset initial values
+            isDownloading = false
         }
-
-        // Reset initial values
-        isDownloading = false
     }
 
     /**
@@ -183,9 +209,6 @@ internal class AnimeDownloadNotifier(private val context: Context) {
      */
     fun onComplete() {
         dismissProgress()
-
-        // Reset states to default
-        isDownloading = false
     }
 
     /**
@@ -197,29 +220,30 @@ internal class AnimeDownloadNotifier(private val context: Context) {
      * Only works on Android 8+.
      */
     fun onWarning(reason: String, timeout: Long? = null, contentIntent: PendingIntent? = null, mangaId: Long? = null) {
-        with(errorNotificationBuilder) {
-            setContentTitle(context.stringResource(MR.strings.download_notifier_downloader_title))
-            setStyle(NotificationCompat.BigTextStyle().bigText(reason))
-            setSmallIcon(R.drawable.ic_warning_white_24dp)
-            setAutoCancel(true)
-            clearActions()
-            setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-            if (mangaId != null) {
-                addAction(
-                    R.drawable.ic_book_24dp,
-                    context.stringResource(AYMR.strings.action_show_anime),
-                    NotificationReceiver.openEntryPendingActivity(context, mangaId),
-                )
+        synchronized(lock) {
+            val builder = context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_ERROR) {
+                setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_nox_large))
+                setContentTitle(context.stringResource(MR.strings.download_notifier_downloader_title))
+                setStyle(NotificationCompat.BigTextStyle().bigText(reason))
+                setSmallIcon(R.drawable.ic_warning_white_24dp)
+                setAutoCancel(true)
+                setContentIntent(contentIntent ?: NotificationHandler.openDownloadManagerPendingActivity(context))
+                if (mangaId != null) {
+                    addDeduplicatedActions(
+                        listOf(
+                            DownloadNotificationActionSpec(
+                                R.drawable.ic_book_24dp,
+                                context.stringResource(AYMR.strings.action_show_anime),
+                                NotificationReceiver.openEntryPendingActivity(context, mangaId),
+                            ),
+                        ),
+                    )
+                }
+                setProgress(0, 0, false)
+                timeout?.let { setTimeoutAfter(it) }
             }
-            setProgress(0, 0, false)
-            timeout?.let { setTimeoutAfter(it) }
-            contentIntent?.let { setContentIntent(it) }
-
-            show(Notifications.ID_DOWNLOAD_EPISODE_ERROR)
+            builder.show(Notifications.ID_DOWNLOAD_EPISODE_ERROR)
         }
-
-        // Reset download information
-        isDownloading = false
     }
 
     /**
@@ -231,28 +255,31 @@ internal class AnimeDownloadNotifier(private val context: Context) {
      * @param mangaId the id of the entry that the error occurred on
      */
     fun onError(error: String? = null, chapter: String? = null, mangaTitle: String? = null, mangaId: Long? = null) {
-        // Create notification
-        with(errorNotificationBuilder) {
-            setContentTitle(
-                mangaTitle?.plus(": $chapter") ?: context.stringResource(MR.strings.download_notifier_downloader_title),
-            )
-            setContentText(error ?: context.stringResource(MR.strings.download_notifier_unknown_error))
-            setSmallIcon(R.drawable.ic_warning_white_24dp)
-            clearActions()
-            setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-            if (mangaId != null) {
-                addAction(
-                    R.drawable.ic_book_24dp,
-                    context.stringResource(AYMR.strings.action_show_anime),
-                    NotificationReceiver.openEntryPendingActivity(context, mangaId),
-                )
+        synchronized(lock) {
+            val message = error?.takeIf { it.isNotBlank() }
+                ?: context.stringResource(MR.strings.download_notifier_unknown_error)
+            val builder = context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_ERROR) {
+                setLargeIcon(BitmapFactory.decodeResource(context.resources, R.drawable.ic_nox_large))
+                setContentTitle(buildErrorNotificationTitle(chapter, mangaTitle))
+                setContentText(message)
+                setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                setSmallIcon(R.drawable.ic_warning_white_24dp)
+                setAutoCancel(false)
+                setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
+                if (mangaId != null) {
+                    addDeduplicatedActions(
+                        listOf(
+                            DownloadNotificationActionSpec(
+                                R.drawable.ic_book_24dp,
+                                context.stringResource(AYMR.strings.action_show_anime),
+                                NotificationReceiver.openEntryPendingActivity(context, mangaId),
+                            ),
+                        ),
+                    )
+                }
+                setProgress(0, 0, false)
             }
-            setProgress(0, 0, false)
-
-            show(Notifications.ID_DOWNLOAD_EPISODE_ERROR)
+            builder.show(Notifications.ID_DOWNLOAD_EPISODE_ERROR)
         }
-
-        // Reset download information
-        isDownloading = false
     }
 }
