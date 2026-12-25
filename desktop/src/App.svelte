@@ -2752,7 +2752,7 @@
                     <h3 style="margin:0;font-size:1rem">Cache inteligente (16 categorias)</h3>
                     <button type="button" class="btn btn-tonal btn-sm" onclick={() => invoke<any>('get_library_stats').then((v) => (statsData = v)).catch(() => {})}>Atualizar</button>
                   </div>
-                  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px">
+                  <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px">
                     {#each Object.entries(statsData.cache.metrics.byCategory) as [catName, cs]}
                       {@const CAT_LABELS = {
                         covers: 'Capas',
@@ -3137,8 +3137,8 @@
   {/if}
 
   {#if showShowcaseModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;overflow-y:auto;z-index:110;background:rgba(4,2,10,0.92)">
-      <div class="modal-card" style="width:min(1160px,96vw);max-height:92vh;overflow-y:auto">
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;overflow-y:auto;z-index:110;background:rgba(4,2,10,0.96)">
+      <div class="modal-card" style="width:min(1160px,96%);max-height:92%;overflow-y:auto;background:#110a1e">
         <ProfileShowcaseView
           onBack={() => (showShowcaseModal = false)}
           onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}

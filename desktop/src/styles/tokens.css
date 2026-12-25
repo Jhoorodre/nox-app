@@ -190,8 +190,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .app {
   position: relative;
   display: flex;
-  height: 100vh;
-  width: 100vw;
+  height: 100%;
+  width: 100%;
   overflow: hidden;
   color: var(--text);
   background: var(--bg);
@@ -1160,7 +1160,7 @@ input[type="range"] {
 .modal-card {
   width: 100%;
   max-width: 560px;
-  max-height: 84vh;
+  max-height: 86%;
   overflow-y: auto;
   border-radius: var(--radius-xl);
   background: var(--surface-high);
@@ -1215,7 +1215,7 @@ input[type="range"] {
 /* 1. Nox (Default) — Floating rounded pill nav, cosmic glows, amber active accents */
 .app.layout-nox .nav-rail {
   margin: 10px 0 10px 10px;
-  height: calc(100vh - 20px);
+  height: calc(100% - 20px);
   border-radius: 26px;
   border: 1px solid rgba(147, 51, 234, 0.32);
 }
@@ -1243,7 +1243,7 @@ input[type="range"] {
 /* 3. Tadami — Editorial card-grouped chrome with gradient-bordered navigation capsule */
 .app.layout-tadami .nav-rail {
   margin: 12px 0 12px 12px;
-  height: calc(100vh - 24px);
+  height: calc(100% - 24px);
   border-radius: 22px;
   border: 1.5px solid rgba(251, 191, 36, 0.28);
   background: linear-gradient(180deg, rgba(27, 18, 44, 0.9), rgba(15, 9, 26, 0.88));

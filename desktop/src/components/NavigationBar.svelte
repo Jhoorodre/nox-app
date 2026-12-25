@@ -101,8 +101,8 @@
     transform: translateX(-50%) translateY(0);
     opacity: 1;
     width: fit-content;
-    min-width: min(560px, calc(100vw - 32px));
-    max-width: calc(100vw - 24px);
+    min-width: min(560px, calc(100% - 32px));
+    max-width: calc(100% - 24px);
     border-radius: 34px;
     background: var(--nav-bg, rgba(14, 9, 26, 0.98));
     border: 1px solid rgba(147, 51, 234, 0.42);
@@ -150,8 +150,8 @@
     top: 10px;
     transform: translateX(-50%) translateY(0);
     width: fit-content;
-    min-width: min(560px, calc(100vw - 32px));
-    max-width: calc(100vw - 24px);
+    min-width: min(560px, calc(100% - 32px));
+    max-width: calc(100% - 24px);
     border-radius: 28px;
     background: var(--nav-bg, rgba(18, 11, 32, 0.96));
     border: 1px solid rgba(147, 51, 234, 0.36);
