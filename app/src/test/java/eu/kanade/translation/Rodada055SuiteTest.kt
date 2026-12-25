@@ -115,6 +115,8 @@ class Rodada055SuiteTest {
         )
         assertTrue(ptToEn.shouldTranslate)
 
+        // Adendo 2 Ponto 5: reliable chapter/source metadata matching target language MUST skip
+        // auto-translation even if explicitSourceLangRaw was set to another language (unless forced).
         val enOnPtExtension = AutoTranslateDownloadPolicy.evaluate(
             origin = TranslationRequestOrigin.DOWNLOAD_COMPLETION,
             sourceLangRaw = "pt-BR",
@@ -130,7 +132,27 @@ class Rodada055SuiteTest {
             isCharging = true,
             explicitSourceLangRaw = "en",
         )
-        assertTrue(enOnPtExtension.shouldTranslate)
+        assertFalse(enOnPtExtension.shouldTranslate)
+        assertEquals(AutoTranslateDecisionReason.SAME_LANGUAGE_SKIPPED, enOnPtExtension.reason)
+
+        val forcedOverride = AutoTranslateDownloadPolicy.evaluate(
+            origin = TranslationRequestOrigin.DOWNLOAD_COMPLETION,
+            sourceLangRaw = "pt-BR",
+            targetLangRaw = "pt-BR",
+            globalEnabled = true,
+            allowedSourceLanguages = setOf("en", "ja", "ko", "zh", "pt", "es"),
+            perSourceRule = AutoTranslateDownloadPolicy.RULE_GLOBAL,
+            perMangaRule = AutoTranslateDownloadPolicy.RULE_GLOBAL,
+            legacyPerMangaEnabled = false,
+            onlyWifi = false,
+            onlyCharging = false,
+            isWifiConnected = true,
+            isCharging = true,
+            explicitSourceLangRaw = "en",
+            forceTranslate = true,
+        )
+        assertTrue(forcedOverride.shouldTranslate)
+        assertEquals(AutoTranslateDecisionReason.USER_FORCED, forcedOverride.reason)
 
         val realSameLangAuto = AutoTranslateDownloadPolicy.evaluate(
             origin = TranslationRequestOrigin.DOWNLOAD_COMPLETION,

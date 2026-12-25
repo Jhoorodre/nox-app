@@ -218,7 +218,17 @@ class NoxRodada031OcrAndLayoutTest {
         val loaded = ApiCredentialsStore.forProvider(prefs, ApiProviderMetadata.PROVIDER_TRANS_GEMINI)
         assertEquals(1, loaded.size)
         assertEquals("AIzaTestSecret1234", loaded.first().apiKey)
-        assertEquals(14, ApiProviderMetadata.all.size)
+        assertEquals(19, ApiProviderMetadata.all.size)
+        val providerIds = ApiProviderMetadata.all.map { it.providerId }.toSet()
+        assertTrue(
+            listOf(
+                ApiProviderMetadata.PROVIDER_TRANS_OPENROUTER,
+                ApiProviderMetadata.PROVIDER_OCR_OPENROUTER,
+                ApiProviderMetadata.PROVIDER_TRANS_OPENAI,
+                ApiProviderMetadata.PROVIDER_OCR_OPENAI,
+                ApiProviderMetadata.PROVIDER_TRANS_ANTHROPIC,
+            ).all { it in providerIds },
+        )
         assertFalse(ApiSecretCipher.isEncrypted("plain-key"))
         assertEquals(OcrModelManager.PACK_PPOCR_KO_V5, "ppocr_korean_v5")
         assertEquals(OcrModelManager.PACK_MANGA_OCR_JP, "manga_ocr_mobile_jp")

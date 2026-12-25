@@ -68,7 +68,9 @@ class NoxRodada030OcrAndLayoutTest {
         assertEquals(9, TextTranslators.MYMEMORY.ordinal)
         assertEquals(10, TextTranslators.MEGA.ordinal)
         assertEquals(11, TextTranslators.GROK.ordinal)
-        assertEquals(12, TranslatorEngineCatalog.all.size)
+        assertEquals(15, TranslatorEngineCatalog.all.size)
+        val ids = TranslatorEngineCatalog.all.map { it.id }.toSet()
+        assertTrue("openrouter" in ids && "openai" in ids && "anthropic" in ids)
         TranslatorEngineCatalog.all.forEach { entry ->
             assertTrue(entry.supportsNovels)
             assertTrue(entry.supportsManga)

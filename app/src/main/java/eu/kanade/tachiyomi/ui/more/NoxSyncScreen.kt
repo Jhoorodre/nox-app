@@ -52,6 +52,7 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.theme.background.LocalNoxBackgroundActive
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.sync.BilateralSyncOutcome
+import eu.kanade.tachiyomi.data.sync.DeltaBatchPayload
 import eu.kanade.tachiyomi.data.sync.FirstSyncChoice
 import eu.kanade.tachiyomi.data.sync.FirstSyncDecisionDto
 import eu.kanade.tachiyomi.data.sync.FirstSyncScope
@@ -59,10 +60,20 @@ import eu.kanade.tachiyomi.data.sync.NoxSyncClient
 import eu.kanade.tachiyomi.data.sync.NoxSyncNsdDiscovery
 import eu.kanade.tachiyomi.data.sync.NoxSyncStore
 import eu.kanade.tachiyomi.data.sync.NoxSyncUiStatus
+import eu.kanade.tachiyomi.data.sync.RevisionMetaDto
+import eu.kanade.tachiyomi.data.sync.SyncContentType
 import eu.kanade.tachiyomi.data.sync.TrustedSyncPeer
+import eu.kanade.tachiyomi.data.sync.WorkKeyDto
+import eu.kanade.tachiyomi.data.sync.WorkRecordDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tachiyomi.domain.manga.interactor.GetFavorites
+import tachiyomi.domain.manga.service.MediaTypeResolver
+import tachiyomi.domain.merge.model.ContentType
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.util.UUID
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.nox_sync_code_too_short
@@ -113,6 +124,8 @@ class NoxSyncScreen : Screen() {
         val bgActive = LocalNoxBackgroundActive.current
 
         val store = remember { NoxSyncStore(context) }
+        val getFavorites = remember { Injekt.get<GetFavorites>() }
+        val mediaTypeResolver = remember { Injekt.get<MediaTypeResolver>() }
         val identity = remember { store.getOrCreateIdentity() }
         val state by store.state.collectAsState()
         val status by store.status.collectAsState()
@@ -140,6 +153,69 @@ class NoxSyncScreen : Screen() {
         val revokedLabel = stringResource(MR.strings.nox_sync_revoked_badge)
         val unifyDoneMsg = stringResource(MR.strings.nox_sync_decision_unify_done)
         val waitingLocalMsg = stringResource(MR.strings.nox_sync_decision_waiting_local)
+
+        suspend fun syncPeerLive(peer: TrustedSyncPeer, reason: String) {
+            isBusy = true
+            feedback = null
+            store.setStatus(NoxSyncUiStatus.SYNCING)
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val nowMs = System.currentTimeMillis()
+                    val favorites = getFavorites.await()
+                    val workRecords = favorites.map { manga ->
+                        val ct = when (mediaTypeResolver.contentTypeOf(manga.source, manga.id)) {
+                            ContentType.ANIME -> SyncContentType.ANIME
+                            ContentType.NOVEL -> SyncContentType.NOVEL
+                            else -> SyncContentType.MANGA
+                        }
+                        WorkRecordDto(
+                            key = WorkKeyDto(
+                                contentType = ct,
+                                sourceId = manga.source,
+                                normalizedUrl = manga.url,
+                            ),
+                            title = manga.title,
+                            author = manga.author,
+                            artist = manga.artist,
+                            description = manga.description,
+                            coverUrl = manga.thumbnailUrl,
+                            status = manga.status.toInt(),
+                            favorite = manga.favorite,
+                            genres = manga.genre.orEmpty(),
+                            revision = RevisionMetaDto(
+                                lamport = nowMs,
+                                updatedAtMs = manga.favoriteModifiedAt ?: nowMs,
+                                updatedByDevice = identity.deviceId,
+                                deleted = false,
+                            ),
+                        )
+                    }
+                    store.createSafetySnapshot(reason, "{\"peer\":\"${peer.deviceId}\",\"works\":${workRecords.size}}")
+                    val batch = DeltaBatchPayload(
+                        batchId = UUID.randomUUID().toString(),
+                        senderDeviceId = identity.deviceId,
+                        lamport = nowMs,
+                        works = workRecords,
+                        isFinal = true,
+                    )
+                    val client = NoxSyncClient(identity, state.displayName, "android")
+                    client.resumeAndConnect(peer.lastHost, peer.lastPort, peer).use { session ->
+                        client.sendDeltaBatch(session, batch)
+                    }
+                }
+            }
+            isBusy = false
+            outcome.onSuccess { applied ->
+                store.markFirstSyncDone(peer.deviceId)
+                store.setStatus(NoxSyncUiStatus.UP_TO_DATE)
+                isError = false
+                feedback = "Sincronizado com ${peer.displayName} ($applied registros confirmados via TCP)."
+            }.onFailure { err ->
+                store.setStatus(NoxSyncUiStatus.ERROR, err.message)
+                isError = true
+                feedback = "Falha ao sincronizar com ${peer.displayName}: ${err.message ?: pairFailedMsg}"
+            }
+        }
         val statusLabel = when (status) {
             NoxSyncUiStatus.DISABLED -> stringResource(MR.strings.nox_sync_status_disabled)
             NoxSyncUiStatus.SEARCHING -> stringResource(MR.strings.nox_sync_status_searching)
@@ -375,8 +451,18 @@ class NoxSyncScreen : Screen() {
                                     )
                                 }
                                 if (!peer.revoked) {
-                                    OutlinedButton(onClick = { store.revokePeer(peer.deviceId) }) {
-                                        Text(stringResource(MR.strings.nox_sync_revoke))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Button(
+                                            enabled = !isBusy,
+                                            onClick = {
+                                                scope.launch { syncPeerLive(peer, "manual_sync") }
+                                            },
+                                        ) {
+                                            Text("Sincronizar agora")
+                                        }
+                                        OutlinedButton(onClick = { store.revokePeer(peer.deviceId) }) {
+                                            Text(stringResource(MR.strings.nox_sync_revoke))
+                                        }
                                     }
                                 }
                             }
@@ -422,27 +508,21 @@ class NoxSyncScreen : Screen() {
                         Button(
                             onClick = {
                                 showFirstSyncModal = false
-                                store.createSafetySnapshot("pre_first_sync_unify", "{\"peer\":\"${peer.deviceId}\"}")
-                                store.markFirstSyncDone(peer.deviceId)
-                                store.setStatus(NoxSyncUiStatus.UP_TO_DATE)
-                                feedback = unifyDoneMsg
-                                isError = false
+                                scope.launch { syncPeerLive(peer, "pre_first_sync_unify") }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(MR.strings.nox_sync_unify_recommended)) }
                         OutlinedButton(
                             onClick = {
                                 showFirstSyncModal = false
-                                store.createSafetySnapshot("pre_first_sync_prefer_a", "{\"peer\":\"${peer.deviceId}\"}")
-                                feedback = waitingLocalMsg
+                                scope.launch { syncPeerLive(peer, "pre_first_sync_prefer_a") }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(MR.strings.nox_sync_prefer_this_device)) }
                         OutlinedButton(
                             onClick = {
                                 showFirstSyncModal = false
-                                store.createSafetySnapshot("pre_first_sync_prefer_b", "{\"peer\":\"${peer.deviceId}\"}")
-                                feedback = waitingPeerMsg
+                                scope.launch { syncPeerLive(peer, "pre_first_sync_prefer_b") }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(MR.strings.nox_sync_prefer_peer, peer.displayName)) }

@@ -103,6 +103,7 @@
   let perfPreloadPages = $state(4);
   let downloadsAutoRemove = $state(true);
   let downloadsRecover = $state(true);
+  let autoTrackSync = $state(true);
   let discordEnabled = $state(false);
   let discordAppId = $state('');
   let discordIdleText = $state('Navegando no Project Nox');
@@ -833,9 +834,11 @@
     loadSetting('discord.showAppNavigation', (v) => { if (typeof v === 'boolean') discordShowNav = v; });
     loadSetting('discord.hideNsfw', (v) => { if (typeof v === 'boolean') discordShieldNsfw = v; });
     loadSetting('security.lockAppAfterMinutes', (v) => { if (typeof v === 'number') securityLockMins = v; });
+    loadSetting('track.autoUpdateMangaSync', (v) => { if (typeof v === 'boolean') autoTrackSync = v; });
     invoke<any>('showcase_get_snapshot')
       .then((s) => {
-        if (s?.profile?.nickname) profileAvatarInitial = String(s.profile.nickname).trim().slice(0, 1).toUpperCase() || 'N';
+        const name = s?.profile?.displayName || s?.profile?.nickname || '';
+        if (name) profileAvatarInitial = String(name).trim().slice(0, 1).toUpperCase() || 'N';
         if (s?.level) profileLevel = Number(s.level) || 1;
       })
       .catch(() => {});
@@ -861,6 +864,10 @@
       if (key === 'downloads.autoRemoveCompleted') downloadsAutoRemove = Boolean(value);
       else if (key === 'downloads.recoverOnRestart') downloadsRecover = Boolean(value);
     };
+    const onTrackPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'track.autoUpdateMangaSync') autoTrackSync = Boolean(value);
+    };
     const markActivity = () => { lastActivityAt = Date.now(); };
     const lockTimer = window.setInterval(() => {
       if (securityLockMins > 0 && !appLocked && Date.now() - lastActivityAt > securityLockMins * 60000) {
@@ -870,22 +877,25 @@
     window.addEventListener('nox-library-pref-changed', onLibPref);
     window.addEventListener('nox-perf-changed', onPerfPref);
     window.addEventListener('nox-downloads-pref-changed', onDlPref);
+    window.addEventListener('nox-tracking-pref-changed', onTrackPref);
     window.addEventListener('pointerdown', markActivity, { passive: true });
     window.addEventListener('keydown', markActivity, { passive: true });
-    return () => {
-      clearInterval(lockTimer);
-      window.removeEventListener('nox-library-pref-changed', onLibPref);
-      window.removeEventListener('nox-perf-changed', onPerfPref);
-      window.removeEventListener('nox-downloads-pref-changed', onDlPref);
-      window.removeEventListener('pointerdown', markActivity);
-      window.removeEventListener('keydown', markActivity);
-    };
 
     invoke<LibraryItem[]>('list_library', { contentType: null }).then((v) => (libraryItems = v)).catch(() => {});
     invoke<InstalledExt[]>('list_installed_extensions').then((v) => (installed = v)).catch(() => {});
     invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).then((v) => (extUpdatesList = v)).catch(() => {});
     invoke<any>('get_app_info').then((v) => (appInfo = v)).catch(() => {});
     refreshStorage(true);
+
+    return () => {
+      clearInterval(lockTimer);
+      window.removeEventListener('nox-library-pref-changed', onLibPref);
+      window.removeEventListener('nox-perf-changed', onPerfPref);
+      window.removeEventListener('nox-downloads-pref-changed', onDlPref);
+      window.removeEventListener('nox-tracking-pref-changed', onTrackPref);
+      window.removeEventListener('pointerdown', markActivity);
+      window.removeEventListener('keydown', markActivity);
+    };
   });
 
   async function refreshStorage(checkOnboarding = false) {
@@ -1545,6 +1555,7 @@
               readAt: new Date().toISOString(),
             },
           }).catch(() => {});
+          autoPushTrackers(activeSourceId, selectedWork.url || selectedWork.title, 'novel', ch.name || '');
         }
       } catch (e) {
         notify(typeof e === 'string' ? e : 'Falha ao carregar capítulo da novel.', 'err');
@@ -1646,6 +1657,7 @@
             readAt: new Date().toISOString(),
           },
         }).catch(() => {});
+        autoPushTrackers(activeSourceId, selectedWork.url || selectedWork.title, 'manga', ch.name || '');
       }
     } catch (e) {
       chapterError = toFriendlyError(e);
@@ -1749,6 +1761,32 @@
         mediaVerb: verb,
       },
     }).catch(() => {});
+  }
+
+  function autoPushTrackers(sourceId: string, workRef: string, mediaType: 'manga' | 'anime' | 'novel', chapterName: string) {
+    if (!autoTrackSync || incognitoMode || !workRef) return;
+    const match = String(chapterName || '').match(/(\d+(?:\.\d+)?)/);
+    if (!match) return;
+    const num = Math.floor(Number(match[1]));
+    if (!Number.isFinite(num) || num <= 0) return;
+    const workKey = `${sourceId || 'local'}:${workRef}`;
+    invoke<any[]>('list_work_trackers', { workKey })
+      .then((linked) => {
+        for (const tr of linked || []) {
+          if (!tr?.remoteId || !tr?.serviceId) continue;
+          const prev = Number(tr.progress) || 0;
+          if (num <= prev) continue;
+          invoke('tracker_push_progress', {
+            serviceId: tr.serviceId,
+            remoteId: String(tr.remoteId),
+            mediaType,
+            status: tr.status || 'READING',
+            progress: num,
+            score: typeof tr.score === 'number' && tr.score > 0 ? tr.score : null,
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {});
   }
 
   const pageTitle = $derived.by(() => {
@@ -2943,6 +2981,7 @@
               readAt: new Date().toISOString(),
             },
           }).catch(() => {});
+          autoPushTrackers(playerSourceId, playerWorkUrl || playerOpenTitle, 'anime', playerEpisodeName);
         }
       }}
       onProgress={(posSec, durSec) => {

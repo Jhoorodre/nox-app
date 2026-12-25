@@ -82,6 +82,7 @@
     prefs = { ...prefs, [key]: val };
     try {
       await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) });
+      window.dispatchEvent(new CustomEvent('nox-tracking-pref-changed', { detail: { key, value: val } }));
     } catch (e) {
       onNotify(typeof e === 'string' ? e : 'Erro salvando preferência de rastreamento.', 'err');
     }
