@@ -312,11 +312,10 @@
     const dpr = window.devicePixelRatio || 1;
     if (dpr >= 1.4) return 1.0;
     const raw =
-      w >= 3400 || h >= 1950 ? 1.65 :
-      w >= 2500 || h >= 1400 ? 1.32 :
-      w >= 1880 || h >= 1040 ? 1.12 :
+      w >= 3400 || h >= 1950 ? 1.5 :
+      w >= 2500 || h >= 1400 ? 1.25 :
       1.0;
-    return Number((raw / Math.max(1, dpr * 0.92)).toFixed(2));
+    return Number((raw / Math.max(1, dpr)).toFixed(2));
   }
 
   const effectiveUiScale = $derived(
@@ -325,6 +324,7 @@
 
   $effect(() => {
     document.documentElement.style.setProperty('--ui-scale', String(effectiveUiScale));
+    (document.documentElement.style as any).zoom = String(effectiveUiScale);
   });
 
   $effect(() => {
@@ -1049,6 +1049,7 @@
     } else if (sec === 'stats') {
       invoke<any>('get_library_stats').then((v) => (statsData = v)).catch(() => {});
     } else if (sec === 'settings') {
+      settingsCategory = 'main';
       invoke<any>('get_bridge_status').then((v) => (bridgeInfo = v)).catch(() => {});
       refreshStorage(false);
     }
@@ -2726,6 +2727,8 @@
                           libCategories = next;
                           saveSetting('library.categories', next);
                         }}><Icon name="close" size={16} /></button>
+                      {:else}
+                        <span style="min-width:128px;text-align:center;font-size:11.5px;color:var(--text-dim);font-weight:600">Padrão</span>
                       {/if}
                     {/if}
                   </div>
@@ -2749,10 +2752,28 @@
                     <h3 style="margin:0;font-size:1rem">Cache inteligente (16 categorias)</h3>
                     <button type="button" class="btn btn-tonal btn-sm" onclick={() => invoke<any>('get_library_stats').then((v) => (statsData = v)).catch(() => {})}>Atualizar</button>
                   </div>
-                  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px">
+                  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px">
                     {#each Object.entries(statsData.cache.metrics.byCategory) as [catName, cs]}
+                      {@const CAT_LABELS = {
+                        covers: 'Capas',
+                        thumbs: 'Miniaturas',
+                        pages: 'Páginas',
+                        icons: 'Ícones',
+                        repo_catalogs: 'Catálogos de repos',
+                        extension_meta: 'Metadados de ext.',
+                        catalog_lists: 'Listas de catálogo',
+                        work_details: 'Detalhes de obras',
+                        chapters_episodes: 'Capítulos/Episódios',
+                        video_links: 'Links de vídeo',
+                        novel_chapters: 'Capítulos de novels',
+                        source_prefs: 'Preferências de fonte',
+                        tracker_catalogs: 'Catálogos de trackers',
+                        tracker_search: 'Buscas de trackers',
+                        showcase_assets: 'Recursos do perfil',
+                        update_manifests: 'Manifestos de update',
+                      }}
                       <div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--outline-variant);font-size:12px">
-                        <strong style="display:block">{catName}</strong>
+                        <strong style="display:block">{(CAT_LABELS as Record<string, string>)[catName] || catName}</strong>
                         <span style="color:var(--text-dim)">Hits: {(cs as any).hits} · Miss: {(cs as any).misses} · Rev: {(cs as any).revalidations} · {(((cs as any).bytes || 0) / 1024).toFixed(1)} KB</span>
                       </div>
                     {/each}
@@ -3116,7 +3137,7 @@
   {/if}
 
   {#if showShowcaseModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;overflow-y:auto">
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;overflow-y:auto;z-index:110;background:rgba(4,2,10,0.92)">
       <div class="modal-card" style="width:min(1160px,96vw);max-height:92vh;overflow-y:auto">
         <ProfileShowcaseView
           onBack={() => (showShowcaseModal = false)}

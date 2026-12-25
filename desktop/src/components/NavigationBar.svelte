@@ -34,6 +34,10 @@
   const alwaysShowLabel = $derived(layoutStyle === 'Tadami' || position === 'left' || position === 'right' || position === 'top' || true);
 </script>
 
+{#if position === 'bottom_floating' && !hidden}
+  <div class="nav-bottom-scrim" aria-hidden="true"></div>
+{/if}
+
 <nav
   class="nox-nav pos-{position}"
   class:horizontal={isHorizontal}
@@ -75,6 +79,20 @@
     will-change: transform, opacity;
   }
 
+  .nav-bottom-scrim {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 112px;
+    background: linear-gradient(to bottom, transparent 0%, rgba(7, 4, 15, 0.82) 55%, rgba(0, 0, 0, 0.96) 100%);
+    pointer-events: none;
+    z-index: 35;
+  }
+  :global(.theme-light) .nav-bottom-scrim {
+    background: linear-gradient(to bottom, transparent 0%, rgba(244, 240, 250, 0.85) 55%, rgba(244, 240, 250, 0.98) 100%);
+  }
+
   /* === 1. Bottom Floating (DEFAULT — matches Android Nox/Tadami pill) === */
   .nox-nav.pos-bottom_floating {
     position: fixed;
@@ -86,9 +104,9 @@
     min-width: min(560px, calc(100vw - 32px));
     max-width: calc(100vw - 24px);
     border-radius: 34px;
-    background: var(--nav-bg, rgba(18, 11, 32, 0.96));
-    border: 1px solid rgba(147, 51, 234, 0.36);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+    background: var(--nav-bg, rgba(14, 9, 26, 0.98));
+    border: 1px solid rgba(147, 51, 234, 0.42);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
     padding: 0 14px;
   }
 

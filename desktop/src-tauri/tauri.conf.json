@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: https: blob: noxcover: http://noxcover.localhost noxpage: http://noxpage.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost noxvideo: http://noxvideo.localhost noxcover: http://noxcover.localhost noxpage: http://noxpage.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: https: blob: noxcover: http://noxcover.localhost noxthumb: http://noxthumb.localhost noxpage: http://noxpage.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost noxvideo: http://noxvideo.localhost noxcover: http://noxcover.localhost noxthumb: http://noxthumb.localhost noxpage: http://noxpage.localhost"
     }
   },
   "bundle": {

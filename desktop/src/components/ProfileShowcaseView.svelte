@@ -33,6 +33,15 @@
     MYTHIC: '#f43f5e',
   };
 
+  const RARITY_LABEL: Record<string, string> = {
+    COMMON: 'COMUM',
+    UNCOMMON: 'INCOMUM',
+    RARE: 'RARO',
+    EPIC: 'ÉPICO',
+    LEGENDARY: 'LENDÁRIO',
+    MYTHIC: 'MÍTICO',
+  };
+
   async function loadSnapshot() {
     loading = true;
     try {
@@ -220,7 +229,7 @@
         <div class="streak-num">{snap.currentStreak}</div>
         <div>
           <div style="font-weight:700;font-size:1rem">Sequência diária</div>
-          <div style="font-size:0.84rem;color:var(--text-dim)">Melhor sequência: <strong>{snap.longestStreak} dias</strong></div>
+          <div style="font-size:0.84rem;color:var(--text-dim)">Melhor sequência: <strong>{snap.longestStreak} {snap.longestStreak === 1 ? 'dia' : 'dias'}</strong></div>
         </div>
       </div>
       <div class="streak-days">
@@ -266,7 +275,7 @@
           <div class="ach-card" class:unlocked={a.unlocked}>
             <div class="ach-head">
               <span class="ach-title">{a.isHidden ? 'Conquista secreta' : a.title}</span>
-              <span class="ach-rarity" style={`color:${RARITY_COLOR[a.rarity] || '#cbd5e1'}`}>{a.rarity}</span>
+              <span class="ach-rarity" style={`color:${RARITY_COLOR[a.rarity] || '#cbd5e1'}`}>{RARITY_LABEL[a.rarity] || a.rarity}</span>
             </div>
             <div class="ach-desc">{a.isHidden ? 'Continue explorando o Project Nox para revelar.' : a.description}</div>
             <div class="ach-bar-row">

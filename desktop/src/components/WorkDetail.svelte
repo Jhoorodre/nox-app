@@ -75,10 +75,13 @@
   let showIntervalDialog = $state(false);
   let visibleChCount = $state(80);
   let coverBroken = $state(false);
+  let coverFallbackFull = $state('');
   $effect(() => {
     void coverSrc;
     coverBroken = false;
+    coverFallbackFull = '';
   });
+  const effectiveCoverSrc = $derived(coverFallbackFull || coverSrc);
 
   const statusLabel = $derived(
     work?.status === 1 ? 'Em andamento'
@@ -161,13 +164,24 @@
 
   <!-- Editorial Hero matching Android MangaInfoHeader.kt with ambient halo -->
   <div class="wd-hero">
-    {#if coverSrc}
-      <div class="wd-ambient" style={`background-image:url(${coverSrc})`}></div>
+    {#if effectiveCoverSrc}
+      <div class="wd-ambient" style={`background-image:url(${effectiveCoverSrc})`}></div>
     {/if}
     <div class="wd-hero-inner">
       <div class="wd-cover-frame">
-        {#if coverSrc && !coverBroken}
-          <img src={coverSrc} alt={work.title} decoding="async" onerror={() => (coverBroken = true)} />
+        {#if effectiveCoverSrc && !coverBroken}
+          <img
+            src={effectiveCoverSrc}
+            alt={work.title}
+            decoding="async"
+            onerror={() => {
+              if (!coverFallbackFull && effectiveCoverSrc.includes('noxthumb')) {
+                coverFallbackFull = effectiveCoverSrc.replace('noxthumb', 'noxcover');
+              } else {
+                coverBroken = true;
+              }
+            }}
+          />
         {:else}
           <div class="wd-cover-fallback">{(work.title || '?').slice(0, 1)}</div>
         {/if}
