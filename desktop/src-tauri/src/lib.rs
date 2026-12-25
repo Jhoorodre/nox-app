@@ -104,6 +104,54 @@ fn extract_proto_key(uri: &tauri::http::Uri) -> String {
     String::new()
 }
 
+fn extract_cover_hash(raw: &str) -> Option<&str> {
+    let t = raw.trim();
+    for prefix in [
+        "noxcover://localhost/",
+        "noxthumb://localhost/",
+        "http://noxcover.localhost/",
+        "http://noxthumb.localhost/",
+        "noxcover://",
+        "noxthumb://",
+    ] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            let k = rest.split('/').next().unwrap_or(rest).trim();
+            if !k.is_empty() && k.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_cover_for_db(raw: Option<String>, cache: &GlobalCacheManager) -> Option<String> {
+    let c = raw?.trim().to_string();
+    if c.is_empty() {
+        return None;
+    }
+    if c.starts_with("data:") {
+        return cache.offload_data_uri_cover(&c);
+    }
+    if let Some(key) = extract_cover_hash(&c) {
+        return Some(format!("noxcover://{key}"));
+    }
+    Some(c)
+}
+
+fn hydrate_cover_for_ui(raw: Option<String>, cache: &GlobalCacheManager, prefer_thumb: bool) -> Option<String> {
+    let c = raw?.trim().to_string();
+    if c.is_empty() {
+        return None;
+    }
+    if let Some(key) = extract_cover_hash(&c) {
+        if prefer_thumb && cache.ensure_thumb_for_key(key) {
+            return Some(media_proto_url("noxthumb", key));
+        }
+        return Some(media_proto_url("noxcover", key));
+    }
+    Some(c)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BridgeStatusDto {
@@ -181,6 +229,7 @@ async fn add_or_fetch_repo(
         catalog.extension_count,
     )?;
     if let Ok(json_str) = serde_json::to_string(&catalog) {
+        state.cache.record_category_event("repo_catalogs", false, true, json_str.len() as u64);
         let _ = state
             .db
             .save_repo_catalog_cache(&catalog.repo_url, &mt, &json_str);
@@ -208,10 +257,10 @@ fn get_cached_repo_catalogs(
 ) -> Result<Vec<RepoCatalog>, String> {
     let raw_list = state.db.load_repo_catalog_caches(media_type.as_deref())?;
     let mut out = Vec::new();
+    let mut total_bytes = 0u64;
     for raw in raw_list {
+        total_bytes += raw.len() as u64;
         if let Ok(mut cat) = serde_json::from_str::<RepoCatalog>(&raw) {
-            // Safeguard against legacy caches created before content_warning==3 fix:
-            // never keep NSFW entries falsely flagged as private.
             let is_private_repo = cat.name.to_lowercase().contains("schicksal")
                 || cat.name.to_lowercase().contains("privad");
             if !is_private_repo {
@@ -224,6 +273,7 @@ fn get_cached_repo_catalogs(
             out.push(cat);
         }
     }
+    state.cache.record_category_event("repo_catalogs", !out.is_empty(), false, total_bytes);
     Ok(out)
 }
 
@@ -609,11 +659,7 @@ async fn fetch_extension_icon(state: State<'_, AppState>, url: String) -> Result
 #[tauri::command]
 fn record_reading_history(state: State<'_, AppState>, item: HistoryEntryDto) -> Result<(), String> {
     let mut clean = item;
-    if let Some(cov) = clean.cover_url.clone() {
-        if cov.starts_with("data:") {
-            clean.cover_url = state.cache.offload_data_uri_cover(&cov);
-        }
-    }
+    clean.cover_url = normalize_cover_for_db(clean.cover_url, &state.cache);
     state.db.record_history(&clean)
 }
 
@@ -623,13 +669,14 @@ fn list_reading_history(
     content_type: Option<String>,
 ) -> Result<Vec<HistoryEntryDto>, String> {
     let mut items = state.db.list_history(content_type.as_deref())?;
-    // Translate stored `noxcover://<key>` tokens into platform-specific binary protocol URLs
     for it in &mut items {
-        if let Some(cov) = it.cover_url.as_deref() {
-            if let Some(key) = cov.strip_prefix("noxcover://") {
-                it.cover_url = Some(media_proto_url("noxcover", key.trim_start_matches("localhost/")));
-            }
+        let missing = it.cover_url.as_deref().map(str::trim).unwrap_or("").is_empty();
+        if missing {
+            it.cover_url = state
+                .db
+                .lookup_cover_for_work(&it.content_type, &it.manga_url, &it.manga_title);
         }
+        it.cover_url = hydrate_cover_for_ui(it.cover_url.clone(), &state.cache, true);
     }
     Ok(items)
 }
@@ -693,13 +740,16 @@ fn cache_clear(state: State<'_, AppState>, category: String) -> Result<u64, Stri
 #[tauri::command]
 fn metadata_cache_get(state: State<'_, AppState>, cache_key: String) -> Result<Option<Value>, String> {
     let Some((payload, fetched_at_ms, ttl_sec)) = state.db.get_metadata_cache(&cache_key)? else {
+        state.cache.record_category_event("extension_meta", false, false, 0);
         return Ok(None);
     };
     let age_sec = (chrono::Utc::now().timestamp_millis() - fetched_at_ms).max(0) / 1000;
+    let stale = age_sec > ttl_sec;
+    state.cache.record_category_event("extension_meta", true, stale, payload.len() as u64);
     let parsed: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
     Ok(Some(json!({
         "payload": parsed,
-        "stale": age_sec > ttl_sec,
+        "stale": stale,
         "ageSec": age_sec,
     })))
 }
@@ -1135,13 +1185,15 @@ async fn search_manga(
     query: String,
     page: i32,
 ) -> Result<Value, String> {
-    call_ext(
+    let res = call_ext(
         &state,
         &pkg_name,
         "search_manga",
         json!({ "sourceId": source_id, "query": query, "page": page }),
     )
-    .await
+    .await?;
+    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1157,7 +1209,9 @@ async fn get_manga_details(
     if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
         params["memoJson"] = json!(m);
     }
-    call_ext(&state, &pkg_name, "manga_details", params).await
+    let res = call_ext(&state, &pkg_name, "manga_details", params).await?;
+    state.cache.record_category_event("work_details", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1173,7 +1227,9 @@ async fn get_chapter_list(
     if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
         params["memoJson"] = json!(m);
     }
-    call_ext(&state, &pkg_name, "chapter_list", params).await
+    let res = call_ext(&state, &pkg_name, "chapter_list", params).await?;
+    state.cache.record_category_event("chapters_episodes", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1348,26 +1404,38 @@ async fn resolve_cover_url(
     pkg_name: String,
     source_id: String,
     url: String,
+    thumb: Option<bool>,
 ) -> Result<String, String> {
     use base64::Engine;
+    let use_thumb = thumb.unwrap_or(false);
     let clean_url = url.trim();
     if clean_url.is_empty() {
         return Err("URL de capa vazia".into());
     }
-    if let Some(key) = clean_url.strip_prefix("noxcover://") {
-        let k = key.trim_start_matches("localhost/");
-        if state.cache.get_sync("covers", k).is_some() {
-            return Ok(media_proto_url("noxcover", k));
+    if let Some(key) = extract_cover_hash(clean_url) {
+        if state.cache.has_key("covers", key) {
+            if use_thumb && state.cache.ensure_thumb_for_key(key) {
+                return Ok(media_proto_url("noxthumb", key));
+            }
+            return Ok(media_proto_url("noxcover", key));
         }
+        return Err("Capa em cache local não encontrada".into());
     }
     if clean_url.starts_with("data:") {
         if let Some(nox_uri) = state.cache.offload_data_uri_cover(clean_url) {
             let k = nox_uri.trim_start_matches("noxcover://");
+            if use_thumb && state.cache.ensure_thumb_for_key(k) {
+                return Ok(media_proto_url("noxthumb", k));
+            }
             return Ok(media_proto_url("noxcover", k));
         }
     }
     let cache_key = GlobalCacheManager::hash_key(&source_id, clean_url);
-    if state.cache.get_sync("covers", &cache_key).is_some() {
+    if state.cache.has_key("covers", &cache_key) {
+        state.cache.record_category_event("covers", true, false, 0);
+        if use_thumb && state.cache.ensure_thumb_for_key(&cache_key) {
+            return Ok(media_proto_url("noxthumb", &cache_key));
+        }
         return Ok(media_proto_url("noxcover", &cache_key));
     }
     let url_owned = clean_url.to_string();
@@ -1379,14 +1447,21 @@ async fn resolve_cover_url(
             let sid = source_id.clone();
             let u = url_owned.clone();
             async move {
-                // Direct HTTP fetch fallback for Light Novels / public image URLs when pkg_name is empty or novel-js
-                if pkg.is_empty() || pkg.starts_with("novel:") || sid == "novel" {
+                let try_direct_http = |target: String| async move {
+                    let origin = url::Url::parse(&target)
+                        .ok()
+                        .and_then(|pu| pu.host_str().map(|h| format!("{}://{h}/", pu.scheme())))
+                        .unwrap_or_default();
                     let cli = reqwest::Client::builder()
                         .timeout(std::time::Duration::from_secs(12))
-                        .user_agent("Mozilla/5.0 ProjectNox-Desktop/0.4.1")
+                        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                         .build()
                         .map_err(|e| e.to_string())?;
-                    let resp = cli.get(&u).send().await.map_err(|e| e.to_string())?;
+                    let mut req = cli.get(&target).header("Accept", "image/avif,image/webp,image/png,image/*,*/*;q=0.8");
+                    if !origin.is_empty() {
+                        req = req.header("Referer", origin);
+                    }
+                    let resp = req.send().await.map_err(|e| e.to_string())?;
                     if !resp.status().is_success() {
                         return Err(format!("HTTP {}", resp.status()));
                     }
@@ -1400,19 +1475,34 @@ async fn resolve_cover_url(
                         .unwrap_or("image/jpeg")
                         .to_string();
                     let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-                    return Ok(CachedBlob { mime, bytes });
+                    Ok(CachedBlob { mime, bytes })
+                };
+
+                if pkg.is_empty() || pkg.starts_with("novel:") || sid == "novel" {
+                    return try_direct_http(u).await;
                 }
                 let mt = st.db.get_extension(&pkg).ok().map(|e| e.media_type).unwrap_or_else(|| "manga".into());
-                let val = call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u, "mediaType": mt })).await?;
-                let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
-                let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(b64)
-                    .map_err(|e| format!("Capa inválida: {e}"))?;
-                Ok(CachedBlob { mime, bytes })
+                match call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u, "mediaType": mt })).await {
+                    Ok(val) => {
+                        let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+                        let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(b64)
+                            .map_err(|e| format!("Capa inválida: {e}"))?;
+                        if !bytes.is_empty() {
+                            return Ok(CachedBlob { mime, bytes });
+                        }
+                    }
+                    Err(_) => {}
+                }
+                // Fallback direct HTTP with browser UA + Origin Referer so hotlinked covers still render
+                try_direct_http(u).await
             }
         })
         .await?;
+    if use_thumb && state.cache.ensure_thumb_for_key(&cache_key) {
+        return Ok(media_proto_url("noxthumb", &cache_key));
+    }
     Ok(media_proto_url("noxcover", &cache_key))
 }
 
@@ -1445,6 +1535,7 @@ async fn get_installed_extension_icon(
         let p = std::path::Path::new(&ext.icon_path);
         if p.is_file() {
             if let Ok(bytes) = std::fs::read(p) {
+                state.cache.record_category_event("icons", true, false, bytes.len() as u64);
                 use base64::Engine;
                 let mime = if ext.icon_path.ends_with(".webp") { "image/webp" } else { "image/png" };
                 return Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
@@ -1481,13 +1572,15 @@ async fn get_source_preferences(
     source_id: String,
 ) -> Result<Value, String> {
     let mt = state.db.get_extension(&pkg_name).ok().map(|e| e.media_type).unwrap_or_else(|| "manga".into());
-    call_ext(
+    let res = call_ext(
         &state,
         &pkg_name,
         "get_source_preferences",
         json!({ "sourceId": source_id, "mediaType": mt }),
     )
-    .await
+    .await?;
+    state.cache.record_category_event("source_prefs", true, false, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1523,7 +1616,9 @@ async fn open_source_webview(
 
 #[tauri::command]
 fn showcase_get_snapshot(state: State<'_, AppState>) -> Result<profile::ShowcaseSnapshot, String> {
-    profile::build_showcase_snapshot(&state.db)
+    let snap = profile::build_showcase_snapshot(&state.db)?;
+    state.cache.record_category_event("showcase_assets", true, false, 0);
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -1668,27 +1763,37 @@ fn remove_local_image(path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn anime_popular(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32) -> Result<Value, String> {
-    call_ext(&state, &pkg_name, "anime_popular", json!({ "sourceId": source_id, "page": page })).await
+    let res = call_ext(&state, &pkg_name, "anime_popular", json!({ "sourceId": source_id, "page": page })).await?;
+    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn anime_search(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32, query: String) -> Result<Value, String> {
-    call_ext(&state, &pkg_name, "anime_search", json!({ "sourceId": source_id, "page": page, "query": query })).await
+    let res = call_ext(&state, &pkg_name, "anime_search", json!({ "sourceId": source_id, "page": page, "query": query })).await?;
+    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn anime_details(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
-    call_ext(&state, &pkg_name, "anime_details", json!({ "sourceId": source_id, "url": url })).await
+    let res = call_ext(&state, &pkg_name, "anime_details", json!({ "sourceId": source_id, "url": url })).await?;
+    state.cache.record_category_event("work_details", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn anime_episodes(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
-    call_ext(&state, &pkg_name, "anime_episodes", json!({ "sourceId": source_id, "url": url })).await
+    let res = call_ext(&state, &pkg_name, "anime_episodes", json!({ "sourceId": source_id, "url": url })).await?;
+    state.cache.record_category_event("chapters_episodes", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn anime_videos(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
-    call_ext(&state, &pkg_name, "anime_videos", json!({ "sourceId": source_id, "url": url })).await
+    let res = call_ext(&state, &pkg_name, "anime_videos", json!({ "sourceId": source_id, "url": url })).await?;
+    state.cache.record_category_event("video_links", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1698,14 +1803,16 @@ async fn novel_popular(
     site: Option<String>,
     page: Option<i32>,
 ) -> Result<Value, String> {
-    state
+    let res = state
         .bridge
         .call_rpc(
             "__novel_rhino__",
             "novel_popular",
             json!({ "pluginUrl": plugin_url, "site": site.unwrap_or_default(), "page": page.unwrap_or(1) }),
         )
-        .await
+        .await?;
+    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1716,14 +1823,16 @@ async fn novel_search(
     query: String,
     page: Option<i32>,
 ) -> Result<Value, String> {
-    state
+    let res = state
         .bridge
         .call_rpc(
             "__novel_rhino__",
             "novel_search",
             json!({ "pluginUrl": plugin_url, "site": site.unwrap_or_default(), "query": query, "page": page.unwrap_or(1) }),
         )
-        .await
+        .await?;
+    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1733,14 +1842,16 @@ async fn novel_details(
     url: String,
     path: Option<String>,
 ) -> Result<Value, String> {
-    state
+    let res = state
         .bridge
         .call_rpc(
             "__novel_rhino__",
             "novel_details",
             json!({ "pluginUrl": plugin_url, "url": url, "path": path.unwrap_or_default() }),
         )
-        .await
+        .await?;
+    state.cache.record_category_event("work_details", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1750,19 +1861,23 @@ async fn novel_chapter_content(
     url: String,
     path: Option<String>,
 ) -> Result<Value, String> {
-    state
+    let res = state
         .bridge
         .call_rpc(
             "__novel_rhino__",
             "novel_chapter_content",
             json!({ "pluginUrl": plugin_url, "url": url, "path": path.unwrap_or_default() }),
         )
-        .await
+        .await?;
+    state.cache.record_category_event("novel_chapters", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
-fn tracker_list_catalog() -> Vec<crate::trackers::TrackerCatalogItem> {
-    crate::trackers::tracker_catalog()
+fn tracker_list_catalog(state: State<'_, AppState>) -> Vec<crate::trackers::TrackerCatalogItem> {
+    let list = crate::trackers::tracker_catalog();
+    state.cache.record_category_event("tracker_catalogs", true, false, (list.len() as u64) * 64);
+    list
 }
 
 #[tauri::command]
@@ -1824,7 +1939,9 @@ async fn tracker_anilist_search(
     media_type: String,
 ) -> Result<Value, String> {
     let vault_dir = state.data_root.join("vault");
-    crate::trackers::anilist_search_media(&query, &media_type, &vault_dir).await
+    let res = crate::trackers::anilist_search_media(&query, &media_type, &vault_dir).await?;
+    state.cache.record_category_event("tracker_search", false, true, res.to_string().len() as u64);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1911,12 +2028,24 @@ async fn test_sandbox_sentinel(
 
 #[tauri::command]
 fn list_library(state: State<'_, AppState>, content_type: Option<String>) -> Result<Vec<LibraryItemDto>, String> {
-    state.db.list_library_items(content_type.as_deref())
+    let mut items = state.db.list_library_items(content_type.as_deref())?;
+    for it in &mut items {
+        let missing = it.cover_url.as_deref().map(str::trim).unwrap_or("").is_empty();
+        if missing {
+            it.cover_url = state
+                .db
+                .lookup_cover_for_work(&it.content_type, &it.url, &it.title);
+        }
+        it.cover_url = hydrate_cover_for_ui(it.cover_url.clone(), &state.cache, true);
+    }
+    Ok(items)
 }
 
 #[tauri::command]
 fn upsert_library_item(state: State<'_, AppState>, item: LibraryItemDto) -> Result<(), String> {
-    state.db.upsert_library_item(&item)
+    let mut clean = item;
+    clean.cover_url = normalize_cover_for_db(clean.cover_url, &state.cache);
+    state.db.upsert_library_item(&clean)
 }
 
 #[tauri::command]
@@ -2566,7 +2695,7 @@ fn nox_sync_restore_snapshot(state: State<'_, AppState>, snapshot_id: String) ->
 }
 
 #[tauri::command]
-async fn check_for_updates(manifest_url: String, allow_prerelease: bool) -> Result<UpdateCheckResult, String> {
+async fn check_for_updates(state: State<'_, AppState>, manifest_url: String, allow_prerelease: bool) -> Result<UpdateCheckResult, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
         .build()
@@ -2576,12 +2705,13 @@ async fn check_for_updates(manifest_url: String, allow_prerelease: bool) -> Resu
         return Err(format!("Servidor de atualização retornou HTTP {}", resp.status()));
     }
     let manifest: UpdateManifest = resp.json().await.map_err(|e| format!("Manifesto de atualização inválido: {e}"))?;
+    state.cache.record_category_event("update_manifests", false, true, 512);
     let target = current_target_key();
     evaluate_manifest(env!("CARGO_PKG_VERSION"), &target, &manifest, allow_prerelease)
 }
 
 #[tauri::command]
-async fn check_official_updates(channel: Option<String>) -> Result<Value, String> {
+async fn check_official_updates(state: State<'_, AppState>, channel: Option<String>) -> Result<Value, String> {
     let allow_pre = matches!(channel.as_deref(), Some("preview") | Some("beta") | Some("prerelease"));
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
@@ -2597,6 +2727,7 @@ async fn check_official_updates(channel: Option<String>) -> Result<Value, String
         return Err(format!("GitHub retornou HTTP {} ao consultar versões.", resp.status()));
     }
     let releases: Vec<Value> = resp.json().await.map_err(|e| format!("Resposta inválida: {e}"))?;
+    state.cache.record_category_event("update_manifests", false, true, (releases.len() as u64) * 256);
     let cur = env!("CARGO_PKG_VERSION");
     let chosen = releases.into_iter().find(|r| {
         let draft = r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2857,6 +2988,11 @@ pub fn run() {
             eprintln!("[NOX] Legacy history repair completed: {summary}");
         }
     }
+    if let Ok(vac) = db.maybe_vacuum_if_needed(&db_path) {
+        if vac.get("vacuumed").and_then(|v| v.as_bool()) == Some(true) {
+            eprintln!("[NOX] Conditional VACUUM completed: {vac}");
+        }
+    }
     let sync = Arc::new(DesktopSyncService::open(&data_root).expect("Falha ao inicializar Nox Sync"));
     let sync_for_setup = sync.clone();
     let sync_for_exit = sync.clone();
@@ -2878,6 +3014,7 @@ pub fn run() {
     let mpv_for_proto = mpv.clone();
     let mpv_for_exit = mpv.clone();
     let cache_for_covers = cache.clone();
+    let cache_for_thumbs = cache.clone();
     let cache_for_pages = cache.clone();
 
     tauri::Builder::default()
@@ -2947,6 +3084,23 @@ pub fn run() {
         .register_uri_scheme_protocol("noxcover", move |_ctx, req| {
             let key = extract_proto_key(req.uri());
             if let Some(blob) = cache_for_covers.get_sync("covers", &key) {
+                return tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", blob.mime)
+                    .header("Cache-Control", "public, max-age=31536000, immutable")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(blob.bytes)
+                    .unwrap();
+            }
+            tauri::http::Response::builder()
+                .status(404)
+                .header("Access-Control-Allow-Origin", "*")
+                .body(Vec::new())
+                .unwrap()
+        })
+        .register_uri_scheme_protocol("noxthumb", move |_ctx, req| {
+            let key = extract_proto_key(req.uri());
+            if let Some(blob) = cache_for_thumbs.get_sync("thumbs", &key).or_else(|| cache_for_thumbs.get_sync("covers", &key)) {
                 return tauri::http::Response::builder()
                     .status(200)
                     .header("Content-Type", blob.mime)

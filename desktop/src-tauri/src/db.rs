@@ -106,7 +106,7 @@ impl AppDb {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
-            PRAGMA cache_size = -4000;
+            PRAGMA cache_size = -16000;
             PRAGMA temp_store = MEMORY;
             CREATE TABLE IF NOT EXISTS extension_repos (
                 url TEXT PRIMARY KEY,
@@ -160,6 +160,8 @@ impl AppDb {
             );
             CREATE INDEX IF NOT EXISTS idx_history_type_read_at ON reading_history(content_type, read_at DESC);
             CREATE INDEX IF NOT EXISTS idx_chapter_progress_work ON chapter_progress(content_type, source_pkg, manga_url);
+            CREATE INDEX IF NOT EXISTS idx_chapter_progress_work_read ON chapter_progress(content_type, source_pkg, manga_url, read_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_meta_cache_kind_fetched ON metadata_cache(kind, fetched_at_ms);
             CREATE TABLE IF NOT EXISTS installed_extensions (
                 pkg_name TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -225,7 +227,10 @@ impl AppDb {
                 finished_at TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL,
                 UNIQUE(work_key, service_id)
-            );",
+            );
+            CREATE INDEX IF NOT EXISTS idx_library_type_updated ON library_items(content_type, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_ext_media_pkg ON installed_extensions(media_type, pkg_name);
+            CREATE INDEX IF NOT EXISTS idx_work_trackers_work ON work_trackers(work_key);",
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
         // Safe schema migrations for existing Marco 1/3/4 databases
@@ -485,12 +490,117 @@ impl AppDb {
 
     pub fn delete_history_item(&self, content_type: &str, source_pkg: &str, manga_url: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        // Android historyView.sq semantics: reset latest chapter's read_at and fall back to next most recent chapter/episode.
+        let prev_meta: Option<(String, String, String, Option<String>)> = conn
+            .query_row(
+                "SELECT chapter_url, manga_title, source_id, cover_url FROM reading_history
+                 WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3 ORDER BY read_at DESC LIMIT 1",
+                params![content_type, source_pkg, manga_url],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .ok();
         conn.execute(
             "DELETE FROM reading_history WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3",
             params![content_type, source_pkg, manga_url],
         )
         .map_err(|e| e.to_string())?;
+        if let Some((latest_ch_url, manga_title, source_id, cover_url)) = prev_meta {
+            let _ = conn.execute(
+                "UPDATE chapter_progress SET read_at='' WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3 AND chapter_url=?4",
+                params![content_type, source_pkg, manga_url, latest_ch_url],
+            );
+            let fallback: Option<(String, String, i64, f64, f64, String)> = conn
+                .query_row(
+                    "SELECT chapter_url, chapter_name, page_index, position_sec, duration_sec, read_at
+                     FROM chapter_progress
+                     WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3 AND read_at != ''
+                     ORDER BY read_at DESC LIMIT 1",
+                    params![content_type, source_pkg, manga_url],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )
+                .ok();
+            if let Some((ch_url, ch_name, page_idx, pos_sec, dur_sec, read_at)) = fallback {
+                conn.execute(
+                    "INSERT INTO reading_history (
+                        content_type, manga_title, manga_url, chapter_name, chapter_url,
+                        source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        content_type, manga_title, manga_url, ch_name, ch_url,
+                        source_pkg, source_id, cover_url, page_idx, pos_sec, dur_sec, read_at
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
         Ok(())
+    }
+
+    /// Attempts to recover a missing cover URL from library_items or metadata_cache.
+    pub fn lookup_cover_for_work(&self, content_type: &str, manga_url: &str, manga_title: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        let from_lib: Option<String> = conn
+            .query_row(
+                "SELECT cover_url FROM library_items
+                 WHERE content_type=?1 AND (url=?2 OR lower(title)=lower(?3))
+                   AND cover_url IS NOT NULL AND trim(cover_url) != ''
+                 LIMIT 1",
+                params![content_type, manga_url, manga_title],
+                |r| r.get(0),
+            )
+            .ok();
+        if from_lib.is_some() {
+            return from_lib;
+        }
+        let from_hist: Option<String> = conn
+            .query_row(
+                "SELECT cover_url FROM reading_history
+                 WHERE content_type=?1 AND lower(manga_title)=lower(?2)
+                   AND cover_url IS NOT NULL AND trim(cover_url) != ''
+                 LIMIT 1",
+                params![content_type, manga_title],
+                |r| r.get(0),
+            )
+            .ok();
+        from_hist
+    }
+
+    /// Runs a conditional one-time VACUUM when freelist ratio >= 20% and free disk space >= 3x DB size.
+    pub fn maybe_vacuum_if_needed(&self, db_path: &Path) -> Result<serde_json::Value, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let before_bytes = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+        let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap_or(0);
+        let freelist: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap_or(0);
+        let ratio = if page_count > 0 { (freelist as f64) / (page_count as f64) } else { 0.0 };
+        if before_bytes == 0 || ratio < 0.20 {
+            return Ok(serde_json::json!({ "vacuumed": false, "reason": "freelist_below_20pct", "beforeBytes": before_bytes, "freelistRatio": ratio }));
+        }
+        #[cfg(unix)]
+        let free_bytes = {
+            use std::ffi::CString;
+            let dir = db_path.parent().unwrap_or_else(|| Path::new("."));
+            if let Ok(c) = CString::new(dir.to_string_lossy().as_bytes()) {
+                unsafe {
+                    let mut vfs: libc::statvfs = std::mem::zeroed();
+                    if libc::statvfs(c.as_ptr(), &mut vfs) == 0 {
+                        (vfs.f_bavail as u64).saturating_mul(vfs.f_frsize as u64)
+                    } else {
+                        0
+                    }
+                }
+            } else {
+                0
+            }
+        };
+        #[cfg(not(unix))]
+        let free_bytes: u64 = 0;
+        if free_bytes < before_bytes.saturating_mul(3) {
+            return Ok(serde_json::json!({ "vacuumed": false, "reason": "insufficient_disk_3x", "beforeBytes": before_bytes, "freeBytes": free_bytes, "freelistRatio": ratio }));
+        }
+        conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(|e| format!("VACUUM falhou: {e}"))?;
+        let after_bytes = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(before_bytes);
+        Ok(serde_json::json!({ "vacuumed": true, "beforeBytes": before_bytes, "afterBytes": after_bytes, "freelistRatio": ratio }))
     }
 
     pub fn clear_history(&self, content_type: Option<&str>) -> Result<usize, String> {
@@ -1497,5 +1607,78 @@ mod tests {
         assert!(db.get_extension(&tomato_anime.pkg_name).is_err());
         assert_eq!(db.get_extension(&tomato_manga.pkg_name).unwrap().media_type, "manga");
         assert_eq!(db.list_history(Some("manga")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bleach_ep1_ep366_history_fallback_matches_android() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("hist_fb.db")).unwrap();
+        // Record Bleach Ep 1 then Ep 366
+        db.record_history(&HistoryEntryDto {
+            content_type: "anime".into(),
+            manga_title: "Bleach".into(),
+            manga_url: "/anime/bleach".into(),
+            chapter_name: "Episódio 1".into(),
+            chapter_url: "/anime/bleach/ep-1".into(),
+            source_pkg: "pkg.animes".into(),
+            source_id: "1".into(),
+            cover_url: Some("noxcover://deadbeef".into()),
+            page_index: 0,
+            position_sec: 120.0,
+            duration_sec: 1440.0,
+            read_at: "".into(),
+        }).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        db.record_history(&HistoryEntryDto {
+            content_type: "anime".into(),
+            manga_title: "Bleach".into(),
+            manga_url: "/anime/bleach".into(),
+            chapter_name: "Episódio 366".into(),
+            chapter_url: "/anime/bleach/ep-366".into(),
+            source_pkg: "pkg.animes".into(),
+            source_id: "1".into(),
+            cover_url: None,
+            page_index: 0,
+            position_sec: 420.0,
+            duration_sec: 1440.0,
+            read_at: "".into(),
+        }).unwrap();
+
+        let h1 = db.list_history(Some("anime")).unwrap();
+        assert_eq!(h1.len(), 1, "UI shows strictly 1 latest row per work");
+        assert_eq!(h1[0].chapter_name, "Episódio 366");
+        assert_eq!(h1[0].cover_url.as_deref(), Some("noxcover://deadbeef"));
+
+        // Delete latest (Ep 366) -> MUST fall back to Ep 1!
+        db.delete_history_item("anime", "pkg.animes", "/anime/bleach").unwrap();
+        let h2 = db.list_history(Some("anime")).unwrap();
+        assert_eq!(h2.len(), 1);
+        assert_eq!(h2[0].chapter_name, "Episódio 1");
+        assert_eq!(h2[0].cover_url.as_deref(), Some("noxcover://deadbeef"));
+
+        // Delete Ep 1 -> now empty
+        db.delete_history_item("anime", "pkg.animes", "/anime/bleach").unwrap();
+        assert!(db.list_history(Some("anime")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn conditional_vacuum_reclaims_freelist_space() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("vac.db");
+        let db = AppDb::open(&db_path).unwrap();
+        let big = "x".repeat(4000);
+        for i in 0..80 {
+            db.set_metadata_cache(&format!("k-{i}"), "test", &big, 60).unwrap();
+        }
+        {
+            let conn = db.conn.lock().unwrap();
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        let before = std::fs::metadata(&db_path).unwrap().len();
+        db.clear_metadata_cache().unwrap();
+        let res = db.maybe_vacuum_if_needed(&db_path).unwrap();
+        assert_eq!(res.get("vacuumed").and_then(|v| v.as_bool()), Some(true), "got {res}");
+        let after = std::fs::metadata(&db_path).unwrap().len();
+        assert!(after < before, "expected VACUUM to shrink {before} -> {after}");
     }
 }

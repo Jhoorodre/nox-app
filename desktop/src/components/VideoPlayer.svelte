@@ -158,23 +158,37 @@
     }, 3000);
   }
 
+  let cachedImgData: ImageData | null = null;
+  let cachedImgW = 0;
+  let cachedImgH = 0;
+  let lastRenderW = 0;
+  let lastRenderH = 0;
+
   async function renderLoop() {
     if (!frameActive) return;
     if (!canvas) {
-      requestAnimationFrame(() => renderLoop());
+      requestAnimationFrame(renderLoop);
       return;
     }
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
-      requestAnimationFrame(() => renderLoop());
+      requestAnimationFrame(renderLoop);
       return;
+    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const targetW = Math.max(320, Math.min(1920, Math.round((canvas.clientWidth || 1280) * dpr)));
+    const targetH = Math.max(180, Math.min(1080, Math.round((canvas.clientHeight || 720) * dpr)));
+    if (Math.abs(targetW - lastRenderW) > 32 || Math.abs(targetH - lastRenderH) > 32) {
+      lastRenderW = targetW;
+      lastRenderH = targetH;
+      invoke('mpv_set_render_size', { width: targetW, height: targetH }).catch(() => {});
     }
     try {
       const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('mpv_get_frame', { lastSeq: lastFrameSeq });
       let bytes: Uint8Array | null = null;
       if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
       else if (raw instanceof Uint8Array) bytes = raw;
-      else if (Array.isArray(raw)) bytes = Uint8Array.from(raw);
+      else if (Array.isArray(raw)) bytes = new Uint8Array(raw);
       if (bytes && bytes.byteLength > 16) {
         const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const seqLow = dv.getUint32(0, true);
@@ -188,13 +202,18 @@
             canvas.width = w;
             canvas.height = h;
           }
-          const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 16, w * h * 4);
-          ctx.putImageData(new ImageData(pixels, w, h), 0, 0);
+          if (!cachedImgData || cachedImgW !== w || cachedImgH !== h) {
+            cachedImgData = new ImageData(w, h);
+            cachedImgW = w;
+            cachedImgH = h;
+          }
+          cachedImgData.data.set(new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 16, w * h * 4));
+          ctx.putImageData(cachedImgData, 0, 0);
         }
       }
     } catch {}
     if (frameActive) {
-      window.setTimeout(() => requestAnimationFrame(renderLoop), 28);
+      requestAnimationFrame(renderLoop);
     }
   }
 

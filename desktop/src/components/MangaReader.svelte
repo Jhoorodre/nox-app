@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { SvelteMap } from 'svelte/reactivity';
   import type { ReaderFitMode, ReaderMode } from '../lib/types';
   import { toFriendlyError, type FriendlyError } from '../lib/errors';
   import Icon from './Icon.svelte';
@@ -72,7 +73,7 @@
   let fullscreen = $state(false);
 
   async function runOcrAndTranslateCurrent() {
-    const src = imgCache[currentIndex];
+    const src = imgCache.get(currentIndex);
     if (!src) {
       ocrMsg = 'Aguarde o carregamento da página atual.';
       return;
@@ -123,7 +124,7 @@
   }
 
   async function applyRenderedPage() {
-    const src = imgCache[currentIndex];
+    const src = imgCache.get(currentIndex);
     if (!src || ocrRegions.length === 0) return;
     ocrBusy = true;
     try {
@@ -145,7 +146,7 @@
   async function exportCurrentCbz() {
     const entries: Array<[string, string]> = [];
     for (let i = 0; i < pages.length; i++) {
-      const dataUrl = translatedPages[i] || imgCache[i];
+      const dataUrl = translatedPages[i] || imgCache.get(i);
       if (!dataUrl) continue;
       entries.push([`page_${String(i + 1).padStart(3, '0')}.png`, dataUrl]);
     }
@@ -166,11 +167,11 @@
     }
   }
 
-  // Bounded LRU-like cache of page data URLs
-  let imgCache = $state<Record<number, string>>({});
-  let imgErrors = $state<Record<number, FriendlyError>>({});
-  let loadingSet = $state<Record<number, boolean>>({});
-  let naturalRatios = $state<Record<number, number>>({});
+  // Fine-grained reactive SvelteMap caches so loading 1 page never re-renders all sibling pages!
+  let imgCache = new SvelteMap<number, string>();
+  let imgErrors = new SvelteMap<number, FriendlyError>();
+  let loadingSet = new SvelteMap<number, boolean>();
+  let naturalRatios = new SvelteMap<number, number>();
   let inFlight = new Set<number>();
   let scrollEl: HTMLElement | undefined = $state();
   let dragging = false;
@@ -219,7 +220,7 @@
   function effectiveFitFor(idx: number): ReaderFitMode {
     if (fit !== 'auto') return fit;
     if (mode === 'webtoon') return 'width';
-    const ratio = naturalRatios[idx];
+    const ratio = naturalRatios.get(idx);
     if (ratio && ratio > 2.0) return 'width';
     return 'page';
   }
@@ -239,12 +240,10 @@
 
   async function loadPage(idx: number) {
     if (idx < 0 || idx >= pages.length) return;
-    if (imgCache[idx] || inFlight.has(idx)) return;
+    if (imgCache.has(idx) || inFlight.has(idx)) return;
     inFlight.add(idx);
-    loadingSet = { ...loadingSet, [idx]: true };
-    const nextErrs = { ...imgErrors };
-    delete nextErrs[idx];
-    imgErrors = nextErrs;
+    loadingSet.set(idx, true);
+    imgErrors.delete(idx);
     try {
       const p = pages[idx];
       let src = p.dataUrl || '';
@@ -255,23 +254,19 @@
           page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
         });
       }
-      const nextCache: Record<number, string> = { ...imgCache, [idx]: src };
-      // Bound cache to ~40 decoded data URLs around current index
-      const keys = Object.keys(nextCache).map(Number);
-      if (keys.length > 42) {
-        keys.sort((a, b) => Math.abs(b - currentIndex) - Math.abs(a - currentIndex));
+      imgCache.set(idx, src);
+      // Bound cache to ~40 decoded URLs around current index without cloning the whole map
+      if (imgCache.size > 42) {
+        const keys = Array.from(imgCache.keys()).sort((a, b) => Math.abs(b - currentIndex) - Math.abs(a - currentIndex));
         for (const k of keys.slice(0, keys.length - 36)) {
-          delete nextCache[k];
+          imgCache.delete(k);
         }
       }
-      imgCache = nextCache;
     } catch (e) {
-      imgErrors = { ...imgErrors, [idx]: toFriendlyError(e) };
+      imgErrors.set(idx, toFriendlyError(e));
     } finally {
       inFlight.delete(idx);
-      const nextL = { ...loadingSet };
-      delete nextL[idx];
-      loadingSet = nextL;
+      loadingSet.delete(idx);
     }
   }
 
@@ -435,11 +430,24 @@
     const img = e.currentTarget as HTMLImageElement;
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
       const ratio = img.naturalHeight / img.naturalWidth;
-      if (naturalRatios[idx] !== ratio) {
-        naturalRatios = { ...naturalRatios, [idx]: ratio };
+      if (naturalRatios.get(idx) !== ratio) {
+        naturalRatios.set(idx, ratio);
       }
     }
   }
+
+  const hasTransform = $derived(zoom !== 1 || panX !== 0 || panY !== 0);
+  const stackStyle = $derived(
+    `width: ${widthPct}%; max-width: ${mode === 'webtoon' ? '1120px' : '100%'};`
+      + (hasTransform ? ` transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px); transform-origin: top center;` : '')
+      + (activeFilter ? ` filter: ${activeFilter};` : '')
+  );
+  const pagedStyle = $derived(
+    (hasTransform ? `transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px);` : '')
+      + (activeFilter ? ` filter: ${activeFilter};` : '')
+  );
+  const winStart = $derived(Math.max(0, currentIndex - 6));
+  const winEnd = $derived(Math.min(pages.length - 1, currentIndex + 8));
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -493,7 +501,7 @@
             onchange={(v) => (ocrTargetLang = String(v))}
           />
           <NoxSelect
-            minWidth="145px"
+            minWidth="9.5rem"
             ariaLabel="Provedor de tradução"
             value={ocrProvider}
             options={[
@@ -629,23 +637,22 @@
     role="presentation"
   >
     {#if isContinuous}
-      <div
-        class="webtoon-stack"
-        style={`width: ${widthPct}%; max-width: ${mode === 'webtoon' ? '1120px' : '100%'}; transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px); transform-origin: top center; filter: ${activeFilter};`}
-      >
+      <div class="webtoon-stack" style={stackStyle}>
         {#each pages as p, idx (idx)}
           <div class="webtoon-slot" data-page-idx={idx}>
-            {#if translatedPages[idx] || imgCache[idx]}
+            {#if idx < winStart || idx > winEnd}
+              <div style="min-height:900px;width:100%" aria-hidden="true"></div>
+            {:else if translatedPages[idx] || imgCache.get(idx)}
               <img
-                src={translatedPages[idx] || imgCache[idx]}
+                src={translatedPages[idx] || imgCache.get(idx)}
                 alt={`Página ${idx + 1}`}
                 class="webtoon-img"
                 class:gapless={mode === 'webtoon'}
                 decoding="async"
                 onload={(e) => recordImgLoad(idx, e)}
               />
-            {:else if imgErrors[idx]}
-              <StatusState mode="error" error={imgErrors[idx]} onRetry={() => loadPage(idx)} onOpenWebView={onOpenWebView} />
+            {:else if imgErrors.get(idx)}
+              <StatusState mode="error" error={imgErrors.get(idx)!} onRetry={() => loadPage(idx)} onOpenWebView={onOpenWebView} />
             {:else}
               <div class="page-placeholder" onclick={() => loadPage(idx)} role="button" tabindex="0" onkeydown={() => loadPage(idx)}>
                 <div class="nox-spinner-sm"></div>
@@ -658,22 +665,19 @@
     {:else}
       {@const shown = mode === 'double_page' && currentIndex + 1 < pages.length ? [currentIndex, currentIndex + 1] : [currentIndex]}
       {@const ef = effectiveFitFor(currentIndex)}
-      <div
-        class="paged-wrap fit-{ef}"
-        style={`transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px); filter: ${activeFilter};`}
-      >
+      <div class="paged-wrap fit-{ef}" style={pagedStyle}>
         {#each shown as idx (idx)}
-          {#if translatedPages[idx] || imgCache[idx]}
+          {#if translatedPages[idx] || imgCache.get(idx)}
             <img
-              src={translatedPages[idx] || imgCache[idx]}
+              src={translatedPages[idx] || imgCache.get(idx)}
               alt={`Página ${idx + 1}`}
               class="paged-img fit-{ef}"
               style={ef === 'width' ? `width: ${widthPct}%; max-width: 100%; height: auto;` : ''}
               onload={(e) => recordImgLoad(idx, e)}
               ondblclick={() => { zoom = zoom > 1 ? 1 : 1.75; panX = 0; panY = 0; }}
             />
-          {:else if imgErrors[idx]}
-            <StatusState mode="error" error={imgErrors[idx]} onRetry={() => loadPage(idx)} onOpenWebView={onOpenWebView} />
+          {:else if imgErrors.get(idx)}
+            <StatusState mode="error" error={imgErrors.get(idx)!} onRetry={() => loadPage(idx)} onOpenWebView={onOpenWebView} />
           {:else}
             <StatusState mode="loading" title={`Carregando página ${idx + 1}...`} />
           {/if}

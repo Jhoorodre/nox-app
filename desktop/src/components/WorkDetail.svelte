@@ -73,6 +73,12 @@
   let synopsisExpanded = $state(false);
   let customIntervalDays = $state<number | null>(null);
   let showIntervalDialog = $state(false);
+  let visibleChCount = $state(80);
+  let coverBroken = $state(false);
+  $effect(() => {
+    void coverSrc;
+    coverBroken = false;
+  });
 
   const statusLabel = $derived(
     work?.status === 1 ? 'Em andamento'
@@ -160,8 +166,8 @@
     {/if}
     <div class="wd-hero-inner">
       <div class="wd-cover-frame">
-        {#if coverSrc}
-          <img src={coverSrc} alt={work.title} />
+        {#if coverSrc && !coverBroken}
+          <img src={coverSrc} alt={work.title} decoding="async" onerror={() => (coverBroken = true)} />
         {:else}
           <div class="wd-cover-fallback">{(work.title || '?').slice(0, 1)}</div>
         {/if}
@@ -286,7 +292,7 @@
     <StatusState mode="empty" icon="inbox" title="Nenhum capítulo disponível" message="A fonte retornou uma lista vazia para esta obra." onRetry={onRefresh} />
   {:else}
     <div class="chapter-list">
-      {#each filteredChapters as ch, idx (ch.url)}
+      {#each filteredChapters.slice(0, visibleChCount) as ch, idx (ch.url)}
         {@const gap = missingGapAfter(idx)}
         <div class="chapter-row">
           <button class="ch-main" onclick={() => onOpenChapter(ch)}>
@@ -307,6 +313,13 @@
         {/if}
       {/each}
     </div>
+    {#if visibleChCount < filteredChapters.length}
+      <div style="text-align:center;margin:14px 0">
+        <button class="btn btn-tonal btn-sm" onclick={() => (visibleChCount += 120)}>
+          Mostrar mais {mediaTab === 'anime' ? 'episódios' : 'capítulos'} ({filteredChapters.length - visibleChCount} restantes)
+        </button>
+      </div>
+    {/if}
   {/if}
 </div>
 

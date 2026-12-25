@@ -12,7 +12,10 @@
   let animEnabled = $state(true);
   let particleDensity = $state(42);
   let customDataUrl = $state('');
-  let scrollPaused = $state(false);
+
+  // Non-reactive scroll flag so scrolling NEVER tears down/resizes the canvas $effect!
+  let isScrolling = false;
+  let resumeLoopFn: (() => void) | null = null;
 
   $effect(() => {
     invoke<Record<string, string>>('get_all_app_settings').then(async (all) => {
@@ -27,9 +30,12 @@
 
     let scrollTimer: number | undefined;
     const onScrollAny = () => {
-      if (!scrollPaused) scrollPaused = true;
+      isScrolling = true;
       if (scrollTimer) clearTimeout(scrollTimer);
-      scrollTimer = window.setTimeout(() => { scrollPaused = false; }, 150);
+      scrollTimer = window.setTimeout(() => {
+        isScrolling = false;
+        resumeLoopFn?.();
+      }, 150);
     };
     const onBg = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
@@ -82,6 +88,27 @@
     };
   });
 
+  // Precomputed 64x64 subtle dither tile to eliminate 8-bit diagonal gradient banding
+  function makeDitherPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+    const tile = document.createElement('canvas');
+    tile.width = 64;
+    tile.height = 64;
+    const tctx = tile.getContext('2d');
+    if (!tctx) return null;
+    const img = tctx.createImageData(64, 64);
+    let seed = 1337;
+    for (let i = 0; i < img.data.length; i += 4) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const v = (seed >>> 24) & 0xff;
+      img.data[i] = v;
+      img.data[i + 1] = v;
+      img.data[i + 2] = v;
+      img.data[i + 3] = 5; // ~2% subtle alpha
+    }
+    tctx.putImageData(img, 0, 0);
+    return ctx.createPattern(tile, 'repeat');
+  }
+
   const STATIC_GRAD: Record<string, string> = {
     NONE: '#000000',
     PNG_LATTICE_CITADEL: 'linear-gradient(160deg,#1e1b4b,#312e81,#000)',
@@ -98,7 +125,7 @@
   };
 
   const isCustom = $derived((bgStyle === 'CUSTOM_PNG' || bgStyle === 'CUSTOM_GIF') && Boolean(customDataUrl));
-  const useParticles = $derived(animEnabled && !paused && !scrollPaused && particleDensity > 0 && bgStyle !== 'NONE' && !bgStyle.startsWith('PNG_'));
+  const useParticles = $derived(animEnabled && !paused && particleDensity > 0 && bgStyle !== 'NONE' && !bgStyle.startsWith('PNG_'));
 
   $effect(() => {
     const el = canvas;
@@ -108,9 +135,11 @@
 
     let raf = 0;
     let lastDraw = 0;
+    let disposed = false;
     const startMs = performance.now();
     const isDark = theme !== 'light';
     const isAmoled = theme === 'amoled';
+    const ditherPat = makeDitherPattern(ctx);
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -135,6 +164,10 @@
           else { grad.addColorStop(0, '#FAF8FF'); grad.addColorStop(0.5, '#F3ECFF'); grad.addColorStop(1, '#FAF8FF'); }
           ctx.fillStyle = grad;
           ctx.fillRect(0, 0, w, h);
+          if (ditherPat) {
+            ctx.fillStyle = ditherPat;
+            ctx.fillRect(0, 0, w, h);
+          }
         }
       }
       const count = bgStyle === 'NONE' || bgStyle.startsWith('PNG_') ? 0 : Math.max(0, Math.min(90, particleDensity));
@@ -156,18 +189,34 @@
       }
     };
 
+    const scheduleTick = () => {
+      if (disposed || !useParticles || raf !== 0) return;
+      raf = requestAnimationFrame(tick);
+    };
+
+    const tick = (now: number) => {
+      raf = 0;
+      if (disposed || !useParticles || document.hidden) return;
+      if (isScrolling) return; // paused cleanly until scroll timer calls resumeLoopFn()
+      if (now - lastDraw >= 33) {
+        drawFrame(now);
+        lastDraw = now;
+      }
+      scheduleTick();
+    };
+
+    resumeLoopFn = scheduleTick;
     resize();
     drawFrame(performance.now());
-    const tick = (now: number) => {
-      if (useParticles && !document.hidden) {
-        if (now - lastDraw >= 33) { drawFrame(now); lastDraw = now; }
-        raf = requestAnimationFrame(tick);
-      }
-    };
-    if (useParticles) raf = requestAnimationFrame(tick);
+    scheduleTick();
     const onResize = () => { resize(); drawFrame(performance.now()); };
     window.addEventListener('resize', onResize);
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', onResize); };
+    return () => {
+      disposed = true;
+      resumeLoopFn = null;
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onResize);
+    };
   });
 </script>
 

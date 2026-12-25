@@ -462,14 +462,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--accent);
 }
 
-/* Scrollable body with adaptive nav clearance + stable scrollbar gutter */
+/* Scrollable body with adaptive nav clearance (no forced empty-screen scrollbar!) */
 .content-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-gutter: stable;
-  padding: 6px 28px 180px;
+  padding: 6px clamp(16px, 2.2vw, 36px) clamp(88px, 11vh, 140px);
 }
 .history-clickable {
   transition: background-color 140ms ease, border-color 140ms ease;
@@ -722,7 +721,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: flex;
   align-items: center;
   justify-content: space-between;
-  max-width: 1280px;
+  max-width: min(1920px, 100%);
   width: 100%;
   margin: 22px auto 12px;
   font-size: 0.9rem;
@@ -736,16 +735,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .details-topbar,
 .chapter-list,
 .recs-section {
-  max-width: 1280px;
+  max-width: min(1920px, 100%);
   width: 100%;
   margin-inline: auto;
 }
 
 .ext-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 14px;
-  max-width: 1280px;
+  grid-template-columns: repeat(auto-fill, minmax(clamp(18rem, 22vw, 24rem), 1fr));
+  gap: 0.875rem;
+  max-width: min(1920px, 100%);
   width: 100%;
   margin-inline: auto;
 }
@@ -753,9 +752,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* Responsive Media Cover Grid */
 .media-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
-  gap: 18px;
-  max-width: 1280px;
+  grid-template-columns: repeat(auto-fill, minmax(clamp(9.75rem, 12vw, 13.5rem), 1fr));
+  gap: clamp(0.75rem, 1.2vw, 1.25rem);
+  max-width: min(1920px, 100%);
   margin-inline: auto;
 }
 
@@ -770,6 +769,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   cursor: pointer;
   padding: 0;
   text-align: start;
+  content-visibility: auto;
+  contain-intrinsic-size: 186px 279px;
   transition: transform var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 .media-card:hover {
@@ -863,10 +864,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .empty-state p {
   margin: 0;
-  max-width: 420px;
-  font-size: 14px;
+  max-width: 34rem;
+  font-size: 0.9rem;
   line-height: 1.5;
   color: var(--text-dim);
+  text-wrap: balance;
 }
 
 /* === More Screen (Android 1:1 list + emblem header) === */

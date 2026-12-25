@@ -1,5 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { SvelteMap } from 'svelte/reactivity';
+  import { tick } from 'svelte';
   import AboutPanel from './components/AboutPanel.svelte';
   import SyncPanel from './components/SyncPanel.svelte';
   import { LOCALES, LOCALE_LIST } from './lib/i18n';
@@ -151,7 +153,15 @@
   let activeSourceName = $state('');
   let browseQuery = $state('');
   let searchResults = $state<any[]>([]);
-  let coverCache = $state<Record<string, string>>({});
+  let coverCache = new SvelteMap<string, string>();
+  let coverFailed = new SvelteMap<string, boolean>();
+  const coverInFlight = new Set<string>();
+  let searchGen = 0;
+  let detailsGen = 0;
+  const scrollPosMap = new Map<string, number>();
+  let visibleLibCount = $state(60);
+  let visibleSearchCount = $state(60);
+  let visibleHistCount = $state(60);
   let selectedWork = $state<any | null>(null);
   let workSynopsisExpanded = $state(false);
   let workChapters = $state<any[]>([]);
@@ -290,11 +300,21 @@
   });
 
   function handleContentScroll() {
-    if (!scrollEl || !navAutoHide || (navPosition !== 'bottom_floating' && navPosition !== 'top')) {
+    if (!scrollEl) return;
+    const st = scrollEl.scrollTop;
+    const viewKey = `${activeTab}:${browseTab}:${mediaTab}:${activeSourceId}:${selectedWork?.url || ''}`;
+    scrollPosMap.set(viewKey, st);
+    // Progressive windowing expansion when nearing bottom of long lists (zero 1000-node DOM stalls!)
+    const nearBottom = st + scrollEl.clientHeight >= scrollEl.scrollHeight - 420;
+    if (nearBottom) {
+      if (activeTab === 'library' && visibleLibCount < filteredLibrary.length) visibleLibCount += 48;
+      if (activeTab === 'browse' && activeSourceId && !selectedWork && visibleSearchCount < searchResults.length) visibleSearchCount += 48;
+      if (activeTab === 'history' && visibleHistCount < historyItems.length) visibleHistCount += 48;
+    }
+    if (!navAutoHide || (navPosition !== 'bottom_floating' && navPosition !== 'top')) {
       navHidden = false;
       return;
     }
-    const st = scrollEl.scrollTop;
     const delta = st - lastScrollTop;
     lastScrollTop = st;
     if (st <= 6) {
@@ -1097,42 +1117,87 @@
     await runSourceSearch();
   }
 
-  async function fetchCoverLazy(url: string | undefined, pkgOverride?: string, srcOverride?: string) {
+  async function fetchCoverLazy(url: string | undefined, pkgOverride?: string, srcOverride?: string, thumb = true) {
     const pkg = pkgOverride || activeExtPkg;
     const sid = srcOverride || activeSourceId;
-    if (!url || !sid || coverCache[url]) return;
-    if (url.startsWith('noxcover://') || url.includes('noxcover.localhost')) {
-      coverCache = { ...coverCache, [url]: url };
+    if (!url) return;
+    const cacheId = thumb ? `t:${url}` : `f:${url}`;
+    if (coverCache.has(cacheId) || coverInFlight.has(cacheId) || coverFailed.get(cacheId)) return;
+    // Already hydrated platform URL (http://noxcover.localhost/..., noxthumb://localhost/..., noxcover://localhost/...)
+    if (url.startsWith('noxcover://localhost/') || url.startsWith('noxthumb://localhost/') || url.includes('noxcover.localhost/') || url.includes('noxthumb.localhost/')) {
+      coverCache.set(cacheId, url);
+      coverCache.set(url, url);
       return;
     }
+    if (!sid && !url.startsWith('noxcover://') && !url.startsWith('http')) return;
+    coverInFlight.add(cacheId);
     try {
       const protoUrl = await invoke<string>('resolve_cover_url', {
         pkgName: pkg || '',
-        sourceId: sid,
+        sourceId: sid || 'local',
         url,
+        thumb,
       });
       if (protoUrl) {
-        coverCache = { ...coverCache, [url]: protoUrl };
+        coverCache.set(cacheId, protoUrl);
+        if (!thumb || !coverCache.has(url)) coverCache.set(url, protoUrl);
+      } else {
+        coverFailed.set(cacheId, true);
       }
-    } catch {}
+    } catch {
+      coverFailed.set(cacheId, true);
+    } finally {
+      coverInFlight.delete(cacheId);
+    }
+  }
+
+  function coverDisplaySrc(rawUrl: string | undefined, thumb = true): string {
+    if (!rawUrl) return '';
+    const cacheId = thumb ? `t:${rawUrl}` : `f:${rawUrl}`;
+    const hit = coverCache.get(cacheId) || coverCache.get(rawUrl);
+    if (hit) return hit;
+    if (rawUrl.startsWith('noxcover://localhost/') || rawUrl.startsWith('noxthumb://localhost/') || rawUrl.includes('noxcover.localhost/') || rawUrl.includes('noxthumb.localhost/')) {
+      return rawUrl;
+    }
+    return '';
+  }
+
+  function handleCoverError(rawUrl: string | undefined, pkgOverride?: string, srcOverride?: string, thumb = true) {
+    if (!rawUrl) return;
+    const cacheId = thumb ? `t:${rawUrl}` : `f:${rawUrl}`;
+    // Retry once via full-res or backend resolve if thumbnail failed
+    if (thumb && rawUrl.includes('noxthumb')) {
+      const fallbackFull = rawUrl.replace('noxthumb', 'noxcover');
+      coverCache.set(cacheId, fallbackFull);
+      return;
+    }
+    coverFailed.set(cacheId, true);
+    if (rawUrl.startsWith('http')) {
+      coverCache.delete(cacheId);
+      fetchCoverLazy(rawUrl, pkgOverride, srcOverride, false);
+    }
   }
 
   async function runSourceSearch() {
     if (!activeExtPkg || !activeSourceId) return;
+    const gen = ++searchGen;
     busy = true;
     searchLoading = true;
     searchError = null;
+    visibleSearchCount = 60;
     try {
       const extObj = installed.find((e) => e.pkgName === activeExtPkg);
       const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
+      let nextResults: any[] = [];
+      let nextRt = '';
       if (isNovel) {
         const pluginUrl = extObj?.repoUrl || '';
         const baseSite = extObj?.sources?.[0]?.baseUrl || '';
         const res: any = browseQuery.trim()
           ? await invoke('novel_search', { pluginUrl, site: baseSite, query: browseQuery, page: 1 })
           : await invoke('novel_popular', { pluginUrl, site: baseSite, page: 1 });
-        searchResults = res?.novels ?? [];
-        novelRuntimeLabel = res?.runtime || '';
+        nextResults = res?.novels ?? [];
+        nextRt = res?.runtime || '';
       } else if (mediaTab === 'anime') {
         const res: any = await invoke('anime_search', {
           pkgName: activeExtPkg,
@@ -1140,7 +1205,7 @@
           query: browseQuery,
           page: 1,
         });
-        searchResults = res?.animes ?? [];
+        nextResults = res?.animes ?? [];
       } else {
         const res: any = await invoke('search_manga', {
           pkgName: activeExtPkg,
@@ -1148,24 +1213,33 @@
           query: browseQuery,
           page: 1,
         });
-        searchResults = res?.mangas ?? [];
+        nextResults = res?.mangas ?? [];
       }
-      // Fetch covers in gentle parallel batches via binary noxcover:// protocol
-      const urls = searchResults.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache[u]);
+      if (gen !== searchGen) return; // drop stale response!
+      searchResults = nextResults;
+      if (nextRt) novelRuntimeLabel = nextRt;
+      // Fetch cover thumbnails in gentle parallel batches via binary noxthumb:// protocol
+      const pkgSnap = activeExtPkg;
+      const sidSnap = activeSourceId;
+      const urls = searchResults.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache.has(`t:${u}`));
       (async () => {
         for (let i = 0; i < urls.length; i += 6) {
-          await Promise.all(urls.slice(i, i + 6).map((u) => fetchCoverLazy(u)));
+          if (gen !== searchGen) return;
+          await Promise.all(urls.slice(i, i + 6).map((u) => fetchCoverLazy(u, pkgSnap, sidSnap, true)));
         }
       })();
     } catch (e) {
-      searchError = toFriendlyError(e);
+      if (gen === searchGen) searchError = toFriendlyError(e);
     } finally {
-      searchLoading = false;
-      busy = false;
+      if (gen === searchGen) {
+        searchLoading = false;
+        busy = false;
+      }
     }
   }
 
   async function openWorkDetails(work: any) {
+    const gen = ++detailsGen;
     pushNavHistory();
     selectedWork = work;
     workSynopsisExpanded = false;
@@ -1173,7 +1247,7 @@
     chaptersError = null;
     detailsLoading = true;
     busy = true;
-    if (work.thumbnailUrl) fetchCoverLazy(work.thumbnailUrl);
+    if (work.thumbnailUrl) fetchCoverLazy(work.thumbnailUrl, activeExtPkg, activeSourceId, false);
     try {
       const extObj = installed.find((e) => e.pkgName === activeExtPkg);
       const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
@@ -1183,11 +1257,12 @@
           url: work.url,
           path: work.path || null,
         });
+        if (gen !== detailsGen) return;
         if (det) {
           selectedWork = { ...work, ...det, thumbnailUrl: det.thumbnailUrl || work.thumbnailUrl };
           workChapters = Array.isArray(det.chapters) ? det.chapters : [];
           novelRuntimeLabel = det.runtime || '';
-          if (selectedWork.thumbnailUrl) fetchCoverLazy(selectedWork.thumbnailUrl);
+          if (selectedWork.thumbnailUrl) fetchCoverLazy(selectedWork.thumbnailUrl, activeExtPkg, activeSourceId, false);
         }
         return;
       }
@@ -1204,6 +1279,7 @@
             title: work.title || '',
             memoJson: work.memoJson || null,
           }).catch(() => null);
+      if (gen !== detailsGen) return;
       if (details) {
         const merged: any = { ...work };
         for (const [k, v] of Object.entries(details)) {
@@ -1213,7 +1289,7 @@
         }
         selectedWork = merged;
         if (merged.thumbnailUrl && merged.thumbnailUrl !== work.thumbnailUrl) {
-          fetchCoverLazy(merged.thumbnailUrl);
+          fetchCoverLazy(merged.thumbnailUrl, activeExtPkg, activeSourceId, false);
         }
       }
       if (mediaTab === 'anime') {
@@ -1222,6 +1298,7 @@
           sourceId: activeSourceId,
           url: work.url,
         });
+        if (gen !== detailsGen) return;
         workChapters = Array.isArray(eps?.episodes) ? eps.episodes : [];
       } else {
         const chs: any = await invoke('get_chapter_list', {
@@ -1231,13 +1308,16 @@
           title: work.title || '',
           memoJson: work.memoJson || (selectedWork?.memoJson ?? null),
         });
+        if (gen !== detailsGen) return;
         workChapters = Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : [];
       }
     } catch (e) {
-      chaptersError = toFriendlyError(e);
+      if (gen === detailsGen) chaptersError = toFriendlyError(e);
     } finally {
-      detailsLoading = false;
-      busy = false;
+      if (gen === detailsGen) {
+        detailsLoading = false;
+        busy = false;
+      }
     }
   }
 
@@ -1279,13 +1359,25 @@
 
   function coverRefForDb(rawUrl: string | undefined): string | null {
     if (!rawUrl) return null;
-    const cached = coverCache[rawUrl];
-    if (cached && (cached.startsWith('noxcover://') || cached.includes('noxcover.localhost'))) {
+    const cached = coverCache.get(`f:${rawUrl}`) || coverCache.get(`t:${rawUrl}`) || coverCache.get(rawUrl);
+    if (cached && (cached.startsWith('noxcover://') || cached.startsWith('noxthumb://') || cached.includes('noxcover.localhost') || cached.includes('noxthumb.localhost'))) {
       const key = cached.split('/').pop() || '';
       if (key) return `noxcover://${key}`;
     }
     return rawUrl.startsWith('data:') ? null : rawUrl;
   }
+
+  $effect(() => {
+    // Hydrate remote HTTP covers inside Library & History lazily using thumbs
+    const libBatch = filteredLibrary.slice(0, visibleLibCount).filter((x) => x.coverUrl && /^https?:\/\//i.test(x.coverUrl) && !coverCache.has(`t:${x.coverUrl}`));
+    for (const it of libBatch.slice(0, 12)) {
+      fetchCoverLazy(it.coverUrl, '', String(it.sourceId || 'local'), true);
+    }
+    const histBatch = historyItems.slice(0, visibleHistCount).filter((h) => h.coverUrl && /^https?:\/\//i.test(h.coverUrl) && !coverCache.has(`t:${h.coverUrl}`));
+    for (const h of histBatch.slice(0, 12)) {
+      fetchCoverLazy(h.coverUrl, h.sourcePkg, h.sourceId, true);
+    }
+  });
 
   async function openChapter(ch: any, resumePageIdx = 0, resumePosSec = 0) {
     const extObj = installed.find((e) => e.pkgName === activeExtPkg);
@@ -1529,7 +1621,7 @@
 </script>
 
 <div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" dir={isRtl ? 'rtl' : 'ltr'}>
-  <CosmicBackground {theme} paused={motionPaused} />
+  <CosmicBackground {theme} paused={motionPaused || Boolean(activeChapter) || Boolean(playerOpenUrl) || novelReaderOpen} />
 
   <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
   {#if !activeChapter && !playerOpenUrl}
@@ -1546,6 +1638,8 @@
         activeTab = id;
         navHidden = false;
         if (id === 'more') moreSection = 'root';
+        const viewKey = `${id}:${browseTab}:${mediaTab}:${activeSourceId}:${selectedWork?.url || ''}`;
+        tick().then(() => { if (scrollEl) scrollEl.scrollTop = scrollPosMap.get(viewKey) || 0; });
       }}
     />
   {/if}
@@ -1657,7 +1751,8 @@
           </div>
         {:else}
           <div class="media-grid">
-            {#each filteredLibrary as item}
+            {#each filteredLibrary.slice(0, visibleLibCount) as item (item.stableId)}
+              {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
               <button class="media-card" onclick={() => {
                 pushNavHistory();
                 const itemMedia = item.contentType || mediaTab || 'manga';
@@ -1674,8 +1769,8 @@
                 if (matchExt) openWorkDetails(item);
               }}>
                 <div class="cover-wrap">
-                  {#if item.coverUrl}
-                    <img src={item.coverUrl} alt={item.title} loading="lazy" />
+                  {#if libSrc}
+                    <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />
                   {:else}
                     <div class="cover-fallback">{item.title.slice(0, 1).toUpperCase()}</div>
                   {/if}
@@ -1689,6 +1784,13 @@
               </button>
             {/each}
           </div>
+          {#if visibleLibCount < filteredLibrary.length}
+            <div style="text-align:center;margin:18px 0">
+              <button class="btn btn-tonal btn-sm" onclick={() => (visibleLibCount += 60)}>
+                Mostrar mais ({filteredLibrary.length - visibleLibCount} restantes)
+              </button>
+            </div>
+          {/if}
         {/if}
 
       <!-- === UPDATES (or Recents in Yōkai) === -->
@@ -1759,8 +1861,8 @@
                   style="gap:12px;align-items:center;cursor:pointer"
                 >
                   <div style="width:46px;height:64px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
-                    {#if h.coverUrl && (coverCache[h.coverUrl] || h.coverUrl)}
-                      <img src={coverCache[h.coverUrl] || h.coverUrl} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" />
+                    {#if h.coverUrl && coverDisplaySrc(h.coverUrl, true)}
+                      <img src={coverDisplaySrc(h.coverUrl, true)} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(h.coverUrl, h.sourcePkg, h.sourceId, true)} />
                     {:else}
                       <Icon name={h.contentType === 'anime' ? 'anime' : h.contentType === 'novel' ? 'novel' : 'manga'} size={18} />
                     {/if}
@@ -1834,7 +1936,7 @@
             sourceName={activeSourceName}
             sourceBaseUrl={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.baseUrl || ''}
             sourceLang={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.lang || ''}
-            coverSrc={coverCache[selectedWork.thumbnailUrl] || selectedWork.coverUrl || ''}
+            coverSrc={coverDisplaySrc(selectedWork.thumbnailUrl || selectedWork.coverUrl, false) || coverDisplaySrc(selectedWork.thumbnailUrl || selectedWork.coverUrl, true)}
             inLibrary={isInLibrary(selectedWork.url)}
             chapters={workChapters}
             {detailsLoading}
@@ -1919,11 +2021,12 @@
             <StatusState mode="empty" icon="search" title="Nenhum resultado encontrado" message="Tente outro termo de pesquisa ou verifique a sessão na WebView." onRetry={runSourceSearch} />
           {:else}
             <div class="media-grid">
-              {#each searchResults as m}
+              {#each searchResults.slice(0, visibleSearchCount) as m (m.url)}
+                {@const cardSrc = coverDisplaySrc(m.thumbnailUrl, true)}
                 <button class="media-card" onclick={() => openWorkDetails(m)}>
                   <div class="cover-wrap">
-                    {#if coverCache[m.thumbnailUrl]}
-                      <img src={coverCache[m.thumbnailUrl]} alt={m.title} loading="lazy" />
+                    {#if cardSrc}
+                      <img src={cardSrc} alt={m.title} loading="lazy" decoding="async" onerror={() => handleCoverError(m.thumbnailUrl, activeExtPkg, activeSourceId, true)} />
                     {:else}
                       <div class="cover-fallback">{(m.title || '?').slice(0, 1).toUpperCase()}</div>
                     {/if}
@@ -1934,6 +2037,13 @@
                 </button>
               {/each}
             </div>
+            {#if visibleSearchCount < searchResults.length}
+              <div style="text-align:center;margin:18px 0">
+                <button class="btn btn-tonal btn-sm" onclick={() => (visibleSearchCount += 60)}>
+                  Mostrar mais ({searchResults.length - visibleSearchCount} restantes)
+                </button>
+              </div>
+            {/if}
           {/if}
 
         {:else if browseTab === 'sources'}
