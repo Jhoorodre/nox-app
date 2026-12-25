@@ -120,9 +120,12 @@
         key: 'sync.categories',
         valueJson: JSON.stringify(selectedCats),
       }).catch(() => {});
+      const activePeer = syncInfo?.trustedPeers.find((p) => !p.revoked);
       const res = await invoke<any>('nox_sync_submit_first_choice', {
         localChoice: firstSyncMode,
         remoteChoice: firstSyncMode,
+        remotePeerId: activePeer?.deviceId ?? null,
+        remotePlatform: activePeer?.platform ?? 'android',
       });
       if (res?.agreed) {
         const label =
@@ -328,18 +331,27 @@
         para você poder desfazer se precisar.
       </p>
 
-      <div class="sync-mode-grid">
-        <button type="button" class="sync-mode" class:active={firstSyncMode === 'remote'} onclick={() => (firstSyncMode = 'remote')}>
-          <strong>Priorizar o celular — Recomendado</strong>
-          <span>Usa a biblioteca, progresso e configurações do celular como referência principal.</span>
+      <div class="sync-mode-grid" role="radiogroup" aria-label="Modo de resolução da primeira sincronização">
+        <button type="button" role="radio" aria-checked={firstSyncMode === 'remote'} class="sync-mode" class:active={firstSyncMode === 'remote'} onclick={() => (firstSyncMode = 'remote')}>
+          <span class="sync-radio-dot" aria-hidden="true">{firstSyncMode === 'remote' ? '●' : '○'}</span>
+          <span class="sync-mode-copy">
+            <strong>Priorizar o celular — Recomendado</strong>
+            <span>Usa a biblioteca, progresso e configurações do celular como referência principal.</span>
+          </span>
         </button>
-        <button type="button" class="sync-mode" class:active={firstSyncMode === 'local'} onclick={() => (firstSyncMode = 'local')}>
-          <strong>Priorizar o computador</strong>
-          <span>Mantém os dados deste computador como referência principal para os demais aparelhos.</span>
+        <button type="button" role="radio" aria-checked={firstSyncMode === 'local'} class="sync-mode" class:active={firstSyncMode === 'local'} onclick={() => (firstSyncMode = 'local')}>
+          <span class="sync-radio-dot" aria-hidden="true">{firstSyncMode === 'local' ? '●' : '○'}</span>
+          <span class="sync-mode-copy">
+            <strong>Priorizar o computador</strong>
+            <span>Mantém os dados deste computador como referência principal para os demais aparelhos.</span>
+          </span>
         </button>
-        <button type="button" class="sync-mode" class:active={firstSyncMode === 'merge'} onclick={() => (firstSyncMode = 'merge')}>
-          <strong>Unificar os dispositivos</strong>
-          <span>Combina obras, histórico e progresso mais recente dos dois lados sem duplicar XP.</span>
+        <button type="button" role="radio" aria-checked={firstSyncMode === 'merge'} class="sync-mode" class:active={firstSyncMode === 'merge'} onclick={() => (firstSyncMode = 'merge')}>
+          <span class="sync-radio-dot" aria-hidden="true">{firstSyncMode === 'merge' ? '●' : '○'}</span>
+          <span class="sync-mode-copy">
+            <strong>Unificar os dispositivos</strong>
+            <span>Combina obras, histórico e progresso mais recente dos dois lados sem duplicar XP.</span>
+          </span>
         </button>
       </div>
 
@@ -524,6 +536,21 @@
     border: 1.5px solid var(--border);
     color: var(--text);
     cursor: pointer;
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .sync-radio-dot {
+    font-size: 18px;
+    line-height: 1.1;
+    color: var(--text-dim);
+    flex-shrink: 0;
+  }
+  .sync-mode.active .sync-radio-dot {
+    color: var(--accent);
+  }
+  .sync-mode-copy {
     display: flex;
     flex-direction: column;
     gap: 3px;

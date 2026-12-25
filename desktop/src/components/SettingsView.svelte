@@ -171,12 +171,14 @@
   let p2pMsg = $state('');
 
   // App Updates
-  let updateManifestUrl = $state('');
-  let updatePubkeyB64 = $state('');
+  let updateChannel = $state<'stable' | 'preview'>('stable');
+  let officialUpdate = $state<any | null>(null);
   let updateResult = $state<any | null>(null);
   let updateApplied = $state<any | null>(null);
   let updateBusy = $state(false);
   let updateProgressPct = $state(0);
+  let updateManifestUrl = $state('');
+  let updatePubkeyB64 = $state('');
 
   // Trackers
   const TRACKER_SERVICES = [
@@ -209,16 +211,16 @@
     { id: 'performance', icon: 'stats', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
     { id: 'library', icon: 'library', title: 'Biblioteca', subtitle: 'Duplicatas, categorias e atualização' },
     { id: 'reader', icon: 'manga', title: 'Leitor', subtitle: 'Modos de leitura, direção e ajuste de página' },
-    { id: 'player', icon: 'play', title: 'Player', subtitle: 'Reprodução MPV incorporada e streaming P2P opcional' },
+    { id: 'player', icon: 'play', title: 'Player', subtitle: 'Preferências de vídeo, legendas, áudio e atalhos' },
     { id: 'downloads', icon: 'download', title: 'Downloads', subtitle: 'Formato CBZ, filas e organização de arquivos' },
-    { id: 'telegram', icon: 'cloud', title: 'Telegram', subtitle: 'Backup em nuvem e fontes Telegram (assistente passo a passo)' },
-    { id: 'translation', icon: 'translate', title: 'Traduções e OCR', subtitle: 'PP-OCRv6 local, provedores IA, glossário e detecção de idioma' },
-    { id: 'tracking', icon: 'sync', title: 'Rastreamento', subtitle: 'MyAnimeList, AniList, Kitsu, MangaUpdates, RanobeDB' },
+    { id: 'telegram', icon: 'cloud', title: 'Telegram', subtitle: 'Backup em nuvem e fontes Telegram' },
+    { id: 'translation', icon: 'translate', title: 'Traduções e OCR', subtitle: 'OCR local, provedores IA, glossário e detecção de idioma' },
+    { id: 'tracking', icon: 'sync', title: 'Rastreamento', subtitle: 'AniList, MyAnimeList, Kitsu e mais 12 serviços' },
     { id: 'discord', icon: 'shield', title: 'Discord', subtitle: 'Rich Presence e escudo de privacidade +18' },
     { id: 'browse', icon: 'browse', title: 'Explorar', subtitle: 'Fontes, extensões, filtro +18 e atualizações automáticas' },
-    { id: 'data', icon: 'storage', title: 'Dados e armazenamento', subtitle: 'Pasta principal, downloads, migração e backups' },
-    { id: 'security', icon: 'lock', title: 'Segurança e privacidade', subtitle: 'Isolamento de extensões, cofre local e modo anônimo' },
-    { id: 'advanced', icon: 'settings', title: 'Avançado', subtitle: 'Keiyoushi Runtime, atualizações do app e atalhos' },
+    { id: 'data', icon: 'storage', title: 'Dados e armazenamento', subtitle: 'Pastas, cache, migração e backups' },
+    { id: 'security', icon: 'lock', title: 'Segurança e privacidade', subtitle: 'Cofre local, modo anônimo e isolamento' },
+    { id: 'advanced', icon: 'settings', title: 'Avançado', subtitle: 'Atualizações do aplicativo e atalhos de teclado' },
     { id: 'about', icon: 'info', title: 'Sobre', subtitle: `Project Nox Desktop v${appInfo?.version ?? '0.4.1'}` },
   ];
 
@@ -417,66 +419,35 @@
 
     {:else if category === 'advanced'}
       <div class="surface-card settings-section-card">
-        <div><strong>Versão:</strong> Project Nox v{appInfo?.version ?? '0.4.1'}</div>
-        <div><strong>Isolamento de extensões:</strong> {bridgeInfo?.sandboxAvailable ? 'Ativo (fail-closed)' : 'Indisponível'}</div>
-        <div><strong>Workers ativos:</strong> {bridgeInfo?.activeWorkers?.length ?? 0}</div>
-        <SettingsNetworkAdvanced {onNotify} />
-        <div class="pref-divider"></div>
-        <div>
-          <strong>Keiyoushi Runtime</strong>
-          <div style="font-size:0.84rem;color:var(--ok);margin-top:2px">Integrado ao Project Nox • Status: Funcionando corretamente</div>
-          <div class="setting-sub">
-            Versão: {keiyoushiInfo?.versionName ?? '1.0.0-embedded-nox'} • Módulo: {keiyoushiInfo?.module ?? 'webviewpatch (api 1-2)'} • Licença: Apache-2.0
-          </div>
-        </div>
-        <div class="pref-divider"></div>
         <div>
           <strong>Atualizações do aplicativo</strong>
-          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-            <input class="nox-input" style="flex:1;min-width:220px" placeholder="URL do manifesto (latest.json)" bind:value={updateManifestUrl} />
-            <button class="btn btn-primary btn-sm" onclick={async () => {
+          <div class="setting-sub" style="margin-top:2px">Versão instalada: Project Nox v{appInfo?.version ?? '0.4.1'}</div>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap">
+            <button type="button" class="chip" class:active={updateChannel === 'stable'} onclick={() => (updateChannel = 'stable')}>Estável</button>
+            <button type="button" class="chip" class:active={updateChannel === 'preview'} onclick={() => (updateChannel = 'preview')}>Prévia</button>
+            <button type="button" class="btn btn-primary btn-sm" disabled={updateBusy} onclick={async () => {
+              updateBusy = true;
               try {
-                updateResult = await invoke('check_for_updates', { manifestUrl: updateManifestUrl.trim(), allowPrerelease: false });
-              } catch (e) { onNotify(typeof e === 'string' ? e : 'Erro verificando atualização.', 'err'); }
-            }}>{t.checkUpdates}</button>
+                officialUpdate = await invoke('check_official_updates', { channel: updateChannel });
+                if (officialUpdate?.status) onNotify(officialUpdate.status, 'ok');
+              } catch (e) {
+                onNotify(typeof e === 'string' ? e : 'Erro verificando atualização.', 'err');
+              } finally { updateBusy = false; }
+            }}>{updateBusy ? 'Verificando...' : t.checkUpdates}</button>
           </div>
-          {#if updateResult}
-            <div class="surface-card" style="padding:12px;margin-top:8px;display:flex;flex-direction:column;gap:8px">
-              <strong>{updateResult.status}</strong>
-              {#if updateResult.notes}<p class="setting-sub" style="margin:0">{updateResult.notes}</p>{/if}
-              {#if updateResult.updateAvailable}
-                <input class="nox-input" placeholder="Chave pública Ed25519 (base64)" bind:value={updatePubkeyB64} />
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                  <button class="btn btn-accent btn-sm" disabled={updateBusy || !updatePubkeyB64.trim()} onclick={async () => {
-                    updateBusy = true; updateProgressPct = 5;
-                    try {
-                      updateApplied = await invoke('download_and_apply_update', {
-                        manifestUrl: updateManifestUrl.trim(),
-                        pubkeyB64: updatePubkeyB64.trim(),
-                        allowPrerelease: false,
-                        targetOverride: null,
-                      });
-                      updateProgressPct = 100;
-                      onNotify(`Atualização aplicada (${updateApplied.newVersion}). Reinicie para usar!`);
-                    } catch (e) { onNotify(typeof e === 'string' ? e : 'Falha aplicando atualização.', 'err'); }
-                    finally { updateBusy = false; }
-                  }}>Baixar e aplicar atualização</button>
-                  {#if updateBusy}
-                    <button class="btn btn-danger btn-sm" onclick={() => invoke('cancel_update_download').catch(() => {})}>Cancelar</button>
-                  {/if}
-                </div>
-                {#if updateBusy || updateProgressPct > 0}
-                  <div style="height:6px;background:rgba(255,255,255,0.1);border-radius:4px;overflow:hidden">
-                    <div style="height:100%;width:{updateProgressPct}%;background:var(--accent);transition:width 150ms ease"></div>
-                  </div>
-                {/if}
+          {#if officialUpdate}
+            <div class="surface-card" style="padding:12px;margin-top:10px;display:flex;flex-direction:column;gap:8px;border-color:{officialUpdate.updateAvailable ? 'var(--accent)' : 'var(--outline-variant)'}">
+              <strong>{officialUpdate.status}</strong>
+              {#if officialUpdate.notes}
+                <p class="setting-sub" style="margin:0;white-space:pre-line;max-height:180px;overflow:auto">{officialUpdate.notes}</p>
               {/if}
-            </div>
-          {/if}
-          {#if updateApplied}
-            <div class="surface-card" style="padding:12px;margin-top:8px;border-color:var(--ok);display:flex;justify-content:space-between;align-items:center;gap:10px">
-              <strong>Atualização instalada: v{updateApplied.newVersion}</strong>
-              <button class="btn btn-primary btn-sm" onclick={() => invoke('relaunch_after_update').catch(() => {})}>Reiniciar agora</button>
+              {#if officialUpdate.releaseUrl}
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-accent btn-sm" onclick={() => invoke('open_external_url', { url: officialUpdate.releaseUrl }).catch(() => {})}>
+                    {officialUpdate.updateAvailable ? 'Baixar na página oficial' : 'Ver versões publicadas'}
+                  </button>
+                </div>
+              {/if}
             </div>
           {/if}
         </div>
@@ -488,6 +459,60 @@
             Ctrl+F: pesquisar • Ctrl+R / F5: atualizar • Ctrl++ / Ctrl+- / Ctrl+0: escala • F11: tela cheia
           </div>
         </div>
+        <div class="pref-divider"></div>
+        <details class="diag-details">
+          <summary style="cursor:pointer;font-weight:650;color:var(--text-muted)">Diagnóstico avançado</summary>
+          <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
+            <div class="setting-sub">
+              Isolamento de extensões: {bridgeInfo?.sandboxAvailable ? 'Ativo' : 'Indisponível'} •
+              Processos ativos: {bridgeInfo?.activeWorkers?.length ?? 0} •
+              Keiyoushi Runtime: {keiyoushiInfo?.versionName ?? '1.0.0-embedded-nox'} ({keiyoushiInfo?.module ?? 'webviewpatch'})
+            </div>
+            <SettingsNetworkAdvanced {onNotify} />
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <strong style="font-size:0.86rem">Atualização via manifesto assinado (avançado)</strong>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input class="nox-input" style="flex:1;min-width:220px" placeholder="URL do manifesto (latest.json)" bind:value={updateManifestUrl} />
+                <button type="button" class="btn btn-tonal btn-sm" onclick={async () => {
+                  try {
+                    updateResult = await invoke('check_for_updates', { manifestUrl: updateManifestUrl.trim(), allowPrerelease: updateChannel === 'preview' });
+                  } catch (e) { onNotify(typeof e === 'string' ? e : 'Erro verificando manifesto.', 'err'); }
+                }}>Validar</button>
+              </div>
+              {#if updateResult}
+                <div class="setting-sub">{updateResult.status}</div>
+                {#if updateResult.updateAvailable}
+                  <input class="nox-input" placeholder="Chave pública Ed25519 (base64)" bind:value={updatePubkeyB64} />
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button type="button" class="btn btn-accent btn-sm" disabled={updateBusy || !updatePubkeyB64.trim()} onclick={async () => {
+                      updateBusy = true; updateProgressPct = 10;
+                      try {
+                        updateApplied = await invoke('download_and_apply_update', {
+                          manifestUrl: updateManifestUrl.trim(),
+                          pubkeyB64: updatePubkeyB64.trim(),
+                          allowPrerelease: updateChannel === 'preview',
+                          targetOverride: null,
+                        });
+                        updateProgressPct = 100;
+                        onNotify(`Atualização aplicada (${updateApplied.newVersion}). Reinicie para usar!`);
+                      } catch (e) { onNotify(typeof e === 'string' ? e : 'Falha aplicando atualização.', 'err'); }
+                      finally { updateBusy = false; }
+                    }}>Aplicar atualização verificada</button>
+                    {#if updateBusy}
+                      <button type="button" class="btn btn-danger btn-sm" onclick={() => invoke('cancel_update_download').catch(() => {})}>Cancelar</button>
+                    {/if}
+                  </div>
+                {/if}
+              {/if}
+              {#if updateApplied}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                  <strong>Instalada: v{updateApplied.newVersion}</strong>
+                  <button type="button" class="btn btn-primary btn-sm" onclick={() => invoke('relaunch_after_update').catch(() => {})}>Reiniciar agora</button>
+                </div>
+              {/if}
+            </div>
+          </div>
+        </details>
       </div>
 
     {:else if category === 'about'}
@@ -495,6 +520,11 @@
         {appInfo}
         supportLabel={t.support}
         onOpenSupport={onOpenSupport}
+        onCheckUpdates={async () => {
+          const res = await invoke<any>('check_official_updates', { channel: updateChannel });
+          officialUpdate = res;
+          onNotify(res?.status || 'Verificação concluída.', 'ok');
+        }}
         onNotify={onNotify}
       />
     {/if}

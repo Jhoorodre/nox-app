@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import NoxSelect from './ui/NoxSelect.svelte';
   import type { SourcePrefItem } from '../lib/types';
   import { toFriendlyError, type FriendlyError } from '../lib/errors';
   import Icon from './Icon.svelte';
@@ -349,16 +350,13 @@
                   {/each}
                 </div>
               {:else if p.type === 'list'}
-                <select
-                  class="nox-select"
-                  value={p.value ?? p.defaultValue ?? ''}
+                <NoxSelect
+                  ariaLabel={p.title}
                   disabled={saving}
-                  onchange={(e) => savePref(p, (e.currentTarget as HTMLSelectElement).value)}
-                >
-                  {#each p.entryValues ?? [] as val, i}
-                    <option value={val}>{(p.entries ?? [])[i] ?? val}</option>
-                  {/each}
-                </select>
+                  value={p.value ?? p.defaultValue ?? ''}
+                  options={(p.entryValues ?? []).map((val: string, i: number) => ({ value: val, label: (p.entries ?? [])[i] ?? val }))}
+                  onchange={(v) => savePref(p, String(v))}
+                />
               {/if}
             </div>
           {/each}

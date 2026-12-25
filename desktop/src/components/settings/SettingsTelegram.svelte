@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import Icon from '../Icon.svelte';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   interface Props {
     telegramInfo: any | null;
@@ -46,18 +47,21 @@
 
   $effect(() => {
     onRefreshTelegram();
-    const load = (k: string, fn: (v: any) => void) =>
-      invoke<string | null>('get_app_setting', { key: k }).then((r) => { if (r !== null && r !== undefined) fn(JSON.parse(r)); }).catch(() => {});
-    load('tg.cloudEnabled', (v) => (cloudEnabled = Boolean(v)));
-    load('tg.uploadMode', (v) => (uploadMode = v));
-    load('tg.topicMode', (v) => (topicMode = v));
-    load('tg.deleteLocalSafe', (v) => (deleteLocalSafe = Boolean(v)));
-    load('tg.autoSyncLocal', (v) => (autoSyncLocal = Boolean(v)));
-    load('tg.restoreToLocal', (v) => (restoreToLocal = Boolean(v)));
-    load('tg.namingMode', (v) => (namingMode = v));
-    load('tg.namingTemplate', (v) => (namingTemplate = v));
-    load('tg.chatId', (v) => (chatId = v || ''));
-    load('tg.extOrganizeMode', (v) => (extOrganizeMode = v));
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        const g = (k: string) => { try { return all[k] !== undefined ? JSON.parse(all[k]) : undefined; } catch { return undefined; } };
+        if (g('tg.cloudEnabled') !== undefined) cloudEnabled = Boolean(g('tg.cloudEnabled'));
+        if (g('tg.uploadMode') !== undefined) uploadMode = g('tg.uploadMode');
+        if (g('tg.topicMode') !== undefined) topicMode = g('tg.topicMode');
+        if (g('tg.deleteLocalSafe') !== undefined) deleteLocalSafe = Boolean(g('tg.deleteLocalSafe'));
+        if (g('tg.autoSyncLocal') !== undefined) autoSyncLocal = Boolean(g('tg.autoSyncLocal'));
+        if (g('tg.restoreToLocal') !== undefined) restoreToLocal = Boolean(g('tg.restoreToLocal'));
+        if (g('tg.namingMode') !== undefined) namingMode = g('tg.namingMode');
+        if (g('tg.namingTemplate') !== undefined) namingTemplate = g('tg.namingTemplate');
+        if (g('tg.chatId') !== undefined) chatId = g('tg.chatId') || '';
+        if (g('tg.extOrganizeMode') !== undefined) extOrganizeMode = g('tg.extOrganizeMode');
+      })
+      .catch(() => {});
     load('tg.extWifiOnly', (v) => (extWifiOnly = Boolean(v)));
   });
 
@@ -209,20 +213,28 @@
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">O que enviar após tradução</span></div>
-        <select class="nox-select" value={uploadMode} onchange={(e) => { uploadMode = (e.currentTarget as HTMLSelectElement).value; save('tg.uploadMode', uploadMode); }}>
-          <option value="TRANSLATED_WHEN_AUTO">Traduzido quando automático</option>
-          <option value="TRANSLATED">Apenas traduzido</option>
-          <option value="ORIGINAL">Apenas original</option>
-          <option value="BOTH">Ambos (original e traduzido)</option>
-        </select>
+        <NoxSelect
+          value={uploadMode}
+          options={[
+            { value: 'TRANSLATED_WHEN_AUTO', label: 'Traduzido quando automático' },
+            { value: 'TRANSLATED', label: 'Apenas traduzido' },
+            { value: 'ORIGINAL', label: 'Apenas original' },
+            { value: 'BOTH', label: 'Ambos (original e traduzido)' },
+          ]}
+          onchange={(v) => { uploadMode = String(v); save('tg.uploadMode', uploadMode); }}
+        />
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Organização em tópicos</span></div>
-        <select class="nox-select" value={topicMode} onchange={(e) => { topicMode = (e.currentTarget as HTMLSelectElement).value; save('tg.topicMode', topicMode); }}>
-          <option value="AUTO_BY_WORK">Automática por obra</option>
-          <option value="AUTO_BY_MEDIA">Automática por tipo de mídia</option>
-          <option value="MANUAL">Manual</option>
-        </select>
+        <NoxSelect
+          value={topicMode}
+          options={[
+            { value: 'AUTO_BY_WORK', label: 'Automática por obra' },
+            { value: 'AUTO_BY_MEDIA', label: 'Automática por tipo de mídia' },
+            { value: 'MANUAL', label: 'Manual' },
+          ]}
+          onchange={(v) => { topicMode = String(v); save('tg.topicMode', topicMode); }}
+        />
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Apagar arquivo local após backup confirmado</span><span class="pref-sub">Só remove depois de confirmar a integridade e disponibilidade na nuvem</span></div>
@@ -253,11 +265,15 @@
         <div class="pref-row"><div class="pref-copy"><span class="pref-title">Restaurar para a Pasta Local</span></div><button class="nox-switch" class:on={restoreToLocal} onclick={() => { restoreToLocal = !restoreToLocal; save('tg.restoreToLocal', restoreToLocal); }}></button></div>
         <div class="pref-row">
           <div class="pref-copy"><span class="pref-title">Nomeação dos arquivos</span><span class="pref-sub">Prévia: {previewFile}</span></div>
-          <select class="nox-select" value={namingMode} onchange={(e) => { namingMode = (e.currentTarget as HTMLSelectElement).value; save('tg.namingMode', namingMode); }}>
-            <option value="PRESERVE_ORIGINAL">Preservar original</option>
-            <option value="AUTO_ORGANIZED">Organizado automaticamente</option>
-            <option value="CUSTOM_TEMPLATE">Modelo personalizado</option>
-          </select>
+          <NoxSelect
+            value={namingMode}
+            options={[
+              { value: 'PRESERVE_ORIGINAL', label: 'Preservar original' },
+              { value: 'AUTO_ORGANIZED', label: 'Organizado automaticamente' },
+              { value: 'CUSTOM_TEMPLATE', label: 'Modelo personalizado' },
+            ]}
+            onchange={(v) => { namingMode = String(v); save('tg.namingMode', namingMode); }}
+          />
         </div>
         {#if namingMode === 'CUSTOM_TEMPLATE'}
           <div class="pref-row"><div class="pref-copy"><span class="pref-title">Modelo</span></div><input class="nox-input" style="max-width:260px" bind:value={namingTemplate} onblur={() => save('tg.namingTemplate', namingTemplate)} /></div>
@@ -305,11 +321,15 @@
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Modo de organização</span></div>
-        <select class="nox-select" value={extOrganizeMode} onchange={(e) => { extOrganizeMode = (e.currentTarget as HTMLSelectElement).value; save('tg.extOrganizeMode', extOrganizeMode); }}>
-          <option value="AUTO">Automático</option>
-          <option value="SINGLE_WORK">Obra única por canal</option>
-          <option value="MULTI_WORK">Múltiplas obras por canal</option>
-        </select>
+        <NoxSelect
+          value={extOrganizeMode}
+          options={[
+            { value: 'AUTO', label: 'Automático' },
+            { value: 'SINGLE_WORK', label: 'Obra única por canal' },
+            { value: 'MULTI_WORK', label: 'Múltiplas obras por canal' },
+          ]}
+          onchange={(v) => { extOrganizeMode = String(v); save('tg.extOrganizeMode', extOrganizeMode); }}
+        />
       </div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Baixar somente em rede ilimitada (não tarifada)</span></div><button class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
       <div class="pref-row">

@@ -1,18 +1,17 @@
 //! Native embedded `libmpv` FFI integration (`client.h` + `render.h` software rendering API)
 //! loaded dynamically via `libloading` so:
-//! - On Linux AppImage: loads bundled `$APPDIR/usr/lib/libmpv.so.2` first (zero host `mpv` needed!).
+//! - On Linux AppImage: loads bundled `$APPDIR/usr/lib/mpv/libmpv.so.2` first (zero host `mpv` needed!).
+//! - On Linux Flatpak: loads bundled `/app/lib/mpv/libmpv.so.2`.
 //! - On Windows: loads bundled `libmpv-2.dll` beside `project-nox-desktop.exe`.
-//! - Zero external player window: renders frames directly into an RGBA buffer served via
-//!   `noxvideo://frame` to Project Nox's integrated `<canvas>` player HUD.
-//! - Audio plays natively via PipeWire/PulseAudio/ALSA (Linux) or WASAPI (Windows).
-//! - Hardware decoding (`hwdec=auto-copy`) supports VA-API/Vulkan/D3D11VA with automatic SW fallback.
+//! - Forces `LC_NUMERIC=C` on Unix so `mpv_create()` never returns NULL under `pt_BR.UTF-8`/`en_CA.UTF-8`.
+//! - Tracks `frame_seq` so `mpv_get_frame(last_seq)` skips copying unchanged frames across IPC.
 
 use libloading::Library;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Opaque C handles
@@ -49,9 +48,22 @@ type FnCommand = unsafe extern "C" fn(*mut MpvHandle, *mut *const c_char) -> c_i
 type FnGetProperty = unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
 type FnSetPropertyString = unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int;
 type FnFree = unsafe extern "C" fn(*mut c_void);
-type FnRenderCreate = unsafe extern "C" fn(*mut *mut MpvRenderContext, *mut MpvHandle, *mut MpvRenderParam) -> c_int;
+type FnRenderCreate =
+    unsafe extern "C" fn(*mut *mut MpvRenderContext, *mut MpvHandle, *mut MpvRenderParam) -> c_int;
 type FnRenderFree = unsafe extern "C" fn(*mut MpvRenderContext);
 type FnRender = unsafe extern "C" fn(*mut MpvRenderContext, *mut MpvRenderParam) -> c_int;
+
+/// `libmpv` aborts `mpv_create()` returning NULL if `LC_NUMERIC` is not `"C"`.
+/// Called once at application startup AND right before `mpv_create()`.
+#[cfg(unix)]
+pub fn ensure_c_numeric_locale() {
+    unsafe {
+        libc::setlocale(libc::LC_NUMERIC, b"C\0".as_ptr() as *const c_char);
+    }
+}
+
+#[cfg(not(unix))]
+pub fn ensure_c_numeric_locale() {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +89,7 @@ pub struct EmbeddedPlayerStatus {
     pub hwdec_current: String,
     pub width: usize,
     pub height: usize,
+    pub frame_seq: u64,
     pub audio_tracks: Vec<TrackInfo>,
     pub subtitle_tracks: Vec<TrackInfo>,
     pub active_audio: i64,
@@ -100,6 +113,7 @@ impl Default for EmbeddedPlayerStatus {
             hwdec_current: "auto".into(),
             width: 0,
             height: 0,
+            frame_seq: 0,
             audio_tracks: vec![],
             subtitle_tracks: vec![],
             active_audio: -1,
@@ -110,6 +124,7 @@ impl Default for EmbeddedPlayerStatus {
 }
 
 pub struct FrameBuffer {
+    pub seq: u64,
     pub width: usize,
     pub height: usize,
     pub rgba: Vec<u8>,
@@ -157,8 +172,12 @@ fn find_libmpv_candidates() -> Vec<PathBuf> {
             out.push(base.join("usr/lib/libmpv.so.2"));
             out.push(base.join("usr/lib/libmpv.so"));
         }
+        // Flatpak bundled paths
+        out.push(PathBuf::from("/app/lib/mpv/libmpv.so.2"));
+        out.push(PathBuf::from("/app/lib/libmpv.so.2"));
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
+                out.push(dir.join("../lib/mpv/libmpv.so.2"));
                 out.push(dir.join("../lib/libmpv.so.2"));
                 out.push(dir.join("libmpv.so.2"));
             }
@@ -193,6 +212,7 @@ pub fn is_libmpv_available() -> Option<PathBuf> {
 pub struct EmbeddedMpvController {
     runtime: Arc<Mutex<Option<MpvRuntime>>>,
     frame: Arc<Mutex<FrameBuffer>>,
+    frame_seq: Arc<AtomicU64>,
     render_running: Arc<AtomicBool>,
     target_w: Arc<AtomicUsize>,
     target_h: Arc<AtomicUsize>,
@@ -205,10 +225,12 @@ impl EmbeddedMpvController {
         Self {
             runtime: Arc::new(Mutex::new(None)),
             frame: Arc::new(Mutex::new(FrameBuffer {
+                seq: 0,
                 width: 0,
                 height: 0,
                 rgba: Vec::new(),
             })),
+            frame_seq: Arc::new(AtomicU64::new(0)),
             render_running: Arc::new(AtomicBool::new(false)),
             target_w: Arc::new(AtomicUsize::new(DEFAULT_FRAME_W)),
             target_h: Arc::new(AtomicUsize::new(DEFAULT_FRAME_H)),
@@ -231,11 +253,30 @@ impl EmbeddedMpvController {
         }
     }
 
-    fn ensure_initialized(&self) -> Result<(), String> {
+    pub fn snapshot_frame_since(&self, last_seq: u64) -> Option<(u64, usize, usize, Vec<u8>)> {
+        let cur = self.frame_seq.load(Ordering::Acquire);
+        if cur == 0 || cur == last_seq {
+            return None;
+        }
+        let g = self.frame.lock().ok()?;
+        if g.seq == last_seq || g.width == 0 || g.height == 0 || g.rgba.is_empty() {
+            return None;
+        }
+        Some((g.seq, g.width, g.height, g.rgba.clone()))
+    }
+
+    pub fn current_frame_seq(&self) -> u64 {
+        self.frame_seq.load(Ordering::Acquire)
+    }
+
+    pub fn ensure_initialized(&self) -> Result<(), String> {
         let mut guard = self.runtime.lock().map_err(|_| "MPV lock poisoned")?;
         if guard.is_some() {
             return Ok(());
         }
+        // Guarantee C numeric locale right before creating the mpv handle (critical on pt_BR / en_CA!)
+        ensure_c_numeric_locale();
+
         let mut last_err = String::from("libmpv não encontrada");
         let mut loaded_lib: Option<Library> = None;
         let mut loaded_name = String::new();
@@ -270,11 +311,10 @@ impl EmbeddedMpvController {
             }
 
             let set_opt = |k: &str, v: &str| {
-                let ck = CString::new(k).unwrap();
-                let cv = CString::new(v).unwrap();
-                fn_opt(ctx, ck.as_ptr(), cv.as_ptr());
+                if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+                    fn_opt(ctx, ck.as_ptr(), cv.as_ptr());
+                }
             };
-            // Embedded offscreen rendering + HW accel with guaranteed SW fallback
             set_opt("vo", "libmpv");
             set_opt("hwdec", "auto-copy");
             set_opt("audio-display", "no");
@@ -289,6 +329,10 @@ impl EmbeddedMpvController {
             set_opt("sid", "auto");
             set_opt("aid", "auto");
             set_opt("osd-level", "0");
+            set_opt("ytdl", "no");
+            set_opt("cache", "yes");
+            set_opt("demuxer-max-bytes", "64MiB");
+            set_opt("network-timeout", "20");
 
             let rc = fn_init(ctx);
             if rc < 0 {
@@ -332,12 +376,86 @@ impl EmbeddedMpvController {
         Ok(())
     }
 
+    pub fn apply_preferences(&self, prefs: &HashMap<String, String>) {
+        let Ok(guard) = self.runtime.lock() else { return };
+        let Some(rt) = guard.as_ref() else { return };
+        let get_str = |k: &str| -> Option<String> {
+            let raw = prefs.get(k)?;
+            serde_json::from_str::<String>(raw).ok().or_else(|| Some(raw.trim_matches('"').to_string()))
+        };
+        let get_bool = |k: &str| -> Option<bool> {
+            let raw = prefs.get(k)?;
+            serde_json::from_str::<bool>(raw).ok()
+        };
+        let get_num = |k: &str| -> Option<f64> {
+            let raw = prefs.get(k)?;
+            serde_json::from_str::<f64>(raw).ok()
+        };
+        unsafe {
+            let set_str = |k: &str, v: &str| {
+                if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+                    (rt.fn_set_prop_str)(rt.ctx, ck.as_ptr(), cv.as_ptr());
+                }
+            };
+            if let Some(hw) = get_bool("player.hwdec") {
+                set_str("hwdec", if hw { "auto-copy" } else { "no" });
+            }
+            if let Some(sec) = get_num("player.cacheSec") {
+                set_str("cache-secs", &format!("{}", sec.clamp(10.0, 600.0).round() as i64));
+            }
+            if let Some(sl) = get_str("player.subLang") {
+                if !sl.trim().is_empty() { set_str("slang", sl.trim()); }
+            }
+            if let Some(al) = get_str("player.audioLang") {
+                if !al.trim().is_empty() { set_str("alang", al.trim()); }
+            }
+            if let Some(cap) = get_num("player.volumeBoostCap") {
+                set_str("volume-max", &format!("{}", cap.clamp(100.0, 300.0).round() as i64));
+            }
+            if let Some(pitch) = get_bool("player.audioPitch") {
+                set_str("audio-pitch-correction", if pitch { "yes" } else { "no" });
+            }
+            if let Some(ch) = get_str("player.audioChannels") {
+                if ["auto-safe", "auto", "stereo", "mono", "5.1"].contains(&ch.as_str()) {
+                    set_str("audio-channels", &ch);
+                }
+            }
+            if let Some(fs) = get_num("player.subFontSize") {
+                set_str("sub-font-size", &format!("{}", fs.clamp(16.0, 120.0).round() as i64));
+            }
+            if let Some(sp) = get_num("player.subPos") {
+                set_str("sub-pos", &format!("{}", sp.clamp(0.0, 100.0).round() as i64));
+            }
+            if let Some(sb) = get_bool("player.subBold") {
+                set_str("sub-bold", if sb { "yes" } else { "no" });
+            }
+            if let Some(si) = get_bool("player.subItalic") {
+                set_str("sub-italic", if si { "yes" } else { "no" });
+            }
+            if let Some(conf) = get_str("player.mpvConf") {
+                for line in conf.lines() {
+                    let l = line.trim();
+                    if l.is_empty() || l.starts_with('#') { continue; }
+                    if let Some((k, v)) = l.split_once('=') {
+                        let key = k.trim();
+                        // Block dangerous shell/script hooks from arbitrary mpv.conf lines
+                        if key.starts_with("script") || key.starts_with("run") || key == "include" || key == "load-scripts" {
+                            continue;
+                        }
+                        set_str(key, v.trim());
+                    }
+                }
+            }
+        }
+    }
+
     fn start_render_loop(&self) {
         if self.render_running.swap(true, Ordering::SeqCst) {
             return;
         }
         let runtime = self.runtime.clone();
         let frame = self.frame.clone();
+        let frame_seq = self.frame_seq.clone();
         let flag = self.render_running.clone();
         let tw = self.target_w.clone();
         let th = self.target_h.clone();
@@ -346,6 +464,7 @@ impl EmbeddedMpvController {
             let mut cur_w = tw.load(Ordering::Relaxed);
             let mut cur_h = th.load(Ordering::Relaxed);
             let mut scratch = vec![0u8; cur_w * cur_h * 4];
+            let mut seq: u64 = frame_seq.load(Ordering::Relaxed);
             while flag.load(Ordering::SeqCst) {
                 let want_w = tw.load(Ordering::Relaxed);
                 let want_h = th.load(Ordering::Relaxed);
@@ -395,11 +514,12 @@ impl EmbeddedMpvController {
                     }
                 };
                 if rendered {
-                    // `rgb0` leaves alpha byte at 0 (transparent on HTML5 canvas) — force opaque 255!
                     for px in scratch.chunks_exact_mut(4) {
                         px[3] = 255;
                     }
+                    seq = seq.wrapping_add(1).max(1);
                     if let Ok(mut fg) = frame.lock() {
+                        fg.seq = seq;
                         fg.width = cur_w;
                         fg.height = cur_h;
                         if fg.rgba.len() != scratch.len() {
@@ -407,6 +527,7 @@ impl EmbeddedMpvController {
                         }
                         fg.rgba.copy_from_slice(&scratch);
                     }
+                    frame_seq.store(seq, Ordering::Release);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(33));
             }
@@ -426,20 +547,31 @@ impl EmbeddedMpvController {
             let mut guard = self.runtime.lock().map_err(|_| "MPV lock poisoned")?;
             let rt = guard.as_mut().unwrap();
             unsafe {
-                if !headers.is_empty() {
-                    let joined = headers
-                        .iter()
-                        .map(|(k, v)| format!("{k}: {v}"))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let ck = CString::new("http-header-fields").unwrap();
-                    let cv = CString::new(joined).unwrap();
-                    (rt.fn_set_prop_str)(rt.ctx, ck.as_ptr(), cv.as_ptr());
+                let set_str = |k: &str, v: &str| {
+                    if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+                        (rt.fn_set_prop_str)(rt.ctx, ck.as_ptr(), cv.as_ptr());
+                    }
+                };
+                let mut extra_headers = Vec::new();
+                for (k, v) in headers {
+                    let kl = k.to_ascii_lowercase();
+                    if kl == "referer" || kl == "referrer" {
+                        set_str("referrer", v);
+                    } else if kl == "user-agent" {
+                        set_str("user-agent", v);
+                    } else if !v.trim().is_empty() {
+                        extra_headers.push(format!("{k}: {v}"));
+                    }
+                }
+                if !extra_headers.is_empty() {
+                    set_str("http-header-fields", &extra_headers.join(","));
+                } else {
+                    set_str("http-header-fields", "");
                 }
                 if start_seconds > 1.0 {
-                    let ck = CString::new("start").unwrap();
-                    let cv = CString::new(format!("{start_seconds:.1}")).unwrap();
-                    (rt.fn_set_prop_str)(rt.ctx, ck.as_ptr(), cv.as_ptr());
+                    set_str("start", &format!("{start_seconds:.1}"));
+                } else {
+                    set_str("start", "0");
                 }
                 let c_cmd = CString::new("loadfile").unwrap();
                 let c_src = CString::new(source).map_err(|_| "URL/caminho inválido")?;
@@ -457,9 +589,7 @@ impl EmbeddedMpvController {
                         }
                     }
                 }
-                let cp = CString::new("pause").unwrap();
-                let cno = CString::new("no").unwrap();
-                (rt.fn_set_prop_str)(rt.ctx, cp.as_ptr(), cno.as_ptr());
+                set_str("pause", "no");
                 rt.title = title.to_string();
                 rt.playing = true;
             }
@@ -511,7 +641,10 @@ impl EmbeddedMpvController {
                 "set_aid" => set_str("aid", value),
                 "set_sid" => set_str("sid", if value == "0" { "no" } else { value }),
                 "set_hwdec" => {
-                    let allowed = ["auto-copy", "vaapi-copy", "vulkan-copy", "d3d11va-copy", "dxva2-copy", "nvdec-copy", "no"];
+                    let allowed = [
+                        "auto-copy", "vaapi-copy", "vulkan-copy", "d3d11va-copy", "dxva2-copy",
+                        "nvdec-copy", "no",
+                    ];
                     if allowed.contains(&value) {
                         set_str("hwdec", value);
                     }
@@ -537,6 +670,7 @@ impl EmbeddedMpvController {
         EmbeddedPlayerStatus {
             embedded_available: self.backend_path.is_some(),
             backend_name: self.backend_path.clone().unwrap_or_else(|| "libmpv".into()),
+            frame_seq: self.frame_seq.load(Ordering::Acquire),
             ..Default::default()
         }
     }
@@ -623,6 +757,7 @@ impl EmbeddedMpvController {
                 hwdec_current: if hwdec.is_empty() { "sw".into() } else { hwdec },
                 width: self.target_w.load(Ordering::Relaxed),
                 height: self.target_h.load(Ordering::Relaxed),
+                frame_seq: self.frame_seq.load(Ordering::Acquire),
                 audio_tracks,
                 subtitle_tracks,
                 active_audio: get_i64("aid"),
@@ -637,5 +772,29 @@ impl EmbeddedMpvController {
         if let Ok(mut g) = self.runtime.lock() {
             *g = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn mpv_create_succeeds_after_non_c_locale() {
+        // Reproduce the exact owner bug: non-C numeric locale before mpv initialization!
+        unsafe {
+            libc::setlocale(libc::LC_NUMERIC, b"en_CA.UTF-8\0".as_ptr() as *const c_char);
+        }
+        let ctrl = EmbeddedMpvController::new();
+        if let Err(e) = ctrl.ensure_initialized() {
+            // Skip cleanly only if host container lacks libmpv shared library
+            if e.contains("indisponível") {
+                return;
+            }
+            panic!("ensure_initialized failed under non-C locale: {e}");
+        }
+        assert!(ctrl.status().embedded_available);
+        ctrl.shutdown();
     }
 }

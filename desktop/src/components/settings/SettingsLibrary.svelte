@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   interface Props {
     skipDuplicates: boolean;
@@ -46,11 +47,17 @@
   }
 
   $effect(() => {
-    for (const k of Object.keys(prefs)) {
-      invoke<string | null>('get_app_setting', { key: k })
-        .then((raw) => { if (raw !== null && raw !== undefined) prefs = { ...prefs, [k]: JSON.parse(raw) }; })
-        .catch(() => {});
-    }
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        const next = { ...prefs };
+        for (const k of Object.keys(next)) {
+          if (all[k] !== undefined) {
+            try { next[k] = JSON.parse(all[k]); } catch {}
+          }
+        }
+        prefs = next;
+      })
+      .catch(() => {});
   });
 
   function addCategory() {
@@ -89,10 +96,14 @@
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Categoria padrão ao adicionar</span></div>
-      <select class="nox-select" value={prefs['library.defaultCategory']} onchange={(e) => save('library.defaultCategory', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="__ask__">Sempre perguntar</option>
-        {#each prefs['library.categories'] as c}<option value={c}>{c}</option>{/each}
-      </select>
+      <NoxSelect
+        value={prefs['library.defaultCategory']}
+        options={[
+          { value: '__ask__', label: 'Sempre perguntar' },
+          ...prefs['library.categories'].map((c: string) => ({ value: c, label: c })),
+        ]}
+        onchange={(v) => save('library.defaultCategory', String(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibição categorizada</span></div><button class="nox-switch" class:on={prefs['library.categorizedDisplay']} onclick={() => save('library.categorizedDisplay', !prefs['library.categorizedDisplay'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar abas de categorias</span></div><button class="nox-switch" class:on={prefs['library.showCategoryTabs']} onclick={() => save('library.showCategoryTabs', !prefs['library.showCategoryTabs'])}></button></div>
@@ -103,9 +114,16 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Modo de visualização</span></div>
-      <select class="nox-select" value={prefs['library.displayMode']} onchange={(e) => save('library.displayMode', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="compact_grid">Grade compacta</option><option value="comfortable_grid">Grade confortável</option><option value="cover_only">Somente capas</option><option value="list">Lista</option>
-      </select>
+      <NoxSelect
+        value={prefs['library.displayMode']}
+        options={[
+          { value: 'compact_grid', label: 'Grade compacta' },
+          { value: 'comfortable_grid', label: 'Grade confortável' },
+          { value: 'cover_only', label: 'Somente capas' },
+          { value: 'list', label: 'Lista' },
+        ]}
+        onchange={(v) => save('library.displayMode', String(v))}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Colunas da grade</span><span class="pref-sub">{prefs['library.gridColumns'] === 0 ? 'Automático pelo tamanho da janela' : `${prefs['library.gridColumns']} colunas`}</span></div>
@@ -113,9 +131,18 @@
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Ordenação padrão</span></div>
-      <select class="nox-select" value={prefs['library.sortMode']} onchange={(e) => save('library.sortMode', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="alpha">Alfabética</option><option value="last_read">Última leitura</option><option value="last_update">Última atualização</option><option value="unread">Não lidos</option><option value="total">Total de capítulos</option><option value="date_added">Data de adição</option>
-      </select>
+      <NoxSelect
+        value={prefs['library.sortMode']}
+        options={[
+          { value: 'alpha', label: 'Alfabética' },
+          { value: 'last_read', label: 'Última leitura' },
+          { value: 'last_update', label: 'Última atualização' },
+          { value: 'unread', label: 'Não lidos' },
+          { value: 'total', label: 'Total de capítulos' },
+          { value: 'date_added', label: 'Data de adição' },
+        ]}
+        onchange={(v) => save('library.sortMode', String(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Indicador de não lidos</span></div><button class="nox-switch" class:on={prefs['library.showUnreadBadge']} onclick={() => save('library.showUnreadBadge', !prefs['library.showUnreadBadge'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Indicador de baixados</span></div><button class="nox-switch" class:on={prefs['library.showDownloadBadge']} onclick={() => save('library.showDownloadBadge', !prefs['library.showDownloadBadge'])}></button></div>
@@ -127,9 +154,18 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Frequência de atualização</span></div>
-      <select class="nox-select" value={String(prefs['library.autoUpdateInterval'])} onchange={(e) => save('library.autoUpdateInterval', Number((e.currentTarget as HTMLSelectElement).value))}>
-        <option value="0">Manual (nunca)</option><option value="12">A cada 12 horas</option><option value="24">Diariamente (24h)</option><option value="48">A cada 2 dias</option><option value="72">A cada 3 dias</option><option value="168">Semanalmente</option>
-      </select>
+      <NoxSelect
+        value={prefs['library.autoUpdateInterval']}
+        options={[
+          { value: 0, label: 'Manual (nunca)' },
+          { value: 12, label: 'A cada 12 horas' },
+          { value: 24, label: 'Diariamente (24h)' },
+          { value: 48, label: 'A cada 2 dias' },
+          { value: 72, label: 'A cada 3 dias' },
+          { value: 168, label: 'Semanalmente' },
+        ]}
+        onchange={(v) => save('library.autoUpdateInterval', Number(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Somente em rede não tarifada (Wi-Fi/cabo)</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateWifiOnly']} onclick={() => save('library.autoUpdateWifiOnly', !prefs['library.autoUpdateWifiOnly'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Atualizar metadados automaticamente</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateMetadata']} onclick={() => save('library.autoUpdateMetadata', !prefs['library.autoUpdateMetadata'])}></button></div>
@@ -148,9 +184,17 @@
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Sugestões vindas das fontes</span></div><button class="nox-switch" class:on={prefs['library.suggestionsFromSources']} onclick={() => save('library.suggestionsFromSources', !prefs['library.suggestionsFromSources'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Agrupamento da biblioteca</span></div>
-      <select class="nox-select" value={prefs['library.grouping']} onchange={(e) => save('library.grouping', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="NONE">Nenhum</option><option value="SOURCE">Por fonte</option><option value="AUTHOR">Por autor</option><option value="STATUS">Por status</option><option value="TAG">Por gênero</option>
-      </select>
+      <NoxSelect
+        value={prefs['library.grouping']}
+        options={[
+          { value: 'NONE', label: 'Nenhum' },
+          { value: 'SOURCE', label: 'Por fonte' },
+          { value: 'AUTHOR', label: 'Por autor' },
+          { value: 'STATUS', label: 'Por status' },
+          { value: 'TAG', label: 'Por gênero' },
+        ]}
+        onchange={(v) => save('library.grouping', String(v))}
+      />
     </div>
   </div>
 </div>

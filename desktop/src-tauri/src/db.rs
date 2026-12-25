@@ -1,6 +1,7 @@
 use crate::repo::RepoSource;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -36,17 +37,40 @@ pub struct InstalledExtension {
 /// Prevents infinite update loops on Aniyomi v2 indexes where `anime.pb` encodes
 /// `version_code = lib_ver * 100000 + manifest_vc` (e.g. `1600007`) while the APK
 /// `AndroidManifest.xml` reports `versionCode = 7` for the exact same `version_name` (`16.7`).
+/// Also compares major `libVersion` component (matching Android `ExtensionManager.kt:725-748`).
 pub fn is_extension_update_available(inst_vc: i64, inst_vn: &str, avail_vc: i64, avail_vn: &str) -> bool {
     let iv = inst_vn.trim();
     let av = avail_vn.trim();
-    if !iv.is_empty() && !av.is_empty() && iv == av {
-        return false;
+    if !iv.is_empty() && !av.is_empty() {
+        if iv == av {
+            return false;
+        }
+        // Compare semantic dot components when both look like version strings (e.g. "16.7" vs "16.8")
+        let parse_parts = |s: &str| -> Option<Vec<i64>> {
+            let parts: Result<Vec<i64>, _> = s.split('.').map(|p| p.parse::<i64>()).collect();
+            parts.ok().filter(|v| !v.is_empty())
+        };
+        if let (Some(ip), Some(ap)) = (parse_parts(iv), parse_parts(av)) {
+            if ip.len() == ap.len() {
+                return ap > ip;
+            }
+        }
     }
     if avail_vc <= inst_vc {
         return false;
     }
+    // Aniyomi encoded code: lib * 100000 + manifest_vc
     if avail_vc >= 100_000 && inst_vc < 100_000 && (avail_vc % 100_000) == inst_vc {
         return false;
+    }
+    // Compare normalized manifest codes if both are in different lib bands with same lib major
+    if avail_vc >= 100_000 && inst_vc >= 100_000 {
+        let a_lib = avail_vc / 100_000;
+        let i_lib = inst_vc / 100_000;
+        if a_lib != i_lib {
+            return a_lib > i_lib;
+        }
+        return (avail_vc % 100_000) > (inst_vc % 100_000);
     }
     true
 }
@@ -110,8 +134,32 @@ impl AppDb {
                 source_id TEXT NOT NULL,
                 cover_url TEXT,
                 page_index INTEGER NOT NULL DEFAULT 0,
+                position_sec REAL NOT NULL DEFAULT 0,
+                duration_sec REAL NOT NULL DEFAULT 0,
                 read_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS chapter_progress (
+                content_type TEXT NOT NULL,
+                source_pkg TEXT NOT NULL,
+                manga_url TEXT NOT NULL,
+                chapter_url TEXT NOT NULL,
+                chapter_name TEXT NOT NULL DEFAULT '',
+                page_index INTEGER NOT NULL DEFAULT 0,
+                position_sec REAL NOT NULL DEFAULT 0,
+                duration_sec REAL NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                read_at TEXT NOT NULL,
+                PRIMARY KEY (content_type, source_pkg, manga_url, chapter_url)
+            );
+            CREATE TABLE IF NOT EXISTS metadata_cache (
+                cache_key TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                fetched_at_ms INTEGER NOT NULL,
+                ttl_sec INTEGER NOT NULL DEFAULT 900
+            );
+            CREATE INDEX IF NOT EXISTS idx_history_type_read_at ON reading_history(content_type, read_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_chapter_progress_work ON chapter_progress(content_type, source_pkg, manga_url);
             CREATE TABLE IF NOT EXISTS installed_extensions (
                 pkg_name TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -189,6 +237,8 @@ impl AppDb {
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN is_nsfw INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN bridge_sha256 TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN converter_version INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN position_sec REAL NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN duration_sec REAL NOT NULL DEFAULT 0", []);
         // Reclassify legacy installed extensions safely by pkg_name / repo_url / ext_class
         let _ = conn.execute(
             "UPDATE installed_extensions SET media_type = 'anime'
@@ -330,19 +380,68 @@ impl AppDb {
     }
 
     pub fn record_history(&self, item: &HistoryEntryDto) -> Result<(), String> {
+        let title = item.manga_title.trim();
+        let manga_url = item.manga_url.trim();
+        let chapter_url = item.chapter_url.trim();
+        if title.is_empty() || manga_url.is_empty() || chapter_url.is_empty() {
+            return Err("Histórico rejeitado: título, URL da obra ou URL do capítulo vazio.".into());
+        }
+        let canonical_type = infer_extension_media_type(&item.source_pkg, "", "", &item.content_type);
         let now = chrono::Utc::now().to_rfc3339();
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+
+        // Preserve any existing valid cover if incoming cover is empty/null
+        let incoming_cover = item.cover_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let resolved_cover: Option<String> = match incoming_cover {
+            Some(c) => Some(c.to_string()),
+            None => conn
+                .query_row(
+                    "SELECT cover_url FROM reading_history
+                     WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3 AND cover_url IS NOT NULL AND cover_url != ''
+                     LIMIT 1",
+                    params![canonical_type, item.source_pkg, manga_url],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok(),
+        };
+
+        // 1. Update per-chapter progress (preserves every chapter/episode read state)
+        let completed = if item.duration_sec > 30.0 && item.position_sec / item.duration_sec >= 0.85 { 1i64 } else { 0i64 };
         conn.execute(
-            "DELETE FROM reading_history WHERE manga_url=?1 AND chapter_url=?2",
-            params![item.manga_url, item.chapter_url],
-        ).ok();
-        conn.execute(
-            "INSERT INTO reading_history (content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO chapter_progress (
+                content_type, source_pkg, manga_url, chapter_url, chapter_name,
+                page_index, position_sec, duration_sec, completed, read_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(content_type, source_pkg, manga_url, chapter_url) DO UPDATE SET
+                chapter_name=excluded.chapter_name,
+                page_index=excluded.page_index,
+                position_sec=excluded.position_sec,
+                duration_sec=CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE chapter_progress.duration_sec END,
+                completed=CASE WHEN excluded.completed = 1 THEN 1 ELSE chapter_progress.completed END,
+                read_at=excluded.read_at",
             params![
-                item.content_type, item.manga_title, item.manga_url, item.chapter_name,
-                item.chapter_url, item.source_pkg, item.source_id, item.cover_url,
-                item.page_index, now
+                canonical_type, item.source_pkg, manga_url, chapter_url,
+                item.chapter_name, item.page_index, item.position_sec, item.duration_sec,
+                completed, now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // 2. Deduplicate reading_history strictly per (content_type, source_pkg, manga_url)
+        conn.execute(
+            "DELETE FROM reading_history WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3",
+            params![canonical_type, item.source_pkg, manga_url],
+        )
+        .ok();
+        conn.execute(
+            "INSERT INTO reading_history (
+                content_type, manga_title, manga_url, chapter_name, chapter_url,
+                source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                canonical_type, title, manga_url, item.chapter_name,
+                chapter_url, item.source_pkg, item.source_id, resolved_cover,
+                item.page_index, item.position_sec, item.duration_sec, now
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -362,24 +461,355 @@ impl AppDb {
                 source_id: r.get(6)?,
                 cover_url: r.get(7)?,
                 page_index: r.get(8)?,
-                read_at: r.get(9)?,
+                position_sec: r.get::<_, f64>(9).unwrap_or(0.0),
+                duration_sec: r.get::<_, f64>(10).unwrap_or(0.0),
+                read_at: r.get(11)?,
             })
         };
         let mut out = Vec::new();
         if let Some(ct) = content_type {
             let mut stmt = conn
-                .prepare("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at FROM reading_history WHERE content_type=?1 ORDER BY read_at DESC LIMIT 200")
+                .prepare("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at FROM reading_history WHERE content_type=?1 AND trim(manga_title) != '' ORDER BY read_at DESC LIMIT 200")
                 .map_err(|e| e.to_string())?;
             let rows = stmt.query_map(params![ct], mapper).map_err(|e| e.to_string())?;
             for r in rows { out.push(r.map_err(|e| e.to_string())?); }
         } else {
             let mut stmt = conn
-                .prepare("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at FROM reading_history ORDER BY read_at DESC LIMIT 200")
+                .prepare("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at FROM reading_history WHERE trim(manga_title) != '' ORDER BY read_at DESC LIMIT 200")
                 .map_err(|e| e.to_string())?;
             let rows = stmt.query_map([], mapper).map_err(|e| e.to_string())?;
             for r in rows { out.push(r.map_err(|e| e.to_string())?); }
         }
         Ok(out)
+    }
+
+    pub fn delete_history_item(&self, content_type: &str, source_pkg: &str, manga_url: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "DELETE FROM reading_history WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3",
+            params![content_type, source_pkg, manga_url],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn clear_history(&self, content_type: Option<&str>) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let n = match content_type {
+            Some(ct) => conn.execute("DELETE FROM reading_history WHERE content_type=?1", params![ct]),
+            None => conn.execute("DELETE FROM reading_history", []),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(n)
+    }
+
+    pub fn get_chapter_progress(&self, content_type: &str, source_pkg: &str, manga_url: &str, chapter_url: &str) -> Result<Option<ChapterProgressDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        match conn.query_row(
+            "SELECT content_type, source_pkg, manga_url, chapter_url, chapter_name, page_index, position_sec, duration_sec, completed, read_at
+             FROM chapter_progress WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3 AND chapter_url=?4",
+            params![content_type, source_pkg, manga_url, chapter_url],
+            |r| Ok(ChapterProgressDto {
+                content_type: r.get(0)?,
+                source_pkg: r.get(1)?,
+                manga_url: r.get(2)?,
+                chapter_url: r.get(3)?,
+                chapter_name: r.get(4)?,
+                page_index: r.get(5)?,
+                position_sec: r.get(6)?,
+                duration_sec: r.get(7)?,
+                completed: r.get::<_, i64>(8)? != 0,
+                read_at: r.get(9)?,
+            }),
+        ) {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn upsert_chapter_progress(&self, p: &ChapterProgressDto) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO chapter_progress (
+                content_type, source_pkg, manga_url, chapter_url, chapter_name,
+                page_index, position_sec, duration_sec, completed, read_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(content_type, source_pkg, manga_url, chapter_url) DO UPDATE SET
+                chapter_name=excluded.chapter_name,
+                page_index=excluded.page_index,
+                position_sec=excluded.position_sec,
+                duration_sec=CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE chapter_progress.duration_sec END,
+                completed=CASE WHEN excluded.completed = 1 THEN 1 ELSE chapter_progress.completed END,
+                read_at=excluded.read_at",
+            params![
+                p.content_type, p.source_pkg, p.manga_url, p.chapter_url, p.chapter_name,
+                p.page_index, p.position_sec, p.duration_sec, if p.completed { 1i64 } else { 0i64 }, now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_chapter_progress_for_work(&self, content_type: &str, source_pkg: &str, manga_url: &str) -> Result<Vec<ChapterProgressDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT content_type, source_pkg, manga_url, chapter_url, chapter_name, page_index, position_sec, duration_sec, completed, read_at
+                 FROM chapter_progress WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3 ORDER BY read_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![content_type, source_pkg, manga_url], |r| {
+                Ok(ChapterProgressDto {
+                    content_type: r.get(0)?,
+                    source_pkg: r.get(1)?,
+                    manga_url: r.get(2)?,
+                    chapter_url: r.get(3)?,
+                    chapter_name: r.get(4)?,
+                    page_index: r.get(5)?,
+                    position_sec: r.get(6)?,
+                    duration_sec: r.get(7)?,
+                    completed: r.get::<_, i64>(8)? != 0,
+                    read_at: r.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        Ok(out)
+    }
+
+    /// Safe, one-time WAL-backed repair of legacy history & Base64 covers:
+    /// 1. Saves `<db_path>.pre_history_repair.bak` via SQLite backup API.
+    /// 2. Reclassifies media type (`animeextension` / `"episódio"` -> `anime`).
+    /// 3. Recovers missing titles/URLs/covers from sibling rows or `library_items`.
+    /// 4. Offloads multi-MB `data:image/...;base64,...` covers into `cache/covers/` -> `noxcover://<sha256>`.
+    /// 5. Copies valid per-chapter progress into `chapter_progress`.
+    /// 6. Deletes empty-title / empty-URL 0-progress ghost rows.
+    /// 7. Deduplicates `reading_history` to 1 latest entry per `(content_type, source_pkg, manga_url)`.
+    pub fn repair_legacy_history_once(&self, db_path: &Path, cache: &crate::cache::GlobalCacheManager) -> Result<serde_json::Value, String> {
+        let already = self.get_setting("migration.history_repair_v1")?;
+        if already.as_deref() == Some("true") || already.as_deref() == Some("\"true\"") {
+            return Ok(serde_json::json!({ "skipped": true }));
+        }
+
+        // Create WAL-consistent backup copy before any mutation
+        let backup_path = db_path.with_file_name(format!(
+            "{}.pre_history_repair.bak",
+            db_path.file_name().and_then(|n| n.to_str()).unwrap_or("nox_desktop.db")
+        ));
+        let mut conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        if db_path.is_file() && !backup_path.is_file() {
+            let mut dst = Connection::open(&backup_path).map_err(|e| format!("Backup open: {e}"))?;
+            let bk = rusqlite::backup::Backup::new(&conn, &mut dst).map_err(|e| format!("Backup init: {e}"))?;
+            bk.run_to_completion(100, std::time::Duration::from_millis(5), None)
+                .map_err(|e| format!("Backup run: {e}"))?;
+        }
+
+        // Snapshot all existing history rows
+        let mut raw_rows: Vec<(i64, String, String, String, String, String, String, String, String, i64, f64, f64, String)> = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT id, content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, COALESCE(cover_url,''), page_index, COALESCE(position_sec,0), COALESCE(duration_sec,0), read_at FROM reading_history ORDER BY read_at DESC, id DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
+                        r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for r in rows { raw_rows.push(r.map_err(|e| e.to_string())?); }
+        }
+
+        // Offload Base64 covers in library_items too
+        let mut lib_covers: HashMap<(String, String), String> = HashMap::new();
+        let mut lib_updates: Vec<(String, String)> = Vec::new();
+        let mut offloaded_covers = 0usize;
+        {
+            let mut stmt = conn
+                .prepare("SELECT stable_id, source_id, url, COALESCE(cover_url,'') FROM library_items")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.to_string(), r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                })
+                .map_err(|e| e.to_string())?;
+            for r in rows.flatten() {
+                let (sid_pk, src_id, url, cov) = r;
+                if cov.starts_with("data:") {
+                    if let Some(new_ref) = cache.offload_data_uri_cover(&cov) {
+                        offloaded_covers += 1;
+                        lib_updates.push((sid_pk, new_ref.clone()));
+                        lib_covers.insert((src_id, url), new_ref);
+                        continue;
+                    }
+                }
+                if !cov.is_empty() {
+                    lib_covers.insert((src_id, url), cov);
+                }
+            }
+        }
+        for (pk, new_cov) in lib_updates {
+            let _ = conn.execute("UPDATE library_items SET cover_url=?2 WHERE stable_id=?1", params![pk, new_cov]);
+        }
+
+        // Build lookup maps from valid sibling history rows
+        let mut sib_by_ch: HashMap<(String, String), (String, String, String, String)> = HashMap::new();
+        let mut cover_by_work: HashMap<(String, String), String> = HashMap::new();
+        for (_, ct, title, murl, _chname, churl, pkg, src_id, cov, _, _, _, _) in &mut raw_rows {
+            if cov.starts_with("data:") {
+                if let Some(new_ref) = cache.offload_data_uri_cover(cov) {
+                    *cov = new_ref;
+                    offloaded_covers += 1;
+                }
+            }
+            if !title.trim().is_empty() && !murl.trim().is_empty() {
+                if !cov.is_empty() {
+                    cover_by_work.entry((pkg.clone(), murl.clone())).or_insert_with(|| cov.clone());
+                }
+                if !churl.trim().is_empty() {
+                    sib_by_ch
+                        .entry((pkg.clone(), churl.clone()))
+                        .or_insert_with(|| (title.clone(), murl.clone(), src_id.clone(), cov.clone()));
+                }
+            }
+            // Reclassify media type cleanly
+            let inferred = infer_extension_media_type(pkg, "", "", ct);
+            if inferred != *ct {
+                *ct = inferred;
+            }
+            if *ct == "manga" && _chname.to_lowercase().contains("episódio") && pkg.to_lowercase().contains("anime") {
+                *ct = "anime".to_string();
+            }
+        }
+
+        let mut ghosts_removed = 0usize;
+        let mut deduped_removed = 0usize;
+        let mut repaired_rows = 0usize;
+        let mut seen_works: std::collections::HashSet<(String, String, String)> = std::collections::HashSet::new();
+        let mut keep_rows = Vec::new();
+
+        for (_, ct, mut title, mut murl, chname, churl, pkg, mut src_id, mut cov, page_idx, pos_sec, dur_sec, read_at) in raw_rows {
+            if title.trim().is_empty() || murl.trim().is_empty() {
+                if let Some((st, sm, ss, sc)) = sib_by_ch.get(&(pkg.clone(), churl.clone())) {
+                    if title.trim().is_empty() { title = st.clone(); }
+                    if murl.trim().is_empty() { murl = sm.clone(); }
+                    if src_id.trim().is_empty() { src_id = ss.clone(); }
+                    if cov.trim().is_empty() { cov = sc.clone(); }
+                    repaired_rows += 1;
+                }
+            }
+            if cov.trim().is_empty() {
+                if let Some(c) = cover_by_work.get(&(pkg.clone(), murl.clone())) {
+                    cov = c.clone();
+                    repaired_rows += 1;
+                } else if let Some(c) = lib_covers.get(&(src_id.clone(), murl.clone())) {
+                    cov = c.clone();
+                    repaired_rows += 1;
+                }
+            }
+            // Drop unrecoverable ghost rows (empty title or empty manga_url with zero progress)
+            if (title.trim().is_empty() || murl.trim().is_empty()) && page_idx == 0 && pos_sec <= 0.0 {
+                ghosts_removed += 1;
+                continue;
+            }
+            if title.trim().is_empty() || murl.trim().is_empty() {
+                ghosts_removed += 1;
+                continue;
+            }
+
+            // Preserve per-chapter progress in chapter_progress table
+            if !churl.trim().is_empty() {
+                let _ = conn.execute(
+                    "INSERT INTO chapter_progress (
+                        content_type, source_pkg, manga_url, chapter_url, chapter_name,
+                        page_index, position_sec, duration_sec, completed, read_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)
+                    ON CONFLICT(content_type, source_pkg, manga_url, chapter_url) DO NOTHING",
+                    params![ct, pkg, murl, churl, chname, page_idx, pos_sec, dur_sec, read_at],
+                );
+            }
+
+            // Keep only latest reading_history entry per (content_type, source_pkg, manga_url)
+            let wk = (ct.clone(), pkg.clone(), murl.clone());
+            if seen_works.insert(wk) {
+                keep_rows.push((ct, title, murl, chname, churl, pkg, src_id, cov, page_idx, pos_sec, dur_sec, read_at));
+            } else {
+                deduped_removed += 1;
+            }
+        }
+
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM reading_history", []).map_err(|e| e.to_string())?;
+        for (ct, title, murl, chname, churl, pkg, src_id, cov, page_idx, pos_sec, dur_sec, read_at) in &keep_rows {
+            let cov_opt = if cov.trim().is_empty() { None } else { Some(cov.as_str()) };
+            tx.execute(
+                "INSERT INTO reading_history (
+                    content_type, manga_title, manga_url, chapter_name, chapter_url,
+                    source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![ct, title, murl, chname, churl, pkg, src_id, cov_opt, page_idx, pos_sec, dur_sec, read_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "INSERT INTO app_settings (key, value_json) VALUES ('migration.history_repair_v1', 'true')
+             ON CONFLICT(key) DO UPDATE SET value_json='true'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+
+        Ok(serde_json::json!({
+            "skipped": false,
+            "keptRows": keep_rows.len(),
+            "ghostsRemoved": ghosts_removed,
+            "dedupedRemoved": deduped_removed,
+            "repairedRows": repaired_rows,
+            "offloadedCovers": offloaded_covers,
+            "backupPath": backup_path.to_string_lossy(),
+        }))
+    }
+
+    pub fn get_metadata_cache(&self, cache_key: &str) -> Result<Option<(String, i64, i64)>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        match conn.query_row(
+            "SELECT payload_json, fetched_at_ms, ttl_sec FROM metadata_cache WHERE cache_key=?1",
+            params![cache_key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ) {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn set_metadata_cache(&self, cache_key: &str, kind: &str, payload_json: &str, ttl_sec: i64) -> Result<(), String> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO metadata_cache (cache_key, kind, payload_json, fetched_at_ms, ttl_sec)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(cache_key) DO UPDATE SET kind=?2, payload_json=?3, fetched_at_ms=?4, ttl_sec=?5",
+            params![cache_key, kind, payload_json, now_ms, ttl_sec],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn clear_metadata_cache(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM metadata_cache", []).map_err(|e| e.to_string())
+    }
+
+    pub fn count_metadata_cache(&self) -> u64 {
+        let Ok(conn) = self.conn.lock() else { return 0 };
+        conn.query_row("SELECT COUNT(*) FROM metadata_cache", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as u64
     }
 
     pub fn remove_library_item(&self, stable_id: &str) -> Result<(), String> {
@@ -649,6 +1079,18 @@ impl AppDb {
         }
     }
 
+    pub fn get_all_settings(&self) -> Result<HashMap<String, String>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn.prepare("SELECT key, value_json FROM app_settings").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let (k, v) = r.map_err(|e| e.to_string())?;
+            out.insert(k, v);
+        }
+        Ok(out)
+    }
+
     pub fn list_tracker_accounts(&self) -> Result<Vec<TrackerAccountDto>, String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         let mut stmt = conn
@@ -827,12 +1269,32 @@ pub struct HistoryEntryDto {
     pub source_id: String,
     pub cover_url: Option<String>,
     pub page_index: i64,
+    #[serde(default)]
+    pub position_sec: f64,
+    #[serde(default)]
+    pub duration_sec: f64,
+    pub read_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterProgressDto {
+    pub content_type: String,
+    pub source_pkg: String,
+    pub manga_url: String,
+    pub chapter_url: String,
+    pub chapter_name: String,
+    pub page_index: i64,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub completed: bool,
     pub read_at: String,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_extension_update_available;
+    use super::*;
+    use tempfile::TempDir;
 
     #[test]
     fn prevents_infinite_update_on_aniyomi_encoded_version_code() {
@@ -842,11 +1304,87 @@ mod tests {
         assert!(!is_extension_update_available(1600007, "16.7", 1600007, "16.7"));
         // RedeToons v16.8: anime.pb has 1600008, manifest has 8
         assert!(!is_extension_update_available(8, "16.8", 1600008, "16.8"));
-        // Real version bumps MUST still trigger update
+        // Same lib major bump MUST trigger update
         assert!(is_extension_update_available(1600007, "16.7", 1600008, "16.8"));
         assert!(is_extension_update_available(7, "16.7", 1600008, "16.8"));
         assert!(is_extension_update_available(10, "1.6.1", 11, "1.6.2"));
+        assert!(is_extension_update_available(1500010, "15.10", 1600001, "16.1"));
         // Downgrade never triggers update
         assert!(!is_extension_update_available(1600008, "16.8", 1600007, "16.7"));
+    }
+
+    #[test]
+    fn history_migration_isolates_dedups_and_offloads_base64_covers() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("nox_desktop.db");
+        let db = AppDb::open(&db_path).unwrap();
+        let cache = crate::cache::GlobalCacheManager::new(tmp.path());
+
+        let fake_png_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        {
+            let conn = db.conn.lock().unwrap();
+            // Row 12: Bleach Ep 366 (valid, misclassified as manga + inline base64 cover)
+            conn.execute(
+                "INSERT INTO reading_history (content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at)
+                 VALUES ('manga','Bleach','3628911','Episódio 366','463','eu.kanade.tachiyomi.animeextension.pt.animesfhd','6048',?1,0,'2026-12-24T01:00:00Z')",
+                params![fake_png_uri],
+            ).unwrap();
+            // Row 13: Ghost duplicate of Bleach Ep 366
+            conn.execute(
+                "INSERT INTO reading_history (content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at)
+                 VALUES ('anime','','','Episódio 366','463','eu.kanade.tachiyomi.animeextension.pt.animesfhd','6048','',0,'2026-12-24T01:01:00Z')",
+                [],
+            ).unwrap();
+            // Row 14: Bleach Ep 1 (valid newer episode -> should win dedup in reading_history, Ep 366 stays in chapter_progress!)
+            conn.execute(
+                "INSERT INTO reading_history (content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at)
+                 VALUES ('anime','Bleach','3628911','Episódio 1','98','eu.kanade.tachiyomi.animeextension.pt.animesfhd','6048','',0,'2026-12-24T02:00:00Z')",
+                [],
+            ).unwrap();
+            // Manga row
+            conn.execute(
+                "INSERT INTO reading_history (content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, read_at)
+                 VALUES ('manga','One Piece','/one-piece','Cap 1202','/ch-1202','eu.kanade.tachiyomi.extension.pt.animy','4704',?1,5,'2026-12-24T03:00:00Z')",
+                params![fake_png_uri],
+            ).unwrap();
+        }
+
+        let summary = db.repair_legacy_history_once(&db_path, &cache).unwrap();
+        assert_eq!(summary["keptRows"], 2);
+        // Row 13 was recovered from sibling Row 12 (Bleach Ep 366) then BOTH deduped behind newer Row 14 (Bleach Ep 1)!
+        assert_eq!(summary["dedupedRemoved"], 2);
+        assert_eq!(summary["repairedRows"], 2);
+        assert_eq!(summary["offloadedCovers"], 2);
+        assert!(db_path.with_file_name("nox_desktop.db.pre_history_repair.bak").is_file());
+
+        let manga = db.list_history(Some("manga")).unwrap();
+        let anime = db.list_history(Some("anime")).unwrap();
+        assert_eq!(manga.len(), 1);
+        assert_eq!(manga[0].manga_title, "One Piece");
+        assert!(manga[0].cover_url.as_deref().unwrap_or("").starts_with("noxcover://"));
+        assert_eq!(anime.len(), 1);
+        assert_eq!(anime[0].manga_title, "Bleach");
+        assert_eq!(anime[0].chapter_name, "Episódio 1");
+        assert!(anime[0].cover_url.as_deref().unwrap_or("").starts_with("noxcover://"));
+
+        // Both episodes retained in chapter_progress!
+        let eps = db.list_chapter_progress_for_work("anime", "eu.kanade.tachiyomi.animeextension.pt.animesfhd", "3628911").unwrap();
+        assert_eq!(eps.len(), 2);
+
+        // Empty-title / empty-URL rejected on new writes
+        assert!(db.record_history(&HistoryEntryDto {
+            content_type: "anime".into(),
+            manga_title: "  ".into(),
+            manga_url: "x".into(),
+            chapter_name: "Ep".into(),
+            chapter_url: "1".into(),
+            source_pkg: "eu.kanade.tachiyomi.animeextension.pt.animesfhd".into(),
+            source_id: "1".into(),
+            cover_url: None,
+            page_index: 0,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            read_at: String::new(),
+        }).is_err());
     }
 }

@@ -224,6 +224,10 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     "cs3_load_details" -> cs3LoadDetails(params)
     "cs3_extract_links" -> cs3ExtractLinks(params)
     "probe_read_file" -> probeReadFile(params)
+    "novel_popular" -> NovelRuntime.popular(params)
+    "novel_search" -> NovelRuntime.search(params)
+    "novel_details" -> NovelRuntime.details(params)
+    "novel_chapter_content" -> NovelRuntime.chapterContent(params)
     else -> throw IllegalArgumentException("Unknown method: $method")
 }
 
@@ -413,6 +417,7 @@ private fun animeVideos(params: JsonObject): JsonObject {
         }
     }
 
+    val hosterErrors = mutableListOf<Throwable>()
     if (hosters.isNotEmpty()) {
         for (h in hosters) {
             hostersMeta.add(buildJsonObject {
@@ -425,9 +430,13 @@ private fun animeVideos(params: JsonObject): JsonObject {
                 existingList
             } else {
                 runBlocking {
-                    runCatching { source.getVideoList(h) }
-                        .onFailure { System.err.println("[BRIDGE] getVideoList(hoster=${h.hosterName}) failed: ${it.message}") }
-                        .getOrDefault(emptyList())
+                    try {
+                        source.getVideoList(h)
+                    } catch (he: Throwable) {
+                        hosterErrors.add(he)
+                        System.err.println("[BRIDGE] getVideoList(hoster=${h.hosterName}) failed: ${he.javaClass.simpleName}: ${he.message}")
+                        emptyList()
+                    }
                 }
             }
             for (v in hVids) {
@@ -453,13 +462,16 @@ private fun animeVideos(params: JsonObject): JsonObject {
 
     // 2. Fallback to legacy getVideoList(episode) for extensions-lib 14/15 sources
     if (resolvedVideos.isEmpty()) {
+        val primaryErr = hosterErrors.firstOrNull() ?: hosterError
+        if (hosters.isNotEmpty() && primaryErr != null) {
+            throw primaryErr
+        }
         val legacyVids = try {
             runBlocking { source.getVideoList(ep) }
         } catch (e: Throwable) {
-            // If getHosterList already threw a meaningful error (e.g. WebView login required), surface it!
-            val herr = hosterError
-            if (herr != null && (e is AbstractMethodError || e is NotImplementedError || e is UnsupportedOperationException)) {
-                throw herr
+            // If getHosterList/hoster already threw a meaningful error (e.g. WebView login required), surface it!
+            if (primaryErr != null && (e is AbstractMethodError || e is NotImplementedError || e is UnsupportedOperationException)) {
+                throw primaryErr
             }
             throw e
         }
@@ -468,6 +480,9 @@ private fun animeVideos(params: JsonObject): JsonObject {
                 runBlocking { runCatching { source.resolveVideo(v) ?: v }.getOrDefault(v) }
             } else v
             resolvedVideos.add(resolved)
+        }
+        if (resolvedVideos.isEmpty() && primaryErr != null) {
+            throw primaryErr
         }
     }
 
@@ -541,6 +556,7 @@ private fun chapterList(params: JsonObject): JsonObject {
                     put("chapterNumber", c.chapter_number.toDouble())
                     put("dateUpload", c.date_upload)
                     put("scanlator", c.scanlator ?: "")
+                    put("memoJson", c.memo.toString())
                 })
             }
         })
@@ -552,6 +568,14 @@ private fun pageList(params: JsonObject): JsonObject {
     val ch = SChapter.create().apply {
         url = params["chapterUrl"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing chapterUrl")
         name = params["chapterName"]?.jsonPrimitive?.content ?: ""
+        val rawMemo = params["memoJson"]?.jsonPrimitive?.content
+            ?: params["memo"]?.toString()
+        if (!rawMemo.isNullOrBlank()) {
+            runCatching {
+                val parsed = kotlinx.serialization.json.Json.parseToJsonElement(rawMemo)
+                if (parsed is JsonObject) memo = parsed
+            }
+        }
     }
     val pages = runBlocking { source.getPageList(ch) }
     return buildJsonObject {
@@ -1052,6 +1076,14 @@ private fun probeReadFile(params: JsonObject): JsonObject {
 private fun jsonToManga(params: JsonObject): SManga = SManga.create().apply {
     url = params["mangaUrl"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing mangaUrl")
     title = params["title"]?.jsonPrimitive?.content ?: ""
+    val rawMemo = params["memoJson"]?.jsonPrimitive?.content
+        ?: params["memo"]?.toString()
+    if (!rawMemo.isNullOrBlank()) {
+        runCatching {
+            val parsed = kotlinx.serialization.json.Json.parseToJsonElement(rawMemo)
+            if (parsed is JsonObject) memo = parsed
+        }
+    }
 }
 
 private fun mangaToJson(m: SManga): JsonObject = buildJsonObject {
@@ -1064,6 +1096,7 @@ private fun mangaToJson(m: SManga): JsonObject = buildJsonObject {
     put("genre", m.genre ?: "")
     put("status", m.status)
     put("initialized", m.initialized)
+    put("memoJson", m.memo.toString())
 }
 
 private inline fun <T> safeGet(block: () -> T): T? = try { block() } catch (_: UninitializedPropertyAccessException) { null }

@@ -403,9 +403,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   gap: 6px;
   padding: 5px;
   border-radius: var(--radius-pill);
-  background: var(--surface-glass);
+  background: rgba(18, 10, 31, 0.94);
   border: 1px solid var(--outline-variant);
-  backdrop-filter: blur(12px);
 }
 
 .media-btn {
@@ -472,6 +471,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   scrollbar-gutter: stable;
   padding: 6px 28px 180px;
 }
+.history-clickable {
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.history-clickable:hover {
+  background: rgba(147, 51, 234, 0.16) !important;
+  border-color: rgba(147, 51, 234, 0.45) !important;
+}
+.chapter-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 68px;
+}
 .app.navpos-top .content-scroll {
   padding-bottom: 112px;
 }
@@ -502,9 +512,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 6px;
   margin: 0 auto 20px;
   border-radius: var(--radius-pill);
-  background: var(--surface-glass);
+  background: rgba(18, 10, 31, 0.94);
   border: 1px solid var(--outline-variant);
-  backdrop-filter: blur(12px);
 }
 
 .subtab {

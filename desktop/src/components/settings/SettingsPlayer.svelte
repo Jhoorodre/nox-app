@@ -1,15 +1,16 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import VideoPlayer from '../VideoPlayer.svelte';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   interface Props {
-    playerOpenUrl: string;
-    playerOpenTitle: string;
+    playerOpenUrl?: string;
+    playerOpenTitle?: string;
+    onOpenUrlInPlayer?: (url: string, title: string) => void;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   }
-  let { playerOpenUrl, playerOpenTitle, onNotify }: Props = $props();
+  let { onOpenUrlInPlayer, onNotify }: Props = $props();
 
-  let sub = $state<'hub' | 'player' | 'gestures' | 'decoder' | 'subtitle' | 'audio' | 'advanced'>('hub');
+  let sub = $state<'player' | 'gestures' | 'decoder' | 'subtitle' | 'audio' | 'advanced'>('player');
   let prefs = $state<Record<string, any>>({
     'player.progressThreshold': 0.85,
     'player.preservePosition': true,
@@ -58,11 +59,17 @@
   }
 
   $effect(() => {
-    for (const k of Object.keys(prefs)) {
-      invoke<string | null>('get_app_setting', { key: k })
-        .then((r) => { if (r !== null && r !== undefined) prefs = { ...prefs, [k]: JSON.parse(r) }; })
-        .catch(() => {});
-    }
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        const next = { ...prefs };
+        for (const k of Object.keys(next)) {
+          if (all[k] !== undefined) {
+            try { next[k] = JSON.parse(all[k]); } catch {}
+          }
+        }
+        prefs = next;
+      })
+      .catch(() => {});
     invoke<any>('torrent_get_policy').then((p) => { if (p) p2pEnabled = Boolean(p.p2pEnabled ?? p.enabled); }).catch(() => {});
   });
 
@@ -88,9 +95,8 @@
 <div class="set-col">
   <div class="sub-nav">
     {#each [
-      ['hub', 'Visão geral'],
       ['player', 'Reprodução'],
-      ['gestures', 'Atalhos'],
+      ['gestures', 'Atalhos e gestos'],
       ['decoder', 'Decodificador'],
       ['subtitle', 'Legendas'],
       ['audio', 'Áudio'],
@@ -100,57 +106,88 @@
     {/each}
   </div>
 
-  {#if sub === 'hub'}
-    <div class="more-group-card">
-      <div class="pref-row" style="flex-wrap:wrap;gap:10px">
-        <div class="pref-copy"><span class="pref-title">Reprodutor MPV incorporado</span><span class="pref-sub">Abra um arquivo local ou endereço de vídeo autorizado</span></div>
-        <div style="display:flex;gap:8px;flex:1;min-width:260px">
-          <input class="nox-input" style="flex:1;height:36px" placeholder="URL de vídeo (HTTPS) ou arquivo local..." bind:value={testUrl} />
-          <button class="btn btn-primary btn-sm" onclick={() => testUrl.trim() ? invoke('mpv_load', { source: testUrl.trim(), title: 'Vídeo', startSeconds: 0, subtitlePaths: [], headers: {} }).catch((e) => onNotify(String(e), 'err')) : onNotify('Informe uma URL.', 'err')}>Abrir</button>
-        </div>
-      </div>
-    </div>
-    {#if playerOpenUrl || testUrl}
-      <VideoPlayer sourceUrl={playerOpenUrl || testUrl} title={playerOpenTitle || 'Player MPV'} />
-    {/if}
-    <div class="group-label">BitTorrent opcional (desativado por padrão)</div>
+  {#if sub === 'player'}
     <div class="more-group-card">
       <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Permitir streaming P2P (BitTorrent)</span><span class="pref-sub">Seu IP fica visível para outros pares quando ativado.</span></div>
-        <button class="nox-switch" class:on={p2pEnabled} onclick={() => applyP2p(!p2pEnabled)}></button>
+        <div class="pref-copy"><span class="pref-title">Marcar episódio como assistido em</span></div>
+        <NoxSelect
+          value={prefs['player.progressThreshold']}
+          options={[
+            { value: 0.7, label: '70%' },
+            { value: 0.75, label: '75%' },
+            { value: 0.8, label: '80%' },
+            { value: 0.85, label: '85% (Padrão)' },
+            { value: 0.9, label: '90%' },
+            { value: 0.95, label: '95%' },
+            { value: 1, label: '100%' },
+          ]}
+          onchange={(v) => save('player.progressThreshold', Number(v))}
+        />
       </div>
-      {#if !p2pEnabled}
-        <label style="display:flex;align-items:center;gap:8px;padding:0 16px 14px;font-size:0.84rem;color:var(--text-dim)">
-          <input type="checkbox" bind:checked={p2pAck} /> Compreendo que BitTorrent expõe meu IP aos demais pares e desejo habilitar manualmente.
-        </label>
-      {/if}
-    </div>
-  {:else if sub === 'player'}
-    <div class="more-group-card">
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Marcar episódio como assistido em</span></div><select class="nox-select" value={String(prefs['player.progressThreshold'])} onchange={(e) => save('player.progressThreshold', Number((e.currentTarget as HTMLSelectElement).value))}><option value="0.7">70%</option><option value="0.75">75%</option><option value="0.8">80%</option><option value="0.85">85% (Padrão)</option><option value="0.9">90%</option><option value="0.95">95%</option><option value="1">100%</option></select></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Retomar posição de reprodução</span></div><button class="nox-switch" class:on={prefs['player.preservePosition']} onclick={() => save('player.preservePosition', !prefs['player.preservePosition'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Reproduzir próximo episódio automaticamente</span></div><button class="nox-switch" class:on={prefs['player.autoPlayNext']} onclick={() => save('player.autoPlayNext', !prefs['player.autoPlayNext'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Trocar servidor automaticamente em falha</span></div><button class="nox-switch" class:on={prefs['player.switchOnFailure']} onclick={() => save('player.switchOnFailure', !prefs['player.switchOnFailure'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Abrir em tela cheia</span></div><button class="nox-switch" class:on={prefs['player.fullscreen']} onclick={() => save('player.fullscreen', !prefs['player.fullscreen'])}></button></div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Velocidade padrão</span></div><select class="nox-select" value={String(prefs['player.speed'])} onchange={(e) => save('player.speed', Number((e.currentTarget as HTMLSelectElement).value))}><option value="0.5">0.5x</option><option value="0.75">0.75x</option><option value="1">1.0x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Proporção de tela</span></div><select class="nox-select" value={prefs['player.aspect']} onchange={(e) => save('player.aspect', (e.currentTarget as HTMLSelectElement).value)}><option value="auto">Automática</option><option value="16:9">16:9</option><option value="4:3">4:3</option><option value="fit">Ajustar</option><option value="zoom">Preencher</option></select></div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Velocidade padrão</span></div>
+        <NoxSelect
+          value={prefs['player.speed']}
+          options={[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => ({ value: s, label: `${s.toFixed(s === 1 || s === 2 ? 1 : 2)}x` }))}
+          onchange={(v) => save('player.speed', Number(v))}
+        />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Proporção de tela</span></div>
+        <NoxSelect
+          value={prefs['player.aspect']}
+          options={[
+            { value: 'auto', label: 'Automática' },
+            { value: '16:9', label: '16:9' },
+            { value: '4:3', label: '4:3' },
+            { value: 'fit', label: 'Ajustar' },
+            { value: 'zoom', label: 'Preencher' },
+          ]}
+          onchange={(v) => save('player.aspect', String(v))}
+        />
+      </div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Lembrar volume</span></div><button class="nox-switch" class:on={prefs['player.rememberVolume']} onclick={() => save('player.rememberVolume', !prefs['player.rememberVolume'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Botão pular abertura (intro)</span></div><button class="nox-switch" class:on={prefs['player.skipIntro']} onclick={() => save('player.skipIntro', !prefs['player.skipIntro'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Opacidade dos controles ({prefs['player.panelOpacity']}%)</span></div><input type="range" min="10" max="100" value={prefs['player.panelOpacity']} oninput={(e) => save('player.panelOpacity', Number((e.currentTarget as HTMLInputElement).value))} /></div>
     </div>
   {:else if sub === 'gestures'}
     <div class="more-group-card">
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Salto rápido (setas ← / →)</span></div><select class="nox-select" value={String(prefs['player.skipLength'])} onchange={(e) => save('player.skipLength', Number((e.currentTarget as HTMLSelectElement).value))}><option value="5">5 seg</option><option value="10">10 seg</option><option value="15">15 seg</option><option value="30">30 seg</option></select></div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Salto rápido (setas ← / →)</span></div>
+        <NoxSelect
+          value={prefs['player.skipLength']}
+          options={[5, 10, 15, 30].map((s) => ({ value: s, label: `${s} seg` }))}
+          onchange={(v) => save('player.skipLength', Number(v))}
+        />
+      </div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Duração padrão da abertura ({prefs['player.defaultIntroLen']}s)</span></div><input type="range" min="30" max="180" value={prefs['player.defaultIntroLen']} oninput={(e) => save('player.defaultIntroLen', Number((e.currentTarget as HTMLInputElement).value))} /></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Busca suave (smooth seek)</span></div><button class="nox-switch" class:on={prefs['player.smoothSeek']} onclick={() => save('player.smoothSeek', !prefs['player.smoothSeek'])}></button></div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Atalhos ativos</span><span class="pref-sub">Espaço: pausar/reproduzir • F: tela cheia • M: mudo • S: legendas • A: áudio • ESC: sair</span></div></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Atalhos de teclado e mouse</span><span class="pref-sub">Espaço: pausar/reproduzir • Clique duplo: tela cheia • ↑/↓: volume • ←/→: avançar/voltar • [ / ]: velocidade • M: mudo • F: tela cheia • Esc: sair</span></div></div>
     </div>
   {:else if sub === 'decoder'}
     <div class="more-group-card">
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Decodificação por hardware (HWDec)</span><span class="pref-sub">VA-API (Linux AMD/Intel) • D3D11VA (Windows 11)</span></div><button class="nox-switch" class:on={prefs['player.hwdec']} onclick={() => save('player.hwdec', !prefs['player.hwdec'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Renderizador gpu-next</span></div><button class="nox-switch" class:on={prefs['player.gpuNext']} onclick={() => save('player.gpuNext', !prefs['player.gpuNext'])}></button></div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Anime4K (upscale)</span></div><select class="nox-select" value={prefs['player.anime4k']} onchange={(e) => save('player.anime4k', (e.currentTarget as HTMLSelectElement).value)}><option value="OFF">Desativado</option><option value="FAST">Rápido</option><option value="QUALITY">Alta qualidade</option></select></div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Debanding</span></div><select class="nox-select" value={prefs['player.debanding']} onchange={(e) => save('player.debanding', (e.currentTarget as HTMLSelectElement).value)}><option value="NONE">Desativado</option><option value="CPU">CPU</option><option value="GPU">GPU</option></select></div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Anime4K (upscale)</span></div>
+        <NoxSelect
+          value={prefs['player.anime4k']}
+          options={[{ value: 'OFF', label: 'Desativado' }, { value: 'FAST', label: 'Rápido' }, { value: 'QUALITY', label: 'Alta qualidade' }]}
+          onchange={(v) => save('player.anime4k', String(v))}
+        />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Debanding</span></div>
+        <NoxSelect
+          value={prefs['player.debanding']}
+          options={[{ value: 'NONE', label: 'Desativado' }, { value: 'CPU', label: 'CPU' }, { value: 'GPU', label: 'GPU' }]}
+          onchange={(v) => save('player.debanding', String(v))}
+        />
+      </div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Usar formato YUV420p</span></div><button class="nox-switch" class:on={prefs['player.yuv420p']} onclick={() => save('player.yuv420p', !prefs['player.yuv420p'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Buffer / Cache ({prefs['player.cacheSec']}s)</span></div><input type="range" min="15" max="600" step="15" value={prefs['player.cacheSec']} oninput={(e) => save('player.cacheSec', Number((e.currentTarget as HTMLInputElement).value))} /></div>
     </div>
@@ -167,14 +204,49 @@
     <div class="more-group-card">
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Idiomas de áudio preferidos</span></div><input class="nox-input" style="max-width:240px" value={prefs['player.audioLang']} onblur={(e) => save('player.audioLang', (e.currentTarget as HTMLInputElement).value)} /></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Corrigir tom ao acelerar áudio</span></div><button class="nox-switch" class:on={prefs['player.audioPitch']} onclick={() => save('player.audioPitch', !prefs['player.audioPitch'])}></button></div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Configuração de canais</span></div><select class="nox-select" value={prefs['player.audioChannels']} onchange={(e) => save('player.audioChannels', (e.currentTarget as HTMLSelectElement).value)}><option value="auto-safe">Automático seguro</option><option value="auto">Automático</option><option value="stereo">Estéreo</option><option value="mono">Mono</option></select></div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Configuração de canais</span></div>
+        <NoxSelect
+          value={prefs['player.audioChannels']}
+          options={[
+            { value: 'auto-safe', label: 'Automático seguro' },
+            { value: 'auto', label: 'Automático' },
+            { value: 'stereo', label: 'Estéreo' },
+            { value: 'mono', label: 'Mono' },
+          ]}
+          onchange={(v) => save('player.audioChannels', String(v))}
+        />
+      </div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Limite máximo de amplificação ({prefs['player.volumeBoostCap']}%)</span></div><input type="range" min="100" max="200" step="10" value={prefs['player.volumeBoostCap']} oninput={(e) => save('player.volumeBoostCap', Number((e.currentTarget as HTMLInputElement).value))} /></div>
     </div>
   {:else if sub === 'advanced'}
+    <div class="group-label">Abrir link ou arquivo local</div>
+    <div class="more-group-card">
+      <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+        <div class="pref-copy"><span class="pref-title">Testar URL ou vídeo local no player imersivo</span></div>
+        <div style="display:flex;gap:8px;flex:1;min-width:240px">
+          <input class="nox-input" style="flex:1;height:36px" placeholder="https://... ou caminho local (.mp4, .mkv, .m3u8)" bind:value={testUrl} />
+          <button class="btn btn-primary btn-sm" onclick={() => testUrl.trim() ? (onOpenUrlInPlayer ? onOpenUrlInPlayer(testUrl.trim(), 'Vídeo') : invoke('mpv_load', { source: testUrl.trim(), title: 'Vídeo', startSeconds: 0, subtitlePaths: [], headers: {} }).catch((e) => onNotify(String(e), 'err'))) : onNotify('Informe uma URL.', 'err')}>Abrir</button>
+        </div>
+      </div>
+    </div>
+    <div class="group-label">Streaming P2P (BitTorrent — opcional)</div>
+    <div class="more-group-card">
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Permitir streaming P2P (BitTorrent)</span><span class="pref-sub">Desativado por padrão. Seu IP fica visível para outros pares quando ativado.</span></div>
+        <button class="nox-switch" class:on={p2pEnabled} onclick={() => applyP2p(!p2pEnabled)}></button>
+      </div>
+      {#if !p2pEnabled}
+        <label style="display:flex;align-items:center;gap:8px;padding:0 16px 14px;font-size:0.84rem;color:var(--text-dim)">
+          <input type="checkbox" bind:checked={p2pAck} /> Compreendo que BitTorrent expõe meu IP aos demais pares e desejo habilitar manualmente.
+        </label>
+      {/if}
+    </div>
+    <div class="group-label">Configuração avançada MPV</div>
     <div class="more-group-card">
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Scripts personalizados do MPV</span></div><button class="nox-switch" class:on={prefs['player.mpvScripts']} onclick={() => save('player.mpvScripts', !prefs['player.mpvScripts'])}></button></div>
       <div style="padding:0 16px 16px;display:flex;flex-direction:column;gap:8px">
-        <span style="font-size:0.88rem;font-weight:600">Configuração personalizada (mpv.conf)</span>
+        <span style="font-size:0.88rem;font-weight:600">Linhas personalizadas (mpv.conf)</span>
         <textarea class="nox-input" rows="4" placeholder="ex.: profile=high-quality" value={prefs['player.mpvConf']} onblur={(e) => save('player.mpvConf', (e.currentTarget as HTMLTextAreaElement).value)}></textarea>
       </div>
     </div>

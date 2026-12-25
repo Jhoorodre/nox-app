@@ -174,6 +174,8 @@ export interface HistoryEntry {
   sourceId: string;
   coverUrl?: string;
   pageIndex: number;
+  positionSec?: number;
+  durationSec?: number;
   readAt: string;
 }
 
@@ -234,6 +236,7 @@ export interface PlayerStatus {
   hwdecCurrent: string;
   width: number;
   height: number;
+  frameSeq?: number;
   audioTracks: { id: number; title: string; lang: string }[];
   subtitleTracks: { id: number; title: string; lang: string }[];
   activeAudio: number;

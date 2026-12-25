@@ -2,18 +2,55 @@
   import { invoke } from '@tauri-apps/api/core';
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
+  import NoxSelect from './ui/NoxSelect.svelte';
   import type { PlayerStatus } from '../lib/types';
+
+  interface VideoSourceOption {
+    url: string;
+    quality?: string;
+    headers?: Record<string, string>;
+  }
+
+  interface EpisodeOption {
+    url: string;
+    name: string;
+    episodeNumber?: number;
+  }
 
   interface Props {
     sourceUrl?: string;
     title?: string;
+    episodeName?: string;
+    initialPositionSec?: number;
+    headers?: Record<string, string>;
+    videoOptions?: VideoSourceOption[];
+    episodes?: EpisodeOption[];
+    currentEpisodeUrl?: string;
+    immersive?: boolean;
     onClose?: () => void;
+    onSelectEpisode?: (ep: EpisodeOption) => void;
+    onPlaybackStarted?: (durSec: number) => void;
     onProgress?: (posSec: number, durSec: number) => void;
   }
 
-  let { sourceUrl = '', title = '', onClose, onProgress }: Props = $props();
+  let {
+    sourceUrl = '',
+    title = '',
+    episodeName = '',
+    initialPositionSec = 0,
+    headers = {},
+    videoOptions = [],
+    episodes = [],
+    currentEpisodeUrl = '',
+    immersive = true,
+    onClose,
+    onSelectEpisode,
+    onPlaybackStarted,
+    onProgress,
+  }: Props = $props();
 
-  let inputUrl = $state('');
+  let activeUrl = $state('');
+  let activeHeaders = $state<Record<string, string>>({});
   let status = $state<PlayerStatus>({
     embeddedAvailable: false,
     backendName: 'libmpv',
@@ -28,6 +65,7 @@
     hwdecCurrent: 'auto',
     width: 0,
     height: 0,
+    frameSeq: 0,
     audioTracks: [],
     subtitleTracks: [],
     activeAudio: -1,
@@ -39,20 +77,27 @@
   let playerRoot: HTMLDivElement | undefined = $state();
   let useHtml5Fallback = $state(false);
   let errorMsg = $state('');
+  let loading = $state(false);
   let showHud = $state(true);
+  let showEpisodes = $state(false);
   let hudTimer: number | undefined;
   let pollTimer: number | undefined;
   let frameActive = false;
+  let lastFrameSeq = 0;
+  let startedNotified = false;
+  let lastProgressSave = 0;
   let hwdecMode = $state('auto-copy');
-  let audioDelaySec = $state(0);
-  let subDelaySec = $state(0);
+
+  const epIdx = $derived(episodes.findIndex((e) => e.url === currentEpisodeUrl));
+  const hasPrevEp = $derived(epIdx >= 0 && epIdx < episodes.length - 1);
+  const hasNextEp = $derived(epIdx > 0);
 
   $effect(() => {
     if (!playerRoot) return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const w = Math.max(320, Math.min(3840, Math.round(rect.width * dpr)));
       const h = Math.max(180, Math.min(2160, Math.round(rect.height * dpr)));
       invoke('mpv_set_render_size', { width: w, height: h }).catch(() => {});
@@ -62,20 +107,36 @@
   });
 
   $effect(() => {
-    if (sourceUrl) {
-      inputUrl = sourceUrl;
-      openMedia(sourceUrl, title || 'Project Nox Video');
+    if (sourceUrl && sourceUrl !== activeUrl) {
+      activeUrl = sourceUrl;
+      activeHeaders = headers || {};
+      startedNotified = false;
+      lastFrameSeq = 0;
+      openMedia(sourceUrl, episodeName ? `${title} — ${episodeName}` : title || 'Project Nox Video', activeHeaders, initialPositionSec);
     }
   });
 
+  // Register OS mediaSession controls
   $effect(() => {
-    invoke<PlayerStatus>('mpv_get_status')
-      .then((s) => (status = s))
-      .catch(() => {});
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: episodeName || title || 'Project Nox',
+        artist: title || 'Anime',
+      });
+      navigator.mediaSession.setActionHandler('play', () => togglePlay());
+      navigator.mediaSession.setActionHandler('pause', () => togglePlay());
+      navigator.mediaSession.setActionHandler('seekbackward', () => seekDelta(-10));
+      navigator.mediaSession.setActionHandler('seekforward', () => seekDelta(10));
+    } catch {}
+  });
+
+  $effect(() => {
     return () => {
       frameActive = false;
       if (pollTimer) clearInterval(pollTimer);
       if (hudTimer) clearTimeout(hudTimer);
+      invoke('mpv_command_action', { action: 'stop', value: '' }).catch(() => {});
     };
   });
 
@@ -93,7 +154,7 @@
     showHud = true;
     if (hudTimer) clearTimeout(hudTimer);
     hudTimer = window.setTimeout(() => {
-      if (status.playing && !status.paused) showHud = false;
+      if (status.playing && !status.paused && !showEpisodes) showHud = false;
     }, 3000);
   }
 
@@ -103,53 +164,53 @@
       requestAnimationFrame(() => renderLoop());
       return;
     }
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
       requestAnimationFrame(() => renderLoop());
       return;
     }
     try {
-      const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('mpv_get_frame');
+      const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('mpv_get_frame', { lastSeq: lastFrameSeq });
       let bytes: Uint8Array | null = null;
-      if (raw instanceof ArrayBuffer) {
-        bytes = new Uint8Array(raw);
-      } else if (raw instanceof Uint8Array) {
-        bytes = raw;
-      } else if (Array.isArray(raw)) {
-        bytes = Uint8Array.from(raw);
-      }
-      if (bytes && bytes.byteLength > 8) {
+      if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
+      else if (raw instanceof Uint8Array) bytes = raw;
+      else if (Array.isArray(raw)) bytes = Uint8Array.from(raw);
+      if (bytes && bytes.byteLength > 16) {
         const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const w = dv.getUint32(0, true);
-        const h = dv.getUint32(4, true);
-        if (w > 0 && h > 0 && bytes.byteLength === 8 + w * h * 4) {
+        const seqLow = dv.getUint32(0, true);
+        const seqHigh = dv.getUint32(4, true);
+        const seq = seqLow + seqHigh * 4294967296;
+        const w = dv.getUint32(8, true);
+        const h = dv.getUint32(12, true);
+        if (seq > lastFrameSeq && w > 0 && h > 0 && bytes.byteLength === 16 + w * h * 4) {
+          lastFrameSeq = seq;
           if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
           }
-          const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 8, w * h * 4);
+          const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 16, w * h * 4);
           ctx.putImageData(new ImageData(pixels, w, h), 0, 0);
         }
       }
-    } catch {
-      // Transient frame miss ignored
-    }
+    } catch {}
     if (frameActive) {
-      requestAnimationFrame(() => setTimeout(renderLoop, 28));
+      window.setTimeout(() => requestAnimationFrame(renderLoop), 28);
     }
   }
 
-  async function openMedia(url: string, mediaTitle: string) {
+  async function openMedia(url: string, mediaTitle: string, reqHeaders: Record<string, string>, startSec = 0) {
     if (!url.trim()) return;
+    loading = true;
     errorMsg = '';
     useHtml5Fallback = false;
+    pingHud();
     try {
       const st = await invoke<PlayerStatus>('mpv_load', {
         source: url.trim(),
         title: mediaTitle,
-        startSeconds: 0,
+        startSeconds: Math.max(0, startSec || 0),
         subtitlePaths: [],
-        headers: {},
+        headers: reqHeaders || {},
       });
       status = st;
       if (st.embeddedAvailable) {
@@ -161,20 +222,44 @@
           try {
             const next = await invoke<PlayerStatus>('mpv_get_status');
             status = next;
-            onProgress?.(next.positionSec, next.durationSec);
+            if (next.playing && (next.durationSec > 0 || next.positionSec > 0)) {
+              loading = false;
+              if (!startedNotified) {
+                startedNotified = true;
+                onPlaybackStarted?.(next.durationSec);
+              }
+              const now = Date.now();
+              if (now - lastProgressSave > 3000) {
+                lastProgressSave = now;
+                onProgress?.(next.positionSec, next.durationSec);
+              }
+            }
           } catch {}
-        }, 500);
+        }, 450);
       } else {
-        // Fallback to integrated WebView HTML5 media element (still inside Project Nox!)
+        loading = false;
         useHtml5Fallback = true;
       }
     } catch (e) {
+      loading = false;
       errorMsg = typeof e === 'string' ? e : 'Não foi possível iniciar o vídeo.';
+      // Never record fake history when mpv fails!
       useHtml5Fallback = true;
     }
   }
 
+  function switchQuality(url: string) {
+    const opt = videoOptions.find((v) => v.url === url);
+    if (!opt) return;
+    const pos = status.positionSec || 0;
+    activeUrl = opt.url;
+    activeHeaders = opt.headers || headers || {};
+    lastFrameSeq = 0;
+    openMedia(opt.url, episodeName ? `${title} — ${episodeName}` : title, activeHeaders, pos);
+  }
+
   async function togglePlay() {
+    pingHud();
     if (useHtml5Fallback && videoEl) {
       if (videoEl.paused) await videoEl.play();
       else videoEl.pause();
@@ -184,6 +269,7 @@
   }
 
   async function seekDelta(delta: number) {
+    pingHud();
     if (useHtml5Fallback && videoEl) {
       videoEl.currentTime = Math.max(0, videoEl.currentTime + delta);
       return;
@@ -227,32 +313,25 @@
     status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_hwdec', value: mode });
   }
 
-  async function nudgeDelay(kind: 'audio' | 'sub', delta: number) {
-    if (kind === 'audio') {
-      audioDelaySec = +(audioDelaySec + delta).toFixed(2);
-      status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_audio_delay', value: String(audioDelaySec) });
-    } else {
-      subDelaySec = +(subDelaySec + delta).toFixed(2);
-      status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_sub_delay', value: String(subDelaySec) });
-    }
-  }
-
-  function togglePip() {
-    if (document.pictureInPictureElement) {
-      document.exitPictureInPicture?.().catch(() => {});
-    } else if (videoEl && 'requestPictureInPicture' in videoEl) {
-      (videoEl as HTMLVideoElement).requestPictureInPicture?.().catch(() => {});
-    }
-  }
-
   function toggleFullscreen() {
-    if (!document.fullscreenElement) playerRoot?.requestFullscreen?.();
-    else document.exitFullscreen?.();
+    if (!document.fullscreenElement) playerRoot?.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
+  }
+
+  function handleClose() {
+    if (startedNotified && status.positionSec > 0) {
+      onProgress?.(status.positionSec, status.durationSec);
+    }
+    onClose?.();
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-    if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.key === 'Escape') {
+      if (showEpisodes) { showEpisodes = false; return; }
+      if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
+      handleClose();
+    } else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowRight') seekDelta(10);
     else if (e.key === 'ArrowLeft') seekDelta(-10);
     else if (e.key === 'ArrowUp') { e.preventDefault(); setVolume(Math.min(130, (status.volume || 100) + 5)); }
@@ -261,11 +340,6 @@
     else if (e.key === ']') setSpeed(Math.min(3.0, +(status.speed + 0.25).toFixed(2)));
     else if (e.key === 'm' || e.key === 'M') toggleMute();
     else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
-    else if (e.key === 'p' || e.key === 'P') togglePip();
-    else if (e.key === 'a') nudgeDelay('audio', 0.1);
-    else if (e.key === 'A') nudgeDelay('audio', -0.1);
-    else if (e.key === 'z') nudgeDelay('sub', -0.1);
-    else if (e.key === 'Z') nudgeDelay('sub', 0.1);
   }
 </script>
 
@@ -273,124 +347,228 @@
 
 <div
   class="player-root"
+  class:immersive
   bind:this={playerRoot}
   onmousemove={pingHud}
+  onclick={(e) => { if ((e.target as HTMLElement)?.tagName === 'CANVAS') togglePlay(); }}
+  ondblclick={(e) => { if ((e.target as HTMLElement)?.tagName === 'CANVAS') toggleFullscreen(); }}
   role="region"
   aria-label="Player de vídeo Project Nox"
 >
   <div class="player-viewport">
-    {#if useHtml5Fallback && inputUrl}
+    {#if useHtml5Fallback && activeUrl}
       <video
         bind:this={videoEl}
-        src={inputUrl}
+        src={activeUrl}
         autoplay
         playsinline
         class="player-media"
+        onloadedmetadata={() => {
+          loading = false;
+          if (videoEl && initialPositionSec > 1) videoEl.currentTime = initialPositionSec;
+        }}
         ontimeupdate={() => {
           if (!videoEl) return;
           status = { ...status, positionSec: videoEl.currentTime, durationSec: videoEl.duration || 0, paused: videoEl.paused, playing: !videoEl.paused };
+          if (!startedNotified && videoEl.duration > 0) {
+            startedNotified = true;
+            onPlaybackStarted?.(videoEl.duration);
+          }
           onProgress?.(videoEl.currentTime, videoEl.duration || 0);
+        }}
+        onerror={() => {
+          loading = false;
+          errorMsg = errorMsg || 'Não foi possível reproduzir este servidor. Tente outro servidor abaixo.';
         }}
       >
         <track kind="captions" />
       </video>
-    {:else if status.playing}
-      <canvas bind:this={canvas} class="player-media"></canvas>
     {:else}
-      <div class="player-idle">
-        <div class="idle-ring"><Icon name="anime" size={38} /></div>
-        <p>Cole um link de vídeo ou selecione um episódio</p>
-        <div class="idle-open-row">
-          <input class="nox-input" placeholder="https://... ou caminho local (.mp4, .mkv, .m3u8)" bind:value={inputUrl} />
-          <button class="btn btn-accent" onclick={() => openMedia(inputUrl, title || 'Project Nox')}>
-            <Icon name="play" size={16} /> Reproduzir
-          </button>
-        </div>
+      <canvas bind:this={canvas} class="player-media"></canvas>
+    {/if}
+
+    {#if loading && !errorMsg}
+      <div class="player-loading">
+        <div class="spinner"></div>
+        <span>Carregando vídeo...</span>
       </div>
     {/if}
 
     {#if errorMsg}
-      <div class="player-err">{errorMsg}</div>
+      <div class="player-err">
+        <span>{errorMsg}</span>
+        {#if videoOptions.length > 1}
+          <button type="button" class="btn btn-tonal btn-sm" onclick={() => {
+            const nxt = videoOptions.find((v) => v.url !== activeUrl);
+            if (nxt) switchQuality(nxt.url);
+          }}>Tentar outro servidor</button>
+        {/if}
+      </div>
     {/if}
 
-    {#if status.playing || useHtml5Fallback}
-      <div class={['hud-top', !showHud && 'hidden']}>
-        {#if onClose}
-          <button class="icon-btn" onclick={onClose} title="Voltar"><Icon name="back" /></button>
-        {/if}
+    <!-- Top Overlay HUD -->
+    <div class={['hud-top', !showHud && 'hidden']}>
+      {#if onClose}
+        <button type="button" class="icon-btn" onclick={handleClose} title="Voltar (Esc)">
+          <Icon name="back" size={22} />
+        </button>
+      {/if}
+      <div class="hud-title-col">
         <span class="hud-title">{status.title || title || 'Reproduzindo'}</span>
+        {#if episodeName}
+          <span class="hud-sub">{episodeName}</span>
+        {/if}
       </div>
+      {#if episodes.length > 0}
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          onclick={(e) => { e.stopPropagation(); showEpisodes = !showEpisodes; }}
+        >
+          <Icon name="list" size={16} /> Episódios ({episodes.length})
+        </button>
+      {/if}
+    </div>
 
-      <div class={['hud-bottom', !showHud && 'hidden']}>
+    <!-- Episode Drawer -->
+    {#if showEpisodes && episodes.length > 0}
+      <aside class="ep-drawer" onclick={(e) => e.stopPropagation()}>
+        <div class="ep-drawer-head">
+          <strong>Episódios</strong>
+          <button type="button" class="icon-btn" onclick={() => (showEpisodes = false)}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+        <div class="ep-drawer-list">
+          {#each episodes as ep (ep.url)}
+            <button
+              type="button"
+              class="ep-drawer-item"
+              class:active={ep.url === currentEpisodeUrl}
+              onclick={() => { showEpisodes = false; onSelectEpisode?.(ep); }}
+            >
+              {ep.name}
+            </button>
+          {/each}
+        </div>
+      </aside>
+    {/if}
+
+    <!-- Bottom Overlay HUD -->
+    <div class={['hud-bottom', !showHud && 'hidden']} onclick={(e) => e.stopPropagation()}>
+      <input
+        type="range"
+        min="0"
+        max={Math.max(1, status.durationSec)}
+        step="0.5"
+        value={status.positionSec}
+        class="seek-slider"
+        oninput={(e) => seekTo(Number((e.target as HTMLInputElement).value))}
+      />
+      <div class="hud-controls">
+        {#if hasPrevEp}
+          <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx + 1])} title="Episódio anterior">
+            <Icon name="skipPrev" />
+          </button>
+        {/if}
+        <button type="button" class="icon-btn" onclick={() => seekDelta(-10)} title="-10s">-10</button>
+        <button type="button" class="btn-play-round" onclick={togglePlay} title={status.paused ? 'Reproduzir (Espaço)' : 'Pausar (Espaço)'}>
+          <Icon name={status.paused ? 'play' : 'pause'} size={22} />
+        </button>
+        <button type="button" class="icon-btn" onclick={() => seekDelta(10)} title="+10s">+10</button>
+        {#if hasNextEp}
+          <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx - 1])} title="Próximo episódio">
+            <Icon name="skipNext" />
+          </button>
+        {/if}
+        <span class="time-label">{fmtTime(status.positionSec)} / {fmtTime(status.durationSec)}</span>
+
+        <div class="hud-spacer"></div>
+
+        <button type="button" class="icon-btn" onclick={toggleMute} title="Mudo (M)">
+          <Icon name={status.muted || status.volume === 0 ? 'mute' : 'volume'} />
+        </button>
         <input
           type="range"
           min="0"
-          max={Math.max(1, status.durationSec)}
-          step="0.5"
-          value={status.positionSec}
-          class="seek-slider"
-          oninput={(e) => seekTo(Number((e.target as HTMLInputElement).value))}
+          max="130"
+          value={status.volume}
+          class="vol-slider"
+          oninput={(e) => setVolume(Number((e.target as HTMLInputElement).value))}
         />
-        <div class="hud-controls">
-          <button class="icon-btn" onclick={() => seekDelta(-10)} title="-10s"><Icon name="skipPrev" /></button>
-          <button class="btn-play-round" onclick={togglePlay} title={status.paused ? 'Reproduzir' : 'Pausar'}>
-            <Icon name={status.paused ? 'play' : 'pause'} size={22} />
-          </button>
-          <button class="icon-btn" onclick={() => seekDelta(10)} title="+10s"><Icon name="skipNext" /></button>
-          <span class="time-label">{fmtTime(status.positionSec)} / {fmtTime(status.durationSec)}</span>
 
-          <div class="hud-spacer"></div>
-
-          <button class="icon-btn" onclick={toggleMute} title="Mudo">
-            <Icon name={status.muted || status.volume === 0 ? 'mute' : 'volume'} />
-          </button>
-          <input
-            type="range"
-            min="0"
-            max="130"
-            value={status.volume}
-            class="vol-slider"
-            oninput={(e) => setVolume(Number((e.target as HTMLInputElement).value))}
+        {#if videoOptions.length > 1}
+          <NoxSelect
+            compact
+            minWidth="130px"
+            ariaLabel="Servidor / qualidade"
+            value={activeUrl}
+            options={videoOptions.map((v, i) => ({ value: v.url, label: v.quality || `Servidor ${i + 1}` }))}
+            onchange={(v) => switchQuality(String(v))}
           />
+        {/if}
 
-          <select class="hud-select" value={hwdecMode} onchange={(e) => setHwdec((e.target as HTMLSelectElement).value)} title="Aceleração de hardware">
-            <option value="auto-copy">HW Auto</option>
-            <option value="vaapi-copy">VA-API</option>
-            <option value="vulkan-copy">Vulkan</option>
-            <option value="d3d11va-copy">D3D11VA</option>
-            <option value="dxva2-copy">DXVA2</option>
-            <option value="no">SW</option>
-          </select>
-          <select class="hud-select" value={status.speed} onchange={(e) => setSpeed(Number((e.target as HTMLSelectElement).value))}>
-            <option value={0.5}>0.5x</option>
-            <option value={0.75}>0.75x</option>
-            <option value={1}>1.0x</option>
-            <option value={1.25}>1.25x</option>
-            <option value={1.5}>1.5x</option>
-            <option value={2}>2.0x</option>
-          </select>
+        <NoxSelect
+          compact
+          minWidth="86px"
+          ariaLabel="Decodificação"
+          value={hwdecMode}
+          options={[
+            { value: 'auto-copy', label: 'HW Auto' },
+            { value: 'vaapi-copy', label: 'VA-API' },
+            { value: 'vulkan-copy', label: 'Vulkan' },
+            { value: 'd3d11va-copy', label: 'D3D11VA' },
+            { value: 'no', label: 'Software' },
+          ]}
+          onchange={(v) => setHwdec(String(v))}
+        />
 
-          {#if status.audioTracks.length > 0}
-            <select class="hud-select" value={status.activeAudio > 0 ? status.activeAudio : (status.audioTracks[0]?.id ?? 0)} onchange={(e) => setAudioTrack(Number((e.target as HTMLSelectElement).value))}>
-              {#each status.audioTracks as tr}
-                <option value={tr.id}>{(tr.lang || tr.title || `Áudio ${tr.id}`).toUpperCase()}</option>
-              {/each}
-            </select>
-          {/if}
+        <NoxSelect
+          compact
+          minWidth="74px"
+          ariaLabel="Velocidade"
+          value={status.speed}
+          options={[
+            { value: 0.5, label: '0.5x' },
+            { value: 0.75, label: '0.75x' },
+            { value: 1, label: '1.0x' },
+            { value: 1.25, label: '1.25x' },
+            { value: 1.5, label: '1.5x' },
+            { value: 2, label: '2.0x' },
+          ]}
+          onchange={(v) => setSpeed(Number(v))}
+        />
 
-          {#if status.subtitleTracks.length > 0}
-            <select class="hud-select" value={status.activeSub > 0 ? status.activeSub : 0} onchange={(e) => setSubTrack(Number((e.target as HTMLSelectElement).value))}>
-              <option value={0}>Sem leg.</option>
-              {#each status.subtitleTracks as tr}
-                <option value={tr.id}>{(tr.lang || tr.title || `Leg. ${tr.id}`).toUpperCase()}</option>
-              {/each}
-            </select>
-          {/if}
+        {#if status.audioTracks.length > 0}
+          <NoxSelect
+            compact
+            minWidth="88px"
+            ariaLabel="Áudio"
+            value={status.activeAudio > 0 ? status.activeAudio : (status.audioTracks[0]?.id ?? 0)}
+            options={status.audioTracks.map((tr) => ({ value: tr.id, label: (tr.lang || tr.title || `Áudio ${tr.id}`).toUpperCase() }))}
+            onchange={(v) => setAudioTrack(Number(v))}
+          />
+        {/if}
 
-          <button class="icon-btn" onclick={toggleFullscreen} title="Tela cheia"><Icon name="fullscreen" /></button>
-        </div>
+        {#if status.subtitleTracks.length > 0}
+          <NoxSelect
+            compact
+            minWidth="92px"
+            ariaLabel="Legendas"
+            value={status.activeSub > 0 ? status.activeSub : 0}
+            options={[
+              { value: 0, label: 'Sem leg.' },
+              ...status.subtitleTracks.map((tr) => ({ value: tr.id, label: (tr.lang || tr.title || `Leg. ${tr.id}`).toUpperCase() })),
+            ]}
+            onchange={(v) => setSubTrack(Number(v))}
+          />
+        {/if}
+
+        <button type="button" class="icon-btn" onclick={toggleFullscreen} title="Tela cheia (F)">
+          <Icon name="fullscreen" />
+        </button>
       </div>
-    {/if}
+    </div>
   </div>
 </div>
 
@@ -400,11 +578,13 @@
     flex-direction: column;
     width: 100%;
     height: 100%;
-    min-height: 440px;
     background: #000;
-    border-radius: var(--radius-lg);
     overflow: hidden;
-    border: 1px solid var(--outline-variant);
+  }
+  .player-root.immersive {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
   }
   .player-viewport {
     position: relative;
@@ -422,117 +602,150 @@
     display: block;
     background: #000;
   }
-  .player-idle {
+  .player-loading {
+    position: absolute;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 14px;
-    padding: 28px;
-    max-width: 560px;
-    width: 100%;
-    text-align: center;
-    color: var(--text-muted);
+    gap: 10px;
+    color: #fff;
+    font-size: 0.9rem;
+    pointer-events: none;
   }
-  .idle-ring {
-    width: 72px;
-    height: 72px;
+  .spinner {
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
-    background: rgba(147, 51, 234, 0.2);
-    border: 1px solid rgba(147, 51, 234, 0.45);
-    color: var(--accent);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    border: 3px solid rgba(147, 51, 234, 0.3);
+    border-top-color: var(--accent, #fbbf24);
+    animation: spin 0.8s linear infinite;
   }
-  .idle-open-row {
-    display: flex;
-    gap: 8px;
-    width: 100%;
-  }
+  @keyframes spin { to { transform: rotate(360deg); } }
   .player-err {
     position: absolute;
-    top: 56px;
-    padding: 6px 14px;
-    border-radius: var(--radius-pill);
-    background: var(--error-container);
-    color: var(--on-error-container);
-    font-size: 12px;
+    top: 72px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: rgba(159, 18, 57, 0.92);
+    color: #ffe4e6;
+    font-size: 13px;
+    max-width: 85vw;
   }
   .hud-top, .hud-bottom {
     position: absolute;
     inset-inline: 0;
-    padding: 12px 16px;
+    padding: 14px 20px;
     transition: opacity 200ms ease;
     display: flex;
+    z-index: 10;
   }
   .hud-top {
     top: 0;
     align-items: center;
-    gap: 10px;
-    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), transparent);
+    gap: 12px;
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.86), transparent);
+  }
+  .hud-title-col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .hud-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hud-sub {
+    font-size: 12.5px;
+    color: rgba(255, 255, 255, 0.72);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .hud-bottom {
     bottom: 0;
     flex-direction: column;
     gap: 8px;
-    background: linear-gradient(to top, rgba(0, 0, 0, 0.88), transparent);
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.92), transparent);
   }
   .hidden {
     opacity: 0;
     pointer-events: none;
   }
-  .hud-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: #fff;
-  }
   .hud-controls {
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-wrap: wrap;
   }
   .btn-play-round {
-    width: 40px;
-    height: 40px;
+    width: 42px;
+    height: 42px;
     border-radius: 50%;
     border: none;
-    background: var(--accent);
-    color: var(--on-accent);
+    background: var(--accent, #fbbf24);
+    color: #1f1402;
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
   .seek-slider, .vol-slider {
-    accent-color: var(--accent);
+    accent-color: var(--accent, #fbbf24);
     cursor: pointer;
   }
-  .seek-slider {
-    width: 100%;
-  }
-  .vol-slider {
-    width: 78px;
-  }
+  .seek-slider { width: 100%; }
+  .vol-slider { width: 80px; }
   .time-label {
-    font-size: 12px;
+    font-size: 12.5px;
     font-variant-numeric: tabular-nums;
     color: #fff;
     margin-inline-start: 4px;
   }
-  .hud-spacer {
+  .hud-spacer { flex: 1; }
+
+  .ep-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 85vw);
+    background: rgba(10, 6, 18, 0.97);
+    border-left: 1px solid rgba(147, 51, 234, 0.35);
+    display: flex;
+    flex-direction: column;
+    z-index: 20;
+  }
+  .ep-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid rgba(147, 51, 234, 0.25);
+  }
+  .ep-drawer-list {
     flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
-  .hud-select {
-    color-scheme: dark;
-    background: rgba(18, 10, 31, 0.92);
-    color: #fff;
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    border-radius: 8px;
-    padding: 4px 8px;
-    font-size: 12px;
-    min-width: 72px;
+  .ep-drawer-item {
+    border: none;
+    background: transparent;
+    color: #e9e4f5;
+    text-align: left;
+    padding: 9px 12px;
+    border-radius: 10px;
+    font-size: 0.88rem;
   }
-  .hud-select option {
-    background: #120a1f;
-    color: #fff;
-  }
+  .ep-drawer-item:hover { background: rgba(147, 51, 234, 0.2); }
+  .ep-drawer-item.active { background: rgba(147, 51, 234, 0.35); color: var(--accent, #fbbf24); font-weight: 700; }
 </style>

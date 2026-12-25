@@ -83,15 +83,13 @@
     transform: translateX(-50%) translateY(0);
     opacity: 1;
     width: fit-content;
-    min-width: min(500px, calc(100vw - 32px));
-    max-width: min(680px, calc(100vw - 32px));
+    min-width: min(560px, calc(100vw - 32px));
+    max-width: calc(100vw - 24px);
     border-radius: 34px;
-    background: var(--nav-bg, rgba(18, 11, 32, 0.94));
+    background: var(--nav-bg, rgba(18, 11, 32, 0.96));
     border: 1px solid rgba(147, 51, 234, 0.36);
     box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    padding: 0 10px;
+    padding: 0 14px;
   }
 
   .nox-nav.pos-bottom_floating.tadami {
@@ -134,14 +132,13 @@
     top: 10px;
     transform: translateX(-50%) translateY(0);
     width: fit-content;
-    min-width: min(480px, calc(100vw - 32px));
-    max-width: min(680px, calc(100vw - 32px));
+    min-width: min(560px, calc(100vw - 32px));
+    max-width: calc(100vw - 24px);
     border-radius: 28px;
-    background: var(--nav-bg, rgba(18, 11, 32, 0.94));
+    background: var(--nav-bg, rgba(18, 11, 32, 0.96));
     border: 1px solid rgba(147, 51, 234, 0.36);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(18px);
-    padding: 0 10px;
+    padding: 0 14px;
   }
   .nox-nav.pos-top.nav-hidden {
     transform: translateX(-50%) translateY(-130%);
@@ -155,13 +152,12 @@
     position: fixed;
     top: 50%;
     transform: translateY(-50%);
-    background: var(--nav-bg, rgba(18, 11, 32, 0.94));
+    background: var(--nav-bg, rgba(18, 11, 32, 0.96));
     border: 1px solid rgba(147, 51, 234, 0.32);
     border-radius: 28px;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(18px);
     padding: 12px 8px;
-    width: 96px;
+    width: 112px;
   }
   .nox-nav.pos-left { left: 14px; }
   .nox-nav.pos-right { right: 14px; }
@@ -231,13 +227,10 @@
   }
 
   .nav-label {
-    font-size: 0.76rem;
+    font-size: 0.78rem;
     font-weight: 500;
-    line-height: 1.1;
+    line-height: 1.15;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 96px;
   }
   .nav-item.active .nav-label {
     font-weight: 700;

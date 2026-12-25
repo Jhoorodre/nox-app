@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import NoxSelect from './ui/NoxSelect.svelte';
   import type { MediaTab, WorkTrackerDto } from '../lib/types';
   import Icon from './Icon.svelte';
 
@@ -134,16 +135,18 @@
     <div class="surface-card" style="padding:14px;display:flex;flex-direction:column;gap:10px">
       <strong>Vincular / atualizar tracker</strong>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        <select class="nox-select" bind:value={selectedService}>
-          {#each SERVICES as s (s.id)}
-            <option value={s.id}>{s.name}</option>
-          {/each}
-        </select>
-        <select class="nox-select" bind:value={status}>
-          {#each STATUS_OPTIONS as st (st.value)}
-            <option value={st.value}>{st.label}</option>
-          {/each}
-        </select>
+        <NoxSelect
+          ariaLabel="Serviço de rastreamento"
+          value={selectedService}
+          options={SERVICES.map((s) => ({ value: s.id, label: s.name }))}
+          onchange={(v) => (selectedService = String(v))}
+        />
+        <NoxSelect
+          ariaLabel="Status"
+          value={status}
+          options={STATUS_OPTIONS.map((st) => ({ value: st.value, label: st.label }))}
+          onchange={(v) => (status = String(v))}
+        />
       </div>
       <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
         <input class="nox-input" placeholder="Título no serviço" bind:value={remoteTitle} />

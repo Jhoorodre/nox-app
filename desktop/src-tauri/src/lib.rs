@@ -1,4 +1,5 @@
 mod bridge;
+mod cache;
 mod db;
 mod dns_resolver;
 mod integrations;
@@ -13,6 +14,7 @@ mod single_instance;
 mod storage;
 mod sync_service;
 mod telegram;
+mod trackers;
 mod translation;
 mod updater;
 mod webview;
@@ -20,7 +22,8 @@ mod webview;
 mod win_appcontainer;
 
 use crate::bridge::BridgeManager;
-use crate::db::{infer_extension_media_type, is_extension_update_available, AppDb, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
+use crate::cache::{CachedBlob, GlobalCacheManager};
+use crate::db::{infer_extension_media_type, is_extension_update_available, AppDb, ChapterProgressDto, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
 use crate::integrations::{
     load_local_secret, save_local_secret, send_discord_ipc_if_available,
     validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
@@ -64,6 +67,7 @@ const DEFAULT_UPDATE_MANIFEST_URL: &str =
 
 struct AppState {
     db: AppDb,
+    cache: Arc<GlobalCacheManager>,
     bridge: Arc<BridgeManager>,
     sync: Arc<DesktopSyncService>,
     mpv: Arc<EmbeddedMpvController>,
@@ -73,6 +77,30 @@ struct AppState {
     update_cancel: Arc<AtomicBool>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
+}
+
+fn media_proto_url(scheme: &str, key: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://{scheme}.localhost/{key}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("{scheme}://localhost/{key}")
+    }
+}
+
+fn extract_proto_key(uri: &tauri::http::Uri) -> String {
+    let path = uri.path().trim_start_matches('/').trim();
+    if !path.is_empty() && path != "localhost" {
+        return path.split('/').next().unwrap_or(path).to_string();
+    }
+    if let Some(host) = uri.host() {
+        if host != "localhost" && !host.ends_with(".localhost") {
+            return host.to_string();
+        }
+    }
+    String::new()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -579,7 +607,13 @@ async fn fetch_extension_icon(state: State<'_, AppState>, url: String) -> Result
 
 #[tauri::command]
 fn record_reading_history(state: State<'_, AppState>, item: HistoryEntryDto) -> Result<(), String> {
-    state.db.record_history(&item)
+    let mut clean = item;
+    if let Some(cov) = clean.cover_url.clone() {
+        if cov.starts_with("data:") {
+            clean.cover_url = state.cache.offload_data_uri_cover(&cov);
+        }
+    }
+    state.db.record_history(&clean)
 }
 
 #[tauri::command]
@@ -587,7 +621,97 @@ fn list_reading_history(
     state: State<'_, AppState>,
     content_type: Option<String>,
 ) -> Result<Vec<HistoryEntryDto>, String> {
-    state.db.list_history(content_type.as_deref())
+    let mut items = state.db.list_history(content_type.as_deref())?;
+    // Translate stored `noxcover://<key>` tokens into platform-specific binary protocol URLs
+    for it in &mut items {
+        if let Some(cov) = it.cover_url.as_deref() {
+            if let Some(key) = cov.strip_prefix("noxcover://") {
+                it.cover_url = Some(media_proto_url("noxcover", key.trim_start_matches("localhost/")));
+            }
+        }
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+fn delete_history_item(
+    state: State<'_, AppState>,
+    content_type: String,
+    source_pkg: String,
+    manga_url: String,
+) -> Result<(), String> {
+    state.db.delete_history_item(&content_type, &source_pkg, &manga_url)
+}
+
+#[tauri::command]
+fn clear_history(state: State<'_, AppState>, content_type: Option<String>) -> Result<usize, String> {
+    state.db.clear_history(content_type.as_deref())
+}
+
+#[tauri::command]
+fn get_chapter_progress(
+    state: State<'_, AppState>,
+    content_type: String,
+    source_pkg: String,
+    manga_url: String,
+    chapter_url: String,
+) -> Result<Option<ChapterProgressDto>, String> {
+    state.db.get_chapter_progress(&content_type, &source_pkg, &manga_url, &chapter_url)
+}
+
+#[tauri::command]
+fn upsert_chapter_progress(state: State<'_, AppState>, progress: ChapterProgressDto) -> Result<(), String> {
+    state.db.upsert_chapter_progress(&progress)
+}
+
+#[tauri::command]
+fn list_chapter_progress(
+    state: State<'_, AppState>,
+    content_type: String,
+    source_pkg: String,
+    manga_url: String,
+) -> Result<Vec<ChapterProgressDto>, String> {
+    state.db.list_chapter_progress_for_work(&content_type, &source_pkg, &manga_url)
+}
+
+#[tauri::command]
+fn cache_get_stats(state: State<'_, AppState>) -> crate::cache::CacheStatsDto {
+    state.cache.stats(state.db.count_metadata_cache())
+}
+
+#[tauri::command]
+fn cache_clear(state: State<'_, AppState>, category: String) -> Result<u64, String> {
+    let mut freed = state.cache.clear_category(&category);
+    if category == "metadata" || category == "all" || category == "all_cache" {
+        let rows = state.db.clear_metadata_cache()?;
+        freed += (rows as u64) * 1024;
+    }
+    Ok(freed)
+}
+
+#[tauri::command]
+fn metadata_cache_get(state: State<'_, AppState>, cache_key: String) -> Result<Option<Value>, String> {
+    let Some((payload, fetched_at_ms, ttl_sec)) = state.db.get_metadata_cache(&cache_key)? else {
+        return Ok(None);
+    };
+    let age_sec = (chrono::Utc::now().timestamp_millis() - fetched_at_ms).max(0) / 1000;
+    let parsed: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+    Ok(Some(json!({
+        "payload": parsed,
+        "stale": age_sec > ttl_sec,
+        "ageSec": age_sec,
+    })))
+}
+
+#[tauri::command]
+fn metadata_cache_set(
+    state: State<'_, AppState>,
+    cache_key: String,
+    kind: String,
+    payload: Value,
+    ttl_sec: Option<i64>,
+) -> Result<(), String> {
+    state.db.set_metadata_cache(&cache_key, &kind, &payload.to_string(), ttl_sec.unwrap_or(900))
 }
 
 #[tauri::command]
@@ -1077,24 +1201,95 @@ async fn fetch_page_image(
     source_id: String,
     page: PageInput,
 ) -> Result<PageImageDto, String> {
-    let val = call_ext(
-        &state,
-        &pkg_name,
-        "fetch_image",
-        json!({
-            "sourceId": source_id,
-            "index": page.index,
-            "url": page.url,
-            "imageUrl": page.image_url,
-        }),
-    )
-    .await?;
+    use base64::Engine;
+    let cache_key = GlobalCacheManager::hash_key(
+        "page",
+        &format!("{source_id}\n{}\n{}", page.url, page.image_url),
+    );
+    let page_url = page.url.clone();
+    let img_url = page.image_url.clone();
+    let p_idx = page.index;
+    let blob = state
+        .cache
+        .get_or_fetch("pages", &cache_key, || {
+            let st = &state;
+            let pkg = pkg_name.clone();
+            let sid = source_id.clone();
+            async move {
+                let val = call_ext(
+                    st,
+                    &pkg,
+                    "fetch_image",
+                    json!({
+                        "sourceId": sid,
+                        "index": p_idx,
+                        "url": page_url,
+                        "imageUrl": img_url,
+                    }),
+                )
+                .await?;
+                let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+                let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("Imagem inválida: {e}"))?;
+                Ok(CachedBlob { mime, bytes })
+            }
+        })
+        .await?;
+    let size = blob.bytes.len() as u64;
     Ok(PageImageDto {
-        mime: val.get("mime").and_then(|v| v.as_str()).unwrap_or("application/octet-stream").into(),
-        size: val.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
-        image_url: val.get("imageUrl").and_then(|v| v.as_str()).unwrap_or("").into(),
-        data_base64: val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("").into(),
+        mime: blob.mime,
+        size,
+        image_url: page.image_url,
+        data_base64: base64::engine::general_purpose::STANDARD.encode(blob.bytes),
     })
+}
+
+#[tauri::command]
+async fn resolve_page_url(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    page: PageInput,
+) -> Result<String, String> {
+    use base64::Engine;
+    let cache_key = GlobalCacheManager::hash_key(
+        "page",
+        &format!("{source_id}\n{}\n{}", page.url, page.image_url),
+    );
+    let page_url = page.url.clone();
+    let img_url = page.image_url.clone();
+    let p_idx = page.index;
+    let _ = state
+        .cache
+        .get_or_fetch("pages", &cache_key, || {
+            let st = &state;
+            let pkg = pkg_name.clone();
+            let sid = source_id.clone();
+            async move {
+                let val = call_ext(
+                    st,
+                    &pkg,
+                    "fetch_image",
+                    json!({
+                        "sourceId": sid,
+                        "index": p_idx,
+                        "url": page_url,
+                        "imageUrl": img_url,
+                    }),
+                )
+                .await?;
+                let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+                let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("Imagem inválida: {e}"))?;
+                Ok(CachedBlob { mime, bytes })
+            }
+        })
+        .await?;
+    Ok(media_proto_url("noxpage", &cache_key))
 }
 
 #[tauri::command]
@@ -1105,68 +1300,120 @@ async fn fetch_cover_image(
     url: String,
 ) -> Result<PageImageDto, String> {
     use base64::Engine;
-    use sha2::{Digest, Sha256};
-
     let clean_url = url.trim();
     if clean_url.is_empty() {
         return Err("URL de capa vazia".into());
     }
-    let cache_key = hex::encode(Sha256::digest(format!("{source_id}\n{clean_url}").as_bytes()));
-    let covers_dir = state.data_root.join("cache").join("covers");
-    let data_path = covers_dir.join(format!("{cache_key}.bin"));
-    let mime_path = covers_dir.join(format!("{cache_key}.mime"));
-
-    // Fast disk-cache hit (avoids waking JVM worker or hitting remote CDN repeatedly!)
-    if let Ok(bytes) = std::fs::read(&data_path) {
-        if !bytes.is_empty() {
-            let mime = std::fs::read_to_string(&mime_path).ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "image/jpeg".into());
-            let size = bytes.len() as u64;
+    if let Some(key) = clean_url.strip_prefix("noxcover://") {
+        let k = key.trim_start_matches("localhost/");
+        if let Some(blob) = state.cache.get_sync("covers", k) {
             return Ok(PageImageDto {
-                mime,
-                size,
+                mime: blob.mime,
+                size: blob.bytes.len() as u64,
                 image_url: clean_url.to_string(),
-                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(blob.bytes),
             });
         }
     }
-
-    let val = call_ext(
-        &state,
-        &pkg_name,
-        "fetch_cover",
-        json!({
-            "sourceId": source_id,
-            "url": clean_url,
-        }),
-    )
-    .await?;
-    let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
-    let size = val.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-    let image_url = val.get("imageUrl").and_then(|v| v.as_str()).unwrap_or(clean_url).to_string();
-    let data_base64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("").to_string();
-
-    if !data_base64.is_empty() {
-        if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(&data_base64) {
-            if !raw.is_empty() && raw.len() <= 8 * 1024 * 1024 {
-                let _ = std::fs::create_dir_all(&covers_dir);
-                let tmp = covers_dir.join(format!("{cache_key}.tmp"));
-                if std::fs::write(&tmp, &raw).is_ok() {
-                    let _ = std::fs::rename(&tmp, &data_path);
-                    let _ = std::fs::write(&mime_path, mime.as_bytes());
-                }
+    let cache_key = GlobalCacheManager::hash_key(&source_id, clean_url);
+    let url_owned = clean_url.to_string();
+    let blob = state
+        .cache
+        .get_or_fetch("covers", &cache_key, || {
+            let st = &state;
+            let pkg = pkg_name.clone();
+            let sid = source_id.clone();
+            let u = url_owned.clone();
+            async move {
+                let val = call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u })).await?;
+                let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+                let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("Capa inválida: {e}"))?;
+                Ok(CachedBlob { mime, bytes })
             }
+        })
+        .await?;
+    Ok(PageImageDto {
+        mime: blob.mime,
+        size: blob.bytes.len() as u64,
+        image_url: clean_url.to_string(),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(blob.bytes),
+    })
+}
+
+#[tauri::command]
+async fn resolve_cover_url(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    url: String,
+) -> Result<String, String> {
+    use base64::Engine;
+    let clean_url = url.trim();
+    if clean_url.is_empty() {
+        return Err("URL de capa vazia".into());
+    }
+    if let Some(key) = clean_url.strip_prefix("noxcover://") {
+        let k = key.trim_start_matches("localhost/");
+        if state.cache.get_sync("covers", k).is_some() {
+            return Ok(media_proto_url("noxcover", k));
         }
     }
-
-    Ok(PageImageDto {
-        mime,
-        size,
-        image_url,
-        data_base64,
-    })
+    if clean_url.starts_with("data:") {
+        if let Some(nox_uri) = state.cache.offload_data_uri_cover(clean_url) {
+            let k = nox_uri.trim_start_matches("noxcover://");
+            return Ok(media_proto_url("noxcover", k));
+        }
+    }
+    let cache_key = GlobalCacheManager::hash_key(&source_id, clean_url);
+    if state.cache.get_sync("covers", &cache_key).is_some() {
+        return Ok(media_proto_url("noxcover", &cache_key));
+    }
+    let url_owned = clean_url.to_string();
+    let _ = state
+        .cache
+        .get_or_fetch("covers", &cache_key, || {
+            let st = &state;
+            let pkg = pkg_name.clone();
+            let sid = source_id.clone();
+            let u = url_owned.clone();
+            async move {
+                // Direct HTTP fetch fallback for Light Novels / public image URLs when pkg_name is empty or novel-js
+                if pkg.is_empty() || pkg.starts_with("novel:") || sid == "novel" {
+                    let cli = reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_secs(12))
+                        .user_agent("Mozilla/5.0 ProjectNox-Desktop/0.4.1")
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    let resp = cli.get(&u).send().await.map_err(|e| e.to_string())?;
+                    if !resp.status().is_success() {
+                        return Err(format!("HTTP {}", resp.status()));
+                    }
+                    let mime = resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("image/jpeg")
+                        .split(';')
+                        .next()
+                        .unwrap_or("image/jpeg")
+                        .to_string();
+                    let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                    return Ok(CachedBlob { mime, bytes });
+                }
+                let val = call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u })).await?;
+                let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+                let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("Capa inválida: {e}"))?;
+                Ok(CachedBlob { mime, bytes })
+            }
+        })
+        .await?;
+    Ok(media_proto_url("noxcover", &cache_key))
 }
 
 #[tauri::command]
@@ -1440,6 +1687,154 @@ async fn anime_episodes(state: State<'_, AppState>, pkg_name: String, source_id:
 #[tauri::command]
 async fn anime_videos(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
     call_ext(&state, &pkg_name, "anime_videos", json!({ "sourceId": source_id, "url": url })).await
+}
+
+#[tauri::command]
+async fn novel_popular(
+    state: State<'_, AppState>,
+    plugin_url: String,
+    site: Option<String>,
+    page: Option<i32>,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call_rpc(
+            "__novel_rhino__",
+            "novel_popular",
+            json!({ "pluginUrl": plugin_url, "site": site.unwrap_or_default(), "page": page.unwrap_or(1) }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn novel_search(
+    state: State<'_, AppState>,
+    plugin_url: String,
+    site: Option<String>,
+    query: String,
+    page: Option<i32>,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call_rpc(
+            "__novel_rhino__",
+            "novel_search",
+            json!({ "pluginUrl": plugin_url, "site": site.unwrap_or_default(), "query": query, "page": page.unwrap_or(1) }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn novel_details(
+    state: State<'_, AppState>,
+    plugin_url: String,
+    url: String,
+    path: Option<String>,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call_rpc(
+            "__novel_rhino__",
+            "novel_details",
+            json!({ "pluginUrl": plugin_url, "url": url, "path": path.unwrap_or_default() }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn novel_chapter_content(
+    state: State<'_, AppState>,
+    plugin_url: String,
+    url: String,
+    path: Option<String>,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call_rpc(
+            "__novel_rhino__",
+            "novel_chapter_content",
+            json!({ "pluginUrl": plugin_url, "url": url, "path": path.unwrap_or_default() }),
+        )
+        .await
+}
+
+#[tauri::command]
+fn tracker_list_catalog() -> Vec<crate::trackers::TrackerCatalogItem> {
+    crate::trackers::tracker_catalog()
+}
+
+#[tauri::command]
+async fn tracker_start_oauth(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    service_id: String,
+) -> Result<crate::trackers::OAuthStartResult, String> {
+    let vault_dir = state.data_root.join("vault");
+    let app_clone = app.clone();
+    let db_path = state.data_root.join("nox_desktop.db");
+    crate::trackers::start_browser_oauth(&service_id, vault_dir, move |auth| {
+        if let Ok(db) = AppDb::open(&db_path) {
+            let _ = db.upsert_tracker_account(&auth.service_id, &auth.service_name, &auth.username, true);
+        }
+        let _ = app_clone.emit("tracker-auth-updated", &auth);
+    })
+    .await
+}
+
+#[tauri::command]
+async fn tracker_complete_token(
+    state: State<'_, AppState>,
+    service_id: String,
+    service_name: String,
+    raw_input: String,
+    username_hint: Option<String>,
+) -> Result<crate::trackers::TrackerAuthResult, String> {
+    let vault_dir = state.data_root.join("vault");
+    let res = crate::trackers::complete_token_login(
+        &service_id,
+        &service_name,
+        &raw_input,
+        username_hint.as_deref().unwrap_or(""),
+        &vault_dir,
+    )
+    .await?;
+    state.db.upsert_tracker_account(&res.service_id, &res.service_name, &res.username, true)?;
+    Ok(res)
+}
+
+#[tauri::command]
+async fn tracker_login_credentials(
+    state: State<'_, AppState>,
+    service_id: String,
+    username: String,
+    password: String,
+) -> Result<crate::trackers::TrackerAuthResult, String> {
+    let vault_dir = state.data_root.join("vault");
+    let res = crate::trackers::login_credentials(&service_id, &username, &password, &vault_dir).await?;
+    state.db.upsert_tracker_account(&res.service_id, &res.service_name, &res.username, true)?;
+    Ok(res)
+}
+
+#[tauri::command]
+async fn tracker_anilist_search(
+    state: State<'_, AppState>,
+    query: String,
+    media_type: String,
+) -> Result<Value, String> {
+    let vault_dir = state.data_root.join("vault");
+    crate::trackers::anilist_search_media(&query, &media_type, &vault_dir).await
+}
+
+#[tauri::command]
+async fn tracker_anilist_update(
+    state: State<'_, AppState>,
+    media_id: i64,
+    status: String,
+    progress: i64,
+    score: Option<f64>,
+) -> Result<Value, String> {
+    let vault_dir = state.data_root.join("vault");
+    crate::trackers::anilist_update_progress(media_id, &status, progress, score, &vault_dir).await
 }
 
 #[tauri::command]
@@ -1840,9 +2235,13 @@ fn mpv_load(
     subtitle_paths: Vec<String>,
     headers: std::collections::HashMap<String, String>,
 ) -> Result<EmbeddedPlayerStatus, String> {
-    state
+    let st = state
         .mpv
-        .load(&source, &title, start_seconds, &subtitle_paths, &headers)
+        .load(&source, &title, start_seconds, &subtitle_paths, &headers)?;
+    if let Ok(all_prefs) = state.db.get_all_settings() {
+        state.mpv.apply_preferences(&all_prefs);
+    }
+    Ok(st)
 }
 
 #[tauri::command]
@@ -1855,12 +2254,25 @@ fn mpv_command_action(
 }
 
 #[tauri::command]
-fn mpv_get_frame(state: State<'_, AppState>) -> tauri::ipc::Response {
+fn mpv_get_frame(state: State<'_, AppState>, last_seq: Option<u64>) -> tauri::ipc::Response {
+    if let Some(ls) = last_seq {
+        let Some((seq, w, h, rgba)) = state.mpv.snapshot_frame_since(ls) else {
+            return tauri::ipc::Response::new(Vec::new());
+        };
+        let mut out = Vec::with_capacity(16 + rgba.len());
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.extend_from_slice(&(w as u32).to_le_bytes());
+        out.extend_from_slice(&(h as u32).to_le_bytes());
+        out.extend_from_slice(&rgba);
+        return tauri::ipc::Response::new(out);
+    }
     let (w, h, rgba) = state.mpv.snapshot_frame();
     if w == 0 || h == 0 || rgba.is_empty() {
         return tauri::ipc::Response::new(Vec::new());
     }
-    let mut out = Vec::with_capacity(8 + rgba.len());
+    let seq = state.mpv.current_frame_seq();
+    let mut out = Vec::with_capacity(16 + rgba.len());
+    out.extend_from_slice(&seq.to_le_bytes());
     out.extend_from_slice(&(w as u32).to_le_bytes());
     out.extend_from_slice(&(h as u32).to_le_bytes());
     out.extend_from_slice(&rgba);
@@ -2130,8 +2542,15 @@ fn nox_sync_submit_first_choice(
     state: State<'_, AppState>,
     local_choice: String,
     remote_choice: String,
+    remote_peer_id: Option<String>,
+    remote_platform: Option<String>,
 ) -> Result<Value, String> {
-    state.sync.evaluate_first_choice(&local_choice, &remote_choice)
+    state.sync.evaluate_first_choice(
+        &local_choice,
+        &remote_choice,
+        remote_peer_id.as_deref(),
+        remote_platform.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -2157,6 +2576,75 @@ async fn check_for_updates(manifest_url: String, allow_prerelease: bool) -> Resu
     let manifest: UpdateManifest = resp.json().await.map_err(|e| format!("Manifesto de atualização inválido: {e}"))?;
     let target = current_target_key();
     evaluate_manifest(env!("CARGO_PKG_VERSION"), &target, &manifest, allow_prerelease)
+}
+
+#[tauri::command]
+async fn check_official_updates(channel: Option<String>) -> Result<Value, String> {
+    let allow_pre = matches!(channel.as_deref(), Some("preview") | Some("beta") | Some("prerelease"));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("ProjectNox-Desktop/0.4.1")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get("https://api.github.com/repos/ProjectNox-org/project-nox-app/releases?per_page=10")
+        .send()
+        .await
+        .map_err(|e| format!("Não foi possível verificar atualizações agora: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub retornou HTTP {} ao consultar versões.", resp.status()));
+    }
+    let releases: Vec<Value> = resp.json().await.map_err(|e| format!("Resposta inválida: {e}"))?;
+    let cur = env!("CARGO_PKG_VERSION");
+    let chosen = releases.into_iter().find(|r| {
+        let draft = r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+        let pre = r.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+        !draft && (allow_pre || !pre)
+    });
+    let Some(rel) = chosen else {
+        return Ok(json!({
+            "updateAvailable": false,
+            "currentVersion": cur,
+            "latestVersion": cur,
+            "channel": if allow_pre { "preview" } else { "stable" },
+            "status": "Você já está usando a versão mais recente.",
+            "notes": "",
+            "releaseUrl": "https://github.com/ProjectNox-org/project-nox-app/releases",
+        }));
+    };
+    let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or(cur);
+    let clean_tag = tag.trim_start_matches('v').split('-').next().unwrap_or(tag);
+    let parse_v = |s: &str| -> (u64, u64, u64) {
+        let mut it = s.trim_start_matches('v').split('.').map(|p| p.split('-').next().unwrap_or("0").parse::<u64>().unwrap_or(0));
+        (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+    };
+    let has_update = parse_v(clean_tag) > parse_v(cur);
+    let assets = rel.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let target_hint = if cfg!(target_os = "windows") { ".exe" } else { ".AppImage" };
+    let matching_asset = assets.iter().find(|a| {
+        a.get("name").and_then(|v| v.as_str()).map(|n| n.ends_with(target_hint)).unwrap_or(false)
+    });
+    Ok(json!({
+        "updateAvailable": has_update,
+        "currentVersion": cur,
+        "latestVersion": tag,
+        "channel": if allow_pre { "preview" } else { "stable" },
+        "status": if has_update {
+            format!("Nova versão disponível: {tag}")
+        } else {
+            format!("Você já está na versão mais recente (v{cur}).")
+        },
+        "notes": rel.get("body").and_then(|v| v.as_str()).unwrap_or(""),
+        "releaseUrl": rel.get("html_url").and_then(|v| v.as_str()).unwrap_or("https://github.com/ProjectNox-org/project-nox-app/releases"),
+        "assetUrl": matching_asset.and_then(|a| a.get("browser_download_url")).and_then(|v| v.as_str()),
+        "assetName": matching_asset.and_then(|a| a.get("name")).and_then(|v| v.as_str()),
+        "hasDesktopAsset": matching_asset.is_some(),
+    }))
+}
+
+#[tauri::command]
+fn get_all_app_settings(state: State<'_, AppState>) -> Result<std::collections::HashMap<String, String>, String> {
+    state.db.get_all_settings()
 }
 
 #[tauri::command]
@@ -2348,6 +2836,9 @@ fn get_app_info() -> Value {
 }
 
 pub fn run() {
+    // Must happen BEFORE any libmpv / GTK float parsing under non-C locales (pt_BR, en_CA, etc.)
+    mpv_ffi::ensure_c_numeric_locale();
+
     let data_root = dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("project-nox-desktop");
@@ -2358,6 +2849,12 @@ pub fn run() {
 
     let db_path = data_root.join("nox_desktop.db");
     let db = AppDb::open(&db_path).expect("Falha ao inicializar SQLite local");
+    let cache = Arc::new(GlobalCacheManager::new(&data_root));
+    if let Ok(summary) = db.repair_legacy_history_once(&db_path, &cache) {
+        if summary.get("skipped").and_then(|v| v.as_bool()) == Some(false) {
+            eprintln!("[NOX] Legacy history repair completed: {summary}");
+        }
+    }
     let sync = Arc::new(DesktopSyncService::open(&data_root).expect("Falha ao inicializar Nox Sync"));
     let sync_for_setup = sync.clone();
     let sync_for_exit = sync.clone();
@@ -2372,6 +2869,8 @@ pub fn run() {
     let update_cancel = Arc::new(AtomicBool::new(false));
     let mpv_for_proto = mpv.clone();
     let mpv_for_exit = mpv.clone();
+    let cache_for_covers = cache.clone();
+    let cache_for_pages = cache.clone();
 
     tauri::Builder::default()
         .setup(move |app| {
@@ -2424,8 +2923,43 @@ pub fn run() {
                 .body(rgba)
                 .unwrap()
         })
+        .register_uri_scheme_protocol("noxcover", move |_ctx, req| {
+            let key = extract_proto_key(req.uri());
+            if let Some(blob) = cache_for_covers.get_sync("covers", &key) {
+                return tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", blob.mime)
+                    .header("Cache-Control", "public, max-age=31536000, immutable")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(blob.bytes)
+                    .unwrap();
+            }
+            tauri::http::Response::builder()
+                .status(404)
+                .header("Access-Control-Allow-Origin", "*")
+                .body(Vec::new())
+                .unwrap()
+        })
+        .register_uri_scheme_protocol("noxpage", move |_ctx, req| {
+            let key = extract_proto_key(req.uri());
+            if let Some(blob) = cache_for_pages.get_sync("pages", &key) {
+                return tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", blob.mime)
+                    .header("Cache-Control", "public, max-age=31536000, immutable")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(blob.bytes)
+                    .unwrap();
+            }
+            tauri::http::Response::builder()
+                .status(404)
+                .header("Access-Control-Allow-Origin", "*")
+                .body(Vec::new())
+                .unwrap()
+        })
         .manage(AppState {
             db,
+            cache,
             bridge,
             sync,
             mpv,
@@ -2455,12 +2989,20 @@ pub fn run() {
             list_work_trackers,
             upsert_work_tracker,
             remove_work_tracker,
+            tracker_list_catalog,
+            tracker_start_oauth,
+            tracker_complete_token,
+            tracker_login_credentials,
+            tracker_anilist_search,
+            tracker_anilist_update,
             search_manga,
             get_manga_details,
             get_chapter_list,
             get_page_list,
             fetch_page_image,
+            resolve_page_url,
             fetch_cover_image,
+            resolve_cover_url,
             get_source_preferences,
             set_source_preference,
             open_source_webview,
@@ -2476,6 +3018,15 @@ pub fn run() {
             remove_library_item,
             record_reading_history,
             list_reading_history,
+            delete_history_item,
+            clear_history,
+            get_chapter_progress,
+            upsert_chapter_progress,
+            list_chapter_progress,
+            cache_get_stats,
+            cache_clear,
+            metadata_cache_get,
+            metadata_cache_set,
             list_external_repos,
             add_external_repo,
             toggle_external_repo,
@@ -2534,6 +3085,8 @@ pub fn run() {
             nox_sync_list_snapshots,
             nox_sync_restore_snapshot,
             check_for_updates,
+            check_official_updates,
+            get_all_app_settings,
             get_app_setting,
             set_app_setting,
             storage_get_status,
@@ -2560,6 +3113,10 @@ pub fn run() {
             anime_details,
             anime_episodes,
             anime_videos,
+            novel_popular,
+            novel_search,
+            novel_details,
+            novel_chapter_content,
             get_saved_searches,
             set_saved_searches,
         ])

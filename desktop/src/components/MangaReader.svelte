@@ -4,6 +4,7 @@
   import { toFriendlyError, type FriendlyError } from '../lib/errors';
   import Icon from './Icon.svelte';
   import StatusState from './StatusState.svelte';
+  import NoxSelect from './ui/NoxSelect.svelte';
 
   interface PageItem {
     index: number;
@@ -182,21 +183,25 @@
 
   const isContinuous = $derived(mode === 'webtoon' || mode === 'vertical_paged');
   const activeFilter = $derived(
-    `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`
-      + (grayscale ? ' grayscale(100%)' : '')
-      + (invertedColors ? ' invert(100%)' : '')
+    brightness === 100 && contrast === 100 && saturate === 100 && !grayscale && !invertedColors
+      ? ''
+      : `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`
+          + (grayscale ? ' grayscale(100%)' : '')
+          + (invertedColors ? ' invert(100%)' : '')
   );
 
   $effect(() => {
-    const loadR = (k: string, fn: (v: any) => void) =>
-      invoke<string | null>('get_app_setting', { key: k }).then((r) => { if (r !== null && r !== undefined) fn(JSON.parse(r)); }).catch(() => {});
-    loadR('reader.brightness', (v) => (brightness = Number(v)));
-    loadR('reader.contrast', (v) => (contrast = Number(v)));
-    loadR('reader.grayscale', (v) => (grayscale = Boolean(v)));
-    loadR('reader.invertedColors', (v) => (invertedColors = Boolean(v)));
-    loadR('reader.theme', (v) => (readerBgTheme = String(v)));
-    loadR('reader.webtoonSidePadding', (v) => (webtoonSidePad = Number(v)));
-    loadR('reader.showPageNumber', (v) => (showPageNumberPref = Boolean(v)));
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        try { if (all['reader.brightness'] !== undefined) brightness = Number(JSON.parse(all['reader.brightness'])); } catch {}
+        try { if (all['reader.contrast'] !== undefined) contrast = Number(JSON.parse(all['reader.contrast'])); } catch {}
+        try { if (all['reader.grayscale'] !== undefined) grayscale = Boolean(JSON.parse(all['reader.grayscale'])); } catch {}
+        try { if (all['reader.invertedColors'] !== undefined) invertedColors = Boolean(JSON.parse(all['reader.invertedColors'])); } catch {}
+        try { if (all['reader.theme'] !== undefined) readerBgTheme = String(JSON.parse(all['reader.theme'])); } catch {}
+        try { if (all['reader.webtoonSidePadding'] !== undefined) webtoonSidePad = Number(JSON.parse(all['reader.webtoonSidePadding'])); } catch {}
+        try { if (all['reader.showPageNumber'] !== undefined) showPageNumberPref = Boolean(JSON.parse(all['reader.showPageNumber'])); } catch {}
+      })
+      .catch(() => {});
     const onPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
       if (key === 'reader.brightness') brightness = Number(value);
@@ -244,12 +249,11 @@
       const p = pages[idx];
       let src = p.dataUrl || '';
       if (!src) {
-        const dto = await invoke<{ mime: string; dataBase64: string }>('fetch_page_image', {
+        src = await invoke<string>('resolve_page_url', {
           pkgName,
           sourceId,
           page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
         });
-        src = `data:${dto.mime};base64,${dto.dataBase64}`;
       }
       const nextCache: Record<number, string> = { ...imgCache, [idx]: src };
       // Bound cache to ~40 decoded data URLs around current index
@@ -476,17 +480,29 @@
       <div class="rs-section">
         <span class="rs-label">Ultra OCR &amp; Tradução (Local)</span>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <select class="nox-select" style="flex:1;min-width:110px" bind:value={ocrTargetLang}>
-            <option value="pt-BR">Português (BR)</option>
-            <option value="en">Inglês</option>
-            <option value="es">Espanhol</option>
-            <option value="ar">Árabe (RTL)</option>
-          </select>
-          <select class="nox-select" style="flex:1;min-width:120px" bind:value={ocrProvider}>
-            <option value="google_free">Google Free</option>
-            <option value="mymemory">MyMemory</option>
-            <option value="offline">Apenas OCR local</option>
-          </select>
+          <NoxSelect
+            minWidth="140px"
+            ariaLabel="Idioma de destino"
+            value={ocrTargetLang}
+            options={[
+              { value: 'pt-BR', label: 'Português (BR)' },
+              { value: 'en', label: 'Inglês' },
+              { value: 'es', label: 'Espanhol' },
+              { value: 'ar', label: 'Árabe (RTL)' },
+            ]}
+            onchange={(v) => (ocrTargetLang = String(v))}
+          />
+          <NoxSelect
+            minWidth="145px"
+            ariaLabel="Provedor de tradução"
+            value={ocrProvider}
+            options={[
+              { value: 'google_free', label: 'Google Free' },
+              { value: 'mymemory', label: 'MyMemory' },
+              { value: 'offline', label: 'Apenas OCR local' },
+            ]}
+            onchange={(v) => (ocrProvider = String(v))}
+          />
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
           <button type="button" class="btn btn-primary btn-sm" disabled={ocrBusy} onclick={runOcrAndTranslateCurrent}>
@@ -712,8 +728,7 @@
     justify-content: space-between;
     gap: 14px;
     padding: 12px 20px;
-    background: rgba(10, 6, 18, 0.9);
-    backdrop-filter: blur(14px);
+    background: rgba(10, 6, 18, 0.96);
     transition: transform 200ms ease, opacity 200ms ease;
   }
   .reader-hud.top { top: 0; border-bottom: 1px solid rgba(139, 116, 184, 0.25); }

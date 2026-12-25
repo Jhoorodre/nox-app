@@ -3,6 +3,7 @@
   import { LOCALE_LIST } from '../../lib/i18n';
   import type { LayoutStyle, LocaleCode, NavPosition, ThemeMode, UiScaleMode } from '../../lib/types';
   import Icon from '../Icon.svelte';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   interface Props {
     theme: ThemeMode;
@@ -385,49 +386,67 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Idioma do aplicativo</span><span class="pref-sub">18 idiomas suportados incluindo RTL</span></div>
-      <select class="nox-select" value={locale} onchange={(e) => onLocaleChange((e.currentTarget as HTMLSelectElement).value as LocaleCode)}>
-        {#each LOCALE_LIST as l}<option value={l.code}>{l.label}</option>{/each}
-      </select>
+      <NoxSelect
+        value={locale}
+        options={LOCALE_LIST.map((l) => ({ value: l.code, label: l.label }))}
+        onchange={(v) => onLocaleChange(String(v) as LocaleCode)}
+      />
     </div>
     <div class="pref-row" style="flex-wrap:wrap;gap:10px">
       <div class="pref-copy"><span class="pref-title">Escala da interface</span><span class="pref-sub">Escala ativa: {Math.round(effectiveUiScale * 100)}%</span></div>
-      <select class="nox-select" value={uiScaleMode} onchange={(e) => onUiScaleChange((e.currentTarget as HTMLSelectElement).value as UiScaleMode)}>
-        <option value="auto">Automático (recomendado)</option>
-        <option value="100">100%</option>
-        <option value="110">110%</option>
-        <option value="125">125%</option>
-        <option value="150">150%</option>
-        <option value="175">175%</option>
-        <option value="200">200%</option>
-      </select>
+      <NoxSelect
+        value={uiScaleMode}
+        options={[
+          { value: 'auto', label: 'Automático (recomendado)' },
+          { value: '100', label: '100%' },
+          { value: '110', label: '110%' },
+          { value: '125', label: '125%' },
+          { value: '150', label: '150%' },
+          { value: '175', label: '175%' },
+          { value: '200', label: '200%' },
+        ]}
+        onchange={(v) => onUiScaleChange(String(v) as UiScaleMode)}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Modo tablet</span></div>
-      <select class="nox-select" value={tabletUiMode} onchange={(e) => { tabletUiMode = (e.currentTarget as HTMLSelectElement).value; save('ui.tabletUiMode', tabletUiMode); }}>
-        <option value="AUTOMATIC">Automático</option>
-        <option value="ALWAYS">Sempre</option>
-        <option value="LANDSCAPE">Paisagem</option>
-        <option value="NEVER">Nunca</option>
-      </select>
+      <NoxSelect
+        value={tabletUiMode}
+        options={[
+          { value: 'AUTOMATIC', label: 'Automático' },
+          { value: 'ALWAYS', label: 'Sempre' },
+          { value: 'LANDSCAPE', label: 'Paisagem' },
+          { value: 'NEVER', label: 'Nunca' },
+        ]}
+        onchange={(v) => { tabletUiMode = String(v); save('ui.tabletUiMode', tabletUiMode); }}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Formato de data</span></div>
-      <select class="nox-select" value={dateFormat} onchange={(e) => { dateFormat = (e.currentTarget as HTMLSelectElement).value; save('ui.dateFormat', dateFormat); }}>
-        <option value="">Padrão do sistema</option>
-        <option value="dd/MM/yy">DD/MM/AA</option>
-        <option value="MM/dd/yy">MM/DD/AA</option>
-        <option value="yyyy-MM-dd">AAAA-MM-DD</option>
-        <option value="dd MMM yyyy">DD MMM AAAA</option>
-      </select>
+      <NoxSelect
+        value={dateFormat}
+        options={[
+          { value: '', label: 'Padrão do sistema' },
+          { value: 'dd/MM/yy', label: 'DD/MM/AA' },
+          { value: 'MM/dd/yy', label: 'MM/DD/AA' },
+          { value: 'yyyy-MM-dd', label: 'AAAA-MM-DD' },
+          { value: 'dd MMM yyyy', label: 'DD MMM AAAA' },
+        ]}
+        onchange={(v) => { dateFormat = String(v); save('ui.dateFormat', dateFormat); }}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Formato de hora</span></div>
-      <select class="nox-select" value={timeFormat} onchange={(e) => { timeFormat = (e.currentTarget as HTMLSelectElement).value; save('ui.timeFormat', timeFormat); }}>
-        <option value="FOLLOW_LANGUAGE">Seguir idioma</option>
-        <option value="FOLLOW_SYSTEM">Seguir sistema</option>
-        <option value="HOURS_24">24 horas</option>
-        <option value="HOURS_12">12 horas</option>
-      </select>
+      <NoxSelect
+        value={timeFormat}
+        options={[
+          { value: 'FOLLOW_LANGUAGE', label: 'Seguir idioma' },
+          { value: 'FOLLOW_SYSTEM', label: 'Seguir sistema' },
+          { value: 'HOURS_24', label: '24 horas' },
+          { value: 'HOURS_12', label: '12 horas' },
+        ]}
+        onchange={(v) => { timeFormat = String(v); save('ui.timeFormat', timeFormat); }}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Tempo relativo</span><span class="pref-sub">Exibe "Hoje", "Ontem" e "Há 2 dias"</span></div><button class="nox-switch" class:on={relativeTime} onclick={() => { relativeTime = !relativeTime; save('ui.relativeTime', relativeTime); }}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Renderizar imagens na descrição</span></div><button class="nox-switch" class:on={renderDescImages} onclick={() => { renderDescImages = !renderDescImages; save('ui.renderDescImages', renderDescImages); }}></button></div>

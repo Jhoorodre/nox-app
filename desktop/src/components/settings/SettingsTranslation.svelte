@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { LOCALE_LIST } from '../../lib/i18n';
   import Icon from '../Icon.svelte';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   let {
     t,
@@ -107,12 +108,14 @@
   ];
 
   onMount(async () => {
-    for (const k of Object.keys(prefs)) {
-      try {
-        const raw = await invoke<string | null>('get_app_setting', { key: k });
-        if (raw !== null && raw !== undefined) prefs[k] = JSON.parse(raw);
-      } catch {}
-    }
+    try {
+      const all = await invoke<Record<string, string>>('get_all_app_settings');
+      for (const k of Object.keys(prefs)) {
+        if (all[k] !== undefined) {
+          try { prefs[k] = JSON.parse(all[k]); } catch {}
+        }
+      }
+    } catch {}
   });
 
   async function save(key: string, val: any) {
@@ -163,16 +166,22 @@
   <div style="font-weight:700">Tradução automática e idiomas</div>
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Idioma de origem</span></div>
-    <select class="nox-select" value={prefs['tr.translateFromLanguage']} onchange={(e) => save('tr.translateFromLanguage', (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="auto">Detectar automaticamente</option>
-      {#each LOCALE_LIST as loc}<option value={loc.code}>{loc.label}</option>{/each}
-    </select>
+    <NoxSelect
+      value={prefs['tr.translateFromLanguage']}
+      options={[
+        { value: 'auto', label: 'Detectar automaticamente' },
+        ...LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label })),
+      ]}
+      onchange={(v) => save('tr.translateFromLanguage', String(v))}
+    />
   </div>
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Idioma de saída</span></div>
-    <select class="nox-select" value={prefs['tr.translateToLanguage']} onchange={(e) => save('tr.translateToLanguage', (e.currentTarget as HTMLSelectElement).value)}>
-      {#each LOCALE_LIST as loc}<option value={loc.code}>{loc.label}</option>{/each}
-    </select>
+    <NoxSelect
+      value={prefs['tr.translateToLanguage']}
+      options={LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label }))}
+      onchange={(v) => save('tr.translateToLanguage', String(v))}
+    />
   </div>
 
   {#each [
@@ -219,19 +228,27 @@
 
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Ordem de leitura do OCR</span></div>
-    <select class="nox-select" value={String(prefs['tr.ocrReadingOrderMode'])} onchange={(e) => save('tr.ocrReadingOrderMode', Number((e.currentTarget as HTMLSelectElement).value))}>
-      <option value="0">Automática</option>
-      <option value="1">Mangá (direita → esquerda)</option>
-      <option value="2">Ocidental / Webtoon (esquerda → direita)</option>
-    </select>
+    <NoxSelect
+      value={prefs['tr.ocrReadingOrderMode']}
+      options={[
+        { value: 0, label: 'Automática' },
+        { value: 1, label: 'Mangá (direita → esquerda)' },
+        { value: 2, label: 'Ocidental / Webtoon (esquerda → direita)' },
+      ]}
+      onchange={(v) => save('tr.ocrReadingOrderMode', Number(v))}
+    />
   </div>
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Perfil de desempenho do OCR</span></div>
-    <select class="nox-select" value={String(prefs['tr.ocrPerformanceProfile'])} onchange={(e) => save('tr.ocrPerformanceProfile', Number((e.currentTarget as HTMLSelectElement).value))}>
-      <option value="0">Equilibrado</option>
-      <option value="1">Alta velocidade</option>
-      <option value="2">Máxima precisão</option>
-    </select>
+    <NoxSelect
+      value={prefs['tr.ocrPerformanceProfile']}
+      options={[
+        { value: 0, label: 'Equilibrado' },
+        { value: 1, label: 'Alta velocidade' },
+        { value: 2, label: 'Máxima precisão' },
+      ]}
+      onchange={(v) => save('tr.ocrPerformanceProfile', Number(v))}
+    />
   </div>
 
   <div class="pref-divider"></div>
@@ -239,12 +256,15 @@
   <!-- Provedores IA & Cofre -->
   <div style="font-weight:700">Provedores de IA e chaves (cofre local criptografado)</div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-    <select class="nox-select" bind:value={activeSecretProvider}>
-      {#each SECRET_KEYS as sk}<option value={sk.id}>{sk.label}</option>{/each}
-      {#each aiProviders as p}
-        {#if !SECRET_KEYS.some((s) => s.id === p.id)}<option value={p.id}>{p.name}</option>{/if}
-      {/each}
-    </select>
+    <NoxSelect
+      minWidth="200px"
+      value={activeSecretProvider}
+      options={[
+        ...SECRET_KEYS.map((sk) => ({ value: sk.id, label: sk.label })),
+        ...aiProviders.filter((p) => !SECRET_KEYS.some((s) => s.id === p.id)).map((p) => ({ value: p.id, label: p.name })),
+      ]}
+      onchange={(v) => (activeSecretProvider = String(v))}
+    />
     <input class="nox-input" type="password" placeholder="API Key (salva localmente no cofre)" bind:value={secretValue} style="flex:1;min-width:200px" />
     <button type="button" class="btn btn-primary btn-sm" onclick={saveSecret}>Salvar chave</button>
   </div>

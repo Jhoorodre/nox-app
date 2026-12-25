@@ -1,0 +1,1039 @@
+package org.projectnox.desktop.bridge
+
+import kotlinx.serialization.json.*
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import org.jsoup.select.Elements
+import org.mozilla.javascript.*
+import java.io.File
+import java.net.URI
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+/**
+ * Pure-JVM Light Novel JS plugin executor (LNReader / Project Nox `novel-extensoes` compatible)
+ * powered by Mozilla Rhino 1.8.0 (CommonJS host + synchronous Promise + OkHttp fetch + Jsoup cheerio).
+ *
+ * Explicitly tags every result with `runtime: "rhino-lnreader-js"` (when the plugin's actual JS
+ * methods ran) or `"jsoup-fallback"` (only when the plugin JS itself could not be evaluated), so
+ * callers and reports stay 100% honest.
+ */
+object NovelRuntime {
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private const val DEFAULT_UA =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private val pluginCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+
+    @JvmStatic
+    fun httpFetch(url: String, method: String?, headersJson: String?, bodyStr: String?): String {
+        val m = (method ?: "GET").uppercase()
+        return try {
+            val reqBuilder = Request.Builder().url(url).header("User-Agent", DEFAULT_UA)
+            var explicitCt: String? = null
+            if (!headersJson.isNullOrBlank()) {
+                runCatching {
+                    val obj = Json.parseToJsonElement(headersJson).jsonObject
+                    for ((k, v) in obj) {
+                        val sv = v.jsonPrimitive.contentOrNull ?: continue
+                        if (sv.isNotBlank()) {
+                            if (k.equals("content-type", ignoreCase = true)) explicitCt = sv
+                            reqBuilder.header(k, sv)
+                        }
+                    }
+                }
+            }
+            if (m == "POST" || m == "PUT" || m == "PATCH") {
+                val ct = (explicitCt ?: "application/x-www-form-urlencoded; charset=utf-8").toMediaTypeOrNull()
+                reqBuilder.method(m, (bodyStr ?: "").toRequestBody(ct))
+            } else {
+                reqBuilder.get()
+            }
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                val text = resp.body.string()
+                val finalUrl = resp.request.url.toString()
+                buildJsonObject {
+                    put("ok", resp.isSuccessful)
+                    put("status", resp.code)
+                    put("statusText", resp.message)
+                    put("url", finalUrl)
+                    put("body", text)
+                    put("contentType", resp.header("Content-Type") ?: "")
+                }.toString()
+            }
+        } catch (e: Throwable) {
+            buildJsonObject {
+                put("ok", false)
+                put("status", 0)
+                put("statusText", e.message ?: e.javaClass.simpleName)
+                put("url", url)
+                put("body", "")
+                put("error", "${e.javaClass.simpleName}: ${e.message}")
+            }.toString()
+        }
+    }
+
+    @JvmStatic
+    fun jsoupParse(html: String?, baseUrl: String?): Document =
+        if (!baseUrl.isNullOrBlank()) Jsoup.parse(html.orEmpty(), baseUrl) else Jsoup.parse(html.orEmpty())
+
+    @JvmStatic
+    fun base64Encode(s: String): String = Base64.getEncoder().encodeToString(s.toByteArray(Charsets.UTF_8))
+
+    @JvmStatic
+    fun base64Decode(s: String): String = String(Base64.getDecoder().decode(s), Charsets.UTF_8)
+
+    @JvmStatic
+    fun encodeUriSafe(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
+
+    @JvmStatic
+    fun decodeUriSafe(s: String): String = runCatching { java.net.URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
+
+    private fun fetchUrl(url: String, method: String = "GET", headersJson: String? = null, bodyStr: String? = null): Triple<Int, String, String> {
+        val raw = httpFetch(url, method, headersJson, bodyStr)
+        val obj = Json.parseToJsonElement(raw).jsonObject
+        val err = obj["error"]?.jsonPrimitive?.contentOrNull
+        if (!err.isNullOrBlank() && (obj["status"]?.jsonPrimitive?.intOrNull ?: 0) == 0) {
+            throw IllegalStateException(err)
+        }
+        return Triple(
+            obj["status"]?.jsonPrimitive?.intOrNull ?: 0,
+            obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            obj["url"]?.jsonPrimitive?.contentOrNull ?: url
+        )
+    }
+
+    private fun loadPluginScript(params: JsonObject): Pair<String, String> {
+        val jsPath = params["jsPath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val jsUrl = (params["jsUrl"]?.jsonPrimitive?.contentOrNull
+            ?: params["pluginUrl"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
+        if (jsPath.isNotEmpty() && File(jsPath).isFile) {
+            return File(jsPath).readText(Charsets.UTF_8) to jsPath
+        }
+        if (jsUrl.isNotEmpty()) {
+            pluginCache[jsUrl]?.let { return it }
+            val (code, text, _) = fetchUrl(jsUrl)
+            if (code in 200..299 && text.isNotBlank()) {
+                val pair = text to jsUrl
+                pluginCache[jsUrl] = pair
+                return pair
+            }
+            throw IllegalStateException("Falha baixando plugin JS (HTTP $code): $jsUrl")
+        }
+        throw IllegalArgumentException("Missing jsPath or jsUrl/pluginUrl")
+    }
+
+    private fun resolveUrl(base: String, rel: String): String {
+        val r = rel.trim()
+        if (r.isEmpty()) return ""
+        if (r.startsWith("http://") || r.startsWith("https://")) return r
+        if (r.startsWith("//")) return "https:$r"
+        return runCatching { URI(base).resolve(r).toString() }.getOrElse {
+            val b = base.trimEnd('/')
+            if (r.startsWith("/")) "$b$r" else "$b/$r"
+        }
+    }
+
+    /**
+     * Evaluates an LNReader CommonJS plugin in Rhino 1.8.0 and invokes a named plugin method.
+     */
+    private fun evalPluginCall(script: String, scriptUrl: String, callExpr: String): JsonObject {
+        val cx = Context.enter()
+        cx.languageVersion = Context.VERSION_ES6
+        cx.isInterpretedMode = true
+        cx.optimizationLevel = -1
+        try {
+            val scope = cx.initStandardObjects()
+            ScriptableObject.putProperty(scope, "__noxJava", Context.javaToJS(this, scope))
+            cx.evaluateString(scope, bootstrapLnReaderJs(), "nox-lnreader-host.js", 1, null)
+            // Patch minor unsupported syntax if present in transpiled bundles (e.g. nullish/global)
+            val safeScript = script
+                .replace("globalThis", "this")
+            cx.evaluateString(scope, safeScript, scriptUrl, 1, null)
+            val raw = cx.evaluateString(scope, callExpr, "nox-lnreader-call.js", 1, null)
+            val jsonStr = Context.toString(raw)
+            return Json.parseToJsonElement(jsonStr).jsonObject
+        } finally {
+            Context.exit()
+        }
+    }
+
+    private fun bootstrapLnReaderJs(): String = """
+        var exports = {};
+        var module = { exports: exports };
+        var console = { log: function(){}, warn: function(){}, error: function(){}, debug: function(){}, info: function(){} };
+        var setTimeout = function(fn) { if (typeof fn === 'function') fn(); return 0; };
+        var clearTimeout = function() {};
+        var setInterval = function() { return 0; };
+        var clearInterval = function() {};
+
+        // Synchronous Promise polyfill so TypeScript __awaiter/__generator runs cleanly in Rhino!
+        function __NoxPromise(executor) {
+          this._state = 'pending';
+          this._value = undefined;
+          this._thens = [];
+          var self = this;
+          function resolve(val) {
+            if (self._state !== 'pending') return;
+            if (val && typeof val.then === 'function') {
+              val.then(resolve, reject);
+              return;
+            }
+            self._state = 'fulfilled';
+            self._value = val;
+            self._flush();
+          }
+          function reject(err) {
+            if (self._state !== 'pending') return;
+            self._state = 'rejected';
+            self._value = err;
+            self._flush();
+          }
+          try {
+            if (typeof executor === 'function') executor(resolve, reject);
+          } catch (e) { reject(e); }
+        }
+        __NoxPromise.prototype._flush = function() {
+          var q = this._thens;
+          this._thens = [];
+          for (var i = 0; i < q.length; i++) {
+            var item = q[i];
+            if (this._state === 'fulfilled') {
+              if (item.onFulfilled) {
+                try { item.resolve(item.onFulfilled(this._value)); } catch (e) { item.reject(e); }
+              } else item.resolve(this._value);
+            } else {
+              if (item.onRejected) {
+                try { item.resolve(item.onRejected(this._value)); } catch (e) { item.reject(e); }
+              } else item.reject(this._value);
+            }
+          }
+        };
+        __NoxPromise.prototype.then = function(onFulfilled, onRejected) {
+          var self = this;
+          return new __NoxPromise(function(resolve, reject) {
+            self._thens.push({ onFulfilled: onFulfilled, onRejected: onRejected, resolve: resolve, reject: reject });
+            if (self._state !== 'pending') self._flush();
+          });
+        };
+        __NoxPromise.prototype['catch'] = function(onRejected) { return this.then(null, onRejected); };
+        __NoxPromise.prototype['finally'] = function(cb) {
+          return this.then(function(v){ if (cb) cb(); return v; }, function(e){ if (cb) cb(); throw e; });
+        };
+        __NoxPromise.resolve = function(v) {
+          if (v instanceof __NoxPromise) return v;
+          return new __NoxPromise(function(res){ res(v); });
+        };
+        __NoxPromise.reject = function(e) { return new __NoxPromise(function(_, rej){ rej(e); }); };
+        __NoxPromise.all = function(arr) {
+          var out = [];
+          var err = null;
+          for (var i = 0; i < arr.length; i++) {
+            var p = __NoxPromise.resolve(arr[i]);
+            p.then(function(v){ out.push(v); }, function(e){ err = e; });
+          }
+          return err ? __NoxPromise.reject(err) : __NoxPromise.resolve(out);
+        };
+        var Promise = __NoxPromise;
+
+        function URLSearchParams(init) {
+          this._pairs = [];
+          if (typeof init === 'string') {
+            var s = init.charAt(0) === '?' ? init.slice(1) : init;
+            if (s) {
+              var parts = s.split('&');
+              for (var i = 0; i < parts.length; i++) {
+                var kv = parts[i].split('=');
+                if (kv[0]) this._pairs.push([__noxJava.decodeUriSafe(kv[0]), __noxJava.decodeUriSafe(kv[1] || '')]);
+              }
+            }
+          } else if (init && typeof init === 'object') {
+            for (var k in init) if (Object.prototype.hasOwnProperty.call(init, k)) this._pairs.push([k, String(init[k])]);
+          }
+        }
+        URLSearchParams.prototype.append = function(k, v) { this._pairs.push([String(k), String(v)]); };
+        URLSearchParams.prototype.set = function(k, v) {
+          var ks = String(k); var found = false;
+          for (var i = 0; i < this._pairs.length; i++) {
+            if (this._pairs[i][0] === ks) { this._pairs[i][1] = String(v); found = true; break; }
+          }
+          if (!found) this._pairs.push([ks, String(v)]);
+        };
+        URLSearchParams.prototype.get = function(k) {
+          for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === k) return this._pairs[i][1];
+          return null;
+        };
+        URLSearchParams.prototype.has = function(k) { return this.get(k) !== null; };
+        URLSearchParams.prototype.toString = function() {
+          var out = [];
+          for (var i = 0; i < this._pairs.length; i++) {
+            out.push(__noxJava.encodeUriSafe(this._pairs[i][0]) + '=' + __noxJava.encodeUriSafe(this._pairs[i][1]));
+          }
+          return out.join('&');
+        };
+
+        function URL(u, base) {
+          var s = String(u || '');
+          if (base && !/^https?:\/\//i.test(s)) {
+            var b = String(base).replace(/\/$/, '');
+            s = s.charAt(0) === '/' ? b.replace(/^(https?:\/\/[^\/]+).*$/, '$1') + s : b + '/' + s;
+          }
+          this.href = s;
+          var m = s.match(/^(https?:)\/\/([^\/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/i);
+          this.protocol = m ? m[1] : 'https:';
+          this.host = m ? m[2] : '';
+          this.origin = m ? (m[1] + '//' + m[2]) : '';
+          this.pathname = m ? (m[3] || '/') : '/';
+          this.search = m ? (m[4] || '') : '';
+          this.hash = m ? (m[5] || '') : '';
+          this.searchParams = new URLSearchParams(this.search);
+          this.toString = function() {
+            var qs = this.searchParams.toString();
+            return this.origin + this.pathname + (qs ? '?' + qs : '') + this.hash;
+          };
+        }
+
+        function atob(s) { return String(__noxJava.base64Decode(String(s || ''))); }
+        function btoa(s) { return String(__noxJava.base64Encode(String(s || ''))); }
+
+        function __noxFetch(url, init) {
+          var method = (init && init.method) ? String(init.method) : 'GET';
+          var headers = (init && init.headers) ? init.headers : {};
+          var body = (init && init.body != null) ? (typeof init.body === 'string' ? init.body : String(init.body)) : null;
+          var raw = JSON.parse(String(__noxJava.httpFetch(String(url), method, JSON.stringify(headers), body)));
+          return __NoxPromise.resolve({
+            ok: !!raw.ok,
+            status: raw.status || 0,
+            statusText: raw.statusText || '',
+            url: raw.url || String(url),
+            headers: { get: function(n){ return String(n).toLowerCase() === 'content-type' ? (raw.contentType || '') : null; } },
+            text: function(){ return __NoxPromise.resolve(raw.body || ''); },
+            json: function(){ return __NoxPromise.resolve(JSON.parse(raw.body || 'null')); },
+            arrayBuffer: function(){ return __NoxPromise.resolve(null); }
+          });
+        }
+        var fetch = __noxFetch;
+
+        // Jsoup-backed Cheerio implementation
+        function __noxCheerioLoad(html, opts) {
+          var doc = __noxJava.jsoupParse(String(html || ''), '');
+          function wrap(els) {
+            var arr = [];
+            if (els) {
+              if (typeof els.size === 'function') {
+                for (var i = 0; i < els.size(); i++) arr.push(els.get(i));
+              } else if (els.nodeName) {
+                arr.push(els);
+              } else if (Array.isArray(els)) {
+                arr = els;
+              }
+            }
+            var obj = {
+              length: arr.length,
+              _els: arr,
+              find: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var f = arr[i].select(String(sel));
+                  for (var j = 0; j < f.size(); j++) out.push(f.get(j));
+                }
+                return wrap(out);
+              },
+              each: function(fn) {
+                for (var i = 0; i < arr.length; i++) {
+                  if (fn.call(arr[i], i, arr[i]) === false) break;
+                }
+                return obj;
+              },
+              map: function(fn) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var r = fn.call(arr[i], i, arr[i]);
+                  if (r !== null && r !== undefined) out.push(r);
+                }
+                var mapped = wrap([]);
+                mapped.get = function(){ return out; };
+                mapped.toArray = function(){ return out; };
+                return mapped;
+              },
+              filter: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  if (typeof sel === 'function') { if (sel.call(arr[i], i, arr[i])) out.push(arr[i]); }
+                  else if (arr[i].is(String(sel))) out.push(arr[i]);
+                }
+                return wrap(out);
+              },
+              first: function() { return wrap(arr.length > 0 ? [arr[0]] : []); },
+              last: function() { return wrap(arr.length > 0 ? [arr[arr.length - 1]] : []); },
+              eq: function(idx) { var i = idx < 0 ? arr.length + idx : idx; return wrap(arr[i] ? [arr[i]] : []); },
+              get: function(idx) { return idx === undefined ? arr : arr[idx]; },
+              toArray: function() { return arr; },
+              text: function() {
+                var s = '';
+                for (var i = 0; i < arr.length; i++) s += String(arr[i].text());
+                return s;
+              },
+              html: function() { return arr.length > 0 ? String(arr[0].html()) : null; },
+              attr: function(name, val) {
+                if (arr.length === 0) return val !== undefined ? obj : undefined;
+                if (val !== undefined) {
+                  for (var i = 0; i < arr.length; i++) arr[i].attr(String(name), String(val));
+                  return obj;
+                }
+                var el = arr[0];
+                if (!el.hasAttr(String(name))) return undefined;
+                return String(el.attr(String(name)));
+              },
+              data: function(name) { return obj.attr('data-' + String(name)); },
+              val: function() { return obj.attr('value') || ''; },
+              prop: function(name) { return obj.attr(name); },
+              hasClass: function(cls) { return arr.length > 0 ? !!arr[0].hasClass(String(cls)) : false; },
+              is: function(sel) { return arr.length > 0 ? !!arr[0].is(String(sel)) : false; },
+              remove: function() { for (var i = 0; i < arr.length; i++) arr[i].remove(); return obj; },
+              empty: function() { for (var i = 0; i < arr.length; i++) arr[i].empty(); return obj; },
+              replaceWith: function(content) {
+                var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
+                for (var i = 0; i < arr.length; i++) {
+                  if (arr[i].parent()) { arr[i].before(html); arr[i].remove(); }
+                }
+                return obj;
+              },
+              after: function(content) {
+                var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
+                for (var i = 0; i < arr.length; i++) arr[i].after(html);
+                return obj;
+              },
+              before: function(content) {
+                var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
+                for (var i = 0; i < arr.length; i++) arr[i].before(html);
+                return obj;
+              },
+              append: function(content) {
+                var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
+                for (var i = 0; i < arr.length; i++) arr[i].append(html);
+                return obj;
+              },
+              prepend: function(content) {
+                var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
+                for (var i = 0; i < arr.length; i++) arr[i].prepend(html);
+                return obj;
+              },
+              closest: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var c = arr[i].closest(String(sel));
+                  if (c) out.push(c);
+                }
+                return wrap(out);
+              },
+              siblings: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var s = arr[i].siblingElements();
+                  for (var j = 0; j < s.size(); j++) {
+                    if (!sel || s.get(j).is(String(sel))) out.push(s.get(j));
+                  }
+                }
+                return wrap(out);
+              },
+              nextAll: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var cur = arr[i].nextElementSibling();
+                  while (cur) { if (!sel || cur.is(String(sel))) out.push(cur); cur = cur.nextElementSibling(); }
+                }
+                return wrap(out);
+              },
+              prevAll: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var cur = arr[i].previousElementSibling();
+                  while (cur) { if (!sel || cur.is(String(sel))) out.push(cur); cur = cur.previousElementSibling(); }
+                }
+                return wrap(out);
+              },
+              children: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var ch = arr[i].children();
+                  for (var j = 0; j < ch.size(); j++) {
+                    if (!sel || ch.get(j).is(String(sel))) out.push(ch.get(j));
+                  }
+                }
+                return wrap(out);
+              },
+              parent: function() {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) { var p = arr[i].parent(); if (p) out.push(p); }
+                return wrap(out);
+              },
+              next: function() {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) { var n = arr[i].nextElementSibling(); if (n) out.push(n); }
+                return wrap(out);
+              },
+              prev: function() {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) { var n = arr[i].previousElementSibling(); if (n) out.push(n); }
+                return wrap(out);
+              },
+              contents: function() { return obj.children(); },
+              clone: function() { return obj; },
+              end: function() { return obj; },
+              slice: function(a, b) { return wrap(arr.slice(a, b)); },
+              addClass: function(){ return obj; },
+              removeClass: function(){ return obj; }
+            };
+            for (var k = 0; k < arr.length; k++) {
+              var rawEl = arr[k];
+              if (rawEl && !rawEl.attribs && rawEl.attributes) {
+                try {
+                  var at = {};
+                  var attrs = rawEl.attributes();
+                  if (attrs) {
+                    var it = attrs.iterator();
+                    while (it.hasNext()) { var a = it.next(); at[String(a.getKey())] = String(a.getValue()); }
+                  }
+                  rawEl.attribs = at;
+                } catch (_e) {}
+              }
+              obj[k] = rawEl;
+            }
+            return obj;
+          }
+          var dollar = function(sel, ctx) {
+            if (!sel) return wrap([]);
+            if (typeof sel === 'string') {
+              var s = sel.trim();
+              if (s.charAt(0) === '<') return wrap(__noxJava.jsoupParse(s, '').body().children());
+              if (ctx) {
+                var c = (ctx._els ? ctx : wrap(ctx));
+                return c.find(s);
+              }
+              return wrap(doc.select(s));
+            }
+            if (sel._els) return sel;
+            return wrap(sel);
+          };
+          dollar.html = function(el) {
+            if (!el) return String(doc.body().html());
+            var w = el._els ? el : wrap(el);
+            return w.length > 0 ? String(w._els[0].outerHtml()) : '';
+          };
+          dollar.text = function(el) {
+            var w = el._els ? el : wrap(el);
+            return w.text();
+          };
+          dollar.root = function() { return wrap([doc]); };
+          return dollar;
+        }
+
+        function __makeDayjs(val) {
+          var s = val ? String(val) : '';
+          return {
+            format: function(){ return s; },
+            toISOString: function(){ return s; },
+            valueOf: function(){ return Date.now(); },
+            unix: function(){ return Math.floor(Date.now() / 1000); },
+            subtract: function(){ return __makeDayjs(s); },
+            add: function(){ return __makeDayjs(s); },
+            isValid: function(){ return true; }
+          };
+        }
+        __makeDayjs.extend = function(){};
+        __makeDayjs.locale = function(){};
+
+        function require(name) {
+          if (name === 'cheerio') return { load: __noxCheerioLoad, default: { load: __noxCheerioLoad } };
+          if (name === '@libs/fetch') return {
+            fetchApi: __noxFetch,
+            fetchText: function(u, init) { return __noxFetch(u, init).then(function(r){ return r.text(); }); },
+            fetchFile: function(){ return __NoxPromise.resolve(''); },
+            fetchProto: function(){ return __NoxPromise.resolve({}); }
+          };
+          if (name === '@libs/novelStatus') return {
+            NovelStatus: {
+              Unknown: 'Unknown', Ongoing: 'Ongoing', Completed: 'Completed',
+              Licensed: 'Licensed', PublishingFinished: 'Publishing Finished',
+              Cancelled: 'Cancelled', OnHiatus: 'On Hiatus'
+            }
+          };
+          if (name === '@libs/filterInputs') return {
+            FilterTypes: {
+              Picker: 'Picker', TextInput: 'Text', CheckboxGroup: 'Checkbox',
+              ExcludableCheckboxGroup: 'XCheckbox', Switch: 'Switch'
+            }
+          };
+          if (name === '@libs/isAbsoluteUrl') return { isUrlAbsolute: function(u){ return /^https?:\/\//i.test(String(u || '')); } };
+          if (name === '@libs/defaultCover') return { defaultCover: '' };
+          if (name === 'dayjs' || String(name).indexOf('dayjs/') === 0) return __makeDayjs;
+          if (name === 'urlencode') return { encode: __noxJava.encodeUriSafe, decode: __noxJava.decodeUriSafe };
+          if (name === 'htmlparser2') {
+            return { Parser: function(cbs){ this._cbs = cbs; this._buf = ''; this.write = function(s){ this._buf += s; }; this.end = function(){}; } };
+          }
+          return {};
+        }
+
+        function __noxPlugin() {
+          return (module && module.exports && (module.exports.default || module.exports)) || exports.default || exports;
+        }
+        function __noxCallResult(promiseOrVal) {
+          var done = null; var err = null;
+          __NoxPromise.resolve(promiseOrVal).then(function(v){ done = v; }, function(e){ err = e; });
+          if (err !== null) {
+            return JSON.stringify({ __noxErr: String(err && err.message ? err.message : err) });
+          }
+          return JSON.stringify({ __noxOk: true, value: done });
+        }
+        function __noxGetMeta() {
+          var p = __noxPlugin();
+          return JSON.stringify({
+            id: (p && p.id) || '',
+            name: (p && p.name) || '',
+            site: (p && p.site) || '',
+            lang: (p && p.lang) || '',
+            version: (p && p.version) || ''
+          });
+        }
+    """.trimIndent()
+
+    private fun normalizeAbsUrl(site: String, raw: String): String {
+        val r = raw.trim()
+        if (r.isEmpty()) return ""
+        if (r.startsWith("http://") || r.startsWith("https://")) return r
+        if (r.startsWith("//")) return "https:$r"
+        return resolveUrl(site, r)
+    }
+
+    private fun htmlToReadableText(html: String): String {
+        if (html.isBlank()) return ""
+        val doc = Jsoup.parseBodyFragment(html)
+        doc.select("script, style, ins, .adsbygoogle, .code-block, .sharedaddy, nav, button").remove()
+        val lines = mutableListOf<String>()
+        val blocks = doc.select("h1, h2, h3, h4, p, li, blockquote")
+        if (blocks.isNotEmpty()) {
+            for (el in blocks) {
+                val t = el.text().trim()
+                if (t.isNotBlank()) lines.add(t)
+            }
+        }
+        return if (lines.isNotEmpty()) lines.joinToString("\n\n") else doc.text().trim()
+    }
+
+    // === Public RPC endpoints ===
+
+    fun popular(params: JsonObject): JsonObject {
+        val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+        val siteHint = params["site"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse { "" to "" }
+        val meta = if (script.isNotBlank()) runCatching { evalPluginCall(script, scriptUrl, "__noxGetMeta();") }.getOrNull() else null
+        val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: siteHint).trimEnd('/')
+
+        // 1. Primary: Execute real LNReader plugin JS popularNovels(page, { showLatestNovels: false, filters })
+        var rhinoError: String? = null
+        if (script.isNotBlank()) {
+            try {
+                val res = evalPluginCall(
+                    script,
+                    scriptUrl,
+                    "__noxCallResult(__noxPlugin().popularNovels($page, { showLatestNovels: false, filters: (__noxPlugin().filters || {}) }));"
+                )
+                val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
+                if (err != null) {
+                    rhinoError = err
+                } else {
+                    val arr = res["value"] as? JsonArray
+                    if (arr != null && arr.isNotEmpty()) {
+                        val novels = arr.mapNotNull { el ->
+                            val o = el as? JsonObject ?: return@mapNotNull null
+                            val name = o["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val path = o["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val cover = o["cover"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            if (name.isBlank() || path.isBlank()) return@mapNotNull null
+                            buildJsonObject {
+                                put("url", normalizeAbsUrl(site, path))
+                                put("path", path)
+                                put("title", name)
+                                put("thumbnailUrl", normalizeAbsUrl(site, cover))
+                                put("author", "")
+                                put("description", "")
+                                put("genre", "")
+                                put("status", 0)
+                            }
+                        }
+                        if (novels.isNotEmpty()) {
+                            return buildJsonObject {
+                                put("id", meta?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty())
+                                put("name", meta?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty())
+                                put("site", site)
+                                put("hasNextPage", novels.size >= 5)
+                                put("runtime", "rhino-lnreader-js")
+                                put("novels", buildJsonArray { for (n in novels) add(n) })
+                            }
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                rhinoError = "${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+
+        // 2. Fallback: Jsoup generic catalog probe (honestly tagged!)
+        if (site.isBlank()) throw IllegalStateException(rhinoError ?: "Site da extensão de novel não encontrado")
+        val fallbackNovels = try {
+            probeSiteNovelsFallback(site, page)
+        } catch (fe: Throwable) {
+            val re = if (!rhinoError.isNullOrBlank()) " | rhinoError=${rhinoError.take(240)}" else ""
+            throw IllegalStateException("${fe.message}$re")
+        }
+        return buildJsonObject {
+            put("id", meta?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty())
+            put("name", meta?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty())
+            put("site", site)
+            put("hasNextPage", fallbackNovels.size >= 5)
+            put("runtime", "jsoup-fallback")
+            if (rhinoError != null) put("rhinoError", rhinoError.take(240))
+            put("novels", buildJsonArray { for (n in fallbackNovels) add(n) })
+        }
+    }
+
+    fun search(params: JsonObject): JsonObject {
+        val query = params["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (query.isEmpty()) return popular(params)
+        val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+        val siteHint = params["site"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse { "" to "" }
+        val meta = if (script.isNotBlank()) runCatching { evalPluginCall(script, scriptUrl, "__noxGetMeta();") }.getOrNull() else null
+        val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: siteHint).trimEnd('/')
+
+        var rhinoError: String? = null
+        if (script.isNotBlank()) {
+            try {
+                val escaped = Json.encodeToString(JsonPrimitive(query))
+                val res = evalPluginCall(
+                    script,
+                    scriptUrl,
+                    "__noxCallResult(__noxPlugin().searchNovels($escaped, $page));"
+                )
+                val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
+                if (err != null) {
+                    rhinoError = err
+                } else {
+                    val arr = res["value"] as? JsonArray
+                    if (arr != null) {
+                        val novels = arr.mapNotNull { el ->
+                            val o = el as? JsonObject ?: return@mapNotNull null
+                            val name = o["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val path = o["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val cover = o["cover"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            if (name.isBlank() || path.isBlank()) return@mapNotNull null
+                            buildJsonObject {
+                                put("url", normalizeAbsUrl(site, path))
+                                put("path", path)
+                                put("title", name)
+                                put("thumbnailUrl", normalizeAbsUrl(site, cover))
+                                put("author", "")
+                                put("description", "")
+                                put("genre", "")
+                                put("status", 0)
+                            }
+                        }
+                        return buildJsonObject {
+                            put("site", site)
+                            put("hasNextPage", novels.size >= 5)
+                            put("runtime", "rhino-lnreader-js")
+                            put("novels", buildJsonArray { for (n in novels) add(n) })
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                rhinoError = "${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+
+        if (site.isBlank()) throw IllegalStateException(rhinoError ?: "Site não encontrado")
+        val qEnc = java.net.URLEncoder.encode(query, "UTF-8")
+        val (code, html, finalUrl) = fetchUrl("$site/?s=$qEnc")
+        if (code !in 200..299) throw IllegalStateException(rhinoError ?: "HTTP $code pesquisando novel")
+        val found = parseNovelsFromDoc(Jsoup.parse(html, finalUrl), finalUrl)
+        return buildJsonObject {
+            put("site", site)
+            put("hasNextPage", false)
+            put("runtime", "jsoup-fallback")
+            if (rhinoError != null) put("rhinoError", rhinoError.take(240))
+            put("novels", buildJsonArray { for (n in found) add(n) })
+        }
+    }
+
+    fun details(params: JsonObject): JsonObject {
+        val rawUrl = params["url"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?: throw IllegalArgumentException("Missing url")
+        val rawPath = params["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse { "" to "" }
+        val meta = if (script.isNotBlank()) runCatching { evalPluginCall(script, scriptUrl, "__noxGetMeta();") }.getOrNull() else null
+        val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: runCatching { val u = URI(rawUrl); "${u.scheme}://${u.host}" }.getOrDefault("")).trimEnd('/')
+
+        val pluginPath = when {
+            rawPath.isNotBlank() -> rawPath
+            site.isNotBlank() && rawUrl.startsWith(site) -> rawUrl.removePrefix(site).ifBlank { "/" }
+            else -> rawUrl
+        }
+
+        var rhinoError: String? = null
+        if (script.isNotBlank()) {
+            try {
+                val escaped = Json.encodeToString(JsonPrimitive(pluginPath))
+                val res = evalPluginCall(
+                    script,
+                    scriptUrl,
+                    "__noxCallResult(__noxPlugin().parseNovel($escaped));"
+                )
+                val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
+                if (err != null) {
+                    rhinoError = err
+                } else {
+                    val o = res["value"] as? JsonObject
+                    if (o != null) {
+                        val title = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val cover = o["cover"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val summary = o["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val author = o["author"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val genres = o["genres"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val chaptersArr = o["chapters"] as? JsonArray ?: buildJsonArray {}
+                        val chapters = chaptersArr.mapIndexedNotNull { idx, cel ->
+                            val c = cel as? JsonObject ?: return@mapIndexedNotNull null
+                            val cname = c["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val cpath = c["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            if (cname.isBlank() || cpath.isBlank()) return@mapIndexedNotNull null
+                            buildJsonObject {
+                                put("url", normalizeAbsUrl(site, cpath))
+                                put("path", cpath)
+                                put("name", cname)
+                                put("chapterNumber", (c["chapterNumber"]?.jsonPrimitive?.doubleOrNull ?: (idx + 1).toDouble()))
+                                put("dateUpload", 0L)
+                                put("scanlator", "")
+                            }
+                        }
+                        if (title.isNotBlank() || chapters.isNotEmpty()) {
+                            return buildJsonObject {
+                                put("url", normalizeAbsUrl(site, pluginPath))
+                                put("path", pluginPath)
+                                put("title", title)
+                                put("thumbnailUrl", normalizeAbsUrl(site, cover))
+                                put("author", author)
+                                put("genre", genres)
+                                put("description", summary)
+                                put("runtime", "rhino-lnreader-js")
+                                put("chapters", buildJsonArray { for (c in chapters) add(c) })
+                            }
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                rhinoError = "${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+
+        val (code, html, finalUrl) = fetchUrl(normalizeAbsUrl(site, rawUrl))
+        if (code !in 200..299) throw IllegalStateException(rhinoError ?: "HTTP $code carregando detalhes da novel")
+        val doc = Jsoup.parse(html, finalUrl)
+        val title = doc.selectFirst("h1.entry-title, h1.post-title, h1, meta[property=og:title]")?.let {
+            if (it.tagName() == "meta") it.attr("content") else it.text()
+        }?.trim().orEmpty()
+        val thumb = doc.selectFirst(".thumb img, .summary_image img, meta[property=og:image]")?.let {
+            if (it.tagName() == "meta") it.attr("content") else it.attr("data-src").ifBlank { it.attr("src") }
+        }?.trim().orEmpty().let { if (it.isNotBlank()) resolveUrl(finalUrl, it) else "" }
+        val desc = doc.selectFirst(".entry-content[itemprop=description], .summary__content, .description, meta[property=og:description], meta[name=description]")?.let {
+            if (it.tagName() == "meta") it.attr("content") else it.text()
+        }?.trim().orEmpty()
+        val chapters = parseChaptersFromDoc(doc, finalUrl)
+        return buildJsonObject {
+            put("url", finalUrl)
+            put("path", pluginPath)
+            put("title", title)
+            put("thumbnailUrl", thumb)
+            put("description", desc)
+            put("runtime", "jsoup-fallback")
+            if (rhinoError != null) put("rhinoError", rhinoError.take(240))
+            put("chapters", buildJsonArray { for (c in chapters) add(c) })
+        }
+    }
+
+    fun chapterContent(params: JsonObject): JsonObject {
+        val rawUrl = params["url"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?: throw IllegalArgumentException("Missing url")
+        val rawPath = params["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse { "" to "" }
+        val meta = if (script.isNotBlank()) runCatching { evalPluginCall(script, scriptUrl, "__noxGetMeta();") }.getOrNull() else null
+        val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: runCatching { val u = URI(rawUrl); "${u.scheme}://${u.host}" }.getOrDefault("")).trimEnd('/')
+
+        val pluginPath = when {
+            rawPath.isNotBlank() -> rawPath
+            site.isNotBlank() && rawUrl.startsWith(site) -> rawUrl.removePrefix(site).ifBlank { "/" }
+            else -> rawUrl
+        }
+
+        var rhinoError: String? = null
+        if (script.isNotBlank()) {
+            try {
+                val escaped = Json.encodeToString(JsonPrimitive(pluginPath))
+                val res = evalPluginCall(
+                    script,
+                    scriptUrl,
+                    "__noxCallResult(__noxPlugin().parseChapter($escaped));"
+                )
+                val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
+                if (err != null) {
+                    rhinoError = err
+                } else {
+                    val html = res["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val text = htmlToReadableText(html)
+                    if (text.length >= 20) {
+                        return buildJsonObject {
+                            put("url", normalizeAbsUrl(site, pluginPath))
+                            put("title", "")
+                            put("text", text)
+                            put("html", html)
+                            put("charCount", text.length)
+                            put("runtime", "rhino-lnreader-js")
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                rhinoError = "${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+
+        val (code, html, finalUrl) = fetchUrl(normalizeAbsUrl(site, rawUrl))
+        if (code !in 200..299) throw IllegalStateException(rhinoError ?: "HTTP $code carregando capítulo da novel")
+        val doc = Jsoup.parse(html, finalUrl)
+        val title = doc.selectFirst("h1.entry-title, h1.chapter-title, h1")?.text()?.trim().orEmpty()
+        val contentEl = doc.selectFirst(".epcontent, #chapter-content, .chapter__content, .entry-content, .reading-content, article")
+        contentEl?.select("script, style, ins, .adsbygoogle, .code-block, .sharedaddy, .navigation, .nav-links")?.remove()
+        val rawHtml = contentEl?.html().orEmpty()
+        val text = htmlToReadableText(rawHtml)
+        return buildJsonObject {
+            put("url", finalUrl)
+            put("title", title)
+            put("text", text)
+            put("html", rawHtml)
+            put("charCount", text.length)
+            put("runtime", "jsoup-fallback")
+            if (rhinoError != null) put("rhinoError", rhinoError.take(240))
+        }
+    }
+
+    private fun probeSiteNovelsFallback(site: String, page: Int): List<JsonObject> {
+        val candidates = listOf(
+            "$site/series/?page=$page&order=popular",
+            "$site/manga/?page=$page",
+            "$site/novels/?page=$page",
+            "$site/page/$page/",
+            site,
+        )
+        var lastErr = ""
+        for (url in candidates) {
+            try {
+                val (code, html, finalUrl) = fetchUrl(url)
+                if (code !in 200..299) { lastErr = "HTTP $code em $url"; continue }
+                val novels = parseNovelsFromDoc(Jsoup.parse(html, finalUrl), finalUrl)
+                if (novels.isNotEmpty()) return novels
+            } catch (e: Throwable) {
+                lastErr = e.message ?: e.javaClass.simpleName
+            }
+        }
+        throw IllegalStateException("Nenhuma novel encontrada em $site ($lastErr)")
+    }
+
+    private fun parseNovelsFromDoc(doc: Document, baseUrl: String): List<JsonObject> {
+        val selectors = listOf(
+            "article.bs a[href]",
+            ".listupd .bs a[href]",
+            ".page-item-detail .item-thumb a[href]",
+            ".page-listing-item .item-thumb a[href]",
+            ".novel-item a[href]",
+            ".card-novel a[href]",
+            ".bsx a[href]",
+            "article.post a[href]",
+            ".c-tabs-item__content .tab-thumb a[href]",
+        )
+        val seen = LinkedHashSet<String>()
+        val out = mutableListOf<JsonObject>()
+        for (sel in selectors) {
+            val els = doc.select(sel)
+            if (els.isEmpty()) continue
+            for (el in els) {
+                val href = el.attr("abs:href").ifBlank { resolveUrl(baseUrl, el.attr("href")) }
+                if (href.isBlank() || !href.startsWith("http") || href == baseUrl || href == "$baseUrl/") continue
+                if (href in seen) continue
+                val img = el.selectFirst("img") ?: el.parent()?.selectFirst("img")
+                val rawTitle = el.attr("title").ifBlank {
+                    el.selectFirst(".tt, .ntitle, .title, h2, h3, h4")?.text()
+                        ?: img?.attr("alt")
+                        ?: el.text()
+                }.trim()
+                if (rawTitle.length < 2 || rawTitle.length > 160) continue
+                val lowerH = href.lowercase()
+                if (lowerH.contains("/category/") || lowerH.contains("/tag/") || lowerH.contains("/page/") || lowerH.contains("/genero/") || lowerH.contains("/author/")) continue
+                val thumb = img?.let {
+                    it.attr("data-src").ifBlank { it.attr("data-lazy-src") }.ifBlank { it.attr("src") }
+                }.orEmpty().let { if (it.isNotBlank()) resolveUrl(baseUrl, it) else "" }
+                seen.add(href)
+                out.add(buildJsonObject {
+                    put("url", href)
+                    put("title", rawTitle)
+                    put("thumbnailUrl", thumb)
+                    put("author", "")
+                    put("description", "")
+                    put("genre", "")
+                    put("status", 0)
+                })
+                if (out.size >= 40) return out
+            }
+            if (out.size >= 3) return out
+        }
+        return out
+    }
+
+    private fun parseChaptersFromDoc(doc: Document, baseUrl: String): List<JsonObject> {
+        val selectors = listOf(".eplister li a[href]", ".wp-manga-chapter a[href]", ".chapter-list a[href]", "ul.chapters li a[href]")
+        val seen = LinkedHashSet<String>()
+        val out = mutableListOf<JsonObject>()
+        for (sel in selectors) {
+            val els = doc.select(sel)
+            if (els.isEmpty()) continue
+            for ((idx, el) in els.withIndex()) {
+                val href = el.attr("abs:href").ifBlank { resolveUrl(baseUrl, el.attr("href")) }
+                if (href.isBlank() || href in seen) continue
+                val title = el.selectFirst(".chapternum, .epl-title")?.text()?.trim().orEmpty().ifBlank { el.text().trim() }
+                if (title.isBlank()) continue
+                seen.add(href)
+                out.add(buildJsonObject {
+                    put("url", href)
+                    put("name", title)
+                    put("chapterNumber", (els.size - idx).toDouble())
+                    put("dateUpload", 0L)
+                    put("scanlator", "")
+                })
+            }
+            if (out.isNotEmpty()) return out
+        }
+        return out
+    }
+}

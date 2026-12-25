@@ -143,7 +143,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
         }
 
     protected open fun videoListRequest(episode: SEpisode): Request = GET(joinBaseUrl(episode.url), headers)
-    protected abstract fun videoListParse(response: Response): List<Video>
+    protected open fun videoListParse(response: Response): List<Video> = emptyList()
 
     open fun getAnimeUrl(anime: SAnime): String = joinBaseUrl(anime.url)
     open fun getEpisodeUrl(episode: SEpisode): String = joinBaseUrl(episode.url)

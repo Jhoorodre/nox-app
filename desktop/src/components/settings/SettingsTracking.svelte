@@ -1,21 +1,36 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import { onMount } from 'svelte';
   import type { TrackerAccountDto } from '../../lib/types';
+  import NoxSelect from '../ui/NoxSelect.svelte';
+
+  interface CatalogItem {
+    id: string;
+    name: string;
+    desc: string;
+    mediaTypes: string[];
+    authKind: string;
+    oauthHint: string;
+  }
 
   let {
     trackerAccounts,
-    trackerServices,
+    trackerServices = [],
     onReloadTrackers,
     onNotify,
   }: {
     trackerAccounts: TrackerAccountDto[];
-    trackerServices: Array<{ id: string; name: string; desc: string }>;
+    trackerServices?: Array<{ id: string; name: string; desc: string }>;
     onReloadTrackers: () => Promise<void> | void;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   } = $props();
 
-  let editingTracker = $state<{ id: string; name: string; username: string; token: string } | null>(null);
+  let catalog = $state<CatalogItem[]>([]);
+  let oauthPending = $state<{ id: string; name: string; instructions: string; authorizeUrl: string; rawInput: string } | null>(null);
+  let credModal = $state<{ id: string; name: string; username: string; password: string } | null>(null);
+  let tokenModal = $state<{ id: string; name: string; username: string; token: string } | null>(null);
+  let busy = $state(false);
   let prefs = $state<Record<string, any>>({
     'track.autoUpdateOnMarkRead': 'ALWAYS',
     'track.autoSyncProgressFromTrackers': true,
@@ -32,17 +47,39 @@
     'track.novelupdatesCustomListMapping': '{}',
   });
 
-  onMount(async () => {
-    for (const k of Object.keys(prefs)) {
-      try {
-        const raw = await invoke<string | null>('get_app_setting', { key: k });
-        if (raw !== null && raw !== undefined) prefs[k] = JSON.parse(raw);
-      } catch {}
-    }
+  const displayServices = $derived(
+    catalog.length > 0
+      ? catalog
+      : trackerServices.map((s) => ({ ...s, mediaTypes: [], authKind: 'token', oauthHint: '' }))
+  );
+
+  onMount(() => {
+    invoke<CatalogItem[]>('tracker_list_catalog').then((c) => (catalog = c)).catch(() => {});
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        const next = { ...prefs };
+        for (const k of Object.keys(next)) {
+          if (all[k] !== undefined) {
+            try { next[k] = JSON.parse(all[k]); } catch {}
+          }
+        }
+        prefs = next;
+      })
+      .catch(() => {});
+
+    let unlisten: (() => void) | undefined;
+    listen<any>('tracker-auth-updated', async (ev) => {
+      const a = ev.payload;
+      oauthPending = null;
+      await onReloadTrackers();
+      onNotify(`${a?.serviceName || 'Rastreador'} conectado${a?.username ? ` como ${a.username}` : ''}!`, 'ok');
+    }).then((fn) => (unlisten = fn)).catch(() => {});
+
+    return () => { unlisten?.(); };
   });
 
   async function save(key: string, val: any) {
-    prefs[key] = val;
+    prefs = { ...prefs, [key]: val };
     try {
       await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) });
     } catch (e) {
@@ -53,21 +90,50 @@
   function trackerFor(id: string) {
     return trackerAccounts.find((a) => a.serviceId === id);
   }
+
+  async function startConnect(svc: CatalogItem) {
+    if (svc.id === 'anilist' || svc.id === 'mal') {
+      busy = true;
+      try {
+        const res = await invoke<any>('tracker_start_oauth', { serviceId: svc.id });
+        oauthPending = {
+          id: svc.id,
+          name: svc.name,
+          instructions: res.instructions,
+          authorizeUrl: res.authorizeUrl,
+          rawInput: '',
+        };
+        onNotify(`Navegador aberto para conectar ${svc.name}.`, 'ok');
+      } catch (e) {
+        onNotify(typeof e === 'string' ? e : 'Falha iniciando OAuth no navegador.', 'err');
+      } finally {
+        busy = false;
+      }
+      return;
+    }
+    if (svc.id === 'kitsu' || svc.id === 'mangaupdates') {
+      credModal = { id: svc.id, name: svc.name, username: '', password: '' };
+      return;
+    }
+    tokenModal = { id: svc.id, name: svc.name, username: '', token: '' };
+  }
 </script>
 
 <div class="surface-card settings-section-card">
   <p class="setting-sub" style="margin:0">
-    Conecte suas contas de rastreamento para sincronizar progresso entre suas obras. Credenciais ficam no cofre local.
+    Conecte suas contas para sincronizar progresso automaticamente. Tokens e credenciais ficam cifrados apenas neste dispositivo.
   </p>
 
-  {#each trackerServices as svc (svc.id)}
+  {#each displayServices as svc (svc.id)}
     {@const acc = trackerFor(svc.id)}
     <div class="chapter-row">
       <div>
         <strong>{svc.name}</strong>
-        <div class="setting-sub">{svc.desc}{acc?.connected ? ` • Conectado${acc.username ? ` como ${acc.username}` : ''}` : ''}</div>
+        <div class="setting-sub">
+          {svc.desc}{svc.oauthHint ? ` • ${svc.oauthHint}` : ''}{acc?.connected ? ` • Conectado${acc.username ? ` como ${acc.username}` : ''}` : ''}
+        </div>
       </div>
-      <div style="display:flex;gap:6px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
         {#if acc?.connected}
           <button type="button" class="btn btn-danger btn-sm" onclick={async () => {
             await invoke('disconnect_tracker_account', { serviceId: svc.id });
@@ -75,29 +141,94 @@
             onNotify(`${svc.name} desconectado.`);
           }}>Desconectar</button>
         {:else}
-          <button type="button" class="btn btn-primary btn-sm" onclick={() => (editingTracker = { id: svc.id, name: svc.name, username: '', token: '' })}>Conectar</button>
+          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onclick={() => startConnect(svc)}>
+            {svc.id === 'anilist' || svc.id === 'mal' ? 'Conectar pelo navegador' : 'Conectar'}
+          </button>
         {/if}
       </div>
     </div>
   {/each}
 
-  {#if editingTracker}
+  {#if oauthPending}
     <div class="surface-card" style="padding:14px;border-color:var(--accent);display:flex;flex-direction:column;gap:10px">
-      <strong>Conectar {editingTracker.name}</strong>
-      <input class="nox-input" placeholder="Usuário / perfil" bind:value={editingTracker.username} />
-      <input class="nox-input" type="password" placeholder="Token OAuth / API (opcional para vínculo local)" bind:value={editingTracker.token} />
+      <strong>Autorizando {oauthPending.name} pelo navegador</strong>
+      <div class="setting-sub">{oauthPending.instructions}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-tonal btn-sm" onclick={() => invoke('open_external_url', { url: oauthPending!.authorizeUrl }).catch(() => {})}>
+          Abrir navegador novamente
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => { navigator.clipboard?.writeText(oauthPending!.authorizeUrl); onNotify('Link copiado!', 'ok'); }}>
+          Copiar link
+        </button>
+      </div>
+      <input class="nox-input" placeholder="Ou cole aqui a URL de retorno (#access_token=...) ou token" bind:value={oauthPending.rawInput} />
       <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingTracker = null)}>Cancelar</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (oauthPending = null)}>Fechar</button>
+        <button type="button" class="btn btn-accent btn-sm" disabled={busy || !oauthPending.rawInput.trim()} onclick={async () => {
+          if (!oauthPending) return;
+          busy = true;
+          try {
+            const res = await invoke<any>('tracker_complete_token', {
+              serviceId: oauthPending.id,
+              serviceName: oauthPending.name,
+              rawInput: oauthPending.rawInput,
+              usernameHint: null,
+            });
+            onNotify(`${res.serviceName} conectado${res.username ? ` como ${res.username}` : ''}!`, 'ok');
+            oauthPending = null;
+            await onReloadTrackers();
+          } catch (e) {
+            onNotify(typeof e === 'string' ? e : 'Token inválido.', 'err');
+          } finally { busy = false; }
+        }}>Validar e conectar</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if credModal}
+    <div class="surface-card" style="padding:14px;border-color:var(--accent);display:flex;flex-direction:column;gap:10px">
+      <strong>Entrar em {credModal.name}</strong>
+      <input class="nox-input" placeholder="E-mail ou usuário" bind:value={credModal.username} />
+      <input class="nox-input" type="password" placeholder="Senha" bind:value={credModal.password} />
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (credModal = null)}>Cancelar</button>
+        <button type="button" class="btn btn-accent btn-sm" disabled={busy} onclick={async () => {
+          if (!credModal) return;
+          busy = true;
+          try {
+            const res = await invoke<any>('tracker_login_credentials', {
+              serviceId: credModal.id,
+              username: credModal.username,
+              password: credModal.password,
+            });
+            onNotify(`${res.serviceName} conectado como ${res.username}!`, 'ok');
+            credModal = null;
+            await onReloadTrackers();
+          } catch (e) {
+            onNotify(typeof e === 'string' ? e : 'Falha no login.', 'err');
+          } finally { busy = false; }
+        }}>Entrar</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if tokenModal}
+    <div class="surface-card" style="padding:14px;border-color:var(--accent);display:flex;flex-direction:column;gap:10px">
+      <strong>Conectar {tokenModal.name}</strong>
+      <input class="nox-input" placeholder="Usuário / perfil / URL do servidor" bind:value={tokenModal.username} />
+      <input class="nox-input" type="password" placeholder="Token OAuth / API key" bind:value={tokenModal.token} />
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (tokenModal = null)}>Cancelar</button>
         <button type="button" class="btn btn-accent btn-sm" onclick={async () => {
-          if (!editingTracker) return;
+          if (!tokenModal) return;
           await invoke('save_tracker_account', {
-            serviceId: editingTracker.id,
-            serviceName: editingTracker.name,
-            username: editingTracker.username,
-            token: editingTracker.token || null,
+            serviceId: tokenModal.id,
+            serviceName: tokenModal.name,
+            username: tokenModal.username,
+            token: tokenModal.token || null,
           });
-          onNotify(`${editingTracker.name} conectado localmente!`);
-          editingTracker = null;
+          onNotify(`${tokenModal.name} conectado localmente!`, 'ok');
+          tokenModal = null;
           await onReloadTrackers();
         }}>Salvar</button>
       </div>
@@ -109,29 +240,37 @@
 
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Atualizar ao marcar como lido</span></div>
-    <select class="nox-select" value={prefs['track.autoUpdateOnMarkRead']} onchange={(e) => save('track.autoUpdateOnMarkRead', (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="ALWAYS">Sempre</option>
-      <option value="ASK">Perguntar</option>
-      <option value="NEVER">Nunca</option>
-    </select>
+    <NoxSelect
+      value={prefs['track.autoUpdateOnMarkRead']}
+      options={[{ value: 'ALWAYS', label: 'Sempre' }, { value: 'ASK', label: 'Perguntar' }, { value: 'NEVER', label: 'Nunca' }]}
+      onchange={(v) => save('track.autoUpdateOnMarkRead', String(v))}
+    />
   </div>
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Tipo de pontuação AniList</span></div>
-    <select class="nox-select" value={prefs['track.anilistScoreType']} onchange={(e) => save('track.anilistScoreType', (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="POINT_10">0–10</option>
-      <option value="POINT_10_DECIMAL">0.0–10.0</option>
-      <option value="POINT_100">0–100</option>
-      <option value="POINT_5">5 estrelas</option>
-      <option value="POINT_3">Carinhas (3)</option>
-    </select>
+    <NoxSelect
+      value={prefs['track.anilistScoreType']}
+      options={[
+        { value: 'POINT_10', label: '0–10' },
+        { value: 'POINT_10_DECIMAL', label: '0.0–10.0' },
+        { value: 'POINT_100', label: '0–100' },
+        { value: 'POINT_5', label: '5 estrelas' },
+        { value: 'POINT_3', label: 'Carinhas (3)' },
+      ]}
+      onchange={(v) => save('track.anilistScoreType', String(v))}
+    />
   </div>
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Tipo de pontuação MangaBaka</span></div>
-    <select class="nox-select" value={prefs['track.mangabakaScoreType']} onchange={(e) => save('track.mangabakaScoreType', (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="STEP_1">Passo 1</option>
-      <option value="STEP_0_5">Passo 0.5</option>
-      <option value="PERCENT">Porcentagem</option>
-    </select>
+    <NoxSelect
+      value={prefs['track.mangabakaScoreType']}
+      options={[
+        { value: 'STEP_1', label: 'Passo 1' },
+        { value: 'STEP_0_5', label: 'Passo 0.5' },
+        { value: 'PERCENT', label: 'Porcentagem' },
+      ]}
+      onchange={(v) => save('track.mangabakaScoreType', String(v))}
+    />
   </div>
 
   {#each [

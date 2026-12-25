@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   let {
     t,
@@ -42,12 +43,14 @@
   });
 
   onMount(async () => {
-    for (const k of Object.keys(prefs)) {
-      try {
-        const raw = await invoke<string | null>('get_app_setting', { key: k });
-        if (raw !== null && raw !== undefined) prefs[k] = JSON.parse(raw);
-      } catch {}
-    }
+    try {
+      const all = await invoke<Record<string, string>>('get_all_app_settings');
+      for (const k of Object.keys(prefs)) {
+        if (all[k] !== undefined) {
+          try { prefs[k] = JSON.parse(all[k]); } catch {}
+        }
+      }
+    } catch {}
   });
 
   async function save(key: string, val: any) {
@@ -85,11 +88,15 @@
       <span class="pref-title">Modo de proteção +18</span>
       <span class="pref-sub">Escolha como ocultar obras adultas</span>
     </div>
-    <select class="nox-select" value={prefs['discord.nsfwProtectionMode']} onchange={(e) => save('discord.nsfwProtectionMode', (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="HIDE_COMPLETELY">Ocultar completamente</option>
-      <option value="GENERIC_STATUS">Status genérico (Lendo)</option>
-      <option value="BLUR_COVER">Ocultar somente capa</option>
-    </select>
+    <NoxSelect
+      value={prefs['discord.nsfwProtectionMode']}
+      options={[
+        { value: 'HIDE_COMPLETELY', label: 'Ocultar completamente' },
+        { value: 'GENERIC_STATUS', label: 'Status genérico (Lendo)' },
+        { value: 'BLUR_COVER', label: 'Ocultar somente capa' },
+      ]}
+      onchange={(v) => save('discord.nsfwProtectionMode', String(v))}
+    />
   </div>
 
   <div class="pref-row">
@@ -101,20 +108,28 @@
 
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Estilo da presença</span></div>
-    <select class="nox-select" value={prefs['discord.presenceStyle']} onchange={(e) => save('discord.presenceStyle', (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="NOX_SIGNATURE">Assinatura Nox</option>
-      <option value="MINIMAL">Minimalista</option>
-      <option value="DETAILED">Detalhado</option>
-    </select>
+    <NoxSelect
+      value={prefs['discord.presenceStyle']}
+      options={[
+        { value: 'NOX_SIGNATURE', label: 'Assinatura Nox' },
+        { value: 'MINIMAL', label: 'Minimalista' },
+        { value: 'DETAILED', label: 'Detalhado' },
+      ]}
+      onchange={(v) => save('discord.presenceStyle', String(v))}
+    />
   </div>
 
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Fundo da capa</span></div>
-    <select class="nox-select" value={prefs['discord.coverBackdropStyle']} onchange={(e) => save('discord.coverBackdropStyle', (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="AMBIENT_BLUR">Desfoque ambiente</option>
-      <option value="DARK_SOLID">Preto sólido</option>
-      <option value="PURPLE_GLOW">Brilho Obsidian Purple</option>
-    </select>
+    <NoxSelect
+      value={prefs['discord.coverBackdropStyle']}
+      options={[
+        { value: 'AMBIENT_BLUR', label: 'Desfoque ambiente' },
+        { value: 'DARK_SOLID', label: 'Preto sólido' },
+        { value: 'PURPLE_GLOW', label: 'Brilho Obsidian Purple' },
+      ]}
+      onchange={(v) => save('discord.coverBackdropStyle', String(v))}
+    />
   </div>
 
   {#each [

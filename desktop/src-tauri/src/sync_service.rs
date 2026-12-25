@@ -270,10 +270,39 @@ impl DesktopSyncService {
         &self,
         local_choice: &str,
         remote_choice: &str,
+        remote_peer_id: Option<&str>,
+        remote_platform: Option<&str>,
     ) -> Result<serde_json::Value, String> {
+        // Resolve which peer represents the Android phone vs this desktop PC
+        // regardless of whether desktop or phone initiated the pairing session!
+        let trusted = self.store.list_trusted_peers().unwrap_or_default();
+        let matched_peer = remote_peer_id
+            .and_then(|id| trusted.iter().find(|p| p.device_id == id && !p.revoked))
+            .or_else(|| trusted.iter().find(|p| !p.revoked));
+        let peer_id = remote_peer_id
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| matched_peer.map(|p| p.device_id.clone()))
+            .unwrap_or_else(|| "peer_remote".to_string());
+        let peer_plat = remote_platform
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .or_else(|| matched_peer.map(|p| p.platform.to_ascii_lowercase()))
+            .unwrap_or_else(|| "android".to_string());
+
+        let (android_peer_id, desktop_peer_id, phone_is_b) = if peer_plat == "android" {
+            (peer_id.clone(), self.identity.device_id.clone(), true)
+        } else {
+            (self.identity.device_id.clone(), peer_id.clone(), false)
+        };
+
         let parse = |s: &str| match s.trim().to_lowercase().as_str() {
-            "local" | "pc" | "use_local" | "device_a" => Ok(FirstSyncChoice::PreferDeviceA),
-            "remote" | "phone" | "use_remote" | "device_b" => Ok(FirstSyncChoice::PreferDeviceB),
+            "local" | "pc" | "desktop" | "use_local" | "device_a" => {
+                if phone_is_b { Ok(FirstSyncChoice::PreferDeviceA) } else { Ok(FirstSyncChoice::PreferDeviceB) }
+            }
+            "remote" | "phone" | "celular" | "android" | "use_remote" | "device_b" => {
+                if phone_is_b { Ok(FirstSyncChoice::PreferDeviceB) } else { Ok(FirstSyncChoice::PreferDeviceA) }
+            }
             "merge" | "unificar" | "unify" => Ok(FirstSyncChoice::Unify),
             other => Err(format!("Escolha inválida: {other}")),
         };
@@ -287,7 +316,7 @@ impl DesktopSyncService {
         let da = FirstSyncDecision {
             session_id: sid.clone(),
             peer_a_id: self.identity.device_id.clone(),
-            peer_b_id: "peer_remote".into(),
+            peer_b_id: peer_id.clone(),
             rev_a: self.store.current_lamport().unwrap_or(0).to_string(),
             rev_b: "0".into(),
             scope: FirstSyncScope::FullLibrary,
@@ -296,7 +325,7 @@ impl DesktopSyncService {
         };
         let db = FirstSyncDecision {
             choice: b_choice,
-            decided_by_device: "peer_remote".into(),
+            decided_by_device: peer_id,
             ..da.clone()
         };
         let res = evaluate_bilateral_decision(&da, &db).map_err(|e| e.to_string())?;
@@ -304,6 +333,13 @@ impl DesktopSyncService {
             BilateralResolution::Converged(c) => serde_json::json!({
                 "agreed": true,
                 "resolution": format!("{c:?}"),
+                "preferredPeerId": match c {
+                    FirstSyncChoice::PreferDeviceA => serde_json::Value::String(da.peer_a_id.clone()),
+                    FirstSyncChoice::PreferDeviceB => serde_json::Value::String(da.peer_b_id.clone()),
+                    FirstSyncChoice::Unify => serde_json::Value::Null,
+                },
+                "androidPeerId": android_peer_id,
+                "desktopPeerId": desktop_peer_id,
                 "snapshotId": snap.snapshot_id,
                 "lockedOnDivergence": false,
             }),
@@ -365,4 +401,52 @@ fn uuid_hex_short() -> String {
     let mut b = [0u8; 6];
     rand::rngs::OsRng.fill_bytes(&mut b);
     hex::encode(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn first_sync_prioritizes_android_phone_and_supports_all_3_modes() {
+        let tmp = TempDir::new().unwrap();
+        let svc = DesktopSyncService::open(tmp.path()).unwrap();
+
+        // Mode 1: Priorizar o celular (remote Android peer)
+        let r_phone = svc
+            .evaluate_first_choice("phone", "phone", Some("phone_1"), Some("android"))
+            .unwrap();
+        assert_eq!(r_phone["agreed"], true);
+        assert_eq!(r_phone["preferredPeerId"], "phone_1");
+        assert_eq!(r_phone["androidPeerId"], "phone_1");
+
+        // Mode 2: Priorizar o computador (desktop peer)
+        let r_pc = svc
+            .evaluate_first_choice("pc", "pc", Some("phone_1"), Some("android"))
+            .unwrap();
+        assert_eq!(r_pc["agreed"], true);
+        assert_eq!(r_pc["preferredPeerId"], svc.identity.device_id);
+
+        // Mode 3: Unificar os dispositivos
+        let r_merge = svc
+            .evaluate_first_choice("merge", "merge", Some("phone_1"), Some("android"))
+            .unwrap();
+        assert_eq!(r_merge["agreed"], true);
+        assert!(r_merge["preferredPeerId"].is_null());
+
+        // Divergent choices must block!
+        let r_div = svc
+            .evaluate_first_choice("phone", "pc", Some("phone_1"), Some("android"))
+            .unwrap();
+        assert_eq!(r_div["agreed"], false);
+        assert_eq!(r_div["lockedOnDivergence"], true);
+
+        // When Android happens to be peer A (non-android remote desktop peer B), "phone" STILL selects android!
+        let r_swap = svc
+            .evaluate_first_choice("phone", "phone", Some("desk_2"), Some("windows"))
+            .unwrap();
+        assert_eq!(r_swap["agreed"], true);
+        assert_eq!(r_swap["preferredPeerId"], svc.identity.device_id);
+    }
 }

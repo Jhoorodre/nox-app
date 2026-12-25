@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   let {
     onNotify,
@@ -23,12 +24,14 @@
   });
 
   onMount(async () => {
-    for (const k of Object.keys(prefs)) {
-      try {
-        const raw = await invoke<string | null>('get_app_setting', { key: k });
-        if (raw !== null && raw !== undefined) prefs[k] = JSON.parse(raw);
-      } catch {}
-    }
+    try {
+      const all = await invoke<Record<string, string>>('get_all_app_settings');
+      for (const k of Object.keys(prefs)) {
+        if (all[k] !== undefined) {
+          try { prefs[k] = JSON.parse(all[k]); } catch {}
+        }
+      }
+    } catch {}
   });
 
   async function save(key: string, val: any) {
@@ -46,13 +49,17 @@
 
 <div class="pref-row">
   <div class="pref-copy"><span class="pref-title">Provedor DNS sobre HTTPS</span></div>
-  <select class="nox-select" value={String(prefs['network.dohProvider'])} onchange={(e) => save('network.dohProvider', Number((e.currentTarget as HTMLSelectElement).value))}>
-    <option value="-1">Desativado (sistema)</option>
-    <option value="1">Cloudflare (1.1.1.1)</option>
-    <option value="2">Google (8.8.8.8)</option>
-    <option value="3">AdGuard</option>
-    <option value="4">Quad9</option>
-  </select>
+  <NoxSelect
+    value={prefs['network.dohProvider']}
+    options={[
+      { value: -1, label: 'Desativado (sistema)' },
+      { value: 1, label: 'Cloudflare (1.1.1.1)' },
+      { value: 2, label: 'Google (8.8.8.8)' },
+      { value: 3, label: 'AdGuard' },
+      { value: 4, label: 'Quad9' },
+    ]}
+    onchange={(v) => save('network.dohProvider', Number(v))}
+  />
 </div>
 
 <label style="font-size:13px;color:var(--text-dim)">User-Agent padrão (opcional)
@@ -89,11 +96,15 @@
 ] as [key, label]}
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">{label}</span></div>
-    <select class="nox-select" value={prefs[key]} onchange={(e) => save(key, (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="DISABLED">Ignorar</option>
-      <option value="INCLUDE">Incluir</option>
-      <option value="EXCLUDE">Excluir</option>
-    </select>
+    <NoxSelect
+      value={prefs[key]}
+      options={[
+        { value: 'DISABLED', label: 'Ignorar' },
+        { value: 'INCLUDE', label: 'Incluir' },
+        { value: 'EXCLUDE', label: 'Excluir' },
+      ]}
+      onchange={(v) => save(key, String(v))}
+    />
   </div>
 {/each}
 <div class="pref-row">

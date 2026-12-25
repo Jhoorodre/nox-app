@@ -12,16 +12,25 @@
   let animEnabled = $state(true);
   let particleDensity = $state(42);
   let customDataUrl = $state('');
+  let scrollPaused = $state(false);
 
   $effect(() => {
-    invoke<string | null>('get_app_setting', { key: 'ui.backgroundStyle' }).then((r) => { if (r) bgStyle = JSON.parse(r); }).catch(() => {});
-    invoke<string | null>('get_app_setting', { key: 'ui.backgroundAnimationsEnabled' }).then((r) => { if (r !== null) animEnabled = Boolean(JSON.parse(r)); }).catch(() => {});
-    invoke<string | null>('get_app_setting', { key: 'perf.particleDensity' }).then((r) => { if (r !== null) particleDensity = Number(JSON.parse(r)); }).catch(() => {});
-    invoke<string | null>('get_app_setting', { key: 'ui.customBgPath' }).then(async (r) => {
-      const p = r ? JSON.parse(r) : '';
-      if (p) customDataUrl = await invoke<string>('load_local_image_data_url', { path: p }).catch(() => '');
+    invoke<Record<string, string>>('get_all_app_settings').then(async (all) => {
+      try { if (all['ui.backgroundStyle']) bgStyle = JSON.parse(all['ui.backgroundStyle']); } catch {}
+      try { if (all['ui.backgroundAnimationsEnabled'] !== undefined) animEnabled = Boolean(JSON.parse(all['ui.backgroundAnimationsEnabled'])); } catch {}
+      try { if (all['perf.particleDensity'] !== undefined) particleDensity = Number(JSON.parse(all['perf.particleDensity'])); } catch {}
+      try {
+        const p = all['ui.customBgPath'] ? JSON.parse(all['ui.customBgPath']) : '';
+        if (p) customDataUrl = await invoke<string>('load_local_image_data_url', { path: p }).catch(() => '');
+      } catch {}
     }).catch(() => {});
 
+    let scrollTimer: number | undefined;
+    const onScrollAny = () => {
+      if (!scrollPaused) scrollPaused = true;
+      if (scrollTimer) clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => { scrollPaused = false; }, 150);
+    };
     const onBg = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
       if (typeof d.bgStyle === 'string') bgStyle = d.bgStyle;
@@ -33,9 +42,14 @@
       if (d.key === 'perf.particleDensity') particleDensity = Number(d.value);
       if (d.key === 'perf.bgAnimMode') animEnabled = d.value !== 'DISABLED';
     };
+    window.addEventListener('scroll', onScrollAny, { capture: true, passive: true });
+    window.addEventListener('wheel', onScrollAny, { passive: true });
     window.addEventListener('nox-bg-changed', onBg);
     window.addEventListener('nox-perf-changed', onPerf);
     return () => {
+      if (scrollTimer) clearTimeout(scrollTimer);
+      window.removeEventListener('scroll', onScrollAny, { capture: true } as EventListenerOptions);
+      window.removeEventListener('wheel', onScrollAny);
       window.removeEventListener('nox-bg-changed', onBg);
       window.removeEventListener('nox-perf-changed', onPerf);
     };
@@ -84,7 +98,7 @@
   };
 
   const isCustom = $derived((bgStyle === 'CUSTOM_PNG' || bgStyle === 'CUSTOM_GIF') && Boolean(customDataUrl));
-  const useParticles = $derived(animEnabled && !paused && particleDensity > 0 && bgStyle !== 'NONE' && !bgStyle.startsWith('PNG_'));
+  const useParticles = $derived(animEnabled && !paused && !scrollPaused && particleDensity > 0 && bgStyle !== 'NONE' && !bgStyle.startsWith('PNG_'));
 
   $effect(() => {
     const el = canvas;
@@ -169,5 +183,5 @@
   .nox-custom-bg { position: fixed; inset: 0; background-size: cover; background-position: center; pointer-events: none; z-index: 0; }
   .nox-custom-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.30); pointer-events: none; z-index: 0; }
   .nox-custom-scrim.light { background: rgba(255, 255, 255, 0.45); }
-  .nox-cosmic-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+  .nox-cosmic-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; contain: strict; will-change: auto; }
 </style>

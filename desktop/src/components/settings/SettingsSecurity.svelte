@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   let {
     bridgeInfo,
@@ -21,12 +22,14 @@
   });
 
   onMount(async () => {
-    for (const k of Object.keys(prefs)) {
-      try {
-        const raw = await invoke<string | null>('get_app_setting', { key: k });
-        if (raw !== null && raw !== undefined) prefs[k] = JSON.parse(raw);
-      } catch {}
-    }
+    try {
+      const all = await invoke<Record<string, string>>('get_all_app_settings');
+      for (const k of Object.keys(prefs)) {
+        if (all[k] !== undefined) {
+          try { prefs[k] = JSON.parse(all[k]); } catch {}
+        }
+      }
+    } catch {}
   });
 
   async function save(key: string, val: any) {
@@ -52,22 +55,30 @@
 
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Proteção de tela / janela</span></div>
-    <select class="nox-select" value={prefs['security.secureScreenMode']} onchange={(e) => save('security.secureScreenMode', (e.currentTarget as HTMLSelectElement).value)}>
-      <option value="ALWAYS">Sempre</option>
-      <option value="INCOGNITO">Somente modo anônimo</option>
-      <option value="NEVER">Nunca</option>
-    </select>
+    <NoxSelect
+      value={prefs['security.secureScreenMode']}
+      options={[
+        { value: 'ALWAYS', label: 'Sempre' },
+        { value: 'INCOGNITO', label: 'Somente modo anônimo' },
+        { value: 'NEVER', label: 'Nunca' },
+      ]}
+      onchange={(v) => save('security.secureScreenMode', String(v))}
+    />
   </div>
 
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Bloquear aplicativo após inatividade</span></div>
-    <select class="nox-select" value={String(prefs['security.lockAppAfterMinutes'])} onchange={(e) => save('security.lockAppAfterMinutes', Number((e.currentTarget as HTMLSelectElement).value))}>
-      <option value="0">Nunca</option>
-      <option value="1">1 minuto</option>
-      <option value="5">5 minutos</option>
-      <option value="15">15 minutos</option>
-      <option value="30">30 minutos</option>
-    </select>
+    <NoxSelect
+      value={prefs['security.lockAppAfterMinutes']}
+      options={[
+        { value: 0, label: 'Nunca' },
+        { value: 1, label: '1 minuto' },
+        { value: 5, label: '5 minutos' },
+        { value: 15, label: '15 minutos' },
+        { value: 30, label: '30 minutos' },
+      ]}
+      onchange={(v) => save('security.lockAppAfterMinutes', Number(v))}
+    />
   </div>
 
   <div class="pref-row">

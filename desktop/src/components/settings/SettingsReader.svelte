@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   interface Props {
     onNotify: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
@@ -74,15 +75,17 @@
   }
 
   $effect(() => {
-    for (const k of Object.keys(stateMap)) {
-      invoke<string | null>('get_app_setting', { key: k })
-        .then((raw) => {
-          if (raw !== null && raw !== undefined) {
-            stateMap = { ...stateMap, [k]: JSON.parse(raw) };
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        const next = { ...stateMap };
+        for (const k of Object.keys(next)) {
+          if (all[k] !== undefined) {
+            try { next[k] = JSON.parse(all[k]); } catch {}
           }
-        })
-        .catch(() => {});
-    }
+        }
+        stateMap = next;
+      })
+      .catch(() => {});
   });
 
   const zonePreviewLabel = $derived(
@@ -98,21 +101,31 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Modo de leitura padrão</span></div>
-      <select class="nox-select" value={stateMap['reader.mode']} onchange={(e) => save('reader.mode', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="rtl">Paginado (Direita → Esquerda)</option>
-        <option value="ltr">Paginado (Esquerda → Direita)</option>
-        <option value="vertical">Vertical paginado</option>
-        <option value="webtoon">Webtoon contínuo</option>
-        <option value="continuous_vertical">Vertical contínuo</option>
-        <option value="double">Página dupla</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.mode']}
+        options={[
+          { value: 'rtl', label: 'Paginado (Direita → Esquerda)' },
+          { value: 'ltr', label: 'Paginado (Esquerda → Direita)' },
+          { value: 'vertical', label: 'Vertical paginado' },
+          { value: 'webtoon', label: 'Webtoon contínuo' },
+          { value: 'continuous_vertical', label: 'Vertical contínuo' },
+          { value: 'double', label: 'Página dupla' },
+        ]}
+        onchange={(v) => save('reader.mode', String(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Auto Webtoon</span><span class="pref-sub">Detecta automaticamente tiras verticais longas</span></div><button class="nox-switch" class:on={stateMap['reader.autoWebtoon']} onclick={() => save('reader.autoWebtoon', !stateMap['reader.autoWebtoon'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Velocidade da animação de zoom (duplo clique)</span></div>
-      <select class="nox-select" value={String(stateMap['reader.doubleTapAnimSpeed'])} onchange={(e) => save('reader.doubleTapAnimSpeed', Number((e.currentTarget as HTMLSelectElement).value))}>
-        <option value="1">Nenhuma</option><option value="250">Rápida</option><option value="500">Normal</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.doubleTapAnimSpeed']}
+        options={[
+          { value: 1, label: 'Nenhuma' },
+          { value: 250, label: 'Rápida' },
+          { value: 500, label: 'Normal' },
+        ]}
+        onchange={(v) => save('reader.doubleTapAnimSpeed', Number(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar modo de leitura ao abrir</span></div><button class="nox-switch" class:on={stateMap['reader.showReadingMode']} onclick={() => save('reader.showReadingMode', !stateMap['reader.showReadingMode'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar zonas de clique ao iniciar</span></div><button class="nox-switch" class:on={stateMap['reader.navOverlayOnStart']} onclick={() => save('reader.navOverlayOnStart', !stateMap['reader.navOverlayOnStart'])}></button></div>
@@ -125,9 +138,16 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Cor de fundo do leitor</span></div>
-      <select class="nox-select" value={stateMap['reader.theme']} onchange={(e) => save('reader.theme', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="black">Preto AMOLED</option><option value="gray">Cinza escuro</option><option value="white">Branco</option><option value="auto">Automático</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.theme']}
+        options={[
+          { value: 'black', label: 'Preto AMOLED' },
+          { value: 'gray', label: 'Cinza escuro' },
+          { value: 'white', label: 'Branco' },
+          { value: 'auto', label: 'Automático' },
+        ]}
+        onchange={(v) => save('reader.theme', String(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Tela cheia ao abrir capítulo</span></div><button class="nox-switch" class:on={stateMap['reader.fullscreen']} onclick={() => save('reader.fullscreen', !stateMap['reader.fullscreen'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar número da página e progresso</span></div><button class="nox-switch" class:on={stateMap['reader.showPageNumber']} onclick={() => save('reader.showPageNumber', !stateMap['reader.showPageNumber'])}></button></div>
@@ -156,27 +176,59 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Zonas de clique</span><span class="pref-sub">{zonePreviewLabel}</span></div>
-      <select class="nox-select" value={stateMap['reader.pagerNavMode']} onchange={(e) => save('reader.pagerNavMode', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="default">Padrão</option><option value="l_shape">Formato L</option><option value="kindle">Kindle</option><option value="edge">Bordas</option><option value="right_left">Esquerda e direita</option><option value="disabled">Desativado</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.pagerNavMode']}
+        options={[
+          { value: 'default', label: 'Padrão' },
+          { value: 'l_shape', label: 'Formato L' },
+          { value: 'kindle', label: 'Kindle' },
+          { value: 'edge', label: 'Bordas' },
+          { value: 'right_left', label: 'Esquerda e direita' },
+          { value: 'disabled', label: 'Desativado' },
+        ]}
+        onchange={(v) => save('reader.pagerNavMode', String(v))}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Inverter zonas de clique</span></div>
-      <select class="nox-select" value={stateMap['reader.pagerTapInvert']} onchange={(e) => save('reader.pagerTapInvert', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="NONE">Não inverter</option><option value="HORIZONTAL">Horizontal</option><option value="VERTICAL">Vertical</option><option value="BOTH">Ambos</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.pagerTapInvert']}
+        options={[
+          { value: 'NONE', label: 'Não inverter' },
+          { value: 'HORIZONTAL', label: 'Horizontal' },
+          { value: 'VERTICAL', label: 'Vertical' },
+          { value: 'BOTH', label: 'Ambos' },
+        ]}
+        onchange={(v) => save('reader.pagerTapInvert', String(v))}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Escala / Ajuste da imagem</span></div>
-      <select class="nox-select" value={stateMap['reader.imageScaleType']} onchange={(e) => save('reader.imageScaleType', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="fit_screen">Ajustar à tela</option><option value="fit_width">Ajustar à largura</option><option value="fit_height">Ajustar à altura</option><option value="original">Tamanho original</option><option value="stretch">Esticar</option><option value="smart_fit">Ajuste inteligente</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.imageScaleType']}
+        options={[
+          { value: 'fit_screen', label: 'Ajustar à tela' },
+          { value: 'fit_width', label: 'Ajustar à largura' },
+          { value: 'fit_height', label: 'Ajustar à altura' },
+          { value: 'original', label: 'Tamanho original' },
+          { value: 'stretch', label: 'Esticar' },
+          { value: 'smart_fit', label: 'Ajuste inteligente' },
+        ]}
+        onchange={(v) => save('reader.imageScaleType', String(v))}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Posição inicial do zoom</span></div>
-      <select class="nox-select" value={stateMap['reader.zoomStart']} onchange={(e) => save('reader.zoomStart', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="auto">Automático</option><option value="left">Esquerda</option><option value="right">Direita</option><option value="center">Centro</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.zoomStart']}
+        options={[
+          { value: 'auto', label: 'Automático' },
+          { value: 'left', label: 'Esquerda' },
+          { value: 'right', label: 'Direita' },
+          { value: 'center', label: 'Centro' },
+        ]}
+        onchange={(v) => save('reader.zoomStart', String(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Recortar bordas brancas</span></div><button class="nox-switch" class:on={stateMap['reader.cropBorders']} onclick={() => save('reader.cropBorders', !stateMap['reader.cropBorders'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Zoom automático em paisagem</span></div><button class="nox-switch" class:on={stateMap['reader.landscapeZoom']} onclick={() => save('reader.landscapeZoom', !stateMap['reader.landscapeZoom'])}></button></div>
@@ -193,9 +245,16 @@
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Inverter zonas Webtoon</span></div>
-      <select class="nox-select" value={stateMap['reader.webtoonTapInvert']} onchange={(e) => save('reader.webtoonTapInvert', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="NONE">Não inverter</option><option value="HORIZONTAL">Horizontal</option><option value="VERTICAL">Vertical</option><option value="BOTH">Ambos</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.webtoonTapInvert']}
+        options={[
+          { value: 'NONE', label: 'Não inverter' },
+          { value: 'HORIZONTAL', label: 'Horizontal' },
+          { value: 'VERTICAL', label: 'Vertical' },
+          { value: 'BOTH', label: 'Ambos' },
+        ]}
+        onchange={(v) => save('reader.webtoonTapInvert', String(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Recortar bordas (Webtoon)</span></div><button class="nox-switch" class:on={stateMap['reader.cropBordersWebtoon']} onclick={() => save('reader.cropBordersWebtoon', !stateMap['reader.cropBordersWebtoon'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Zoom por duplo clique (Webtoon)</span></div><button class="nox-switch" class:on={stateMap['reader.webtoonDoubleTapZoom']} onclick={() => save('reader.webtoonDoubleTapZoom', !stateMap['reader.webtoonDoubleTapZoom'])}></button></div>
@@ -210,9 +269,14 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Posição da barra de navegação de páginas</span></div>
-      <select class="nox-select" value={stateMap['reader.seekbarPos']} onchange={(e) => save('reader.seekbarPos', (e.currentTarget as HTMLSelectElement).value)}>
-        <option value="VERTICAL_RIGHT">Vertical à direita</option><option value="HORIZONTAL_BOTTOM">Horizontal inferior</option>
-      </select>
+      <NoxSelect
+        value={stateMap['reader.seekbarPos']}
+        options={[
+          { value: 'VERTICAL_RIGHT', label: 'Vertical à direita' },
+          { value: 'HORIZONTAL_BOTTOM', label: 'Horizontal inferior' },
+        ]}
+        onchange={(v) => save('reader.seekbarPos', String(v))}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical à esquerda</span></div><button class="nox-switch" class:on={stateMap['reader.verticalNavOnLeft']} onclick={() => save('reader.verticalNavOnLeft', !stateMap['reader.verticalNavOnLeft'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Piscar tela (modo E-Ink)</span></div><button class="nox-switch" class:on={stateMap['reader.einkFlash']} onclick={() => save('reader.einkFlash', !stateMap['reader.einkFlash'])}></button></div>

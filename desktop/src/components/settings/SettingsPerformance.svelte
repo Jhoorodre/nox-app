@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import type { UiScaleMode } from '../../lib/types';
+  import NoxSelect from '../ui/NoxSelect.svelte';
 
   interface Props {
     uiScaleMode: UiScaleMode;
@@ -28,19 +29,22 @@
   }
 
   $effect(() => {
-    const load = (k: string, fn: (v: any) => void) =>
-      invoke<string | null>('get_app_setting', { key: k }).then((r) => { if (r !== null && r !== undefined) fn(JSON.parse(r)); }).catch(() => {});
-    load('perf.profile', (v) => (profile = v));
-    load('perf.bgAnimMode', (v) => (bgAnimMode = v));
-    load('perf.reducedImageCache', (v) => (reducedImageCache = Boolean(v)));
-    load('perf.lowConcurrency', (v) => (lowConcurrency = Boolean(v)));
-    load('perf.gpuAccel', (v) => (gpuAccel = Boolean(v)));
-    load('perf.reduceMotion', (v) => (reduceMotion = Boolean(v)));
-    load('perf.particleDensity', (v) => (particleDensity = Number(v)));
-    load('perf.pauseMinimized', (v) => (pauseMinimized = Boolean(v)));
-    load('perf.preloadPages', (v) => (preloadPages = Number(v)));
-    load('perf.cacheLimitMb', (v) => (cacheLimitMb = Number(v)));
-    load('perf.bgWorkers', (v) => (bgWorkers = Boolean(v)));
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        const g = (k: string) => { try { return all[k] !== undefined ? JSON.parse(all[k]) : undefined; } catch { return undefined; } };
+        if (g('perf.profile') !== undefined) profile = g('perf.profile');
+        if (g('perf.bgAnimMode') !== undefined) bgAnimMode = g('perf.bgAnimMode');
+        if (g('perf.reducedImageCache') !== undefined) reducedImageCache = Boolean(g('perf.reducedImageCache'));
+        if (g('perf.lowConcurrency') !== undefined) lowConcurrency = Boolean(g('perf.lowConcurrency'));
+        if (g('perf.gpuAccel') !== undefined) gpuAccel = Boolean(g('perf.gpuAccel'));
+        if (g('perf.reduceMotion') !== undefined) reduceMotion = Boolean(g('perf.reduceMotion'));
+        if (g('perf.particleDensity') !== undefined) particleDensity = Number(g('perf.particleDensity'));
+        if (g('perf.pauseMinimized') !== undefined) pauseMinimized = Boolean(g('perf.pauseMinimized'));
+        if (g('perf.preloadPages') !== undefined) preloadPages = Number(g('perf.preloadPages'));
+        if (g('perf.cacheLimitMb') !== undefined) cacheLimitMb = Number(g('perf.cacheLimitMb'));
+        if (g('perf.bgWorkers') !== undefined) bgWorkers = Boolean(g('perf.bgWorkers'));
+      })
+      .catch(() => {});
   });
 
   function setProfile(p: string) {
@@ -65,21 +69,33 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Perfil de desempenho</span><span class="pref-sub">Equilibra fluidez visual e consumo de RAM/CPU/GPU</span></div>
-      <select class="nox-select" value={profile} onchange={(e) => setProfile((e.currentTarget as HTMLSelectElement).value)}>
-        <option value="AUTO">Automático</option>
-        <option value="MAX_PERFORMANCE">Desempenho máximo</option>
-        <option value="BALANCED">Equilibrado</option>
-        <option value="VISUAL_QUALITY">Qualidade visual</option>
-        <option value="CUSTOM">Personalizado</option>
-      </select>
+      <NoxSelect
+        value={profile}
+        options={[
+          { value: 'AUTO', label: 'Automático' },
+          { value: 'MAX_PERFORMANCE', label: 'Desempenho máximo' },
+          { value: 'BALANCED', label: 'Equilibrado' },
+          { value: 'VISUAL_QUALITY', label: 'Qualidade visual' },
+          { value: 'CUSTOM', label: 'Personalizado' },
+        ]}
+        onchange={(v) => setProfile(String(v))}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Escala da interface</span><span class="pref-sub">Ativa: {Math.round(effectiveUiScale * 100)}%</span></div>
-      <select class="nox-select" value={uiScaleMode} onchange={(e) => onUiScaleChange((e.currentTarget as HTMLSelectElement).value as UiScaleMode)}>
-        <option value="auto">Automático</option>
-        <option value="100">100%</option><option value="110">110%</option><option value="125">125%</option>
-        <option value="150">150%</option><option value="175">175%</option><option value="200">200%</option>
-      </select>
+      <NoxSelect
+        value={uiScaleMode}
+        options={[
+          { value: 'auto', label: 'Automático' },
+          { value: '100', label: '100%' },
+          { value: '110', label: '110%' },
+          { value: '125', label: '125%' },
+          { value: '150', label: '150%' },
+          { value: '175', label: '175%' },
+          { value: '200', label: '200%' },
+        ]}
+        onchange={(v) => onUiScaleChange(String(v) as UiScaleMode)}
+      />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Aceleração gráfica (GPU)</span><span class="pref-sub">Recomendado para transições em 60/120 Hz</span></div><button class="nox-switch" class:on={gpuAccel} onclick={() => { gpuAccel = !gpuAccel; save('perf.gpuAccel', gpuAccel); }}></button></div>
   </div>
@@ -88,9 +104,15 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Modo de animação de fundo</span></div>
-      <select class="nox-select" value={bgAnimMode} onchange={(e) => { bgAnimMode = (e.currentTarget as HTMLSelectElement).value; profile = 'CUSTOM'; save('perf.profile', 'CUSTOM'); save('perf.bgAnimMode', bgAnimMode); }}>
-        <option value="DISABLED">Desativado</option><option value="REDUCED">Reduzido</option><option value="FULL">Completo</option>
-      </select>
+      <NoxSelect
+        value={bgAnimMode}
+        options={[
+          { value: 'DISABLED', label: 'Desativado' },
+          { value: 'REDUCED', label: 'Reduzido' },
+          { value: 'FULL', label: 'Completo' },
+        ]}
+        onchange={(v) => { bgAnimMode = String(v); profile = 'CUSTOM'; save('perf.profile', 'CUSTOM'); save('perf.bgAnimMode', bgAnimMode); }}
+      />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Densidade de partículas ({particleDensity})</span></div>

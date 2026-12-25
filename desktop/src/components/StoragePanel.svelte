@@ -23,6 +23,32 @@
   let pendingPath = $state('');
   let selectedMode = $state<MigrationMode>('migrate_move');
   let lastMigration = $state<MigrationResultDto | null>(null);
+  let cacheStats = $state<{
+    coversBytes: number; coversCount: number;
+    iconsBytes: number; iconsCount: number;
+    pagesBytes: number; pagesCount: number;
+    tempBytes: number; tempCount: number;
+    ramCoversBytes: number; ramPagesBytes: number;
+    metadataEntries: number; totalBytes: number;
+  } | null>(null);
+
+  async function refreshCacheStats() {
+    cacheStats = await invoke<any>('cache_get_stats').catch(() => null);
+  }
+
+  async function clearCache(category: string, label: string) {
+    try {
+      const freed = await invoke<number>('cache_clear', { category });
+      await refreshCacheStats();
+      onNotify(`Cache de ${label} limpo (${fmtBytes(freed)} liberados). Biblioteca, histórico e downloads preservados.`, 'ok');
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro ao limpar cache.', 'err');
+    }
+  }
+
+  $effect(() => {
+    refreshCacheStats();
+  });
 
   function fmtBytes(b: number): string {
     if (!Number.isFinite(b) || b <= 0) return '0 B';
@@ -238,6 +264,50 @@
       {#if lastMigration}
         <div style="font-size:0.82rem;color:var(--ok);padding:8px 12px;border-radius:10px;background:rgba(16,185,129,0.08)">
           {lastMigration.detail}
+        </div>
+      {/if}
+    </div>
+
+    <div class="surface-card" style="padding:20px;display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <h3 style="margin:0">Cache do aplicativo</h3>
+          <div style="font-size:0.82rem;color:var(--text-dim)">
+            Limpar o cache libera espaço temporário sem apagar biblioteca, histórico, downloads ou contas conectadas.
+          </div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-ghost btn-sm" onclick={refreshCacheStats}>Atualizar</button>
+          <button class="btn btn-danger btn-sm" onclick={() => clearCache('all_cache', 'todo o aplicativo')}>Limpar todo o cache</button>
+        </div>
+      </div>
+      {#if cacheStats}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+          <div style="padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.03);display:flex;flex-direction:column;gap:6px">
+            <span style="font-size:0.75rem;color:var(--text-dim)">Capas ({cacheStats.coversCount})</span>
+            <strong>{fmtBytes(cacheStats.coversBytes)}</strong>
+            <button class="btn btn-ghost btn-sm" onclick={() => clearCache('covers', 'capas')}>Limpar</button>
+          </div>
+          <div style="padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.03);display:flex;flex-direction:column;gap:6px">
+            <span style="font-size:0.75rem;color:var(--text-dim)">Ícones ({cacheStats.iconsCount})</span>
+            <strong>{fmtBytes(cacheStats.iconsBytes)}</strong>
+            <button class="btn btn-ghost btn-sm" onclick={() => clearCache('icons', 'ícones')}>Limpar</button>
+          </div>
+          <div style="padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.03);display:flex;flex-direction:column;gap:6px">
+            <span style="font-size:0.75rem;color:var(--text-dim)">Páginas ({cacheStats.pagesCount})</span>
+            <strong>{fmtBytes(cacheStats.pagesBytes)}</strong>
+            <button class="btn btn-ghost btn-sm" onclick={() => clearCache('pages', 'páginas')}>Limpar</button>
+          </div>
+          <div style="padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.03);display:flex;flex-direction:column;gap:6px">
+            <span style="font-size:0.75rem;color:var(--text-dim)">Metadados / Catálogos</span>
+            <strong>{cacheStats.metadataEntries} entrada(s)</strong>
+            <button class="btn btn-ghost btn-sm" onclick={() => clearCache('metadata', 'metadados')}>Limpar</button>
+          </div>
+          <div style="padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.03);display:flex;flex-direction:column;gap:6px">
+            <span style="font-size:0.75rem;color:var(--text-dim)">Temporários ({cacheStats.tempCount})</span>
+            <strong>{fmtBytes(cacheStats.tempBytes)}</strong>
+            <button class="btn btn-ghost btn-sm" onclick={() => clearCache('temp', 'temporários')}>Limpar</button>
+          </div>
         </div>
       {/if}
     </div>

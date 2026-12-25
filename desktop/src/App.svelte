@@ -46,6 +46,8 @@
   import StatusState from './components/StatusState.svelte';
   import SourceSettingsModal from './components/SourceSettingsModal.svelte';
   import MangaReader from './components/MangaReader.svelte';
+  import NovelReader from './components/NovelReader.svelte';
+  import NoxSelect from './components/ui/NoxSelect.svelte';
   import StoragePanel from './components/StoragePanel.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import TrackerModal from './components/TrackerModal.svelte';
@@ -163,9 +165,38 @@
   let readerBrightness = $state(100);
   let readerContrast = $state(100);
 
-  // Video Player
+  // Video Player (Immersive full-window overlay state)
   let playerOpenUrl = $state('');
   let playerOpenTitle = $state('');
+  let playerEpisodeName = $state('');
+  let playerEpisodeUrl = $state('');
+  let playerWorkUrl = $state('');
+  let playerSourcePkg = $state('');
+  let playerSourceId = $state('');
+  let playerCoverUrl = $state('');
+  let playerStartSec = $state(0);
+  let playerHeaders = $state<Record<string, string>>({});
+  let playerVideoOptions = $state<Array<{ url: string; quality?: string; headers?: Record<string, string> }>>([]);
+  let playerEpisodes = $state<Array<{ url: string; name: string; episodeNumber?: number }>>([]);
+
+  // Light Novel Reader state (Rhino 1.8.0 LNReader JS runtime)
+  let novelReaderOpen = $state(false);
+  let novelChapterText = $state('');
+  let novelChapterTitle = $state('');
+  let novelChapterUrl = $state('');
+  let novelScrollRatio = $state(0);
+  let novelRuntimeLabel = $state('');
+  let novelLoading = $state(false);
+
+  // History UX state
+  let historySearch = $state('');
+  let historyCtxItem = $state<HistoryEntry | null>(null);
+  let historyScrollTop = 0;
+
+  function activeNovelPluginUrl(): string {
+    const ext = installed.find((e) => e.pkgName === activeExtPkg || e.sources.some((s) => s.id === activeSourceId));
+    return ext?.repoUrl || ext?.jarPath || '';
+  }
 
   // Downloads queue (chapters/episodes ONLY — ext installs stay in extInstallTasks!)
   let downloads = $state<DownloadTask[]>([]);
@@ -834,8 +865,14 @@
           .catch(() => {});
       }
     } else if (activeTab === 'history' || (activeTab === 'updates' && layout === 'Yōkai')) {
-      invoke<HistoryEntry[]>('list_reading_history', { contentType: null })
-        .then((v) => (historyItems = v))
+      const targetType = activeTab === 'history' ? mediaTab : null;
+      invoke<HistoryEntry[]>('list_reading_history', { contentType: targetType })
+        .then((v) => {
+          historyItems = v;
+          if (activeTab === 'history' && scrollEl && historyScrollTop > 0) {
+            requestAnimationFrame(() => { if (scrollEl) scrollEl.scrollTop = historyScrollTop; });
+          }
+        })
         .catch(() => {});
     }
   });
@@ -1059,19 +1096,22 @@
     await runSourceSearch();
   }
 
-  async function fetchCoverLazy(url: string | undefined) {
-    if (!url || !activeExtPkg || !activeSourceId || coverCache[url]) return;
+  async function fetchCoverLazy(url: string | undefined, pkgOverride?: string, srcOverride?: string) {
+    const pkg = pkgOverride || activeExtPkg;
+    const sid = srcOverride || activeSourceId;
+    if (!url || !sid || coverCache[url]) return;
+    if (url.startsWith('noxcover://') || url.includes('noxcover.localhost')) {
+      coverCache = { ...coverCache, [url]: url };
+      return;
+    }
     try {
-      const img = await invoke<any>('fetch_cover_image', {
-        pkgName: activeExtPkg,
-        sourceId: activeSourceId,
+      const protoUrl = await invoke<string>('resolve_cover_url', {
+        pkgName: pkg || '',
+        sourceId: sid,
         url,
       });
-      if (img?.dataBase64) {
-        coverCache = {
-          ...coverCache,
-          [url]: `data:${img.mime};base64,${img.dataBase64}`,
-        };
+      if (protoUrl) {
+        coverCache = { ...coverCache, [url]: protoUrl };
       }
     } catch {}
   }
@@ -1082,7 +1122,17 @@
     searchLoading = true;
     searchError = null;
     try {
-      if (mediaTab === 'anime') {
+      const extObj = installed.find((e) => e.pkgName === activeExtPkg);
+      const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
+      if (isNovel) {
+        const pluginUrl = extObj?.repoUrl || '';
+        const baseSite = extObj?.sources?.[0]?.baseUrl || '';
+        const res: any = browseQuery.trim()
+          ? await invoke('novel_search', { pluginUrl, site: baseSite, query: browseQuery, page: 1 })
+          : await invoke('novel_popular', { pluginUrl, site: baseSite, page: 1 });
+        searchResults = res?.novels ?? [];
+        novelRuntimeLabel = res?.runtime || '';
+      } else if (mediaTab === 'anime') {
         const res: any = await invoke('anime_search', {
           pkgName: activeExtPkg,
           sourceId: activeSourceId,
@@ -1099,11 +1149,11 @@
         });
         searchResults = res?.mangas ?? [];
       }
-      // Fetch ALL covers in gentle parallel batches (no 12-cover cap!)
+      // Fetch covers in gentle parallel batches via binary noxcover:// protocol
       const urls = searchResults.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache[u]);
       (async () => {
-        for (let i = 0; i < urls.length; i += 4) {
-          await Promise.all(urls.slice(i, i + 4).map((u) => fetchCoverLazy(u)));
+        for (let i = 0; i < urls.length; i += 6) {
+          await Promise.all(urls.slice(i, i + 6).map((u) => fetchCoverLazy(u)));
         }
       })();
     } catch (e) {
@@ -1124,6 +1174,22 @@
     busy = true;
     if (work.thumbnailUrl) fetchCoverLazy(work.thumbnailUrl);
     try {
+      const extObj = installed.find((e) => e.pkgName === activeExtPkg);
+      const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
+      if (isNovel) {
+        const det: any = await invoke('novel_details', {
+          pluginUrl: extObj?.repoUrl || '',
+          url: work.url,
+          path: work.path || null,
+        });
+        if (det) {
+          selectedWork = { ...work, ...det, thumbnailUrl: det.thumbnailUrl || work.thumbnailUrl };
+          workChapters = Array.isArray(det.chapters) ? det.chapters : [];
+          novelRuntimeLabel = det.runtime || '';
+          if (selectedWork.thumbnailUrl) fetchCoverLazy(selectedWork.thumbnailUrl);
+        }
+        return;
+      }
       const details: any = mediaTab === 'anime'
         ? await invoke('anime_details', {
             pkgName: activeExtPkg,
@@ -1197,7 +1263,7 @@
       url: work.url,
       title: work.title || 'Sem título',
       author: work.author || null,
-      coverUrl: coverCache[work.thumbnailUrl] || work.thumbnailUrl || null,
+      coverUrl: coverRefForDb(work.thumbnailUrl),
       category: 'Default',
       favorite: true,
       chaptersRead: 0,
@@ -1208,7 +1274,61 @@
     notify('Adicionado à biblioteca!');
   }
 
-  async function openChapter(ch: any) {
+  function coverRefForDb(rawUrl: string | undefined): string | null {
+    if (!rawUrl) return null;
+    const cached = coverCache[rawUrl];
+    if (cached && (cached.startsWith('noxcover://') || cached.includes('noxcover.localhost'))) {
+      const key = cached.split('/').pop() || '';
+      if (key) return `noxcover://${key}`;
+    }
+    return rawUrl.startsWith('data:') ? null : rawUrl;
+  }
+
+  async function openChapter(ch: any, resumePageIdx = 0, resumePosSec = 0) {
+    const extObj = installed.find((e) => e.pkgName === activeExtPkg);
+    const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
+
+    if (isNovel) {
+      novelLoading = true;
+      novelReaderOpen = true;
+      novelChapterTitle = ch.name || '';
+      novelChapterUrl = ch.url;
+      novelScrollRatio = resumePosSec;
+      novelChapterText = '';
+      try {
+        const res: any = await invoke('novel_chapter_content', {
+          pluginUrl: extObj?.repoUrl || '',
+          url: ch.url,
+          path: ch.path || null,
+        });
+        novelChapterText = res?.text || '';
+        novelRuntimeLabel = res?.runtime || '';
+        if (!incognitoMode && selectedWork?.title && selectedWork?.url) {
+          invoke('record_reading_history', {
+            item: {
+              contentType: 'novel',
+              mangaTitle: selectedWork.title,
+              mangaUrl: selectedWork.url,
+              chapterName: ch.name || '',
+              chapterUrl: ch.url,
+              sourcePkg: activeExtPkg,
+              sourceId: activeSourceId,
+              coverUrl: coverRefForDb(selectedWork.thumbnailUrl),
+              pageIndex: 0,
+              positionSec: resumePosSec,
+              durationSec: 1,
+              readAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
+        }
+      } catch (e) {
+        notify(typeof e === 'string' ? e : 'Falha ao carregar capítulo da novel.', 'err');
+      } finally {
+        novelLoading = false;
+      }
+      return;
+    }
+
     if (mediaTab === 'anime') {
       busy = true;
       try {
@@ -1217,33 +1337,39 @@
           sourceId: activeSourceId,
           url: ch.url,
         });
-        const vids: any[] = res?.videos ?? [];
-        const playable = vids.find((v) => v?.url);
+        const vids: any[] = (res?.videos ?? []).filter((v: any) => v?.url);
+        const playable = vids[0];
         if (!playable) {
           notify('Nenhum servidor de vídeo disponível para este episódio.', 'err');
           return;
         }
-        playerOpenUrl = playable.url;
-        playerOpenTitle = `${selectedWork?.title || ''} — ${ch.name || ''}`;
-        if (!incognitoMode) {
-          invoke('record_reading_history', {
-            item: {
-              contentType: 'anime',
-              mangaTitle: selectedWork?.title || '',
-              mangaUrl: selectedWork?.url || '',
-              chapterName: ch.name || '',
-              chapterUrl: ch.url,
-              sourcePkg: activeExtPkg,
-              sourceId: activeSourceId,
-              coverUrl: coverCache[selectedWork?.thumbnailUrl] || selectedWork?.thumbnailUrl || null,
-              pageIndex: 0,
-              readAt: new Date().toISOString(),
-            },
-          }).catch(() => {});
+        // Check saved episode progress if caller didn't supply explicit start
+        let startSec = resumePosSec;
+        if (!startSec && selectedWork?.url) {
+          const saved = await invoke<any>('get_chapter_progress', {
+            contentType: 'anime',
+            sourcePkg: activeExtPkg,
+            mangaUrl: selectedWork.url,
+            chapterUrl: ch.url,
+          }).catch(() => null);
+          if (saved?.positionSec && saved.positionSec > 5 && (!saved.durationSec || saved.positionSec / saved.durationSec < 0.92)) {
+            startSec = saved.positionSec;
+          }
         }
-        activeTab = 'more';
-        moreSection = 'settings';
-        settingsCategory = 'player';
+        // Launch TRUE full-window immersive player (NEVER navigate to Settings -> Player!)
+        // History is ONLY recorded inside VideoPlayer's onPlaybackStarted AFTER mpv_load succeeds!
+        playerOpenUrl = playable.url;
+        playerOpenTitle = selectedWork?.title || activeSourceName || 'Anime';
+        playerEpisodeName = ch.name || '';
+        playerEpisodeUrl = ch.url;
+        playerWorkUrl = selectedWork?.url || '';
+        playerSourcePkg = activeExtPkg;
+        playerSourceId = activeSourceId;
+        playerCoverUrl = coverRefForDb(selectedWork?.thumbnailUrl) || '';
+        playerStartSec = startSec;
+        playerHeaders = playable.headers || {};
+        playerVideoOptions = vids.map((v: any) => ({ url: v.url, quality: v.quality, headers: v.headers || {} }));
+        playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
       } catch (e) {
         notify(typeof e === 'string' ? e : 'Falha ao extrair vídeo do episódio.', 'err');
       } finally {
@@ -1251,8 +1377,19 @@
       }
       return;
     }
+
     activeChapter = ch;
-    readerPageIdx = 0;
+    let initPage = resumePageIdx;
+    if (!initPage && selectedWork?.url) {
+      const saved = await invoke<any>('get_chapter_progress', {
+        contentType: 'manga',
+        sourcePkg: activeExtPkg,
+        mangaUrl: selectedWork.url,
+        chapterUrl: ch.url,
+      }).catch(() => null);
+      if (saved?.pageIndex && saved.pageIndex > 0) initPage = saved.pageIndex;
+    }
+    readerPageIdx = initPage;
     readerPages = [];
     readerImgSrc = '';
     chapterOpening = true;
@@ -1266,18 +1403,20 @@
         chapterName: ch.name || '',
       });
       readerPages = Array.isArray(list) ? list : Array.isArray(list?.pages) ? list.pages : [];
-      if (!incognitoMode) {
+      if (!incognitoMode && selectedWork?.title && selectedWork?.url) {
         invoke('record_reading_history', {
           item: {
-            contentType: mediaTab,
-            mangaTitle: selectedWork?.title || '',
-            mangaUrl: selectedWork?.url || '',
+            contentType: 'manga',
+            mangaTitle: selectedWork.title,
+            mangaUrl: selectedWork.url,
             chapterName: ch.name || '',
             chapterUrl: ch.url,
             sourcePkg: activeExtPkg,
             sourceId: activeSourceId,
-            coverUrl: coverCache[selectedWork?.thumbnailUrl] || selectedWork?.thumbnailUrl || null,
-            pageIndex: 0,
+            coverUrl: coverRefForDb(selectedWork.thumbnailUrl),
+            pageIndex: initPage,
+            positionSec: 0,
+            durationSec: 0,
             readAt: new Date().toISOString(),
           },
         }).catch(() => {});
@@ -1288,6 +1427,54 @@
       chapterOpening = false;
       busy = false;
     }
+  }
+
+  async function resumeHistoryEntry(h: HistoryEntry, openDetailsOnly = false) {
+    if (scrollEl) historyScrollTop = scrollEl.scrollTop;
+    activeExtPkg = h.sourcePkg;
+    activeSourceId = h.sourceId;
+    const extObj = installed.find((e) => e.pkgName === h.sourcePkg || e.sources.some((s) => s.id === h.sourceId));
+    activeSourceName = extObj?.name || h.sourcePkg.split('.').pop() || 'Fonte';
+    const targetMedia = (h.contentType === 'anime' || h.contentType === 'novel' ? h.contentType : 'manga') as MediaTab;
+    mediaTab = targetMedia;
+    selectedWork = {
+      title: h.mangaTitle,
+      url: h.mangaUrl,
+      thumbnailUrl: h.coverUrl || '',
+      coverUrl: h.coverUrl || '',
+    };
+    if (openDetailsOnly) {
+      activeTab = 'browse';
+      await openWorkDetails(selectedWork);
+      return;
+    }
+    if (targetMedia === 'anime') {
+      busy = true;
+      try {
+        const epsRes: any = await invoke('anime_episodes', { pkgName: h.sourcePkg, sourceId: h.sourceId, url: h.mangaUrl }).catch(() => null);
+        workChapters = Array.isArray(epsRes?.episodes) ? epsRes.episodes : [];
+        await openChapter({ url: h.chapterUrl, name: h.chapterName }, 0, h.positionSec || 0);
+      } finally {
+        busy = false;
+      }
+    } else if (targetMedia === 'novel') {
+      await openChapter({ url: h.chapterUrl, name: h.chapterName }, 0, h.positionSec || 0);
+    } else {
+      await openChapter({ url: h.chapterUrl, name: h.chapterName }, h.pageIndex || 0, 0);
+    }
+  }
+
+  async function deleteHistoryRow(h: HistoryEntry) {
+    await invoke('delete_history_item', {
+      contentType: h.contentType,
+      sourcePkg: h.sourcePkg,
+      mangaUrl: h.mangaUrl,
+    }).catch(() => {});
+    historyItems = historyItems.filter(
+      (x) => !(x.contentType === h.contentType && x.sourcePkg === h.sourcePkg && x.mangaUrl === h.mangaUrl)
+    );
+    historyCtxItem = null;
+    notify('Removido do histórico.');
   }
 
   async function loadReaderPage(i: number) {
@@ -1520,43 +1707,94 @@
           </div>
         {/if}
 
-      <!-- === HISTORY === -->
+      <!-- === HISTORY (strictly isolated by mediaTab, clickable, deduped, contextual menu!) === -->
       {:else if activeTab === 'history'}
-        {#if historyItems.length === 0}
+        {@const isolatedHistory = historyItems.filter((h) => h.contentType === mediaTab && (!historySearch.trim() || h.mangaTitle.toLowerCase().includes(historySearch.trim().toLowerCase()) || h.chapterName.toLowerCase().includes(historySearch.trim().toLowerCase())))}
+        <div class="toolbar-row" style="max-width:860px;margin:0 auto 12px">
+          <div class="search-box" style="flex:1;min-width:220px">
+            <Icon name="search" size={18} />
+            <input type="text" placeholder="Pesquisar no histórico..." bind:value={historySearch} />
+          </div>
+          {#if historyItems.some((h) => h.contentType === mediaTab)}
+            <button type="button" class="btn btn-danger btn-sm" onclick={async () => {
+              await invoke('clear_history', { contentType: mediaTab }).catch(() => {});
+              historyItems = historyItems.filter((h) => h.contentType !== mediaTab);
+              notify('Histórico limpo.');
+            }}>Limpar</button>
+          {/if}
+        </div>
+        {#if isolatedHistory.length === 0}
           <div class="empty-state">
             <div class="empty-icon-ring"><Icon name="history" size={34} /></div>
             <h3>{t.noHistoryTitle}</h3>
-            <p>Suas leituras e episódios assistidos aparecerão automaticamente aqui.</p>
+            <p>Suas leituras e episódios de {mediaTab === 'anime' ? 'anime' : mediaTab === 'novel' ? 'light novel' : 'mangá'} aparecerão aqui.</p>
           </div>
         {:else}
           {@const nowMs = Date.now()}
           {@const dayMs = 86400000}
           {@const groupedHistory = [
-            { label: 'Hoje', items: historyItems.filter((h) => nowMs - new Date(h.readAt).getTime() < dayMs) },
-            { label: 'Ontem', items: historyItems.filter((h) => { const d = nowMs - new Date(h.readAt).getTime(); return d >= dayMs && d < 2 * dayMs; }) },
-            { label: 'Esta semana', items: historyItems.filter((h) => { const d = nowMs - new Date(h.readAt).getTime(); return d >= 2 * dayMs && d < 7 * dayMs; }) },
-            { label: 'Anterior', items: historyItems.filter((h) => nowMs - new Date(h.readAt).getTime() >= 7 * dayMs) },
+            { label: 'Hoje', items: isolatedHistory.filter((h) => nowMs - new Date(h.readAt).getTime() < dayMs) },
+            { label: 'Ontem', items: isolatedHistory.filter((h) => { const d = nowMs - new Date(h.readAt).getTime(); return d >= dayMs && d < 2 * dayMs; }) },
+            { label: 'Esta semana', items: isolatedHistory.filter((h) => { const d = nowMs - new Date(h.readAt).getTime(); return d >= 2 * dayMs && d < 7 * dayMs; }) },
+            { label: 'Anterior', items: isolatedHistory.filter((h) => nowMs - new Date(h.readAt).getTime() >= 7 * dayMs) },
           ].filter((g) => g.items.length > 0)}
           <div class="chapter-list" style="max-width:860px;margin:0 auto">
             {#each groupedHistory as group}
               <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);padding:12px 4px 4px">{group.label}</div>
-              {#each group.items as h}
-                <div class="chapter-row" style="gap:12px;align-items:center">
-                  <div style="width:42px;height:60px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-2);display:flex;align-items:center;justify-content:center">
-                    {#if h.coverUrl}
+              {#each group.items as h (`${h.contentType}:${h.sourcePkg}:${h.mangaUrl}`)}
+                <div
+                  class="chapter-row history-clickable"
+                  role="button"
+                  tabindex="0"
+                  title="Clique para continuar {mediaTab === 'anime' ? 'assistindo' : 'lendo'}"
+                  onclick={() => resumeHistoryEntry(h, false)}
+                  onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); resumeHistoryEntry(h, false); } }}
+                  oncontextmenu={(e) => { e.preventDefault(); historyCtxItem = h; }}
+                  style="gap:12px;align-items:center;cursor:pointer"
+                >
+                  <div style="width:46px;height:64px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
+                    {#if h.coverUrl && (coverCache[h.coverUrl] || h.coverUrl)}
                       <img src={coverCache[h.coverUrl] || h.coverUrl} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" />
                     {:else}
-                      <Icon name="manga" size={18} />
+                      <Icon name={h.contentType === 'anime' ? 'anime' : h.contentType === 'novel' ? 'novel' : 'manga'} size={18} />
                     {/if}
                   </div>
                   <div style="flex:1;min-width:0">
-                    <strong style="font-size:14px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{h.mangaTitle}</strong>
-                    <div style="font-size:12.5px;color:var(--text-dim)">{h.chapterName}</div>
+                    <strong style="font-size:14.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{h.mangaTitle}</strong>
+                    <div style="font-size:12.5px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                      {h.chapterName}{h.contentType === 'manga' && h.pageIndex > 0 ? ` · pág. ${h.pageIndex + 1}` : ''}{h.contentType === 'anime' && (h.positionSec || 0) > 5 ? ` · ${Math.floor((h.positionSec || 0) / 60)}:${String(Math.floor((h.positionSec || 0) % 60)).padStart(2, '0')}` : ''}
+                    </div>
                   </div>
                   <span style="font-size:12px;color:var(--text-dim);white-space:nowrap">{new Date(h.readAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                  <button type="button" class="icon-btn" title="Detalhes da obra" aria-label="Detalhes da obra" onclick={(e) => { e.stopPropagation(); resumeHistoryEntry(h, true); }}>
+                    <Icon name="info" size={16} />
+                  </button>
+                  <button type="button" class="icon-btn" title="Remover do histórico" aria-label="Remover do histórico" onclick={(e) => { e.stopPropagation(); deleteHistoryRow(h); }}>
+                    <Icon name="close" size={16} />
+                  </button>
                 </div>
               {/each}
             {/each}
+          </div>
+        {/if}
+
+        {#if historyCtxItem}
+          <div class="modal-backdrop" role="dialog" aria-modal="true" onclick={() => (historyCtxItem = null)}>
+            <div class="modal-card" style="max-width:340px" onclick={(e) => e.stopPropagation()}>
+              <div class="modal-head">
+                <h3 style="margin:0;font-size:1rem">{historyCtxItem.mangaTitle}</h3>
+                <button type="button" class="icon-btn" onclick={() => (historyCtxItem = null)}><Icon name="close" size={16} /></button>
+              </div>
+              <button type="button" class="btn btn-primary" onclick={() => { const it = historyCtxItem!; historyCtxItem = null; resumeHistoryEntry(it, false); }}>
+                Continuar {historyCtxItem.contentType === 'anime' ? 'assistindo' : 'lendo'}
+              </button>
+              <button type="button" class="btn btn-tonal" onclick={() => { const it = historyCtxItem!; historyCtxItem = null; resumeHistoryEntry(it, true); }}>
+                Abrir detalhes da obra
+              </button>
+              <button type="button" class="btn btn-danger" onclick={() => deleteHistoryRow(historyCtxItem!)}>
+                Remover do histórico
+              </button>
+            </div>
           </div>
         {/if}
 
@@ -2153,11 +2391,13 @@
               <h3 style="margin:0">{t.smartLangTitle}</h3>
               <textarea class="nox-textarea" rows="3" bind:value={sampleLangText}></textarea>
               <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-                <select class="nox-select" bind:value={targetLangCode}>
-                  {#each LOCALE_LIST as loc}
-                    <option value={loc.code}>{loc.label}</option>
-                  {/each}
-                </select>
+                <NoxSelect
+                  minWidth="170px"
+                  ariaLabel="Idioma de destino"
+                  value={targetLangCode}
+                  options={LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label }))}
+                  onchange={(v) => (targetLangCode = String(v))}
+                />
                 <button class="btn btn-primary" onclick={async () => {
                   langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode });
                 }}>
@@ -2248,17 +2488,95 @@
     </div>
   </main>
 
-  <!-- Inline Video Player Modal (when launched from Anime/Local!) -->
-  {#if playerOpenUrl && !(activeTab === 'more' && moreSection === 'settings' && settingsCategory === 'player')}
-    <div class="modal-backdrop">
-      <div class="modal-card" style="max-width:960px;padding:12px">
-        <VideoPlayer
-          sourceUrl={playerOpenUrl}
-          title={playerOpenTitle}
-          onClose={() => { playerOpenUrl = ''; playerOpenTitle = ''; }}
-        />
-      </div>
-    </div>
+  <!-- True Full-Window Immersive Video Player (hides dock & saves history ONLY after real playback!) -->
+  {#if playerOpenUrl}
+    <VideoPlayer
+      immersive={true}
+      sourceUrl={playerOpenUrl}
+      title={playerOpenTitle}
+      episodeName={playerEpisodeName}
+      initialPositionSec={playerStartSec}
+      headers={playerHeaders}
+      videoOptions={playerVideoOptions}
+      episodes={playerEpisodes}
+      currentEpisodeUrl={playerEpisodeUrl}
+      onSelectEpisode={(ep) => openChapter(ep, 0, 0)}
+      onPlaybackStarted={(durSec) => {
+        if (!incognitoMode && playerWorkUrl && playerOpenTitle && playerEpisodeUrl) {
+          invoke('record_reading_history', {
+            item: {
+              contentType: 'anime',
+              mangaTitle: playerOpenTitle,
+              mangaUrl: playerWorkUrl,
+              chapterName: playerEpisodeName,
+              chapterUrl: playerEpisodeUrl,
+              sourcePkg: playerSourcePkg,
+              sourceId: playerSourceId,
+              coverUrl: playerCoverUrl || null,
+              pageIndex: 0,
+              positionSec: playerStartSec,
+              durationSec: durSec,
+              readAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
+        }
+      }}
+      onProgress={(posSec, durSec) => {
+        if (!incognitoMode && playerWorkUrl && playerEpisodeUrl && durSec > 0) {
+          invoke('upsert_chapter_progress', {
+            progress: {
+              contentType: 'anime',
+              sourcePkg: playerSourcePkg,
+              mangaUrl: playerWorkUrl,
+              chapterUrl: playerEpisodeUrl,
+              chapterName: playerEpisodeName,
+              pageIndex: 0,
+              positionSec: posSec,
+              durationSec: durSec,
+              completed: posSec / durSec >= 0.85,
+              readAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
+        }
+      }}
+      onClose={() => {
+        playerOpenUrl = '';
+        playerOpenTitle = '';
+        playerEpisodeName = '';
+        playerEpisodeUrl = '';
+      }}
+    />
+  {/if}
+
+  <!-- Light Novel Reader Overlay (Rhino 1.8.0 LNReader JS) -->
+  {#if novelReaderOpen}
+    <NovelReader
+      workTitle={selectedWork?.title || activeSourceName}
+      chapterTitle={novelChapterTitle}
+      text={novelChapterText}
+      initialScrollRatio={novelScrollRatio}
+      loading={novelLoading}
+      runtimeLabel={novelRuntimeLabel}
+      onBack={() => { novelReaderOpen = false; }}
+      onProgress={(ratio) => {
+        if (!incognitoMode && selectedWork?.url && novelChapterUrl) {
+          invoke('upsert_chapter_progress', {
+            progress: {
+              contentType: 'novel',
+              sourcePkg: activeExtPkg,
+              mangaUrl: selectedWork.url,
+              chapterUrl: novelChapterUrl,
+              chapterName: novelChapterTitle,
+              pageIndex: 0,
+              positionSec: ratio,
+              durationSec: 1,
+              completed: ratio >= 0.92,
+              readAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
+        }
+      }}
+    />
   {/if}
 
   <!-- Manga & Webtoon Reader Overlay (no max-height compression, full modes, zoom/pan) -->
@@ -2297,7 +2615,25 @@
         initialFit={readerFit}
         initialWidthPct={readerWidthPct}
         onClose={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; }}
-        onPageChange={(i) => { readerPageIdx = i; }}
+        onPageChange={(i) => {
+          readerPageIdx = i;
+          if (!incognitoMode && selectedWork?.url && activeChapter?.url) {
+            invoke('upsert_chapter_progress', {
+              progress: {
+                contentType: 'manga',
+                sourcePkg: activeExtPkg,
+                mangaUrl: selectedWork.url,
+                chapterUrl: activeChapter.url,
+                chapterName: activeChapter.name || '',
+                pageIndex: i,
+                positionSec: 0,
+                durationSec: 0,
+                completed: readerPages.length > 0 && i >= readerPages.length - 1,
+                readAt: new Date().toISOString(),
+              },
+            }).catch(() => {});
+          }
+        }}
         onModeChange={(m, f, w) => {
           readerMode = m;
           readerFit = f;
