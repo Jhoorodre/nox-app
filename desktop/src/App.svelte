@@ -2049,7 +2049,7 @@
           title="Perfil e Vitrine (Nível {profileLevel})"
           aria-label="Perfil e Vitrine"
           onclick={() => (showShowcaseModal = true)}
-          style="width:36px;height:36px;border-radius:999px;background:linear-gradient(145deg,rgba(147,51,234,0.65),rgba(251,191,36,0.35));border:1px solid rgba(251,191,36,0.55);color:#fff;font-weight:800;font-size:0.86rem"
+          style="width:36px;height:36px;border-radius:999px;background:linear-gradient(145deg,#7e22ce,#581c87);border:1px solid rgba(251,191,36,0.75);color:#fff;font-weight:800;font-size:0.86rem"
         >{profileAvatarInitial}</button>
       </div>
     </header>
@@ -2081,7 +2081,7 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
             <button type="button" class="chip" class:active={selectedLibCat === 'ALL'} onclick={() => (selectedLibCat = 'ALL')}>Todas</button>
             {#each libCategories as cat}
-              <button type="button" class="chip" class:active={selectedLibCat === cat} onclick={() => (selectedLibCat = cat)}>{cat}</button>
+              <button type="button" class="chip" class:active={selectedLibCat === cat} onclick={() => (selectedLibCat = cat)}>{cat === 'Default' ? 'Padrão' : cat}</button>
             {/each}
           </div>
         {/if}
@@ -2124,7 +2124,7 @@
                   <div style="width:42px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
                     {#if libSrc}<img src={libSrc} alt={item.title} style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />{:else}{item.title.slice(0, 1).toUpperCase()}{/if}
                   </div>
-                  <div style="flex:1;min-width:0;text-align:start"><strong>{item.title}</strong><div style="font-size:12px;color:var(--text-dim)">{item.category || 'Default'}</div></div>
+                  <div style="flex:1;min-width:0;text-align:start"><strong>{item.title}</strong><div style="font-size:12px;color:var(--text-dim)">{(item.category || 'Default') === 'Default' ? 'Padrão' : item.category}</div></div>
                   {#if libShowUnreadBadge && item.chaptersTotal > item.chaptersRead}<span class="unread-badge" style="position:static">{item.chaptersTotal - item.chaptersRead}</span>{/if}
                 {:else}
                   <div class="cover-wrap">
@@ -2635,17 +2635,18 @@
           {/if}
 
         {:else if browseTab === 'migrate'}
-          {#if libraryItems.length === 0}
+          {@const migrateWorks = libraryItems.filter((it) => it.contentType === mediaTab)}
+          {#if migrateWorks.length === 0}
             <div class="empty-state">
               <div class="empty-icon-ring"><Icon name="swap" size={32} /></div>
               <h3>{t.migrate}</h3>
-              <p>Adicione obras à sua biblioteca para migrá-las entre fontes mantendo histórico e progresso.</p>
+              <p>Adicione obras de {mediaTab === 'anime' ? 'anime' : mediaTab === 'novel' ? 'light novel' : 'mangá'} à sua biblioteca para migrá-las entre fontes mantendo histórico e progresso.</p>
             </div>
           {:else if !migrateSourceWork}
             <div style="display:flex;flex-direction:column;gap:12px">
-              <div class="setting-sub">Selecione uma obra da sua biblioteca para buscar em outras fontes instaladas e migrar preservando histórico, progresso e categorias.</div>
+              <div class="setting-sub">Selecione uma obra de {mediaTab === 'anime' ? 'anime' : mediaTab === 'novel' ? 'light novel' : 'mangá'} da sua biblioteca para buscar em outras fontes instaladas e migrar preservando histórico, progresso e categorias.</div>
               <div class="chapter-list">
-                {#each libraryItems as item (item.stableId)}
+                {#each migrateWorks as item (item.stableId)}
                   <button type="button" class="chapter-row history-clickable" onclick={() => startMigrateForWork(item)}>
                     <div style="width:42px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
                       {#if coverDisplaySrc(item.coverUrl, true)}
@@ -2656,7 +2657,7 @@
                     </div>
                     <div style="flex:1;min-width:0;text-align:start">
                       <strong>{item.title}</strong>
-                      <div style="font-size:12px;color:var(--text-dim)">{resolveSourceName(item.sourceId, item.contentType)} · {item.contentType.toUpperCase()} · {item.category || 'Default'}</div>
+                      <div style="font-size:12px;color:var(--text-dim)">{resolveSourceName(item.sourceId, item.contentType)} · {item.contentType === 'anime' ? 'Anime' : item.contentType === 'novel' ? 'Light Novel' : 'Mangá'} · {(item.category || 'Default') === 'Default' ? 'Padrão' : item.category}</div>
                     </div>
                     <span class="btn btn-tonal btn-sm">Migrar</span>
                   </button>
@@ -3390,7 +3391,7 @@
         {:else}
           {#each duplicateGroups as grp (`${grp.contentType}:${grp.normalizedTitle}`)}
             <div class="surface-card" style="padding:12px;display:flex;flex-direction:column;gap:8px">
-              <div style="font-weight:700">{grp.normalizedTitle} <span class="setting-sub">({grp.contentType} · {grp.items.length} cópias)</span></div>
+              <div style="font-weight:700">{grp.items[0]?.title || grp.normalizedTitle} <span class="setting-sub">({grp.contentType === 'anime' ? 'Anime' : grp.contentType === 'novel' ? 'Light Novel' : 'Mangá'} · {grp.items.length} cópias)</span></div>
               {#each grp.items as dupItem (dupItem.stableId)}
                 <div style="display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap">
                   <div>
@@ -3424,7 +3425,7 @@
         <div class="setting-sub">Migrar <strong>{migrateSourceWork.title}</strong> → <strong>{migrateTarget.item.title}</strong> ({migrateTarget.sourceName})</div>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.progress} /> Preservar progresso de capítulos</label>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.history} /> Preservar histórico</label>
-        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.category} /> Preservar categoria ({migrateSourceWork.category || 'Default'})</label>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.category} /> Preservar categoria ({(migrateSourceWork.category || 'Default') === 'Default' ? 'Padrão' : migrateSourceWork.category})</label>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.trackers} /> Preservar trackers vinculados</label>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.keepOldCopy} /> Manter cópia na fonte original</label>
         <div style="display:flex;gap:8px;justify-content:flex-end">

@@ -448,6 +448,19 @@
   .layout-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; width: 100%; }
   .layout-card { position: relative; text-align: left; padding: 12px; border-radius: 16px; border: 1px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
   .layout-card.selected { border-color: var(--accent); background: rgba(46,16,101,0.55); box-shadow: 0 0 0 1px rgba(251,191,36,0.4); }
+  :global(.app.theme-light) .layout-card.selected {
+    background: #ede9fe;
+    border-color: #6b21a8;
+    color: #160d26;
+    box-shadow: 0 0 0 1px rgba(107, 33, 168, 0.35);
+  }
+  :global(.app.theme-light) .layout-card.selected .lc-desc {
+    color: #4b3b6b;
+  }
+  :global(.app.theme-light) .selected-dot {
+    background: #6b21a8;
+    color: #ffffff;
+  }
   .mini-screen { height: 92px; border-radius: 10px; background: #000; border: 1px solid rgba(255,255,255,0.12); padding: 6px; display: flex; flex-direction: column; gap: 5px; }
   .mini-top { height: 8px; width: 55%; border-radius: 4px; background: rgba(147,51,234,0.55); margin: 0 auto; }
   .mini-grid { flex: 1; display: grid; gap: 4px; }

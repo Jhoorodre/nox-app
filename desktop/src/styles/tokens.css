@@ -120,8 +120,8 @@
   --on-primary-container: #2e1065;
   --secondary: #5b21b6;
   --secondary-container: #ede9fe;
-  --accent: #d97706;
-  --accent-soft: rgba(217, 119, 6, 0.14);
+  --accent: #92400e;
+  --accent-soft: rgba(146, 64, 14, 0.14);
   --on-accent: #ffffff;
   --outline: #7b68a0;
   --outline-variant: rgba(123, 104, 160, 0.25);
@@ -132,7 +132,7 @@
   --ok-container: #d1fae5;
   --shadow-card: 0 6px 20px rgba(46, 16, 101, 0.08);
   --shadow-pop: 0 18px 42px rgba(46, 16, 101, 0.16);
-  --active-color: #b45309;
+  --active-color: #78350f;
   --nav-bg: rgba(232, 224, 246, 0.95);
 }
 
