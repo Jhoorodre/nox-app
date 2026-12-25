@@ -4,8 +4,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.URI
 import java.nio.charset.StandardCharsets
 
 const val NOX_SYNC_PROTOCOL_VERSION = 1
@@ -291,6 +293,61 @@ data class WorkTrackerRecordDto(
 )
 
 @Serializable
+data class SharedPreferencesPatchDto(
+    val entries: Map<String, JsonElement> = emptyMap(),
+    val revision: RevisionMetaDto? = null,
+)
+
+@Serializable
+data class ResumeStartMsg(
+    val type: String = "resume_start",
+    @SerialName("protocol_version") val protocolVersion: Int = NOX_SYNC_PROTOCOL_VERSION,
+    @SerialName("sender_device_id") val senderDeviceId: String,
+    @SerialName("client_nonce_b64") val clientNonceB64: String,
+    @SerialName("signature_b64") val signatureB64: String,
+)
+
+@Serializable
+data class DeltaAckPayload(
+    val kind: String = "delta_ack",
+    @SerialName("batch_id") val batchId: String,
+    @SerialName("applied_count") val appliedCount: Long,
+    @SerialName("new_lamport") val newLamport: Long,
+)
+
+@Serializable
+data class MediaManifestPayload(
+    val kind: String = "media_manifest",
+    @SerialName("transfer_id") val transferId: String,
+    @SerialName("relative_path") val relativePath: String,
+    @SerialName("total_size") val totalSize: Long,
+    @SerialName("sha256_hex") val sha256Hex: String,
+)
+
+@Serializable
+data class MediaResumeRequestPayload(
+    val kind: String = "media_resume_request",
+    @SerialName("transfer_id") val transferId: String,
+    val offset: Long,
+)
+
+@Serializable
+data class MediaChunkPayload(
+    val kind: String = "media_chunk",
+    @SerialName("transfer_id") val transferId: String,
+    val offset: Long,
+    @SerialName("data_b64") val dataB64: String,
+    @SerialName("is_last") val isLast: Boolean,
+)
+
+@Serializable
+data class MediaCompletePayload(
+    val kind: String = "media_complete",
+    @SerialName("transfer_id") val transferId: String,
+    @SerialName("verified_sha256") val verifiedSha256: Boolean,
+)
+
+@Serializable
 data class DeltaBatchPayload(
     val kind: String = "delta_batch",
     @SerialName("batch_id") val batchId: String,
@@ -303,13 +360,145 @@ data class DeltaBatchPayload(
     @SerialName("xp_events") val xpEvents: List<XpEventDto> = emptyList(),
     val repos: List<RepoRefDto> = emptyList(),
     val extensions: List<ExtensionRefDto> = emptyList(),
-    val prefs: kotlinx.serialization.json.JsonObject? = null,
+    val prefs: SharedPreferencesPatchDto? = null,
     val selection: SyncCategorySelectionDto? = null,
     val profile: ProfileSyncPayloadDto? = null,
     @SerialName("source_prefs") val sourcePrefs: List<SourcePrefRecordDto> = emptyList(),
     @SerialName("work_trackers") val workTrackers: List<WorkTrackerRecordDto> = emptyList(),
     @SerialName("is_final") val isFinal: Boolean = true,
 )
+
+private val FORBIDDEN_SECRET_SUBSTRINGS = listOf(
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "api_key",
+    "api_hash",
+    "apihash",
+    "oauth",
+    "credential",
+    "cookie",
+    "authorization",
+    "private_key",
+    "keystore",
+    "telegram_session",
+    "tdlib_session",
+    "tdlib_key",
+    "tdlib_hash",
+    "tdlib_phone",
+    "sync_identity_key",
+    "sig=",
+    "x-amz-signature",
+    "__private_",
+    "ocr_pc_server_key",
+    "mymemory_contact_email",
+)
+
+private val TR_SECRET_KEY_REGEX = Regex("(?:^|_)tr_.*_key$")
+
+private val NOX_DOWNLOADS_REGEX = Regex(
+    """^(?:/storage/emulated/\d+|/sdcard|/storage/[^/]+)/(?:Android/data/[^/]+/files/)?(?:[^/]+/)?downloads(/.*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+private val NOX_PROFILE_REGEX = Regex(
+    """^(?:(?:/storage/emulated/\d+|/sdcard|/storage/[^/]+)(?:/Android/data/[^/]+/files)?(?:/[^/]+)?|/data/(?:user/\d+|data)/[^/]+/files)/(?:showcase|profile)(/.*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+private val NOX_BACKUPS_REGEX = Regex(
+    """^(?:/storage/emulated/\d+|/sdcard|/storage/[^/]+)/(?:Android/data/[^/]+/files/)?(?:[^/]+/)?(?:autobackup|backups?)(/.*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+private val NOX_BASE_REGEX = Regex(
+    """^(?:/storage/emulated/\d+|/sdcard|/storage/[^/]+)/(?:Android/data/[^/]+/files(?:/(?:Project[ _-]?Nox|Nox|Mihon|Tachiyomi|Aniyomi))?|(?:Project[ _-]?Nox|Nox|Mihon|Tachiyomi|Aniyomi))(/.*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+private val ANDROID_GENERIC_STORAGE_REGEX = Regex(
+    """^(?:/storage/emulated/\d+|/sdcard|/data/(?:user/\d+|data)/[^/]+/files)(/.*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+
+fun isForbiddenSecretKey(key: String): Boolean {
+    val lower = key.lowercase()
+    return FORBIDDEN_SECRET_SUBSTRINGS.any { lower.contains(it) } ||
+        TR_SECRET_KEY_REGEX.containsMatchIn(lower)
+}
+
+/**
+ * Filters a preference map so secrets/credentials never cross Nox Sync boundaries,
+ * while preserving non-secret AI model/endpoint preferences (e.g. `openai_model`, `gemini_model`).
+ */
+fun sanitizeSharedPrefs(map: Map<String, JsonElement>): Map<String, JsonElement> =
+    map.filterKeys { !isForbiddenSecretKey(it) }
+
+/**
+ * Sanitizes a repository URL before syncing across devices: rejects embedded userinfo
+ * and non-HTTP(S) schemes, strips fragment and signed/secret query parameters.
+ */
+fun sanitizeRepoUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "https" && scheme != "http") return null
+    if (!uri.rawUserInfo.isNullOrEmpty()) return null
+    val keptQuery = uri.rawQuery
+        ?.split('&')
+        ?.filter { kv ->
+            if (kv.isBlank()) return@filter false
+            val k = kv.substringBefore('=').lowercase()
+            !isForbiddenSecretKey(k) && k != "expires" && k != "signature" && k != "sig"
+        }
+        ?.takeIf { it.isNotEmpty() }
+        ?.joinToString("&")
+    return runCatching {
+        URI(scheme, uri.rawAuthority, uri.rawPath, keptQuery, null).toString()
+    }.getOrNull()
+}
+
+/**
+ * Normalizes Android filesystem / `file://` Nox paths into portable `{nox_*}` tokens
+ * so raw `/storage/emulated/0/...` or app-private paths never leak to desktop peers.
+ */
+fun normalizeCrossPlatformPath(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val decoded = if (trimmed.startsWith("file://", ignoreCase = true)) {
+        runCatching { URI(trimmed).path }.getOrNull()?.takeIf { it.isNotEmpty() } ?: trimmed
+    } else {
+        trimmed
+    }
+    val slash = decoded.replace('\\', '/')
+    fun formatToken(token: String, suffix: String): String {
+        val cleanSuffix = if (suffix == "/") "" else suffix
+        return "$token$cleanSuffix"
+    }
+    NOX_DOWNLOADS_REGEX.matchEntire(slash)?.let { return formatToken("{nox_downloads}", it.groupValues[1]) }
+    NOX_PROFILE_REGEX.matchEntire(slash)?.let { return formatToken("{nox_profile}", it.groupValues[1]) }
+    NOX_BACKUPS_REGEX.matchEntire(slash)?.let { return formatToken("{nox_backups}", it.groupValues[1]) }
+    NOX_BASE_REGEX.matchEntire(slash)?.let { return formatToken("{nox_base}", it.groupValues[1]) }
+    ANDROID_GENERIC_STORAGE_REGEX.matchEntire(slash)?.let { return formatToken("{nox_base}", it.groupValues[1]) }
+    return trimmed
+}
+
+/**
+ * Matches Rust `nox_core_domain::normalize_relative_or_abs_url` for consistent WorkKey identity.
+ */
+fun normalizeSyncUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val uri = runCatching { URI(trimmed) }.getOrNull()
+    if (uri != null && !uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) {
+        val scheme = uri.scheme.lowercase()
+        val host = uri.host.lowercase()
+        val path = uri.rawPath.orEmpty().trimEnd('/').ifEmpty { "/" }
+        val portPart = if (uri.port != -1) ":${uri.port}" else ""
+        val queryPart = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        return "$scheme://$host$portPart$path$queryPart"
+    }
+    val noFrag = trimmed.substringBefore('#')
+    return noFrag.trimEnd('/').ifEmpty { "/" }
+}
 
 val noxSyncJson = Json {
     ignoreUnknownKeys = true

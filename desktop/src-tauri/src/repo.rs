@@ -9,6 +9,10 @@ use tokio::sync::Semaphore;
 use url::Url;
 
 pub const MAX_CATALOG_BYTES: usize = 25 * 1024 * 1024;
+const MAX_APK_BYTES: u64 = 100 * 1024 * 1024;
+const APK_RETRY_BACKOFFS: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
+const SNIPPET_MAX_CHARS: usize = 120;
+const GIT_LFS_POINTER_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/v1";
 static SHARED_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
 static ICON_SEM: OnceLock<Semaphore> = OnceLock::new();
 
@@ -289,16 +293,63 @@ pub fn validate_repo_url(raw: &str) -> Result<Url, String> {
     let parsed = Url::parse(trimmed).map_err(|e| format!("URL inválida: {e}"))?;
     match parsed.scheme() {
         "https" => Ok(parsed),
-        "http" => {
-            let host = parsed.host_str().unwrap_or("");
-            if host == "127.0.0.1" || host == "localhost" {
-                Ok(parsed)
-            } else {
-                Err("Somente URLs HTTPS são permitidas (HTTP restrito a localhost/127.0.0.1 em testes).".into())
-            }
-        }
-        other => Err(format!("Esquema de URL não suportado: {other}")),
+        other => Err(format!(
+            "Esquema de URL não suportado ({other}): somente URLs HTTPS são permitidas."
+        )),
     }
+}
+
+fn sanitize_url_for_error(url: &Url) -> String {
+    let scheme = url.scheme();
+    let host = url.host_str().unwrap_or("<sem-host>");
+    let path = url.path();
+    if let Some(port) = url.port() {
+        format!("{scheme}://{host}:{port}{path}")
+    } else {
+        format!("{scheme}://{host}{path}")
+    }
+}
+
+fn declared_content_length(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let encoding = headers
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+    if matches!(encoding.as_deref(), Some(enc) if !enc.is_empty() && enc != "identity") {
+        return None;
+    }
+    headers
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+fn dedup_extensions(exts: Vec<RepoExtension>) -> Vec<RepoExtension> {
+    let mut index_by_pkg: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(exts.len());
+    let mut out: Vec<RepoExtension> = Vec::with_capacity(exts.len());
+    for mut ext in exts {
+        let trimmed_pkg = ext.pkg_name.trim().to_string();
+        if trimmed_pkg.is_empty() {
+            continue;
+        }
+        ext.pkg_name = trimmed_pkg;
+        if let Some(&idx) = index_by_pkg.get(&ext.pkg_name) {
+            let existing = &out[idx];
+            let replace = ext.version_code > existing.version_code
+                || (ext.version_code == existing.version_code
+                    && ((existing.apk_url.trim().is_empty() && !ext.apk_url.trim().is_empty())
+                        || (existing.apk_url.trim().is_empty() == ext.apk_url.trim().is_empty()
+                            && ext.sources.len() > existing.sources.len())));
+            if replace {
+                out[idx] = ext;
+            }
+        } else {
+            index_by_pkg.insert(ext.pkg_name.clone(), out.len());
+            out.push(ext);
+        }
+    }
+    out
 }
 
 pub fn shared_http_client() -> Result<reqwest::Client, String> {
@@ -348,6 +399,11 @@ async fn get_with_retry(client: &reqwest::Client, url: &Url) -> Result<reqwest::
 }
 
 async fn read_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if let Some(len) = declared_content_length(resp.headers()) {
+        if len > max_bytes as u64 {
+            return Err(format!("Resposta excede limite de {} MiB.", max_bytes / (1024 * 1024)));
+        }
+    }
     let mut out = Vec::new();
     while let Some(chunk) = resp
         .chunk()
@@ -577,7 +633,16 @@ pub async fn fetch_catalog_for_media(
     let client = build_http_client(timeout_sec)?;
     let resp = get_with_retry(&client, &parsed).await?;
     if !resp.status().is_success() {
-        return Err(format!("HTTP {} ao buscar repositório.", resp.status().as_u16()));
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("ausente");
+        return Err(format!(
+            "HTTP {} (MIME: {ct}) ao buscar repositório {}.",
+            resp.status().as_u16(),
+            sanitize_url_for_error(resp.url())
+        ));
     }
     let raw = read_bounded(resp, MAX_CATALOG_BYTES).await?;
     let payload = maybe_decompress_gzip(&raw)?;
@@ -603,7 +668,11 @@ pub async fn fetch_catalog_for_media(
                     .map(|n| {
                         let lang = canonicalize_lang(&n.lang);
                         let pkg = format!("novel.{}", n.id.trim().replace('/', "."));
-                        let vc = n.version.split('.').filter_map(|p| p.parse::<i64>().ok()).fold(0i64, |acc, x| acc * 100 + x);
+                        let vc = n
+                            .version
+                            .split('.')
+                            .filter_map(|p| p.parse::<i64>().ok())
+                            .fold(0i64, |acc, x| acc.saturating_mul(100).saturating_add(x));
                         RepoExtension {
                             name: if n.name.is_empty() { n.id.clone() } else { n.name.clone() },
                             pkg_name: pkg.clone(),
@@ -626,6 +695,7 @@ pub async fn fetch_catalog_for_media(
                         }
                     })
                     .collect();
+                let extensions = dedup_extensions(extensions);
                 let count = extensions.len();
                 return Ok(RepoCatalog {
                     repo_url: parsed.to_string(),
@@ -674,19 +744,21 @@ pub async fn fetch_catalog_for_media(
                                                 read_bounded(v2_resp, MAX_CATALOG_BYTES).await
                                             {
                                                 if let Ok(v2_dec) = maybe_decompress_gzip(&v2_raw) {
-                                                    if let Ok(pb) = PbStore::decode(v2_dec.as_slice())
-                                                    {
-                                                        let (_, _, v2_exts, _) =
-                                                            pb_store_to_extensions(pb, parsed.as_str(), media_type);
-                                                        for ve in v2_exts {
-                                                            if !ve.apk_url.is_empty() {
-                                                                pb_apk_map
-                                                                    .insert(ve.pkg_name.clone(), ve.apk_url);
-                                                            }
-                                                            if !ve.icon_url.is_empty() {
-                                                                pb_icon_map
-                                                                    .insert(ve.pkg_name, ve.icon_url);
-                                                            }
+                                                    let v2_exts = if let Ok(pb) = PbStore::decode(v2_dec.as_slice()) {
+                                                        pb_store_to_extensions(pb, parsed.as_str(), media_type).2
+                                                    } else if let Ok(apb) = AniyomiPbStore::decode(v2_dec.as_slice()) {
+                                                        aniyomi_pb_to_extensions(apb, parsed.as_str()).3
+                                                    } else {
+                                                        Vec::new()
+                                                    };
+                                                    for ve in v2_exts {
+                                                        if !ve.apk_url.is_empty() {
+                                                            pb_apk_map
+                                                                .insert(ve.pkg_name.clone(), ve.apk_url);
+                                                        }
+                                                        if !ve.icon_url.is_empty() {
+                                                            pb_icon_map
+                                                                .insert(ve.pkg_name, ve.icon_url);
                                                         }
                                                     }
                                                 }
@@ -760,6 +832,18 @@ pub async fn fetch_catalog_for_media(
             })
             .collect();
 
+        let mut extensions = dedup_extensions(extensions);
+        let resolved_media = infer_repo_media(
+            parsed.as_str(),
+            &repo_name,
+            "",
+            &signing_key,
+            &extensions,
+            media_type,
+        );
+        for e in &mut extensions {
+            e.media_type = resolved_media.clone();
+        }
         let count = extensions.len();
         return Ok(RepoCatalog {
             repo_url: parsed.to_string(),
@@ -770,7 +854,7 @@ pub async fn fetch_catalog_for_media(
                 "index.min.json + repo.json/index_v2".into()
             },
             signing_key,
-            media_type: media_type.to_string(),
+            media_type: resolved_media,
             extension_count: count,
             extensions,
         });
@@ -780,7 +864,15 @@ pub async fn fetch_catalog_for_media(
         // Check if user pasted repo.json directly
         if let Ok(rj) = serde_json::from_slice::<LegacyRepoJson>(&payload) {
             if let Some(v2) = rj.index_v2 {
-                return Box::pin(fetch_catalog_for_media(&v2, media_type, timeout_sec)).await;
+                let next_url = parsed
+                    .join(v2.trim())
+                    .map_err(|e| format!("URL index_v2 inválida em repo.json: {e}"))?;
+                if next_url.as_str() == parsed.as_str()
+                    || next_url.path().to_ascii_lowercase().ends_with("/repo.json")
+                {
+                    return Err("Referência index_v2 circular ou inválida em repo.json.".into());
+                }
+                return Box::pin(fetch_catalog_for_media(next_url.as_str(), media_type, timeout_sec)).await;
             }
         }
         return Err("Objeto JSON inesperado; informe URL de index.min.json ou index.pb.".into());
@@ -860,6 +952,7 @@ pub async fn fetch_catalog_for_media(
             }
         }
     }
+    let mut extensions = dedup_extensions(extensions);
     if extensions.is_empty() {
         return Err("Catálogo Protobuf não contém extensões válidas.".into());
     }
@@ -961,30 +1054,849 @@ pub async fn fetch_icon_data_url(raw_url: &str, timeout_sec: u64) -> Result<Stri
     fetch_icon_data_url_cached(raw_url, None, timeout_sec).await
 }
 
+struct PartFileGuard {
+    path: std::path::PathBuf,
+    armed: bool,
+}
+
+impl PartFileGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn redact_snippet_secrets(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    let sensitive_keys = ["token=", "sig=", "key=", "secret=", "password=", "auth="];
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let mut next_match: Option<(usize, usize)> = None;
+        for pat in sensitive_keys {
+            if let Some(pos) = lower.find(pat) {
+                if next_match.map_or(true, |(best, _)| pos < best) {
+                    next_match = Some((pos, pat.len()));
+                }
+            }
+        }
+        if let Some((pos, pat_len)) = next_match {
+            out.push_str(&rest[..pos + pat_len]);
+            out.push_str("[redacted]");
+            let after = &rest[pos + pat_len..];
+            let end = after
+                .find(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | '<' | '>' | ',' | ';'))
+                .unwrap_or(after.len());
+            rest = &after[end..];
+        } else {
+            out.push_str(rest);
+            break;
+        }
+    }
+    out
+}
+
+fn sanitize_error_snippet(head: &[u8], content_type: &str) -> Option<String> {
+    if head.is_empty() {
+        return None;
+    }
+    let ct_lower = content_type.to_ascii_lowercase();
+    let looks_text_ct = ct_lower.contains("text/")
+        || ct_lower.contains("json")
+        || ct_lower.contains("xml")
+        || ct_lower.contains("xhtml")
+        || ct_lower.contains("javascript");
+    let first = first_non_ws(head);
+    let looks_text_magic = matches!(first, Some(b'<' | b'{' | b'['))
+        || head.starts_with(GIT_LFS_POINTER_PREFIX)
+        || head
+            .iter()
+            .take(64)
+            .all(|b| b.is_ascii_graphic() || b.is_ascii_whitespace());
+    if !looks_text_ct && !looks_text_magic {
+        return None;
+    }
+    let text = String::from_utf8_lossy(head);
+    let collapsed: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let redacted = redact_snippet_secrets(&collapsed);
+    if redacted.chars().count() <= SNIPPET_MAX_CHARS {
+        Some(redacted)
+    } else {
+        let mut trunc: String = redacted.chars().take(SNIPPET_MAX_CHARS.saturating_sub(3)).collect();
+        trunc.push_str("...");
+        Some(trunc)
+    }
+}
+
+fn is_disguised_text_response(head: &[u8], content_type: &str) -> Option<&'static str> {
+    if head.starts_with(GIT_LFS_POINTER_PREFIX) {
+        return Some("ponteiro Git LFS recebido em vez de APK/ZIP real");
+    }
+    let ct_lower = content_type.to_ascii_lowercase();
+    if ct_lower.contains("text/html") || ct_lower.contains("application/xhtml") {
+        return Some("página HTML recebida em vez de APK/ZIP");
+    }
+    if ct_lower.contains("application/json") {
+        return Some("resposta JSON recebida em vez de APK/ZIP");
+    }
+    if ct_lower.contains("text/plain") || ct_lower.contains("application/xml") || ct_lower.contains("text/xml") {
+        return Some("resposta textual/XML recebida em vez de APK/ZIP");
+    }
+    match first_non_ws(head) {
+        Some(b'<') => Some("conteúdo HTML/XML recebido em vez de APK/ZIP"),
+        Some(b'{') | Some(b'[') => Some("conteúdo JSON recebido em vez de APK/ZIP"),
+        _ => None,
+    }
+}
+
+fn format_download_error(
+    reason: &str,
+    final_url: &str,
+    status: u16,
+    content_type: &str,
+    expected_len: Option<u64>,
+    received: u64,
+    sha256: Option<&str>,
+    head: &[u8],
+) -> String {
+    let magic_hex = hex::encode(&head[..head.len().min(8)]);
+    let len_str = expected_len
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "ausente".into());
+    let mut msg = format!(
+        "Falha ao baixar APK ({reason}): HTTP {status}, MIME: {content_type}, bytes: {received} (Content-Length: {len_str})"
+    );
+    if !magic_hex.is_empty() {
+        msg.push_str(&format!(", magic: {magic_hex}"));
+    }
+    if let Some(sha) = sha256 {
+        msg.push_str(&format!(", sha256: {sha}"));
+    }
+    msg.push_str(&format!(", url: {final_url}"));
+    if let Some(snippet) = sanitize_error_snippet(head, content_type) {
+        msg.push_str(&format!(", trecho: \"{snippet}\""));
+    }
+    msg
+}
+
+fn validate_zip_file_sync(path: &Path, require_apk_entries: bool) -> Result<(), String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|e| format!("erro ao abrir arquivo temporário: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("ZIP/APK corrompido ou Central Directory inválido: {e}"))?;
+    let entry_count = archive.len();
+    if entry_count == 0 {
+        return Err("ZIP/APK vazio (sem entradas no Central Directory)".into());
+    }
+    let mut probe_idx: Option<usize> = None;
+    let mut has_apk_marker = false;
+    for i in 0..entry_count {
+        let Some(name) = archive.name_for_index(i) else {
+            continue;
+        };
+        if !name.ends_with('/') && probe_idx.is_none() {
+            probe_idx = Some(i);
+        }
+        if name == "AndroidManifest.xml" || name == "classes.dex" {
+            has_apk_marker = true;
+            if !name.ends_with('/') {
+                probe_idx = Some(i);
+            }
+            if name == "AndroidManifest.xml" {
+                break;
+            }
+        }
+    }
+    if require_apk_entries && !has_apk_marker {
+        return Err("ZIP válido, mas não contém AndroidManifest.xml nem classes.dex".into());
+    }
+    let check_idx = probe_idx.unwrap_or(0);
+    let mut entry = archive
+        .by_index(check_idx)
+        .map_err(|e| format!("falha ao ler entrada #{check_idx} do ZIP/APK: {e}"))?;
+    let entry_name = entry.name().to_string();
+    if !entry.is_dir() {
+        let max_read = if entry.size() <= 1024 * 1024 {
+            // Read 1 byte past reported uncompressed size so `zip` hits EOF and verifies CRC32.
+            entry.size().saturating_add(1)
+        } else {
+            64 * 1024
+        };
+        let mut limited = (&mut entry).take(max_read);
+        let mut scratch = [0u8; 8192];
+        loop {
+            match limited.read(&mut scratch) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) => return Err(format!("CRC/stream inválido na entrada '{entry_name}': {e}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn atomic_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            if dst.exists() {
+                let _ = std::fs::remove_file(dst);
+            }
+            std::fs::rename(src, dst)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn atomic_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::rename(src, dst)
+}
+
+async fn download_apk_from_url_with_backoff(
+    parsed: Url,
+    dest: &Path,
+    timeout_sec: u64,
+    backoffs: &[Duration],
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+
+    let orig_scheme = parsed.scheme().to_string();
+    let client = build_http_client(timeout_sec)?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| format!("Erro criando diretório: {e}"))?;
+    let file_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download.apk");
+    let require_apk_entries = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("apk"))
+        .unwrap_or(false);
+
+    let max_attempts = backoffs.len() + 1;
+    let mut last_err = String::new();
+
+    for attempt in 0..max_attempts {
+        if attempt > 0 {
+            tokio::time::sleep(backoffs[attempt - 1]).await;
+        }
+        let mut resp = match client
+            .get(parsed.clone())
+            .header(
+                reqwest::header::ACCEPT,
+                "application/vnd.android.package-archive, application/zip, application/octet-stream;q=0.9, */*;q=0.5",
+            )
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!(
+                    "Falha de rede ao baixar APK (tentativa {}/{max_attempts}): {e}, url: {}",
+                    attempt + 1,
+                    sanitize_url_for_error(&parsed)
+                );
+                continue;
+            }
+        };
+
+        let final_url = sanitize_url_for_error(resp.url());
+        if orig_scheme == "https" && resp.url().scheme() != "https" {
+            return Err(format!(
+                "Redirecionamento inseguro bloqueado ({orig_scheme} -> {}) ao baixar APK: {final_url}",
+                resp.url().scheme()
+            ));
+        }
+        let status = resp.status();
+        let status_code = status.as_u16();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "ausente".to_string());
+        let expected_len = declared_content_length(resp.headers());
+
+        if !status.is_success() {
+            let mut err_head = Vec::with_capacity(512);
+            while err_head.len() < 512 {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let need = 512 - err_head.len();
+                        err_head.extend_from_slice(&chunk[..chunk.len().min(need)]);
+                    }
+                    _ => break,
+                }
+            }
+            let received = err_head.len() as u64;
+            let retryable = status_code == 429 || status.is_server_error();
+            let msg = format_download_error(
+                &format!("status HTTP inesperado (tentativa {}/{max_attempts})", attempt + 1),
+                &final_url,
+                status_code,
+                &content_type,
+                expected_len,
+                received,
+                None,
+                &err_head,
+            );
+            if retryable && attempt + 1 < max_attempts {
+                last_err = msg;
+                continue;
+            }
+            return Err(msg);
+        }
+
+        if let Some(exp) = expected_len {
+            if exp > MAX_APK_BYTES {
+                return Err(format_download_error(
+                    "arquivo excede limite de 100 MiB",
+                    &final_url,
+                    status_code,
+                    &content_type,
+                    expected_len,
+                    0,
+                    None,
+                    &[],
+                ));
+            }
+        }
+
+        let nonce = format!("{:016x}", rand::random::<u64>());
+        let part_path = parent.join(format!("{file_name}.part.{nonce}"));
+        let mut part_guard = PartFileGuard::new(part_path.clone());
+        let mut out_file = tokio::fs::File::create(&part_path)
+            .await
+            .map_err(|e| format!("Erro criando arquivo temporário de APK: {e}"))?;
+
+        let mut hasher = Sha256::new();
+        let mut received: u64 = 0;
+        let mut head = Vec::with_capacity(512);
+        let mut stream_err: Option<String> = None;
+
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    let next_total = received.saturating_add(chunk.len() as u64);
+                    if next_total > MAX_APK_BYTES {
+                        return Err(format_download_error(
+                            "arquivo excede limite de 100 MiB",
+                            &final_url,
+                            status_code,
+                            &content_type,
+                            expected_len,
+                            next_total,
+                            None,
+                            &head,
+                        ));
+                    }
+                    if head.len() < 512 {
+                        let need = 512 - head.len();
+                        head.extend_from_slice(&chunk[..chunk.len().min(need)]);
+                    }
+                    hasher.update(&chunk);
+                    if let Err(e) = out_file.write_all(&chunk).await {
+                        return Err(format!("Erro gravando APK temporário: {e}"));
+                    }
+                    received = next_total;
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    stream_err = Some(format!("erro/reset de leitura HTTP: {e}"));
+                    break;
+                }
+            }
+        }
+
+        if let Some(reason) = stream_err {
+            let msg = format_download_error(
+                &format!("{reason} (tentativa {}/{max_attempts})", attempt + 1),
+                &final_url,
+                status_code,
+                &content_type,
+                expected_len,
+                received,
+                None,
+                &head,
+            );
+            if attempt + 1 < max_attempts {
+                last_err = msg;
+                continue;
+            }
+            return Err(msg);
+        }
+
+        if received == 0 {
+            let msg = format_download_error(
+                &format!("resposta vazia/EOF (tentativa {}/{max_attempts})", attempt + 1),
+                &final_url,
+                status_code,
+                &content_type,
+                expected_len,
+                0,
+                None,
+                &[],
+            );
+            if attempt + 1 < max_attempts {
+                last_err = msg;
+                continue;
+            }
+            return Err(msg);
+        }
+
+        if let Some(exp) = expected_len {
+            if received < exp {
+                let sha = hex::encode(hasher.finalize());
+                let msg = format_download_error(
+                    &format!("download truncado/incompleto (tentativa {}/{max_attempts})", attempt + 1),
+                    &final_url,
+                    status_code,
+                    &content_type,
+                    expected_len,
+                    received,
+                    Some(&sha),
+                    &head,
+                );
+                if attempt + 1 < max_attempts {
+                    last_err = msg;
+                    continue;
+                }
+                return Err(msg);
+            }
+        }
+
+        let sha = hex::encode(hasher.finalize());
+        if let Some(reason) = is_disguised_text_response(&head, &content_type) {
+            return Err(format_download_error(
+                reason,
+                &final_url,
+                status_code,
+                &content_type,
+                expected_len,
+                received,
+                Some(&sha),
+                &head,
+            ));
+        }
+
+        if head.len() < 4 || &head[0..2] != b"PK" {
+            return Err(format_download_error(
+                "assinatura mágica não corresponde a APK/ZIP (esperado PK)",
+                &final_url,
+                status_code,
+                &content_type,
+                expected_len,
+                received,
+                Some(&sha),
+                &head,
+            ));
+        }
+
+        out_file
+            .flush()
+            .await
+            .map_err(|e| format!("Erro descarregando buffer do APK temporário: {e}"))?;
+        out_file
+            .sync_all()
+            .await
+            .map_err(|e| format!("Erro sincronizando APK temporário em disco: {e}"))?;
+        drop(out_file);
+
+        let verify_path = part_path.clone();
+        let zip_check = tokio::task::spawn_blocking(move || {
+            validate_zip_file_sync(&verify_path, require_apk_entries)
+        })
+        .await
+        .map_err(|e| format!("Falha na tarefa de validação ZIP: {e}"))?;
+
+        if let Err(reason) = zip_check {
+            return Err(format_download_error(
+                &reason,
+                &final_url,
+                status_code,
+                &content_type,
+                expected_len,
+                received,
+                Some(&sha),
+                &head,
+            ));
+        }
+
+        atomic_replace_file(&part_path, dest)
+            .map_err(|e| format!("Erro promovendo APK temporário para destino final: {e}"))?;
+        part_guard.disarm();
+        return Ok(sha);
+    }
+
+    Err(last_err)
+}
+
+#[cfg(test)]
+pub(crate) async fn download_apk_from_url_inner(
+    parsed: Url,
+    dest: &Path,
+    timeout_sec: u64,
+) -> Result<String, String> {
+    download_apk_from_url_with_backoff(
+        parsed,
+        dest,
+        timeout_sec,
+        &[Duration::from_millis(25), Duration::from_millis(50)],
+    )
+    .await
+}
+
 pub async fn download_apk_to_file(
     raw_url: &str,
     dest: &std::path::Path,
     timeout_sec: u64,
 ) -> Result<String, String> {
     let parsed = validate_repo_url(raw_url)?;
-    let client = build_http_client(timeout_sec)?;
-    let resp = client
-        .get(parsed)
-        .send()
-        .await
-        .map_err(|e| format!("Falha ao baixar APK: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {} ao baixar APK.", resp.status().as_u16()));
-    }
-    let bytes = read_bounded(resp, 100 * 1024 * 1024).await?;
-    if bytes.len() < 4 || &bytes[0..2] != b"PK" {
-        return Err("Arquivo baixado não é um APK/ZIP válido.".into());
-    }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Erro criando diretório: {e}"))?;
-    }
-    std::fs::write(dest, &bytes).map_err(|e| format!("Erro gravando APK: {e}"))?;
+    download_apk_from_url_with_backoff(parsed, dest, timeout_sec, &APK_RETRY_BACKOFFS).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
     use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(&bytes);
-    Ok(hex::encode(hash))
+    use std::io::{Cursor, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use zip::write::SimpleFileOptions;
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            for (name, data) in entries {
+                writer
+                    .start_file(*name, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) {
+        let mut buf = [0u8; 2048];
+        let mut total = Vec::new();
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    total.extend_from_slice(&buf[..n]);
+                    if total.windows(4).any(|w| w == b"\r\n\r\n") || total.len() > 8192 {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    async fn spawn_server<F>(handler: F) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(usize) -> (String, Vec<u8>) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let handler = Arc::new(handler);
+        let handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let idx = hits_srv.fetch_add(1, Ordering::SeqCst);
+                let h = handler.clone();
+                tokio::spawn(async move {
+                    read_http_request(&mut sock).await;
+                    let (headers, body) = h(idx);
+                    let _ = sock.write_all(headers.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                    let _ = sock.flush().await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), hits, handle)
+    }
+
+    fn no_part_files(dir: &Path) -> bool {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains(".part."))
+    }
+
+    #[test]
+    fn validate_repo_url_rejects_http_and_allows_https() {
+        assert!(validate_repo_url("https://example.com/index.pb").is_ok());
+        assert!(validate_repo_url("http://example.com/index.pb").is_err());
+        assert!(validate_repo_url("http://127.0.0.1:8080/ext.apk").is_err());
+        assert!(validate_repo_url("http://localhost:8080/ext.apk").is_err());
+        assert!(validate_repo_url("file:///etc/passwd").is_err());
+    }
+
+    #[tokio::test]
+    async fn download_apk_valid_minimal_apk_zip_succeeds() {
+        let apk_bytes = build_zip(&[
+            ("AndroidManifest.xml", b"manifest-stub-data"),
+            ("classes.dex", b"dex\n035\0stub"),
+        ]);
+        let expected_sha = hex::encode(Sha256::digest(&apk_bytes));
+        let body = apk_bytes.clone();
+        let (base, hits, srv) = spawn_server(move |_| {
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            (hdr, body.clone())
+        })
+        .await;
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("sample.apk");
+        let url = Url::parse(&format!("{base}/sample.apk")).unwrap();
+        let got_sha = download_apk_from_url_inner(url, &dest, 10).await.unwrap();
+        srv.abort();
+
+        assert_eq!(got_sha, expected_sha);
+        assert_eq!(std::fs::read(&dest).unwrap(), apk_bytes);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(no_part_files(tmp.path()));
+    }
+
+    #[tokio::test]
+    async fn download_apk_rejects_http_200_html_disguised_as_apk() {
+        let html = b"<html><body>Rate limited by proxy token=abc123secret</body></html>".to_vec();
+        let body = html.clone();
+        let (base, hits, srv) = spawn_server(move |_| {
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            (hdr, body.clone())
+        })
+        .await;
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("bad.apk");
+        let url = Url::parse(&format!("{base}/bad.apk?token=querysecret")).unwrap();
+        let err = download_apk_from_url_inner(url, &dest, 10).await.unwrap_err();
+        srv.abort();
+
+        assert!(err.contains("200"), "err={err}");
+        assert!(err.contains("text/html"), "err={err}");
+        assert!(err.contains(&html.len().to_string()), "err={err}");
+        assert!(!err.contains("querysecret"), "query secret leaked: {err}");
+        assert!(!err.contains("abc123secret"), "snippet secret leaked: {err}");
+        assert!(!dest.exists());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(no_part_files(tmp.path()));
+    }
+
+    #[tokio::test]
+    async fn download_apk_rejects_git_lfs_pointer() {
+        let lfs = b"version https://git-lfs.github.com/spec/v1\noid sha256:0000000000000000000000000000000000000000000000000000000000000000\nsize 123456\n".to_vec();
+        let body = lfs.clone();
+        let (base, _hits, srv) = spawn_server(move |_| {
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            (hdr, body.clone())
+        })
+        .await;
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("lfs.apk");
+        let url = Url::parse(&format!("{base}/lfs.apk")).unwrap();
+        let err = download_apk_from_url_inner(url, &dest, 10).await.unwrap_err();
+        srv.abort();
+
+        assert!(err.contains("Git LFS"), "err={err}");
+        assert!(!dest.exists());
+        assert!(no_part_files(tmp.path()));
+    }
+
+    #[tokio::test]
+    async fn download_apk_rejects_truncated_zip_and_cleans_part() {
+        let apk_bytes = build_zip(&[("AndroidManifest.xml", &[0x42u8; 256])]);
+        let declared = apk_bytes.len();
+        let truncated = apk_bytes[..40].to_vec();
+        let (base, hits, srv) = spawn_server(move |_| {
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
+            );
+            (hdr, truncated.clone())
+        })
+        .await;
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("trunc.apk");
+        let url = Url::parse(&format!("{base}/trunc.apk")).unwrap();
+        let err = download_apk_from_url_inner(url, &dest, 10).await.unwrap_err();
+        srv.abort();
+
+        assert!(
+            err.contains("truncado")
+                || err.contains("incompleto")
+                || (err.contains("bytes: 40") && err.contains("Content-Length: 152")),
+            "err={err}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert!(!dest.exists());
+        assert!(no_part_files(tmp.path()));
+    }
+
+    #[tokio::test]
+    async fn download_apk_rejects_zip_without_apk_entries() {
+        let zip_bytes = build_zip(&[("README.txt", b"not an apk")]);
+        let body = zip_bytes.clone();
+        let (base, _hits, srv) = spawn_server(move |_| {
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            (hdr, body.clone())
+        })
+        .await;
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("not_apk.apk");
+        let url = Url::parse(&format!("{base}/not_apk.apk")).unwrap();
+        let err = download_apk_from_url_inner(url, &dest, 10).await.unwrap_err();
+        srv.abort();
+
+        assert!(err.contains("AndroidManifest.xml"), "err={err}");
+        assert!(!dest.exists());
+        assert!(no_part_files(tmp.path()));
+    }
+
+    #[tokio::test]
+    async fn download_apk_retries_502_then_200_succeeds() {
+        let apk_bytes = build_zip(&[("AndroidManifest.xml", b"ok-manifest")]);
+        let expected_sha = hex::encode(Sha256::digest(&apk_bytes));
+        let body = apk_bytes.clone();
+        let (base, hits, srv) = spawn_server(move |attempt| {
+            if attempt == 0 {
+                let b = b"Bad Gateway".to_vec();
+                let hdr = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    b.len()
+                );
+                (hdr, b)
+            } else {
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                (hdr, body.clone())
+            }
+        })
+        .await;
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("retry.apk");
+        let url = Url::parse(&format!("{base}/retry.apk")).unwrap();
+        let got_sha = download_apk_from_url_inner(url, &dest, 10).await.unwrap();
+        srv.abort();
+
+        assert_eq!(got_sha, expected_sha);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(dest.is_file());
+        assert!(no_part_files(tmp.path()));
+    }
+
+    #[tokio::test]
+    async fn download_apk_404_fails_immediately_with_sanitized_url() {
+        let (base, hits, srv) = spawn_server(move |_| {
+            let b = b"Not Found".to_vec();
+            let hdr = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                b.len()
+            );
+            (hdr, b)
+        })
+        .await;
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("missing.apk");
+        let url = Url::parse(&format!("{base}/missing.apk?token=supersecret123")).unwrap();
+        let err = download_apk_from_url_inner(url, &dest, 10).await.unwrap_err();
+        srv.abort();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(err.contains("404"), "err={err}");
+        assert!(err.contains("text/plain"), "err={err}");
+        assert!(err.contains("/missing.apk"), "err={err}");
+        assert!(!err.contains("supersecret123"), "query leaked: {err}");
+        assert!(!dest.exists());
+        assert!(no_part_files(tmp.path()));
+    }
+
+    #[test]
+    fn dedup_extensions_prefers_higher_version_and_skips_empty_pkg() {
+        let make = |pkg: &str, vc: i64, apk: &str| RepoExtension {
+            name: pkg.into(),
+            pkg_name: pkg.into(),
+            apk_url: apk.into(),
+            icon_url: String::new(),
+            version_name: format!("1.0.{vc}"),
+            version_code: vc,
+            lang: "en".into(),
+            is_nsfw: false,
+            is_private: false,
+            repo_url: "https://example.com".into(),
+            repo_name: "Test".into(),
+            media_type: "manga".into(),
+            sources: Vec::new(),
+        };
+        let deduped = dedup_extensions(vec![
+            make("  ", 99, "https://example.com/empty.apk"),
+            make("com.a", 1, "https://example.com/a1.apk"),
+            make("com.b", 2, ""),
+            make("com.a", 3, "https://example.com/a3.apk"),
+            make("com.b", 2, "https://example.com/b2.apk"),
+        ]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].pkg_name, "com.a");
+        assert_eq!(deduped[0].version_code, 3);
+        assert_eq!(deduped[1].pkg_name, "com.b");
+        assert_eq!(deduped[1].apk_url, "https://example.com/b2.apk");
+    }
 }

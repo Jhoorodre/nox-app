@@ -1,13 +1,100 @@
 //! Lightweight local Nox Sync daemon/CLI used for Desktop↔Android E2E testing
 //! and headless verification over TCP/LAN (`adb reverse` or virtual bridge).
 
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use nox_core_sync::{
-    negotiate_first_sync, pair_as_responder, recv_and_apply_delta_batch, send_delta_batch,
-    DeltaPayloadData, DeviceIdentity, FirstSyncChoice, FirstSyncDecision, FirstSyncScope,
-    PairingCode, SyncStore,
+    negotiate_first_sync, pair_as_responder, pair_as_responder_with_start,
+    recv_and_apply_delta_batch, resume_as_responder, send_delta_batch, DeltaPayloadData,
+    DeviceIdentity, FirstSyncChoice, FirstSyncDecision, FirstSyncScope, PairingCode,
+    PlainHandshakeMsg, SyncStore,
 };
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedIdentity {
+    device_id: String,
+    secret_key_b64: String,
+}
+
+fn default_device_id() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "desktop_nox_windows"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "desktop_nox_macos"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "desktop_nox_linux"
+    }
+}
+
+fn default_display_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Project Nox Windows"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Project Nox macOS"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "Project Nox Linux"
+    }
+}
+
+fn default_platform() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "linux"
+    }
+}
+
+fn load_or_create_persisted_identity(
+    db_dir: &Path,
+    explicit_device_id: Option<String>,
+) -> Result<DeviceIdentity, Box<dyn std::error::Error>> {
+    let path = db_dir.join("identity.json");
+    if path.exists() {
+        let raw = std::fs::read_to_string(&path)?;
+        let saved: PersistedIdentity = serde_json::from_str(&raw)?;
+        let bytes = B64.decode(saved.secret_key_b64.trim())?;
+        let secret: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| "identity.json secret_key_b64 must decode to 32 bytes")?;
+        let device_id = explicit_device_id.unwrap_or(saved.device_id);
+        return Ok(DeviceIdentity::from_secret_bytes(device_id, secret));
+    }
+
+    let device_id = explicit_device_id.unwrap_or_else(|| default_device_id().to_string());
+    let identity = DeviceIdentity::generate(device_id.clone());
+    let payload = PersistedIdentity {
+        device_id,
+        secret_key_b64: B64.encode(identity.secret_bytes()),
+    };
+    let tmp = db_dir.join("identity.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&payload)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path)?;
+    Ok(identity)
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -15,6 +102,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port: u16 = arg_val(&args, "--port").and_then(|s| s.parse().ok()).unwrap_or(49210);
     let code_str = arg_val(&args, "--code").unwrap_or_else(|| "234567".to_string());
     let db_dir = PathBuf::from(arg_val(&args, "--data-dir").unwrap_or_else(|| "/tmp/nox-sync-cli".into()));
+    let explicit_device_id = arg_val(&args, "--device-id");
+    let platform = arg_val(&args, "--platform").unwrap_or_else(|| default_platform().to_string());
+    let display_name = arg_val(&args, "--name").unwrap_or_else(|| default_display_name().to_string());
+    let persist_identity = args.iter().any(|a| a == "--persist-identity");
+    let allow_resume = args.iter().any(|a| a == "--resume");
     let mode_choice = match arg_val(&args, "--choice").as_deref() {
         Some("prefer_a") => FirstSyncChoice::PreferDeviceA,
         Some("prefer_b") => FirstSyncChoice::PreferDeviceB,
@@ -24,7 +116,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     std::fs::create_dir_all(&db_dir)?;
     let store = SyncStore::open(&db_dir.join("sync.db"), &db_dir.join("snapshots"))?;
-    let identity = DeviceIdentity::generate("desktop_nox_linux".into());
+    let identity = if persist_identity {
+        load_or_create_persisted_identity(&db_dir, explicit_device_id)?
+    } else {
+        DeviceIdentity::generate(
+            explicit_device_id.unwrap_or_else(|| default_device_id().to_string()),
+        )
+    };
     let now = chrono::Utc::now().timestamp_millis();
     let pairing_code = PairingCode {
         code: code_str.clone(),
@@ -33,26 +131,81 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-    println!("NOX_SYNC_READY port={port} device_id={} fp={} code={}", identity.device_id, identity.fingerprint_short(), code_str);
+    println!(
+        "NOX_SYNC_READY port={port} device_id={} fp={} code={} platform={platform}",
+        identity.device_id,
+        identity.fingerprint_short(),
+        code_str,
+    );
 
     loop {
         let (mut sock, peer) = listener.accept().await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        match pair_as_responder(
-            &mut sock,
-            &identity,
-            "Project Nox Linux",
-            "linux",
-            &store,
-            &pairing_code,
-            &peer.ip().to_string(),
-            peer.port(),
-            now_ms,
-        )
-        .await
-        {
-            Ok((trusted, mut ch)) => {
-                println!("PAIRED peer={} platform={}", trusted.device_id, trusted.platform);
+        let handshake_res = if allow_resume {
+            let start_raw = match nox_core_sync::protocol::read_frame(&mut sock).await {
+                Ok(raw) => raw,
+                Err(e) => {
+                    println!("PAIR_FAILED err={e}");
+                    if once { break; }
+                    continue;
+                }
+            };
+            let start_msg: PlainHandshakeMsg = match serde_json::from_slice(&start_raw) {
+                Ok(m) => m,
+                Err(e) => {
+                    println!("PAIR_FAILED err={e}");
+                    if once { break; }
+                    continue;
+                }
+            };
+            match &start_msg {
+                PlainHandshakeMsg::PairStart { .. } => pair_as_responder_with_start(
+                    &mut sock,
+                    &identity,
+                    &display_name,
+                    &platform,
+                    &store,
+                    &pairing_code,
+                    &peer.ip().to_string(),
+                    peer.port(),
+                    now_ms,
+                    start_msg,
+                )
+                .await
+                .map(|v| (v, false)),
+                PlainHandshakeMsg::ResumeStart { .. } => {
+                    resume_as_responder(&mut sock, &identity, &store, start_msg)
+                        .await
+                        .map(|v| (v, true))
+                }
+                _ => {
+                    println!("PAIR_FAILED err=unexpected handshake message");
+                    if once { break; }
+                    continue;
+                }
+            }
+        } else {
+            pair_as_responder(
+                &mut sock,
+                &identity,
+                &display_name,
+                &platform,
+                &store,
+                &pairing_code,
+                &peer.ip().to_string(),
+                peer.port(),
+                now_ms,
+            )
+            .await
+            .map(|v| (v, false))
+        };
+        match handshake_res {
+            Ok(((trusted, mut ch), resumed)) => {
+                if resumed {
+                    println!("RESUMED peer={} platform={}", trusted.device_id, trusted.platform);
+                } else {
+                    println!("PAIRED peer={} platform={}", trusted.device_id, trusted.platform);
+                }
                 if args.iter().any(|a| a == "--first-sync") {
                     let dec = FirstSyncDecision {
                         session_id: arg_val(&args, "--session-id").unwrap_or_else(|| "sess_e2e_1".into()),

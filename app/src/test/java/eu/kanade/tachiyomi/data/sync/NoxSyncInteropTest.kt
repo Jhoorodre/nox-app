@@ -167,9 +167,9 @@ class NoxSyncInteropTest {
                 )
                 val outcome = client.negotiateFirstSync(session, dec)
                 assertTrue(outcome is BilateralSyncOutcome.Converged)
-                // First send: applies 3 works + 120 progress + 120 XP = 243
+                // First send: applies 3 works + 120 progress + 120 XP + 1 profile + 1 workTracker = 245
                 val applied1 = client.sendDeltaBatch(session, batch)
-                assertEquals(243L, applied1)
+                assertEquals(245L, applied1)
                 // Retransmit same batch: MUST apply 0 (100% idempotent!)
                 val applied2 = client.sendDeltaBatch(session, batch.copy(isFinal = true))
                 assertEquals(0L, applied2)

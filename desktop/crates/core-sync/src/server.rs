@@ -611,14 +611,18 @@ pub async fn recv_media_resumable(
     store: &SyncStore,
     media_root: &Path,
 ) -> Result<std::path::PathBuf, SyncError> {
-    let (transfer_id, relative_path, total_size, sha256_hex) = match recv_encrypted(stream, channel).await? {
-        SyncPayload::MediaManifest {
+    let (transfer_id, relative_path, total_size, sha256_hex) = match recv_encrypted(stream, channel).await {
+        Ok(SyncPayload::MediaManifest {
             transfer_id,
             relative_path,
             total_size,
             sha256_hex,
-        } => (transfer_id, relative_path, total_size, sha256_hex),
-        _ => return Err(SyncError::Protocol("Expected MediaManifest".into())),
+        }) => (transfer_id, relative_path, total_size, sha256_hex),
+        Ok(_) => return Err(SyncError::Protocol("Expected MediaManifest".into())),
+        Err(SyncError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            return Err(SyncError::Io(e));
+        }
+        Err(e) => return Err(e),
     };
     let target = safe_join_media_path(media_root, &relative_path)?;
     if let Some(parent) = target.parent() {
@@ -647,8 +651,8 @@ pub async fn recv_media_resumable(
     let mut written = resume_offset;
 
     loop {
-        match recv_encrypted(stream, channel).await? {
-            SyncPayload::MediaChunk { data_b64, is_last, .. } => {
+        match recv_encrypted(stream, channel).await {
+            Ok(SyncPayload::MediaChunk { data_b64, is_last, .. }) => {
                 let chunk = B64
                     .decode(data_b64)
                     .map_err(|e| SyncError::Protocol(format!("Bad chunk b64: {e}")))?;
@@ -659,7 +663,14 @@ pub async fn recv_media_resumable(
                     break;
                 }
             }
-            _ => return Err(SyncError::Protocol("Expected MediaChunk".into())),
+            Ok(_) => {
+                let _ = file.flush().await;
+                return Err(SyncError::Protocol("Expected MediaChunk".into()));
+            }
+            Err(e) => {
+                let _ = file.flush().await;
+                return Err(e);
+            }
         }
     }
     file.flush().await?;

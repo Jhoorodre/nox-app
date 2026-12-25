@@ -1,3 +1,5 @@
+pub mod paths;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -221,6 +223,8 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "passwd",
     "apikey",
     "api_key",
+    "api_hash",
+    "apihash",
     "oauth",
     "credential",
     "cookie",
@@ -228,21 +232,37 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "private_key",
     "keystore",
     "telegram_session",
-    "tdlib",
-    "openrouter",
-    "openai",
-    "anthropic",
-    "gemini",
-    "grok",
-    "xai",
+    "tdlib_session",
+    "tdlib_key",
+    "tdlib_hash",
+    "tdlib_phone",
     "sync_identity_key",
     "sig=",
     "x-amz-signature",
 ];
 
 pub fn is_forbidden_secret_key(key: &str) -> bool {
-    let lower = key.to_lowercase();
-    FORBIDDEN_SECRET_KEYS.iter().any(|pat| lower.contains(pat))
+    let lower = key.trim().to_lowercase();
+    if FORBIDDEN_SECRET_KEYS.iter().any(|pat| lower.contains(pat)) {
+        return true;
+    }
+    if lower.starts_with("tr_") && lower.ends_with("_key") {
+        return true;
+    }
+    if lower.ends_with("_hash")
+        && (lower.starts_with("tdlib")
+            || lower.starts_with("api")
+            || lower.starts_with("telegram")
+            || lower.contains("_api_hash")
+            || lower.contains(".api_hash")
+            || lower.contains("_tdlib_hash")
+            || lower.contains(".tdlib_hash")
+            || lower.contains("_telegram_hash")
+            || lower.contains(".telegram_hash"))
+    {
+        return true;
+    }
+    false
 }
 
 /// Sanitizes a repository URL before persisting or syncing across devices.
@@ -432,5 +452,56 @@ mod tests {
             normalize_title_for_dedup("  One-Piece:  Volume 1! "),
             "onepiece volume 1"
         );
+    }
+
+    #[test]
+    fn secret_key_filter_blocks_secrets_and_preserves_model_prefs() {
+        let blocked = [
+            "openrouter_api_key",
+            "tr_openai_key",
+            "tr_gemini_key",
+            "tr_anthropic_key",
+            "telegram_session",
+            "tdlib_api_hash",
+            "tdlib_hash",
+            "tdlib_session",
+            "tdlib_key",
+            "tdlib_phone",
+            "telegram_hash",
+            "ocr_pc_server_password",
+            "sync_identity_key",
+            "my_token",
+            "service_passwd",
+            "apiHash",
+            "custom_secret",
+            "oauth_state",
+        ];
+        for key in blocked {
+            assert!(
+                is_forbidden_secret_key(key),
+                "expected secret key `{key}` to be blocked"
+            );
+        }
+
+        let allowed = [
+            "tr.openai_model",
+            "tr.gemini_model",
+            "tr.openRouterVisionModel",
+            "tr.customOpenAiModel",
+            "tr.openai_base_url",
+            "tr.translationEngineModel",
+            "tr.anthropic_model",
+            "tr.grok_model",
+            "tr.xai_model",
+            "theme",
+            "cover_hash",
+            "image_hash",
+        ];
+        for key in allowed {
+            assert!(
+                !is_forbidden_secret_key(key),
+                "expected non-secret pref `{key}` to be preserved"
+            );
+        }
     }
 }

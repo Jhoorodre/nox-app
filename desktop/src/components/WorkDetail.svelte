@@ -355,7 +355,7 @@
 {/if}
 
 <style>
-  .wd-shell { max-width: 1280px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; padding-bottom: 110px; }
+  .wd-shell { max-width: min(1680px, 100%); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; padding-bottom: 110px; }
   .wd-topbar { display: flex; justify-content: space-between; align-items: center; }
   .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--outline-variant); background: rgba(12, 8, 22, 0.72); }
   .wd-ambient { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(42px) saturate(1.4) brightness(0.32); opacity: 0.65; pointer-events: none; }

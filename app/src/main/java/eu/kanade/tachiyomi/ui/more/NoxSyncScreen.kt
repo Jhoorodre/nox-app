@@ -48,31 +48,87 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.domain.gamification.NoxGamificationManager
+import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.theme.background.LocalNoxBackgroundActive
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.sync.BilateralSyncOutcome
+import eu.kanade.tachiyomi.data.sync.CategoryRecordDto
+import eu.kanade.tachiyomi.data.sync.ChapterProgressDto
 import eu.kanade.tachiyomi.data.sync.DeltaBatchPayload
+import eu.kanade.tachiyomi.data.sync.ExtensionRefDto
 import eu.kanade.tachiyomi.data.sync.FirstSyncChoice
 import eu.kanade.tachiyomi.data.sync.FirstSyncDecisionDto
 import eu.kanade.tachiyomi.data.sync.FirstSyncScope
+import eu.kanade.tachiyomi.data.sync.HistoryRecordDto
 import eu.kanade.tachiyomi.data.sync.NoxSyncClient
 import eu.kanade.tachiyomi.data.sync.NoxSyncNsdDiscovery
 import eu.kanade.tachiyomi.data.sync.NoxSyncStore
 import eu.kanade.tachiyomi.data.sync.NoxSyncUiStatus
+import eu.kanade.tachiyomi.data.sync.ProfileSyncPayloadDto
+import eu.kanade.tachiyomi.data.sync.ReadStateChangeDto
+import eu.kanade.tachiyomi.data.sync.RepoRefDto
 import eu.kanade.tachiyomi.data.sync.RevisionMetaDto
+import eu.kanade.tachiyomi.data.sync.SharedPreferencesPatchDto
+import eu.kanade.tachiyomi.data.sync.SyncCategorySelectionDto
 import eu.kanade.tachiyomi.data.sync.SyncContentType
 import eu.kanade.tachiyomi.data.sync.TrustedSyncPeer
 import eu.kanade.tachiyomi.data.sync.WorkKeyDto
 import eu.kanade.tachiyomi.data.sync.WorkRecordDto
+import eu.kanade.tachiyomi.data.sync.WorkTrackerRecordDto
+import eu.kanade.tachiyomi.data.sync.XpEventDto
+import eu.kanade.tachiyomi.data.sync.normalizeCrossPlatformPath
+import eu.kanade.tachiyomi.data.sync.normalizeSyncUrl
+import eu.kanade.tachiyomi.data.sync.noxSyncJson
+import eu.kanade.tachiyomi.data.sync.sanitizeRepoUrl
+import eu.kanade.tachiyomi.data.sync.sanitizeSharedPrefs
+import eu.kanade.tachiyomi.data.track.TrackerManager
+import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.extension.novel.NovelExtensionManager
+import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import mihon.domain.extension.interactor.AddExtensionStore
+import mihon.domain.extension.interactor.GetExtensionStores
+import mihon.domain.extension.model.displayRepoName
+import tachiyomi.domain.category.interactor.CreateCategoryWithName
+import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.category.model.Category
+import tachiyomi.domain.chapter.interactor.GetChapter
+import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
+import tachiyomi.domain.chapter.interactor.UpdateChapter
+import tachiyomi.domain.chapter.model.ChapterUpdate
+import tachiyomi.domain.history.interactor.GetHistory
+import tachiyomi.domain.history.interactor.UpsertHistory
+import tachiyomi.domain.history.model.HistoryUpdate
+import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetFavorites
+import tachiyomi.domain.manga.interactor.GetManga
+import tachiyomi.domain.manga.interactor.GetMangaByUrlAndSourceId
 import tachiyomi.domain.manga.service.MediaTypeResolver
 import tachiyomi.domain.merge.model.ContentType
+import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.StoragePreferences
+import tachiyomi.domain.track.interactor.GetTracks
+import tachiyomi.domain.translation.TranslationPreferences
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.io.File
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
@@ -114,6 +170,13 @@ import tachiyomi.presentation.core.i18n.stringResource
 
 private val SyncAccentYellow = Color(0xFFFACC15)
 
+private data class SyncRunSummary(
+    val sentCount: Int,
+    val sentAcked: Long,
+    val receivedApplied: Long,
+    val mediaCount: Int,
+)
+
 class NoxSyncScreen : Screen() {
 
     @Composable
@@ -125,7 +188,30 @@ class NoxSyncScreen : Screen() {
 
         val store = remember { NoxSyncStore(context) }
         val getFavorites = remember { Injekt.get<GetFavorites>() }
+        val getManga = remember { Injekt.get<GetManga>() }
+        val getMangaByUrlAndSourceId = remember { Injekt.get<GetMangaByUrlAndSourceId>() }
         val mediaTypeResolver = remember { Injekt.get<MediaTypeResolver>() }
+        val getCategories = remember { Injekt.get<GetCategories>() }
+        val createCategoryWithName = remember { Injekt.get<CreateCategoryWithName>() }
+        val getChaptersByMangaId = remember { Injekt.get<GetChaptersByMangaId>() }
+        val getChapter = remember { Injekt.get<GetChapter>() }
+        val updateChapter = remember { Injekt.get<UpdateChapter>() }
+        val getHistory = remember { Injekt.get<GetHistory>() }
+        val upsertHistory = remember { Injekt.get<UpsertHistory>() }
+        val getTracks = remember { Injekt.get<GetTracks>() }
+        val trackerManager = remember { Injekt.get<TrackerManager>() }
+        val getExtensionStores = remember { Injekt.get<GetExtensionStores>() }
+        val addExtensionStore = remember { Injekt.get<AddExtensionStore>() }
+        val extensionManager = remember { Injekt.get<ExtensionManager>() }
+        val novelExtensionManager = remember { Injekt.get<NovelExtensionManager>() }
+        val sourceManager = remember { Injekt.get<SourceManager>() }
+        val uiPreferences = remember { Injekt.get<UiPreferences>() }
+        val readerPreferences = remember { Injekt.get<ReaderPreferences>() }
+        val playerPreferences = remember { Injekt.get<PlayerPreferences>() }
+        val translationPreferences = remember { Injekt.get<TranslationPreferences>() }
+        val libraryPreferences = remember { Injekt.get<LibraryPreferences>() }
+        val storagePreferences = remember { Injekt.get<StoragePreferences>() }
+        val gamificationManager = remember { Injekt.get<NoxGamificationManager>() }
         val identity = remember { store.getOrCreateIdentity() }
         val state by store.state.collectAsState()
         val status by store.status.collectAsState()
@@ -161,19 +247,110 @@ class NoxSyncScreen : Screen() {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val nowMs = System.currentTimeMillis()
+                    val selection = SyncCategorySelectionDto()
                     val favorites = getFavorites.await()
+                    val allCategories = getCategories.await()
+                    val categoryRecords = allCategories.map { cat ->
+                        val ct = when (cat.mediaType) {
+                            Category.MediaType.ANIME -> SyncContentType.ANIME
+                            Category.MediaType.NOVEL -> SyncContentType.NOVEL
+                            else -> SyncContentType.MANGA
+                        }
+                        CategoryRecordDto(
+                            id = cat.id.toString(),
+                            contentType = ct,
+                            name = cat.name,
+                            sortOrder = cat.order.toInt(),
+                            flags = cat.flags,
+                            revision = RevisionMetaDto(
+                                lamport = nowMs,
+                                updatedAtMs = nowMs,
+                                updatedByDevice = identity.deviceId,
+                                deleted = false,
+                            ),
+                        )
+                    }
+
+                    val workKeyByMangaId = HashMap<Long, WorkKeyDto>(favorites.size)
+                    val chapterUrlById = HashMap<Long, String>()
+                    val progressRecords = ArrayList<ChapterProgressDto>()
+                    val historyRecords = ArrayList<HistoryRecordDto>()
+                    val exportedHistoryKeys = HashSet<Pair<WorkKeyDto, String>>()
+
                     val workRecords = favorites.map { manga ->
                         val ct = when (mediaTypeResolver.contentTypeOf(manga.source, manga.id)) {
                             ContentType.ANIME -> SyncContentType.ANIME
                             ContentType.NOVEL -> SyncContentType.NOVEL
                             else -> SyncContentType.MANGA
                         }
+                        val wk = WorkKeyDto(
+                            contentType = ct,
+                            sourceId = manga.source,
+                            normalizedUrl = normalizeSyncUrl(manga.url),
+                        )
+                        workKeyByMangaId[manga.id] = wk
+                        val catIds = getCategories.await(manga.id).map { it.id.toString() }
+                        val src = runCatching { sourceManager.get(manga.source) }.getOrNull()
+                        val srcName = sourceManager.getFastSourceName(manga.source) ?: src?.name.orEmpty()
+                        val srcLang = sourceManager.getFastSourceLang(manga.source) ?: src?.lang.orEmpty()
+
+                        val chapters = getChaptersByMangaId.await(manga.id)
+                        for (ch in chapters) {
+                            val normItemUrl = normalizeSyncUrl(ch.url)
+                            chapterUrlById[ch.id] = normItemUrl
+                            if (ch.read || ch.bookmark || ch.lastPageRead > 0L) {
+                                val updatedAt = ch.lastModifiedAt.takeIf { it > 0L } ?: nowMs
+                                progressRecords.add(
+                                    ChapterProgressDto(
+                                        workKey = wk,
+                                        itemUrl = normItemUrl,
+                                        name = ch.name,
+                                        number = ch.chapterNumber.toFloat(),
+                                        scanlator = ch.scanlator,
+                                        readOrWatched = ch.read,
+                                        bookmark = ch.bookmark,
+                                        lastPageOrMs = ch.lastPageRead,
+                                        totalPagesOrMs = ch.totalSeconds,
+                                        changeKind = if (ch.read) {
+                                            ReadStateChangeDto.EXPLICIT_MARK_READ
+                                        } else {
+                                            ReadStateChangeDto.PROGRESS_UPDATE
+                                        },
+                                        lastReadAtMs = ch.lastModifiedAt,
+                                        revision = RevisionMetaDto(
+                                            lamport = nowMs,
+                                            updatedAtMs = updatedAt,
+                                            updatedByDevice = identity.deviceId,
+                                            deleted = false,
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
+
+                        val favHistory = runCatching { getHistory.await(manga.id) }.getOrDefault(emptyList())
+                        for (h in favHistory) {
+                            val readAtMs = h.readAt?.time ?: continue
+                            val itemUrl = chapterUrlById[h.chapterId] ?: continue
+                            exportedHistoryKeys.add(wk to itemUrl)
+                            historyRecords.add(
+                                HistoryRecordDto(
+                                    workKey = wk,
+                                    itemUrl = itemUrl,
+                                    seenAtMs = readAtMs,
+                                    durationMs = h.readDuration.coerceAtLeast(0L),
+                                    revision = RevisionMetaDto(
+                                        lamport = nowMs,
+                                        updatedAtMs = readAtMs,
+                                        updatedByDevice = identity.deviceId,
+                                        deleted = false,
+                                    ),
+                                ),
+                            )
+                        }
+
                         WorkRecordDto(
-                            key = WorkKeyDto(
-                                contentType = ct,
-                                sourceId = manga.source,
-                                normalizedUrl = manga.url,
-                            ),
+                            key = wk,
                             title = manga.title,
                             author = manga.author,
                             artist = manga.artist,
@@ -181,7 +358,10 @@ class NoxSyncScreen : Screen() {
                             coverUrl = manga.thumbnailUrl,
                             status = manga.status.toInt(),
                             favorite = manga.favorite,
+                            categoryIds = catIds,
                             genres = manga.genre.orEmpty(),
+                            sourceName = srcName,
+                            sourceLang = srcLang,
                             revision = RevisionMetaDto(
                                 lamport = nowMs,
                                 updatedAtMs = manga.favoriteModifiedAt ?: nowMs,
@@ -190,26 +370,515 @@ class NoxSyncScreen : Screen() {
                             ),
                         )
                     }
-                    store.createSafetySnapshot(reason, "{\"peer\":\"${peer.deviceId}\",\"works\":${workRecords.size}}")
+
+                    // Include recent non-favorite history entries (bounded to keep batch lean).
+                    val recentHistory = runCatching { getHistory.subscribe("").first().take(200) }.getOrDefault(emptyList())
+                    for (hw in recentHistory) {
+                        val readAtMs = hw.readAt?.time ?: continue
+                        val wk = workKeyByMangaId[hw.mangaId] ?: run {
+                            val m = getManga.await(hw.mangaId) ?: continue
+                            val ct = when (mediaTypeResolver.contentTypeOf(m.source, m.id)) {
+                                ContentType.ANIME -> SyncContentType.ANIME
+                                ContentType.NOVEL -> SyncContentType.NOVEL
+                                else -> SyncContentType.MANGA
+                            }
+                            WorkKeyDto(ct, m.source, normalizeSyncUrl(m.url)).also { workKeyByMangaId[m.id] = it }
+                        }
+                        val itemUrl = chapterUrlById[hw.chapterId] ?: run {
+                            val ch = getChapter.await(hw.chapterId) ?: continue
+                            normalizeSyncUrl(ch.url).also { chapterUrlById[ch.id] = it }
+                        }
+                        if (!exportedHistoryKeys.add(wk to itemUrl)) continue
+                        historyRecords.add(
+                            HistoryRecordDto(
+                                workKey = wk,
+                                itemUrl = itemUrl,
+                                seenAtMs = readAtMs,
+                                durationMs = hw.readDuration.coerceAtLeast(0L),
+                                revision = RevisionMetaDto(
+                                    lamport = nowMs,
+                                    updatedAtMs = readAtMs,
+                                    updatedByDevice = identity.deviceId,
+                                    deleted = false,
+                                ),
+                            ),
+                        )
+                    }
+
+                    val localRepos = runCatching { getExtensionStores.get() }.getOrDefault(emptyList())
+                    val repoRecords = localRepos.mapNotNull { repo ->
+                        val cleanUrl = sanitizeRepoUrl(repo.indexUrl) ?: return@mapNotNull null
+                        RepoRefDto(
+                            id = cleanUrl,
+                            name = repo.displayRepoName(),
+                            format = if (repo.isLegacy) "legacy" else "v2",
+                            url = cleanUrl,
+                            enabled = true,
+                            revision = RevisionMetaDto(
+                                lamport = nowMs,
+                                updatedAtMs = nowMs,
+                                updatedByDevice = identity.deviceId,
+                                deleted = false,
+                            ),
+                        )
+                    }
+
+                    val extensionRecords = buildList {
+                        for (ext in extensionManager.installedExtensionsFlow.value) {
+                            add(
+                                ExtensionRefDto(
+                                    pkgName = ext.pkgName,
+                                    contentType = if (ext.isAnime) SyncContentType.ANIME else SyncContentType.MANGA,
+                                    sourceIds = ext.sources.mapNotNull { runCatching { it.id }.getOrNull() },
+                                    repoUrl = ext.resolvedStoreIndexUrl?.let(::sanitizeRepoUrl).orEmpty(),
+                                    versionName = ext.versionName,
+                                    enabled = true,
+                                    revision = RevisionMetaDto(
+                                        lamport = nowMs,
+                                        updatedAtMs = nowMs,
+                                        updatedByDevice = identity.deviceId,
+                                        deleted = false,
+                                    ),
+                                ),
+                            )
+                        }
+                        for (ext in novelExtensionManager.installedExtensions.value) {
+                            add(
+                                ExtensionRefDto(
+                                    pkgName = ext.plugin.id,
+                                    contentType = SyncContentType.NOVEL,
+                                    sourceIds = ext.sources.map { it.id },
+                                    repoUrl = ext.plugin.repoUrl?.let(::sanitizeRepoUrl).orEmpty(),
+                                    versionName = ext.plugin.version,
+                                    enabled = true,
+                                    revision = RevisionMetaDto(
+                                        lamport = nowMs,
+                                        updatedAtMs = nowMs,
+                                        updatedByDevice = identity.deviceId,
+                                        deleted = false,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+
+                    val rawPrefs: Map<String, JsonElement> = mapOf(
+                        "pref_theme_mode_key" to JsonPrimitive(uiPreferences.themeMode.get().name),
+                        "pref_app_theme" to JsonPrimitive(uiPreferences.appTheme.get().name),
+                        "pref_app_layout_style" to JsonPrimitive(uiPreferences.layoutStyle.get().name),
+                        "pref_app_background_style" to JsonPrimitive(uiPreferences.appBackgroundStyle.get().name),
+                        "pref_app_background_animations" to JsonPrimitive(uiPreferences.backgroundAnimationsEnabled.get()),
+                        "pref_performance_profile" to JsonPrimitive(uiPreferences.performanceProfile.get().name),
+                        "pref_background_animation_mode" to JsonPrimitive(uiPreferences.backgroundAnimationMode.get().name),
+                        "pref_reduced_image_cache" to JsonPrimitive(uiPreferences.reducedImageCache.get()),
+                        "pref_low_concurrency_mode" to JsonPrimitive(uiPreferences.lowConcurrencyMode.get()),
+                        "pref_custom_background_gif_path" to JsonPrimitive(normalizeCrossPlatformPath(uiPreferences.customBackgroundGifPath.get())),
+                        "pref_custom_background_png_path" to JsonPrimitive(normalizeCrossPlatformPath(uiPreferences.customBackgroundPngPath.get())),
+                        "pref_theme_dark_amoled_key" to JsonPrimitive(uiPreferences.themeDarkAmoled.get()),
+                        "pref_custom_accent_hex" to JsonPrimitive(uiPreferences.customAccentHex.get()),
+                        "relative_time_v2" to JsonPrimitive(uiPreferences.relativeTime.get()),
+                        "app_date_format" to JsonPrimitive(uiPreferences.dateFormat.get()),
+                        "app_time_format" to JsonPrimitive(uiPreferences.timeFormat.get().name),
+                        "tablet_ui_mode" to JsonPrimitive(uiPreferences.tabletUiMode.get().name),
+                        "pref_panorama_cover" to JsonPrimitive(uiPreferences.panoramaCover.get()),
+                        "pref_theme_cover_based" to JsonPrimitive(uiPreferences.themeCoverBased.get()),
+                        "pref_group_updates_by_title" to JsonPrimitive(uiPreferences.groupUpdatesByTitle.get()),
+                        "pref_hide_novels" to JsonPrimitive(uiPreferences.hideNovels.get()),
+                        "pref_hide_feed_tab" to JsonPrimitive(uiPreferences.hideFeedTab.get()),
+                        "pref_move_history_to_more" to JsonPrimitive(uiPreferences.moveHistoryToMore.get()),
+                        "show_translations" to JsonPrimitive(readerPreferences.showTranslations.get()),
+                        "pref_enable_transitions_key" to JsonPrimitive(readerPreferences.pageTransitions.get()),
+                        "pref_show_page_number_key" to JsonPrimitive(readerPreferences.showPageNumber.get()),
+                        "fullscreen" to JsonPrimitive(readerPreferences.fullscreen.get()),
+                        "pref_auto_webtoon" to JsonPrimitive(readerPreferences.autoWebtoon.get()),
+                        "pref_default_reading_mode_key" to JsonPrimitive(readerPreferences.defaultReadingMode.get()),
+                        "pref_image_scale_type_key" to JsonPrimitive(readerPreferences.imageScaleType.get()),
+                        "pref_zoom_start_key" to JsonPrimitive(readerPreferences.zoomStart.get()),
+                        "pref_reader_theme_key" to JsonPrimitive(readerPreferences.readerTheme.get()),
+                        "crop_borders" to JsonPrimitive(readerPreferences.cropBorders.get()),
+                        "crop_borders_webtoon" to JsonPrimitive(readerPreferences.cropBordersWebtoon.get()),
+                        "webtoon_side_padding" to JsonPrimitive(readerPreferences.webtoonSidePadding.get()),
+                        "pref_preserve_watching_position" to JsonPrimitive(playerPreferences.preserveWatchingPosition().get()),
+                        "pref_progress_preference" to JsonPrimitive(playerPreferences.progressPreference().get()),
+                        "player_fullscreen" to JsonPrimitive(playerPreferences.playerFullscreen().get()),
+                        "pref_enable_skip_intro" to JsonPrimitive(playerPreferences.enableSkipIntro().get()),
+                        "pref_player_speed" to JsonPrimitive(playerPreferences.playerSpeed().get()),
+                        "pref_library_columns_portrait_key" to JsonPrimitive(libraryPreferences.portraitColumns.get()),
+                        "pref_library_columns_landscape_key" to JsonPrimitive(libraryPreferences.landscapeColumns.get()),
+                        "pref_series_merging_enabled" to JsonPrimitive(libraryPreferences.seriesMergingEnabled.get()),
+                        "storage_dir" to JsonPrimitive(normalizeCrossPlatformPath(storagePreferences.baseStorageDirectory.get())),
+                        "auto_translate_after_download" to JsonPrimitive(translationPreferences.autoTranslateAfterDownload().get()),
+                        "auto_translate_novels" to JsonPrimitive(translationPreferences.autoTranslateNovels().get()),
+                        "translate_sound_effects" to JsonPrimitive(translationPreferences.translateSoundEffects().get()),
+                        "translate_language_from" to JsonPrimitive(translationPreferences.translateFromLanguage().get()),
+                        "translate_language_to" to JsonPrimitive(translationPreferences.translateToLanguage().get()),
+                        "novel_translate_language_from" to JsonPrimitive(translationPreferences.novelTranslateFromLanguage().get()),
+                        "novel_translate_language_to" to JsonPrimitive(translationPreferences.novelTranslateToLanguage().get()),
+                        "translation_engine" to JsonPrimitive(translationPreferences.translationEngine().get()),
+                        "ocr_engine" to JsonPrimitive(translationPreferences.ocrEngine().get()),
+                        "novel_translation_engine" to JsonPrimitive(translationPreferences.novelTranslationEngine().get()),
+                        "translation_font" to JsonPrimitive(translationPreferences.translationFont().get()),
+                        "deepseek_model" to JsonPrimitive(translationPreferences.deepSeekModel().get()),
+                        "libretranslate_url" to JsonPrimitive(translationPreferences.libreTranslateUrl().get()),
+                        "custom_openai_endpoint" to JsonPrimitive(translationPreferences.customOpenAiEndpoint().get()),
+                        "custom_openai_model" to JsonPrimitive(translationPreferences.customOpenAiModel().get()),
+                    )
+                    val safePrefs = sanitizeSharedPrefs(rawPrefs)
+                    val prefsPatch = SharedPreferencesPatchDto(
+                        entries = safePrefs,
+                        revision = RevisionMetaDto(
+                            lamport = nowMs,
+                            updatedAtMs = nowMs,
+                            updatedByDevice = identity.deviceId,
+                            deleted = false,
+                        ),
+                    )
+
+                    val allowedMediaExts = setOf("png", "gif", "webp")
+                    fun pickAsset(path: String, folder: String): Pair<String, File>? {
+                        if (path.isBlank()) return null
+                        val f = File(path)
+                        if (!f.isFile || f.length() <= 0L) return null
+                        if (f.extension.lowercase(Locale.ROOT) !in allowedMediaExts) return null
+                        return "profile/$folder/${f.name}" to f
+                    }
+
+                    val localProfile = gamificationManager.profile.value
+                    val avatarAsset = pickAsset(localProfile.avatarPath, "avatar")
+                    val bannerAsset = pickAsset(localProfile.bannerPath, "banner")
+                    val wallpaperRaw = uiPreferences.customBackgroundGifPath.get()
+                        .ifBlank { uiPreferences.customBackgroundPngPath.get() }
+                    val wallpaperAsset = pickAsset(wallpaperRaw, "wallpaper")
+                    val mediaAssetsToSend = listOfNotNull(avatarAsset, bannerAsset, wallpaperAsset)
+
+                    val profilePayload = ProfileSyncPayloadDto(
+                        nickname = localProfile.displayName,
+                        bio = localProfile.bio,
+                        avatarRelPath = avatarAsset?.first,
+                        bannerRelPath = bannerAsset?.first,
+                        wallpaperRelPath = wallpaperAsset?.first,
+                        privacyHideNsfw = false,
+                        updatedAtMs = nowMs,
+                    )
+
+                    val gamiState = gamificationManager.state.value
+                    val rewardById = NoxGamificationManager.ACHIEVEMENTS.associate { it.id to it.xpReward }
+                    val xpEventRecords = gamiState.unlockedAt.map { (achId, unlockedMs) ->
+                        XpEventDto(
+                            eventId = "ach_$achId",
+                            kind = "achievement_unlock",
+                            deltaXp = rewardById[achId] ?: 0,
+                            occurredAtMs = unlockedMs,
+                            deviceId = identity.deviceId,
+                        )
+                    }
+
+                    val allTracks = runCatching { getTracks.awaitAll() }.getOrDefault(emptyList())
+                    val trackerRecords = allTracks.mapNotNull { tr ->
+                        val wk = workKeyByMangaId[tr.mangaId] ?: run {
+                            val m = getManga.await(tr.mangaId) ?: return@mapNotNull null
+                            val ct = when (mediaTypeResolver.contentTypeOf(m.source, m.id)) {
+                                ContentType.ANIME -> SyncContentType.ANIME
+                                ContentType.NOVEL -> SyncContentType.NOVEL
+                                else -> SyncContentType.MANGA
+                            }
+                            WorkKeyDto(ct, m.source, normalizeSyncUrl(m.url)).also { workKeyByMangaId[m.id] = it }
+                        }
+                        val serviceSlug = trackerManager.get(tr.trackerId)?.name
+                            ?.lowercase(Locale.ROOT)
+                            ?.replace(" ", "_")
+                            ?: "tracker_${tr.trackerId}"
+                        WorkTrackerRecordDto(
+                            workKey = wk,
+                            serviceId = serviceSlug,
+                            remoteId = tr.remoteId.toString(),
+                            remoteTitle = tr.title,
+                            status = tr.status.toString(),
+                            progress = tr.lastChapterRead.toLong(),
+                            totalUnits = tr.totalChapters,
+                            score = tr.score,
+                            startedAt = if (tr.startDate > 0L) tr.startDate.toString() else "",
+                            finishedAt = if (tr.finishDate > 0L) tr.finishDate.toString() else "",
+                            revision = RevisionMetaDto(
+                                lamport = nowMs,
+                                updatedAtMs = nowMs,
+                                updatedByDevice = identity.deviceId,
+                                deleted = false,
+                            ),
+                        )
+                    }
+
+                    val snapshotJson = buildJsonObject {
+                        put("peer", peer.deviceId)
+                        put("works", workRecords.size)
+                        put("categories", categoryRecords.size)
+                        put("progress", progressRecords.size)
+                        put("history", historyRecords.size)
+                        put("xp_events", xpEventRecords.size)
+                        put("repos", repoRecords.size)
+                        put("extensions", extensionRecords.size)
+                        put("prefs", safePrefs.size)
+                        put("trackers", trackerRecords.size)
+                        put("media", mediaAssetsToSend.size)
+                    }
+                    store.createSafetySnapshot(reason, noxSyncJson.encodeToString(JsonElement.serializer(), snapshotJson))
+
                     val batch = DeltaBatchPayload(
                         batchId = UUID.randomUUID().toString(),
                         senderDeviceId = identity.deviceId,
                         lamport = nowMs,
                         works = workRecords,
+                        categories = categoryRecords,
+                        progress = progressRecords,
+                        history = historyRecords,
+                        xpEvents = xpEventRecords,
+                        repos = repoRecords,
+                        extensions = extensionRecords,
+                        prefs = prefsPatch,
+                        selection = selection,
+                        profile = profilePayload,
+                        workTrackers = trackerRecords,
                         isFinal = true,
                     )
+                    val sentCount = workRecords.size +
+                        categoryRecords.size +
+                        progressRecords.size +
+                        historyRecords.size +
+                        xpEventRecords.size +
+                        repoRecords.size +
+                        extensionRecords.size +
+                        trackerRecords.size +
+                        (if (safePrefs.isNotEmpty()) 1 else 0) +
+                        1 // profile payload
+
                     val client = NoxSyncClient(identity, state.displayName, "android")
                     client.resumeAndConnect(peer.lastHost, peer.lastPort, peer).use { session ->
-                        client.sendDeltaBatch(session, batch)
+                        val sentAcked = client.sendDeltaBatch(session, batch)
+                        var receivedApplied = 0L
+
+                        // Receive responder echo and compute real semantic-diff applied count.
+                        runCatching {
+                            client.recvDeltaBatchAndAck(session) { incoming ->
+                                runBlocking {
+                                    var applied = 0L
+
+                                    // 1. Categories (create only if absent by name + contentType).
+                                    val existingCats = getCategories.await()
+                                    val existingCatKeys = existingCats.map { c ->
+                                        val ct = when (c.mediaType) {
+                                            Category.MediaType.ANIME -> SyncContentType.ANIME
+                                            Category.MediaType.NOVEL -> SyncContentType.NOVEL
+                                            else -> SyncContentType.MANGA
+                                        }
+                                        ct to c.name.trim().lowercase(Locale.ROOT)
+                                    }.toMutableSet()
+                                    for (cat in incoming.categories) {
+                                        if (cat.revision.deleted) continue
+                                        val key = cat.contentType to cat.name.trim().lowercase(Locale.ROOT)
+                                        if (cat.name.isBlank() || key in existingCatKeys) continue
+                                        val ctFlag = when (cat.contentType) {
+                                            SyncContentType.ANIME -> Category.MediaType.ANIME.flag
+                                            SyncContentType.NOVEL -> Category.MediaType.NOVEL.flag
+                                            SyncContentType.MANGA -> Category.MediaType.MANGA.flag
+                                        }
+                                        if (createCategoryWithName.await(cat.name.trim(), ctFlag) is CreateCategoryWithName.Result.Success) {
+                                            existingCatKeys.add(key)
+                                            applied += 1L
+                                        }
+                                    }
+
+                                    // 2. Progress (semantic diff against existing local chapters only).
+                                    for (inc in incoming.progress) {
+                                        val localManga = getMangaByUrlAndSourceId.await(
+                                            inc.workKey.normalizedUrl,
+                                            inc.workKey.sourceId,
+                                        ) ?: continue
+                                        val localCh = getChapter.await(inc.itemUrl, localManga.id) ?: continue
+                                        val sameState = localCh.read == inc.readOrWatched &&
+                                            localCh.bookmark == inc.bookmark &&
+                                            localCh.lastPageRead == inc.lastPageOrMs
+                                        if (sameState) continue
+                                        val isExplicitReset = inc.changeKind == ReadStateChangeDto.EXPLICIT_MARK_UNREAD_RESET && localCh.read
+                                        if (!isExplicitReset && inc.revision.updatedAtMs < localCh.lastModifiedAt) continue
+                                        updateChapter.await(
+                                            ChapterUpdate(
+                                                id = localCh.id,
+                                                read = inc.readOrWatched,
+                                                bookmark = inc.bookmark,
+                                                lastPageRead = inc.lastPageOrMs,
+                                            ),
+                                        )
+                                        applied += 1L
+                                    }
+
+                                    // 3. History (upsert only when newer or longer duration).
+                                    for (inc in incoming.history) {
+                                        if (inc.seenAtMs <= 0L) continue
+                                        val localManga = getMangaByUrlAndSourceId.await(
+                                            inc.workKey.normalizedUrl,
+                                            inc.workKey.sourceId,
+                                        ) ?: continue
+                                        val localCh = getChapter.await(inc.itemUrl, localManga.id) ?: continue
+                                        val existingHist = getHistory.await(localManga.id)
+                                            .firstOrNull { it.chapterId == localCh.id }
+                                        val existingMs = existingHist?.readAt?.time ?: 0L
+                                        val existingDur = existingHist?.readDuration ?: 0L
+                                        if (inc.seenAtMs <= existingMs && inc.durationMs <= existingDur) continue
+                                        upsertHistory.await(
+                                            HistoryUpdate(
+                                                chapterId = localCh.id,
+                                                readAt = Date(maxOf(inc.seenAtMs, existingMs)),
+                                                sessionReadDuration = maxOf(inc.durationMs, existingDur),
+                                            ),
+                                        )
+                                        applied += 1L
+                                    }
+
+                                    // 4. Repos (only sanitized HTTP(S) URLs not already present).
+                                    val knownRepoUrls = getExtensionStores.get()
+                                        .mapNotNull { sanitizeRepoUrl(it.indexUrl) }
+                                        .toMutableSet()
+                                    for (repo in incoming.repos) {
+                                        if (repo.revision.deleted) continue
+                                        val clean = sanitizeRepoUrl(repo.url) ?: continue
+                                        if (clean in knownRepoUrls) continue
+                                        if (runCatching { addExtensionStore(clean) }.getOrNull()?.isSuccess == true) {
+                                            knownRepoUrls.add(clean)
+                                            applied += 1L
+                                        }
+                                    }
+
+                                    // 5. Profile metadata (non-empty updates only when changed).
+                                    incoming.profile?.let { incProfile ->
+                                        val cur = gamificationManager.profile.value
+                                        val nextName = incProfile.nickname.ifBlank { cur.displayName }
+                                        val nextBio = incProfile.bio.ifBlank { cur.bio }
+                                        if (incProfile.updatedAtMs > 0L && (nextName != cur.displayName || nextBio != cur.bio)) {
+                                            gamificationManager.updateProfile {
+                                                it.copy(displayName = nextName, bio = nextBio)
+                                            }
+                                            applied += 1L
+                                        }
+                                    }
+
+                                    // 6. Safe allowlisted non-secret preferences (defense-in-depth sanitized).
+                                    incoming.prefs?.entries?.let(::sanitizeSharedPrefs)?.let { entries ->
+                                        fun applyBool(key: String, getter: () -> Boolean, setter: (Boolean) -> Unit) {
+                                            val v = (entries[key] as? JsonPrimitive)?.booleanOrNull ?: return
+                                            if (getter() != v) {
+                                                setter(v)
+                                                applied += 1L
+                                            }
+                                        }
+                                        fun applyInt(key: String, getter: () -> Int, setter: (Int) -> Unit) {
+                                            val v = (entries[key] as? JsonPrimitive)?.intOrNull ?: return
+                                            if (getter() != v) {
+                                                setter(v)
+                                                applied += 1L
+                                            }
+                                        }
+                                        fun applyFloat(key: String, getter: () -> Float, setter: (Float) -> Unit) {
+                                            val v = (entries[key] as? JsonPrimitive)?.floatOrNull ?: return
+                                            if (getter() != v) {
+                                                setter(v)
+                                                applied += 1L
+                                            }
+                                        }
+                                        fun applyString(key: String, getter: () -> String, setter: (String) -> Unit) {
+                                            val prim = entries[key] as? JsonPrimitive ?: return
+                                            if (!prim.isString) return
+                                            val v = prim.contentOrNull ?: return
+                                            if (getter() != v) {
+                                                setter(v)
+                                                applied += 1L
+                                            }
+                                        }
+                                        applyBool("pref_theme_dark_amoled_key", uiPreferences.themeDarkAmoled::get, uiPreferences.themeDarkAmoled::set)
+                                        applyBool("pref_app_background_animations", uiPreferences.backgroundAnimationsEnabled::get, uiPreferences.backgroundAnimationsEnabled::set)
+                                        applyBool("pref_reduced_image_cache", uiPreferences.reducedImageCache::get, uiPreferences.reducedImageCache::set)
+                                        applyBool("pref_low_concurrency_mode", uiPreferences.lowConcurrencyMode::get, uiPreferences.lowConcurrencyMode::set)
+                                        applyString("pref_custom_accent_hex", uiPreferences.customAccentHex::get, uiPreferences.customAccentHex::set)
+                                        applyBool("relative_time_v2", uiPreferences.relativeTime::get, uiPreferences.relativeTime::set)
+                                        applyBool("pref_panorama_cover", uiPreferences.panoramaCover::get, uiPreferences.panoramaCover::set)
+                                        applyBool("pref_theme_cover_based", uiPreferences.themeCoverBased::get, uiPreferences.themeCoverBased::set)
+                                        applyBool("pref_group_updates_by_title", uiPreferences.groupUpdatesByTitle::get, uiPreferences.groupUpdatesByTitle::set)
+                                        applyBool("pref_hide_novels", uiPreferences.hideNovels::get, uiPreferences.hideNovels::set)
+                                        applyBool("pref_hide_feed_tab", uiPreferences.hideFeedTab::get, uiPreferences.hideFeedTab::set)
+                                        applyBool("pref_move_history_to_more", uiPreferences.moveHistoryToMore::get, uiPreferences.moveHistoryToMore::set)
+                                        applyBool("show_translations", readerPreferences.showTranslations::get, readerPreferences.showTranslations::set)
+                                        applyBool("pref_enable_transitions_key", readerPreferences.pageTransitions::get, readerPreferences.pageTransitions::set)
+                                        applyBool("pref_show_page_number_key", readerPreferences.showPageNumber::get, readerPreferences.showPageNumber::set)
+                                        applyBool("fullscreen", readerPreferences.fullscreen::get, readerPreferences.fullscreen::set)
+                                        applyBool("pref_auto_webtoon", readerPreferences.autoWebtoon::get, readerPreferences.autoWebtoon::set)
+                                        applyInt("pref_default_reading_mode_key", readerPreferences.defaultReadingMode::get, readerPreferences.defaultReadingMode::set)
+                                        applyInt("pref_image_scale_type_key", readerPreferences.imageScaleType::get, readerPreferences.imageScaleType::set)
+                                        applyInt("pref_zoom_start_key", readerPreferences.zoomStart::get, readerPreferences.zoomStart::set)
+                                        applyInt("pref_reader_theme_key", readerPreferences.readerTheme::get, readerPreferences.readerTheme::set)
+                                        applyBool("crop_borders", readerPreferences.cropBorders::get, readerPreferences.cropBorders::set)
+                                        applyBool("crop_borders_webtoon", readerPreferences.cropBordersWebtoon::get, readerPreferences.cropBordersWebtoon::set)
+                                        applyInt("webtoon_side_padding", readerPreferences.webtoonSidePadding::get, readerPreferences.webtoonSidePadding::set)
+                                        applyBool("pref_preserve_watching_position", { playerPreferences.preserveWatchingPosition().get() }, { playerPreferences.preserveWatchingPosition().set(it) })
+                                        applyFloat("pref_progress_preference", { playerPreferences.progressPreference().get() }, { playerPreferences.progressPreference().set(it) })
+                                        applyBool("player_fullscreen", { playerPreferences.playerFullscreen().get() }, { playerPreferences.playerFullscreen().set(it) })
+                                        applyBool("pref_enable_skip_intro", { playerPreferences.enableSkipIntro().get() }, { playerPreferences.enableSkipIntro().set(it) })
+                                        applyFloat("pref_player_speed", { playerPreferences.playerSpeed().get() }, { playerPreferences.playerSpeed().set(it) })
+                                        applyBool("auto_translate_after_download", { translationPreferences.autoTranslateAfterDownload().get() }, { translationPreferences.autoTranslateAfterDownload().set(it) })
+                                        applyBool("auto_translate_novels", { translationPreferences.autoTranslateNovels().get() }, { translationPreferences.autoTranslateNovels().set(it) })
+                                        applyBool("translate_sound_effects", { translationPreferences.translateSoundEffects().get() }, { translationPreferences.translateSoundEffects().set(it) })
+                                        applyString("translate_language_from", { translationPreferences.translateFromLanguage().get() }, { translationPreferences.translateFromLanguage().set(it) })
+                                        applyString("translate_language_to", { translationPreferences.translateToLanguage().get() }, { translationPreferences.translateToLanguage().set(it) })
+                                        applyString("novel_translate_language_from", { translationPreferences.novelTranslateFromLanguage().get() }, { translationPreferences.novelTranslateFromLanguage().set(it) })
+                                        applyString("novel_translate_language_to", { translationPreferences.novelTranslateToLanguage().get() }, { translationPreferences.novelTranslateToLanguage().set(it) })
+                                        applyInt("translation_engine", { translationPreferences.translationEngine().get() }, { translationPreferences.translationEngine().set(it) })
+                                        applyInt("ocr_engine", { translationPreferences.ocrEngine().get() }, { translationPreferences.ocrEngine().set(it) })
+                                        applyInt("novel_translation_engine", { translationPreferences.novelTranslationEngine().get() }, { translationPreferences.novelTranslationEngine().set(it) })
+                                        applyInt("translation_font", { translationPreferences.translationFont().get() }, { translationPreferences.translationFont().set(it) })
+                                        applyString("deepseek_model", { translationPreferences.deepSeekModel().get() }, { translationPreferences.deepSeekModel().set(it) })
+                                        applyString("libretranslate_url", { translationPreferences.libreTranslateUrl().get() }, { translationPreferences.libreTranslateUrl().set(it) })
+                                        applyString("custom_openai_endpoint", { translationPreferences.customOpenAiEndpoint().get() }, { translationPreferences.customOpenAiEndpoint().set(it) })
+                                        applyString("custom_openai_model", { translationPreferences.customOpenAiModel().get() }, { translationPreferences.customOpenAiModel().set(it) })
+                                    }
+
+                                    receivedApplied = applied
+                                    applied
+                                }
+                            }
+                        }
+
+                        // Send local profile media assets (.png/.gif/.webp) and receive any peer media gracefully.
+                        var mediaCount = 0
+                        for ((relPath, assetFile) in mediaAssetsToSend) {
+                            val sentOk = runCatching {
+                                client.sendMediaResumable(session, UUID.randomUUID().toString(), relPath, assetFile.readBytes())
+                                true
+                            }.getOrDefault(false)
+                            if (sentOk) {
+                                mediaCount += 1
+                            } else {
+                                break
+                            }
+                        }
+                        val mediaDestDir = File(context.applicationContext.filesDir, "nox_sync/media").apply { mkdirs() }
+                        val receivedMedia = runCatching { client.recvMediaResumable(session, mediaDestDir) }.getOrDefault(false)
+                        if (receivedMedia) {
+                            mediaCount += 1
+                        }
+
+                        SyncRunSummary(
+                            sentCount = sentCount,
+                            sentAcked = sentAcked,
+                            receivedApplied = receivedApplied,
+                            mediaCount = mediaCount,
+                        )
                     }
                 }
             }
             isBusy = false
-            outcome.onSuccess { applied ->
+            outcome.onSuccess { summary ->
                 store.markFirstSyncDone(peer.deviceId)
                 store.setStatus(NoxSyncUiStatus.UP_TO_DATE)
                 isError = false
-                feedback = "Sincronizado com ${peer.displayName} ($applied registros confirmados via TCP)."
+                feedback = "Sincronizado com ${peer.displayName} — Enviados: ${summary.sentCount} | Aplicados: ${summary.receivedApplied} | Mídia: ${summary.mediaCount}"
             }.onFailure { err ->
                 store.setStatus(NoxSyncUiStatus.ERROR, err.message)
                 isError = true

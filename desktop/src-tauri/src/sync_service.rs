@@ -2,30 +2,42 @@
 //! - Persists Ed25519 identity key inside the AES-GCM vault across restarts.
 //! - Starts TCP listener (port 49210, fallback ephemeral) and mDNS advertiser automatically.
 //! - Keeps `CipherChannel` alive for both `PairStart` and `ResumeStart` sessions.
-//! - Bridges real `nox_desktop.db` (`AppDb`) data & binary profile assets with granular `SyncCategorySelection`.
+//! - Bridges real `nox_desktop.db` (`AppDb`) data & binary profile assets with granular `SyncCategorySelection`,
+//!   strict 0-apply idempotency, WAL-safe pre-sync backup, and rollback.
 
-use crate::db::{AppDb, ChapterProgressDto, HistoryEntryDto, LibraryItemDto, WorkTrackerDto};
+use crate::db::{
+    AppDb, ChapterProgressDto, ExternalRepoDto, HistoryEntryDto, LibraryItemDto,
+    LocalPathTokenRoots, WorkTrackerDto,
+};
 use crate::integrations::{load_local_secret, save_local_secret};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use nox_core_domain::{
-    sanitize_shared_prefs, CategoryRecord, ChapterOrEpisodeProgress, ContentType, ExtensionRef,
-    HistoryRecord, ProfileSyncPayload, ReadStateChange, RepoRef, RevisionMeta,
-    SharedPreferencesPatch, SyncCategorySelection, WorkKey, WorkRecord, WorkTrackerRecord,
+    sanitize_repo_url, sanitize_shared_prefs, CategoryRecord, ChapterOrEpisodeProgress,
+    ContentType, ExtensionRef, HistoryRecord, ProfileSyncPayload, ReadStateChange, RepoRef,
+    RevisionMeta, SharedPreferencesPatch, SourcePrefRecord, SyncCategorySelection, WorkKey,
+    WorkRecord, WorkTrackerRecord,
 };
 use nox_core_sync::{
-    discover_lan_peers, evaluate_bilateral_decision, list_lan_ipv4_candidates,
-    pair_as_initiator, pair_as_responder_with_start, recv_and_apply_delta_batch,
-    recv_media_resumable, resume_as_initiator, resume_as_responder, send_delta_batch,
-    send_media_resumable, BilateralResolution, DeltaPayloadData, DeviceIdentity, DiscoveryPeer,
-    FirstSyncChoice, FirstSyncDecision, FirstSyncScope, MdnsAdvertiser, PairingCode,
-    PlainHandshakeMsg, QrPairingPayload, SyncStore,
+    detect_case_collision, discover_lan_peers, evaluate_bilateral_decision,
+    list_lan_ipv4_candidates, pair_as_initiator, pair_as_responder_with_start,
+    recv_and_apply_delta_batch, recv_media_resumable, resume_as_initiator, resume_as_responder,
+    safe_join_media_path, send_delta_batch, send_media_resumable, BilateralResolution,
+    DeltaPayloadData, DeviceIdentity, DiscoveryPeer, FirstSyncChoice, FirstSyncDecision,
+    FirstSyncScope, MdnsAdvertiser, PairingCode, PlainHandshakeMsg, QrPairingPayload, SyncStore,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
+
+const PROFILE_ASSET_BASES: &[&str] = &["avatar", "banner", "wallpaper"];
+const PROFILE_ASSET_EXTS: &[&str] = &["png", "gif", "webp"];
+const MAX_MEDIA_FILES_PER_SYNC: usize = 8;
+const MAX_PROFILE_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+const EXT_REPO_PREFIX: &str = "ext::";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +104,153 @@ fn parse_ct(s: &str) -> ContentType {
     }
 }
 
+fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    if s.trim().is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.timestamp_millis())
+}
+
+fn is_source_pref_key(key: &str) -> bool {
+    key.starts_with("srcpref.") || key.starts_with("source_pref.")
+}
+
+fn is_sync_internal_key(key: &str) -> bool {
+    key.starts_with("sync.last_outbound_")
+        || key == "sync.pending_extensions"
+        || key == "extensions.reinstall_queue"
+        || key == "nox_showcase_profile_v1"
+        || key == "library.categories"
+}
+
+fn map_incoming_pref_key(key: &str) -> String {
+    match key {
+        "theme_mode" | "app_theme" => "ui.theme".to_string(),
+        "downloads_dir" => "storage.downloadsDir".to_string(),
+        "base_dir" | "storage_root" => "storage.rootDir".to_string(),
+        "custom_background" => "appearance.customBackground".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_source_pref_key(full_key: &str) -> (ContentType, String, String) {
+    let stripped = full_key
+        .strip_prefix("srcpref.")
+        .or_else(|| full_key.strip_prefix("source_pref."))
+        .unwrap_or(full_key);
+    let parts: Vec<&str> = stripped.splitn(3, '.').collect();
+    if parts.len() == 3 && matches!(parts[0], "manga" | "anime" | "novel") {
+        (parse_ct(parts[0]), parts[1].to_string(), full_key.to_string())
+    } else if parts.len() >= 2 {
+        (ContentType::Manga, parts[0].to_string(), full_key.to_string())
+    } else {
+        (ContentType::Manga, "global".to_string(), full_key.to_string())
+    }
+}
+
+fn find_profile_asset(data_root: &Path, base: &str) -> Option<String> {
+    let prof_dir = data_root.join("profile");
+    for ext in PROFILE_ASSET_EXTS {
+        let candidate = prof_dir.join(format!("{base}.{ext}"));
+        if candidate.is_file() {
+            return Some(format!("profile/{base}.{ext}"));
+        }
+    }
+    None
+}
+
+fn list_existing_profile_assets(data_root: &Path) -> Vec<String> {
+    PROFILE_ASSET_BASES
+        .iter()
+        .filter_map(|base| find_profile_asset(data_root, base))
+        .collect()
+}
+
+fn is_allowed_profile_asset_rel(rel: &str) -> bool {
+    let norm = rel.replace('\\', "/");
+    let Some(fname) = norm.strip_prefix("profile/") else {
+        return false;
+    };
+    if fname.contains('/') || fname.contains("..") {
+        return false;
+    }
+    let Some((base, ext)) = fname.rsplit_once('.') else {
+        return false;
+    };
+    PROFILE_ASSET_BASES.contains(&base)
+        && PROFILE_ASSET_EXTS
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(ext))
+}
+
+fn sha256_file_bytes(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(hex::encode(Sha256::digest(&bytes)))
+}
+
+fn copy_validated_profile_asset(
+    data_root: &Path,
+    media_root: &Path,
+    received_path: &Path,
+) -> Result<Option<String>, String> {
+    let rel_path = received_path
+        .strip_prefix(media_root)
+        .map_err(|_| "Caminho de mídia fora de sync_media".to_string())?;
+    let rel = rel_path.to_string_lossy().replace('\\', "/");
+    if !is_allowed_profile_asset_rel(&rel) {
+        return Ok(None);
+    }
+    let meta = std::fs::symlink_metadata(received_path).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() || meta.len() > MAX_PROFILE_ASSET_BYTES {
+        return Ok(None);
+    }
+
+    let prof_dir = data_root.join("profile");
+    std::fs::create_dir_all(&prof_dir).map_err(|e| e.to_string())?;
+    let mut existing_rels = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&prof_dir) {
+        for entry in rd.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                existing_rels.push(format!("profile/{name}"));
+            }
+        }
+    }
+    if detect_case_collision(&existing_rels, &rel) {
+        return Err(format!("Colisão de maiúsculas/minúsculas em {rel}"));
+    }
+
+    let target = safe_join_media_path(data_root, &rel).map_err(|e| e.to_string())?;
+    if target.is_file() {
+        if let (Some(a), Some(b)) = (sha256_file_bytes(&target), sha256_file_bytes(received_path)) {
+            if a == b {
+                return Ok(None);
+            }
+        }
+    }
+    let tmp = target.with_extension("asset.tmp");
+    std::fs::copy(received_path, &tmp).map_err(|e| e.to_string())?;
+    if let Ok(f) = std::fs::File::open(&tmp) {
+        let _ = f.sync_all();
+    }
+    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    Ok(Some(rel))
+}
+
+fn json_values_equal(existing_raw: Option<&str>, incoming: &serde_json::Value) -> bool {
+    let Some(raw) = existing_raw else {
+        return false;
+    };
+    if let Ok(existing_val) = serde_json::from_str::<serde_json::Value>(raw) {
+        return &existing_val == incoming;
+    }
+    match incoming {
+        serde_json::Value::String(s) => raw == s,
+        _ => false,
+    }
+}
+
 fn load_or_create_identity(data_root: &Path, device_id: String) -> DeviceIdentity {
     let vault_dir = data_root.join("vault");
     if let Ok(Some(b64)) = load_local_secret(&vault_dir, "sync_identity_key") {
@@ -106,6 +265,257 @@ fn load_or_create_identity(data_root: &Path, device_id: String) -> DeviceIdentit
     id
 }
 
+fn compute_delta_content_digest(delta: &DeltaPayloadData) -> String {
+    let mut h = Sha256::new();
+    let feed_json = |h: &mut Sha256, tag: &[u8], val: serde_json::Value| {
+        h.update(tag);
+        h.update(b":");
+        if let Ok(b) = serde_json::to_vec(&val) {
+            h.update(&b);
+        }
+        h.update(b"\n");
+    };
+    // Strip volatile revision metadata so digest reflects pure semantic content.
+    let zero_rev = |r: &RevisionMeta| RevisionMeta {
+        lamport: 0,
+        updated_at_ms: 0,
+        updated_by_device: String::new(),
+        deleted: r.deleted,
+    };
+    for w in &delta.works {
+        let mut c = w.clone();
+        c.revision = zero_rev(&c.revision);
+        feed_json(&mut h, b"w", serde_json::to_value(c).unwrap_or_default());
+    }
+    for cat in &delta.categories {
+        let mut c = cat.clone();
+        c.revision = zero_rev(&c.revision);
+        feed_json(&mut h, b"c", serde_json::to_value(c).unwrap_or_default());
+    }
+    for p in &delta.progress {
+        let mut c = p.clone();
+        c.last_read_at_ms = 0;
+        c.revision = zero_rev(&c.revision);
+        feed_json(&mut h, b"p", serde_json::to_value(c).unwrap_or_default());
+    }
+    for hi in &delta.history {
+        let mut c = hi.clone();
+        c.revision = zero_rev(&c.revision);
+        feed_json(&mut h, b"h", serde_json::to_value(c).unwrap_or_default());
+    }
+    for xp in &delta.xp_events {
+        feed_json(&mut h, b"xp", serde_json::to_value(xp).unwrap_or_default());
+    }
+    for r in &delta.repos {
+        let mut c = r.clone();
+        c.revision = zero_rev(&c.revision);
+        feed_json(&mut h, b"r", serde_json::to_value(c).unwrap_or_default());
+    }
+    for e in &delta.extensions {
+        let mut c = e.clone();
+        c.revision = zero_rev(&c.revision);
+        feed_json(&mut h, b"e", serde_json::to_value(c).unwrap_or_default());
+    }
+    if let Some(prefs) = &delta.prefs {
+        feed_json(&mut h, b"pr", serde_json::to_value(&prefs.entries).unwrap_or_default());
+    }
+    if let Some(prof) = &delta.profile {
+        let mut c = prof.clone();
+        c.updated_at_ms = 0;
+        feed_json(&mut h, b"pf", serde_json::to_value(c).unwrap_or_default());
+    }
+    for sp in &delta.source_prefs {
+        let mut c = sp.clone();
+        c.revision = zero_rev(&c.revision);
+        feed_json(&mut h, b"sp", serde_json::to_value(c).unwrap_or_default());
+    }
+    for t in &delta.work_trackers {
+        let mut c = t.clone();
+        c.revision = zero_rev(&c.revision);
+        feed_json(&mut h, b"t", serde_json::to_value(c).unwrap_or_default());
+    }
+    hex::encode(h.finalize())
+}
+
+fn stamp_delta_revisions(
+    delta: &mut DeltaPayloadData,
+    lamport: u64,
+    fallback_ts_ms: i64,
+    device_id: &str,
+) {
+    let stamp = |r: &mut RevisionMeta| {
+        r.lamport = lamport;
+        if r.updated_at_ms <= 0 {
+            r.updated_at_ms = fallback_ts_ms;
+        }
+        r.updated_by_device = device_id.to_string();
+    };
+    for w in &mut delta.works {
+        stamp(&mut w.revision);
+    }
+    for c in &mut delta.categories {
+        stamp(&mut c.revision);
+    }
+    for p in &mut delta.progress {
+        stamp(&mut p.revision);
+        if p.last_read_at_ms <= 0 {
+            p.last_read_at_ms = fallback_ts_ms;
+        }
+    }
+    for h in &mut delta.history {
+        stamp(&mut h.revision);
+    }
+    for r in &mut delta.repos {
+        stamp(&mut r.revision);
+    }
+    for e in &mut delta.extensions {
+        stamp(&mut e.revision);
+    }
+    if let Some(prefs) = &mut delta.prefs {
+        if let Some(rev) = &mut prefs.revision {
+            stamp(rev);
+        }
+    }
+    if let Some(prof) = &mut delta.profile {
+        if prof.updated_at_ms <= 0 {
+            prof.updated_at_ms = fallback_ts_ms;
+        }
+    }
+    for sp in &mut delta.source_prefs {
+        stamp(&mut sp.revision);
+    }
+    for t in &mut delta.work_trackers {
+        stamp(&mut t.revision);
+    }
+}
+
+/// Computes an outbound delta with a stable Lamport clock and fallback timestamp so repeated
+/// exports of unchanged local data never churn `SyncStore` LWW metadata.
+fn export_stable_outbound_delta(
+    db: &AppDb,
+    data_root: &Path,
+    device_id: &str,
+    store: &SyncStore,
+    selection: &SyncCategorySelection,
+) -> (u64, DeltaPayloadData) {
+    let mut delta = export_app_db_delta_with_store(db, data_root, device_id, 0, selection, Some(store));
+    let digest = compute_delta_content_digest(&delta);
+    let prev_digest = db.get_setting("sync.last_outbound_digest").ok().flatten();
+    let prev_lamport = db
+        .get_setting("sync.last_outbound_lamport")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let prev_ts = db
+        .get_setting("sync.last_outbound_ts_ms")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+
+    let (lamport, batch_ts, is_fresh) =
+        if prev_digest.as_deref() == Some(digest.as_str()) && prev_lamport > 0 {
+            (prev_lamport, prev_ts, false)
+        } else {
+            let l = store.next_lamport().unwrap_or(prev_lamport.max(1));
+            let ts = chrono::Utc::now().timestamp_millis();
+            let _ = db.set_setting("sync.last_outbound_digest", &digest);
+            let _ = db.set_setting("sync.last_outbound_lamport", &l.to_string());
+            let _ = db.set_setting("sync.last_outbound_ts_ms", &ts.to_string());
+            (l, ts, true)
+        };
+    stamp_delta_revisions(&mut delta, lamport, batch_ts, device_id);
+    if is_fresh {
+        mirror_outbound_to_store(store, &delta, lamport);
+    }
+    (lamport, delta)
+}
+
+/// Mirrors freshly-exported local entities into `SyncStore` at the outgoing Lamport revision
+/// (without bumping the clock or enqueueing outbox) so echoed peer categories/prefs never
+/// trigger spurious inserts on the next sync.
+fn mirror_outbound_to_store(store: &SyncStore, delta: &DeltaPayloadData, lamport: u64) {
+    let sel = delta.selection.clone().unwrap_or_default();
+    if sel.library {
+        for w in &delta.works {
+            let _ = store.put_work(w, false);
+        }
+    }
+    if sel.categories {
+        for c in &delta.categories {
+            let _ = store.put_category(c, false);
+        }
+    }
+    if sel.progress {
+        for p in &delta.progress {
+            let _ = store.put_progress(p, false);
+        }
+    }
+    if sel.history {
+        for h in &delta.history {
+            let _ = store.put_history(h, false);
+        }
+    }
+    if sel.profile_xp {
+        if let Some(ref prof) = delta.profile {
+            let rev = RevisionMeta {
+                lamport,
+                updated_at_ms: prof.updated_at_ms,
+                updated_by_device: String::new(),
+                deleted: false,
+            };
+            let _ = store.put_profile(prof, &rev, false);
+        }
+    }
+    if sel.repos_extensions {
+        for r in &delta.repos {
+            let _ = store.put_repo(r, false);
+        }
+        for e in &delta.extensions {
+            let _ = store.put_extension(e, false);
+        }
+    }
+    if sel.preferences {
+        if let Some(ref prefs) = delta.prefs {
+            let _ = store.put_shared_prefs(prefs);
+        }
+    }
+    if sel.source_prefs {
+        for sp in &delta.source_prefs {
+            let _ = store.put_source_pref(sp, false);
+        }
+    }
+    if sel.trackers {
+        for wt in &delta.work_trackers {
+            let _ = store.put_work_tracker(wt, false);
+        }
+    }
+}
+
+/// Refreshes the cached outbound digest after applying a peer's echoed state so absorbing the
+/// peer's own data does not trigger a spurious Lamport bump on the very next sync.
+fn refresh_outbound_digest_if_initialized(
+    db: &AppDb,
+    data_root: &Path,
+    device_id: &str,
+    store: &SyncStore,
+    selection: &SyncCategorySelection,
+) {
+    let prev_lamport = db
+        .get_setting("sync.last_outbound_lamport")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    if prev_lamport == 0 {
+        return;
+    }
+    let delta = export_app_db_delta_with_store(db, data_root, device_id, 0, selection, Some(store));
+    let digest = compute_delta_content_digest(&delta);
+    let _ = db.set_setting("sync.last_outbound_digest", &digest);
+}
+
 pub fn export_app_db_delta(
     db: &AppDb,
     data_root: &Path,
@@ -113,14 +523,25 @@ pub fn export_app_db_delta(
     lamport: u64,
     selection: &SyncCategorySelection,
 ) -> DeltaPayloadData {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let mk_rev = || RevisionMeta {
+    export_app_db_delta_with_store(db, data_root, device_id, lamport, selection, None)
+}
+
+pub fn export_app_db_delta_with_store(
+    db: &AppDb,
+    data_root: &Path,
+    device_id: &str,
+    lamport: u64,
+    selection: &SyncCategorySelection,
+    store: Option<&SyncStore>,
+) -> DeltaPayloadData {
+    let mk_rev = |ts_ms: i64| RevisionMeta {
         lamport,
-        updated_at_ms: now_ms,
+        updated_at_ms: ts_ms,
         updated_by_device: device_id.to_string(),
         deleted: false,
     };
 
+    let roots = LocalPathTokenRoots::from_data_root(data_root);
     let mut delta = DeltaPayloadData {
         selection: Some(selection.clone()),
         ..Default::default()
@@ -130,21 +551,24 @@ pub fn export_app_db_delta(
         if let Ok(items) = db.list_library_items(None) {
             delta.works = items
                 .into_iter()
-                .map(|it| WorkRecord {
-                    key: WorkKey::new(parse_ct(&it.content_type), it.source_id, &it.url),
-                    title: it.title,
-                    author: it.author,
-                    artist: None,
-                    description: None,
-                    cover_url: it.cover_url,
-                    custom_cover_ref: None,
-                    status: 0,
-                    favorite: it.favorite,
-                    category_ids: vec![it.category],
-                    genres: vec![],
-                    source_name: String::new(),
-                    source_lang: String::new(),
-                    revision: mk_rev(),
+                .map(|it| {
+                    let ts = parse_rfc3339_ms(&it.updated_at).unwrap_or(0);
+                    WorkRecord {
+                        key: WorkKey::new(parse_ct(&it.content_type), it.source_id, &it.url),
+                        title: it.title,
+                        author: it.author,
+                        artist: None,
+                        description: None,
+                        cover_url: it.cover_url,
+                        custom_cover_ref: None,
+                        status: 0,
+                        favorite: it.favorite,
+                        category_ids: vec![it.category],
+                        genres: vec![],
+                        source_name: String::new(),
+                        source_lang: String::new(),
+                        revision: mk_rev(ts),
+                    }
                 })
                 .collect();
         }
@@ -162,43 +586,68 @@ pub fn export_app_db_delta(
                         name,
                         sort_order: i as i32,
                         flags: 0,
-                        revision: mk_rev(),
+                        revision: mk_rev(0),
                     })
                     .collect();
             }
         }
     }
 
+    let ext_source_lookup: BTreeMap<String, i64> = db
+        .list_extensions()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            let sid = e
+                .sources
+                .iter()
+                .find_map(|s| s.id.parse::<i64>().ok())?;
+            Some((e.pkg_name, sid))
+        })
+        .collect();
+
     if selection.progress {
         if let Ok(list) = db.list_all_chapter_progress() {
             delta.progress = list
                 .into_iter()
-                .map(|p| ChapterOrEpisodeProgress {
-                    work_key: WorkKey::new(parse_ct(&p.content_type), 0, &p.manga_url),
-                    item_url: p.chapter_url,
-                    name: p.chapter_name,
-                    number: 0.0,
-                    scanlator: Some(p.source_pkg),
-                    read_or_watched: p.completed,
-                    bookmark: false,
-                    last_page_or_ms: if p.content_type == "anime" {
-                        (p.position_sec * 1000.0).round() as i64
-                    } else {
-                        p.page_index
-                    },
-                    total_pages_or_ms: if p.content_type == "anime" {
-                        (p.duration_sec * 1000.0).round() as i64
-                    } else {
-                        0
-                    },
-                    novel_pos: None,
-                    change_kind: if p.completed {
-                        ReadStateChange::ExplicitMarkRead
-                    } else {
-                        ReadStateChange::ProgressUpdate
-                    },
-                    last_read_at_ms: now_ms,
-                    revision: mk_rev(),
+                .map(|p| {
+                    let meta = db.lookup_library_meta_for_url(&p.manga_url);
+                    let ct = meta
+                        .as_ref()
+                        .map(|(c, _)| parse_ct(c))
+                        .unwrap_or_else(|| parse_ct(&p.content_type));
+                    let source_id = meta
+                        .map(|(_, sid)| sid)
+                        .or_else(|| ext_source_lookup.get(&p.source_pkg).copied())
+                        .unwrap_or(0);
+                    let ts = parse_rfc3339_ms(&p.read_at).unwrap_or(0);
+                    ChapterOrEpisodeProgress {
+                        work_key: WorkKey::new(ct, source_id, &p.manga_url),
+                        item_url: p.chapter_url,
+                        name: p.chapter_name,
+                        number: 0.0,
+                        scanlator: Some(p.source_pkg),
+                        read_or_watched: p.completed,
+                        bookmark: false,
+                        last_page_or_ms: if p.content_type == "anime" {
+                            (p.position_sec * 1000.0).round() as i64
+                        } else {
+                            p.page_index
+                        },
+                        total_pages_or_ms: if p.content_type == "anime" {
+                            (p.duration_sec * 1000.0).round() as i64
+                        } else {
+                            0
+                        },
+                        novel_pos: None,
+                        change_kind: if p.completed {
+                            ReadStateChange::ExplicitMarkRead
+                        } else {
+                            ReadStateChange::ProgressUpdate
+                        },
+                        last_read_at_ms: ts,
+                        revision: mk_rev(ts),
+                    }
                 })
                 .collect();
         }
@@ -208,18 +657,19 @@ pub fn export_app_db_delta(
         if let Ok(list) = db.list_history(None) {
             delta.history = list
                 .into_iter()
-                .map(|h| HistoryRecord {
-                    work_key: WorkKey::new(
-                        parse_ct(&h.content_type),
-                        h.source_id.parse::<i64>().unwrap_or(0),
-                        &h.manga_url,
-                    ),
-                    item_url: h.chapter_url,
-                    seen_at_ms: chrono::DateTime::parse_from_rfc3339(&h.read_at)
-                        .map(|d| d.timestamp_millis())
-                        .unwrap_or(now_ms),
-                    duration_ms: (h.duration_sec * 1000.0).round() as i64,
-                    revision: mk_rev(),
+                .map(|h| {
+                    let seen_ms = parse_rfc3339_ms(&h.read_at).unwrap_or(0);
+                    HistoryRecord {
+                        work_key: WorkKey::new(
+                            parse_ct(&h.content_type),
+                            h.source_id.parse::<i64>().unwrap_or(0),
+                            &h.manga_url,
+                        ),
+                        item_url: h.chapter_url,
+                        seen_at_ms: seen_ms,
+                        duration_ms: (h.duration_sec * 1000.0).round() as i64,
+                        revision: mk_rev(seen_ms),
+                    }
                 })
                 .collect();
         }
@@ -227,80 +677,124 @@ pub fn export_app_db_delta(
 
     if selection.repos_extensions {
         if let Ok(repos) = db.list_repos(None) {
-            delta.repos = repos
-                .into_iter()
-                .map(|r| RepoRef {
-                    id: r.url.clone(),
+            for r in repos {
+                let Some(clean_url) = sanitize_repo_url(&r.url) else {
+                    continue;
+                };
+                let ts = parse_rfc3339_ms(&r.added_at).unwrap_or(0);
+                delta.repos.push(RepoRef {
+                    id: clean_url.clone(),
                     name: r.name,
                     format: r.format,
-                    url: r.url,
+                    url: clean_url,
                     enabled: true,
-                    revision: mk_rev(),
-                })
-                .collect();
+                    revision: mk_rev(ts),
+                });
+            }
+        }
+        if let Ok(ext_repos) = db.list_external_repos() {
+            for r in ext_repos {
+                let Some(clean_url) = sanitize_repo_url(&r.url) else {
+                    continue;
+                };
+                let ts = parse_rfc3339_ms(&r.added_at).unwrap_or(0);
+                delta.repos.push(RepoRef {
+                    id: format!("{EXT_REPO_PREFIX}{}", r.id),
+                    name: r.name,
+                    format: r.format,
+                    url: clean_url,
+                    enabled: r.enabled,
+                    revision: mk_rev(ts),
+                });
+            }
         }
         if let Ok(exts) = db.list_extensions() {
             delta.extensions = exts
                 .into_iter()
-                .map(|e| ExtensionRef {
-                    pkg_name: e.pkg_name,
-                    content_type: parse_ct(&e.media_type),
-                    source_ids: e
-                        .sources
-                        .iter()
-                        .filter_map(|s| s.id.parse::<i64>().ok())
-                        .collect(),
-                    repo_url: e.repo_url,
-                    version_name: e.version_name,
-                    enabled: true,
-                    revision: mk_rev(),
+                .filter_map(|e| {
+                    let clean_repo = sanitize_repo_url(&e.repo_url)?;
+                    let ts = parse_rfc3339_ms(&e.installed_at).unwrap_or(0);
+                    Some(ExtensionRef {
+                        pkg_name: e.pkg_name,
+                        content_type: parse_ct(&e.media_type),
+                        source_ids: e
+                            .sources
+                            .iter()
+                            .filter_map(|s| s.id.parse::<i64>().ok())
+                            .collect(),
+                        repo_url: clean_repo,
+                        version_name: e.version_name,
+                        enabled: true,
+                        revision: mk_rev(ts),
+                    })
                 })
                 .collect();
         }
     }
 
-    if selection.preferences {
+    if selection.preferences || selection.source_prefs {
         if let Ok(all) = db.get_all_settings() {
             let mut entries = BTreeMap::new();
+            let mut src_prefs = Vec::new();
             for (k, v) in all {
-                if AppDb::is_secret_setting_key(&k) {
+                if AppDb::is_secret_setting_key(&k) || is_sync_internal_key(&k) {
                     continue;
                 }
-                entries.insert(
-                    k,
-                    serde_json::from_str(&v).unwrap_or_else(|_| serde_json::Value::String(v)),
-                );
+                if is_source_pref_key(&k) {
+                    if selection.source_prefs {
+                        let (ct, source_pkg, canon_key) = parse_source_pref_key(&k);
+                        src_prefs.push(SourcePrefRecord {
+                            source_pkg,
+                            content_type: ct,
+                            key: canon_key,
+                            value_json: v,
+                            revision: mk_rev(0),
+                        });
+                    }
+                    continue;
+                }
+                if selection.preferences {
+                    let norm_v = roots.normalize_value(&k, &v);
+                    entries.insert(
+                        k,
+                        serde_json::from_str(&norm_v)
+                            .unwrap_or_else(|_| serde_json::Value::String(norm_v)),
+                    );
+                }
             }
-            let safe = sanitize_shared_prefs(&entries);
-            delta.prefs = Some(SharedPreferencesPatch {
-                entries: safe,
-                revision: Some(mk_rev()),
-            });
+            if selection.preferences {
+                let safe = sanitize_shared_prefs(&entries);
+                delta.prefs = Some(SharedPreferencesPatch {
+                    entries: safe,
+                    revision: Some(mk_rev(0)),
+                });
+            }
+            if selection.source_prefs {
+                src_prefs.sort_by(|a, b| a.key.cmp(&b.key));
+                delta.source_prefs = src_prefs;
+            }
         }
     }
 
     if selection.profile_xp {
-        if let Ok(snap) = crate::profile::build_showcase_snapshot(db) {
-            let prof_dir = data_root.join("profile");
-            let avatar_rel = if prof_dir.join("avatar.png").is_file() {
-                Some("profile/avatar.png".to_string())
-            } else {
-                None
-            };
-            let banner_rel = if prof_dir.join("banner.png").is_file() {
-                Some("profile/banner.png".to_string())
-            } else {
-                None
-            };
-            delta.profile = Some(ProfileSyncPayload {
-                nickname: snap.profile.display_name,
-                bio: snap.profile.bio,
-                avatar_rel_path: avatar_rel,
-                banner_rel_path: banner_rel,
-                wallpaper_rel_path: None,
-                privacy_hide_nsfw: !snap.profile.show_stats,
-                updated_at_ms: now_ms,
-            });
+        // Pure read-only load (`build_showcase_snapshot` mutates `nox_gamification_longest_streak` as a side effect!)
+        let prof = crate::profile::load_profile(db);
+        let avatar_rel = find_profile_asset(data_root, "avatar");
+        let banner_rel = find_profile_asset(data_root, "banner");
+        let wallpaper_rel = find_profile_asset(data_root, "wallpaper");
+        delta.profile = Some(ProfileSyncPayload {
+            nickname: prof.display_name,
+            bio: prof.bio,
+            avatar_rel_path: avatar_rel,
+            banner_rel_path: banner_rel,
+            wallpaper_rel_path: wallpaper_rel,
+            privacy_hide_nsfw: !prof.show_stats,
+            updated_at_ms: 0,
+        });
+        if let Some(s) = store {
+            if let Ok(events) = s.list_xp_events() {
+                delta.xp_events = events;
+            }
         }
     }
 
@@ -308,18 +802,25 @@ pub fn export_app_db_delta(
         if let Ok(trackers) = db.list_all_work_trackers() {
             delta.work_trackers = trackers
                 .into_iter()
-                .map(|t| WorkTrackerRecord {
-                    work_key: WorkKey::new(ContentType::Manga, 0, &t.work_key),
-                    service_id: t.service_id,
-                    remote_id: t.remote_id,
-                    remote_title: t.remote_title,
-                    status: t.status,
-                    progress: t.progress,
-                    total_units: t.total_units,
-                    score: t.score,
-                    started_at: t.started_at,
-                    finished_at: t.finished_at,
-                    revision: mk_rev(),
+                .map(|t| {
+                    let meta = db.lookup_library_meta_for_url(&t.work_key);
+                    let (ct, source_id) = meta
+                        .map(|(c, sid)| (parse_ct(&c), sid))
+                        .unwrap_or((ContentType::Manga, 0));
+                    let ts = parse_rfc3339_ms(&t.updated_at).unwrap_or(0);
+                    WorkTrackerRecord {
+                        work_key: WorkKey::new(ct, source_id, &t.work_key),
+                        service_id: t.service_id,
+                        remote_id: t.remote_id,
+                        remote_title: t.remote_title,
+                        status: t.status,
+                        progress: t.progress,
+                        total_units: t.total_units,
+                        score: t.score,
+                        started_at: t.started_at,
+                        finished_at: t.finished_at,
+                        revision: mk_rev(ts),
+                    }
                 })
                 .collect();
         }
@@ -333,11 +834,33 @@ pub fn apply_delta_to_app_db(
     delta: &DeltaPayloadData,
     selection: &SyncCategorySelection,
 ) -> usize {
+    apply_delta_to_app_db_with_context(db, None, None, delta, selection)
+}
+
+pub fn apply_delta_to_app_db_with_context(
+    db: &AppDb,
+    data_root: Option<&Path>,
+    store: Option<&SyncStore>,
+    delta: &DeltaPayloadData,
+    selection: &SyncCategorySelection,
+) -> usize {
     let mut applied = 0usize;
+    let roots = data_root.map(LocalPathTokenRoots::from_data_root);
+
     if selection.library {
+        let mut existing_lib: BTreeMap<String, LibraryItemDto> = db
+            .list_library_items(None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|it| (it.stable_id.clone(), it))
+            .collect();
         for w in &delta.works {
+            let sid = w.key.stable_id();
             if w.revision.deleted {
-                let _ = db.remove_library_item(&w.key.stable_id());
+                if existing_lib.contains_key(&sid) && db.remove_library_item(&sid).is_ok() {
+                    existing_lib.remove(&sid);
+                    applied += 1;
+                }
                 continue;
             }
             let cat = w
@@ -345,9 +868,27 @@ pub fn apply_delta_to_app_db(
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "Default".into());
+            let ct = w.key.content_type.as_str();
+            if let Some(cur) = existing_lib.get(&sid) {
+                if cur.content_type == ct
+                    && cur.source_id == w.key.source_id
+                    && cur.url == w.key.normalized_url
+                    && cur.title == w.title
+                    && cur.author == w.author
+                    && cur.cover_url == w.cover_url
+                    && cur.category == cat
+                    && cur.favorite == w.favorite
+                {
+                    continue;
+                }
+            }
+            let existing_counts = existing_lib
+                .get(&sid)
+                .map(|c| (c.chapters_read, c.chapters_total))
+                .unwrap_or((0, 0));
             let dto = LibraryItemDto {
-                stable_id: w.key.stable_id(),
-                content_type: w.key.content_type.as_str().to_string(),
+                stable_id: sid.clone(),
+                content_type: ct.to_string(),
                 source_id: w.key.source_id,
                 url: w.key.normalized_url.clone(),
                 title: w.title.clone(),
@@ -355,78 +896,310 @@ pub fn apply_delta_to_app_db(
                 cover_url: w.cover_url.clone(),
                 category: cat,
                 favorite: w.favorite,
-                chapters_read: 0,
-                chapters_total: 0,
+                chapters_read: existing_counts.0,
+                chapters_total: existing_counts.1,
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
             if db.upsert_library_item(&dto).is_ok() {
+                existing_lib.insert(sid, dto);
                 applied += 1;
             }
         }
     }
 
     if selection.categories && !delta.categories.is_empty() {
-        let mut names: Vec<String> = delta.categories.iter().map(|c| c.name.clone()).collect();
-        names.dedup();
-        if let Ok(js) = serde_json::to_string(&names) {
-            let _ = db.set_setting("library.categories", &js);
-            applied += names.len();
+        let mut merged: Vec<String> = db
+            .get_setting("library.categories")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
+        let mut seen: HashSet<String> = merged.iter().cloned().collect();
+        let mut added = 0usize;
+        for cat in &delta.categories {
+            let name = cat.name.trim();
+            if !name.is_empty() && seen.insert(name.to_string()) {
+                merged.push(name.to_string());
+                added += 1;
+            }
+        }
+        if added > 0 {
+            if let Ok(js) = serde_json::to_string(&merged) {
+                if db.set_setting("library.categories", &js).is_ok() {
+                    applied += added;
+                }
+            }
         }
     }
 
     if selection.progress {
         for p in &delta.progress {
             let ct = p.work_key.content_type.as_str();
+            let source_pkg = p.scanlator.clone().unwrap_or_else(|| "sync".into());
+            let page_index = if ct == "anime" { 0 } else { p.last_page_or_ms };
+            let position_sec = if ct == "anime" {
+                (p.last_page_or_ms as f64) / 1000.0
+            } else {
+                0.0
+            };
+            let duration_sec = if ct == "anime" {
+                (p.total_pages_or_ms as f64) / 1000.0
+            } else {
+                0.0
+            };
+            let existing = db
+                .get_chapter_progress(ct, &source_pkg, &p.work_key.normalized_url, &p.item_url)
+                .ok()
+                .flatten();
+            let is_explicit_unread = p.change_kind == ReadStateChange::ExplicitMarkUnreadReset;
+            if let Some(ref cur) = existing {
+                let effective_completed = if is_explicit_unread {
+                    false
+                } else {
+                    cur.completed || p.read_or_watched
+                };
+                let effective_dur = if duration_sec > 0.0 {
+                    duration_sec
+                } else {
+                    cur.duration_sec
+                };
+                if cur.chapter_name == p.name
+                    && cur.page_index == page_index
+                    && (cur.position_sec * 1000.0).round() as i64
+                        == (position_sec * 1000.0).round() as i64
+                    && (cur.duration_sec * 1000.0).round() as i64
+                        == (effective_dur * 1000.0).round() as i64
+                    && cur.completed == effective_completed
+                {
+                    continue;
+                }
+            }
             let dto = ChapterProgressDto {
                 content_type: ct.to_string(),
-                source_pkg: p.scanlator.clone().unwrap_or_else(|| "sync".into()),
+                source_pkg,
                 manga_url: p.work_key.normalized_url.clone(),
                 chapter_url: p.item_url.clone(),
                 chapter_name: p.name.clone(),
-                page_index: if ct == "anime" { 0 } else { p.last_page_or_ms },
-                position_sec: if ct == "anime" {
-                    (p.last_page_or_ms as f64) / 1000.0
-                } else {
-                    0.0
-                },
-                duration_sec: if ct == "anime" {
-                    (p.total_pages_or_ms as f64) / 1000.0
-                } else {
-                    0.0
-                },
-                completed: p.read_or_watched,
+                page_index,
+                position_sec,
+                duration_sec,
+                completed: p.read_or_watched && !is_explicit_unread,
                 read_at: chrono::Utc::now().to_rfc3339(),
             };
-            if db.upsert_chapter_progress(&dto).is_ok() {
+            let write_res = if is_explicit_unread {
+                db.reset_chapter_progress_completed(&dto)
+            } else {
+                db.upsert_chapter_progress(&dto)
+            };
+            if write_res.is_ok() {
                 applied += 1;
             }
         }
     }
 
     if selection.history {
+        let existing_history = db.list_history(None).unwrap_or_default();
         for h in &delta.history {
+            let ct = h.work_key.content_type.as_str();
+            let manga_url = h.work_key.normalized_url.trim();
+            if manga_url.is_empty() || h.item_url.trim().is_empty() {
+                continue;
+            }
+            let already_matches = existing_history.iter().any(|cur| {
+                cur.content_type == ct
+                    && cur.manga_url == manga_url
+                    && cur.chapter_url == h.item_url
+                    && (cur.duration_sec * 1000.0).round() as i64 == h.duration_ms
+            });
+            if already_matches {
+                continue;
+            }
+            let manga_title = db
+                .lookup_library_title_for_url(ct, manga_url)
+                .or_else(|| {
+                    delta
+                        .works
+                        .iter()
+                        .find(|w| {
+                            w.key.content_type == h.work_key.content_type
+                                && w.key.normalized_url == manga_url
+                                && !w.title.trim().is_empty()
+                        })
+                        .map(|w| w.title.clone())
+                })
+                .or_else(|| {
+                    manga_url
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .find(|seg| !seg.is_empty())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_else(|| h.item_url.clone());
+            let matching_prog = delta.progress.iter().find(|p| {
+                p.work_key.content_type == h.work_key.content_type
+                    && p.work_key.normalized_url == manga_url
+                    && p.item_url == h.item_url
+            });
+            let resolved_pkg = matching_prog
+                .and_then(|p| p.scanlator.clone())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| db.lookup_history_source_pkg(ct, manga_url, &h.item_url))
+                .unwrap_or_else(|| "sync".into());
+            let (ch_name, page_index, pos_sec, dur_sec) = if let Some(p) = matching_prog {
+                let name = if !p.name.trim().is_empty() {
+                    p.name.clone()
+                } else {
+                    h.item_url.clone()
+                };
+                if ct == "anime" {
+                    let dur = if p.total_pages_or_ms > 0 {
+                        (p.total_pages_or_ms as f64) / 1000.0
+                    } else {
+                        (h.duration_ms as f64) / 1000.0
+                    };
+                    (name, 0, (p.last_page_or_ms as f64) / 1000.0, dur)
+                } else {
+                    (name, p.last_page_or_ms, 0.0, (h.duration_ms as f64) / 1000.0)
+                }
+            } else {
+                (h.item_url.clone(), 0, 0.0, (h.duration_ms as f64) / 1000.0)
+            };
             let dto = HistoryEntryDto {
-                content_type: h.work_key.content_type.as_str().to_string(),
-                manga_title: String::new(),
-                manga_url: h.work_key.normalized_url.clone(),
-                chapter_name: h.item_url.clone(),
+                content_type: ct.to_string(),
+                manga_title,
+                manga_url: manga_url.to_string(),
+                chapter_name: ch_name,
                 chapter_url: h.item_url.clone(),
-                source_pkg: "sync".into(),
+                source_pkg: resolved_pkg,
                 source_id: h.work_key.source_id.to_string(),
-                cover_url: db.lookup_cover_for_work(
-                    h.work_key.content_type.as_str(),
-                    &h.work_key.normalized_url,
-                    "",
-                ),
-                page_index: 0,
-                position_sec: 0.0,
-                duration_sec: (h.duration_ms as f64) / 1000.0,
+                cover_url: db.lookup_cover_for_work(ct, manga_url, ""),
+                page_index,
+                position_sec: pos_sec,
+                duration_sec: dur_sec,
                 read_at: chrono::DateTime::from_timestamp_millis(h.seen_at_ms)
                     .map(|d| d.to_rfc3339())
                     .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
             };
-            if !dto.manga_url.is_empty() && db.record_history(&dto).is_ok() {
+            if db.record_history(&dto).is_ok() {
                 applied += 1;
+            }
+        }
+    }
+
+    if selection.repos_extensions {
+        let existing_repos: BTreeMap<String, crate::db::ExtensionRepoMeta> = db
+            .list_repos(None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.url.clone(), r))
+            .collect();
+        let existing_ext_repos: BTreeMap<String, ExternalRepoDto> = db
+            .list_external_repos()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        for r in &delta.repos {
+            let Some(clean_url) = sanitize_repo_url(&r.url) else {
+                continue;
+            };
+            if let Some(ext_id) = r.id.strip_prefix(EXT_REPO_PREFIX) {
+                if let Some(cur) = existing_ext_repos.get(ext_id) {
+                    if cur.name == r.name
+                        && cur.format == r.format
+                        && cur.url == clean_url
+                        && cur.enabled == r.enabled
+                    {
+                        continue;
+                    }
+                }
+                let item_count = existing_ext_repos
+                    .get(ext_id)
+                    .map(|c| c.item_count)
+                    .unwrap_or(0);
+                let dto = ExternalRepoDto {
+                    id: ext_id.to_string(),
+                    name: r.name.clone(),
+                    format: r.format.clone(),
+                    url: clean_url,
+                    enabled: r.enabled,
+                    item_count,
+                    added_at: chrono::Utc::now().to_rfc3339(),
+                };
+                if db.upsert_external_repo(&dto).is_ok() {
+                    applied += 1;
+                }
+            } else {
+                let media_type = crate::db::infer_extension_media_type("", &clean_url, "", &r.format);
+                if let Some(cur) = existing_repos.get(&clean_url) {
+                    if cur.name == r.name && cur.format == r.format {
+                        continue;
+                    }
+                }
+                let (signing_key, ext_count) = existing_repos
+                    .get(&clean_url)
+                    .map(|c| (c.signing_key.clone(), c.extension_count.max(0) as usize))
+                    .unwrap_or_else(|| (String::new(), 0));
+                if db
+                    .upsert_repo_full(&clean_url, &r.name, &r.format, &signing_key, &media_type, ext_count)
+                    .is_ok()
+                {
+                    applied += 1;
+                }
+            }
+        }
+
+        if !delta.extensions.is_empty() {
+            let local_installed: BTreeMap<String, crate::db::InstalledExtension> = db
+                .list_extensions()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| !e.jar_path.trim().is_empty() && Path::new(&e.jar_path).is_file())
+                .map(|e| (e.pkg_name.clone(), e))
+                .collect();
+            let mut pending: Vec<serde_json::Value> = db
+                .get_setting("sync.pending_extensions")
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let mut pending_changed = 0usize;
+            for ext in &delta.extensions {
+                let Some(clean_repo) = sanitize_repo_url(&ext.repo_url) else {
+                    continue;
+                };
+                // Never clobber real locally installed JARs.
+                if local_installed.contains_key(&ext.pkg_name) {
+                    continue;
+                }
+                let entry = serde_json::json!({
+                    "pkgName": ext.pkg_name,
+                    "contentType": ext.content_type.as_str(),
+                    "sourceIds": ext.source_ids,
+                    "repoUrl": clean_repo,
+                    "versionName": ext.version_name,
+                    "enabled": ext.enabled,
+                    "status": "synced_pending",
+                });
+                if let Some(slot) = pending
+                    .iter_mut()
+                    .find(|v| v.get("pkgName").and_then(|x| x.as_str()) == Some(&ext.pkg_name))
+                {
+                    if *slot != entry {
+                        *slot = entry;
+                        pending_changed += 1;
+                    }
+                } else {
+                    pending.push(entry);
+                    pending_changed += 1;
+                }
+            }
+            if pending_changed > 0 {
+                if let Ok(js) = serde_json::to_string(&pending) {
+                    if db.set_setting("sync.pending_extensions", &js).is_ok() {
+                        applied += pending_changed;
+                    }
+                }
             }
         }
     }
@@ -434,11 +1207,37 @@ pub fn apply_delta_to_app_db(
     if selection.preferences {
         if let Some(patch) = &delta.prefs {
             let safe = sanitize_shared_prefs(&patch.entries);
-            for (k, v) in safe {
-                if AppDb::is_secret_setting_key(&k) {
+            for (raw_k, raw_v) in safe {
+                let k = map_incoming_pref_key(&raw_k);
+                if AppDb::is_secret_setting_key(&k)
+                    || is_source_pref_key(&k)
+                    || is_sync_internal_key(&k)
+                {
                     continue;
                 }
-                if let Ok(raw) = serde_json::to_string(&v) {
+                let resolved_val = if let Some(s) = raw_v.as_str() {
+                    if LocalPathTokenRoots::is_path_setting_key(&k) {
+                        if let Some(ref r) = roots {
+                            let Some(res) = r.resolve_plain_path(s) else {
+                                continue;
+                            };
+                            serde_json::Value::String(res)
+                        } else if s.starts_with("{nox_") || s.starts_with('/') || s.starts_with("\\\\") {
+                            continue;
+                        } else {
+                            raw_v
+                        }
+                    } else {
+                        raw_v
+                    }
+                } else {
+                    raw_v
+                };
+                let existing_raw = db.get_setting(&k).ok().flatten();
+                if json_values_equal(existing_raw.as_deref(), &resolved_val) {
+                    continue;
+                }
+                if let Ok(raw) = serde_json::to_string(&resolved_val) {
                     if db.set_setting(&k, &raw).is_ok() {
                         applied += 1;
                     }
@@ -447,23 +1246,89 @@ pub fn apply_delta_to_app_db(
         }
     }
 
+    if selection.source_prefs {
+        for sp in &delta.source_prefs {
+            let full_key = if is_source_pref_key(&sp.key) {
+                sp.key.clone()
+            } else {
+                format!("srcpref.{}.{}.{}", sp.content_type.as_str(), sp.source_pkg, sp.key)
+            };
+            if AppDb::is_secret_setting_key(&sp.key) || AppDb::is_secret_setting_key(&full_key) {
+                continue;
+            }
+            let existing = db.get_setting(&full_key).ok().flatten();
+            if existing.as_deref() == Some(sp.value_json.as_str()) {
+                continue;
+            }
+            if db.set_setting(&full_key, &sp.value_json).is_ok() {
+                applied += 1;
+            }
+        }
+    }
+
     if selection.profile_xp {
         if let Some(prof) = &delta.profile {
             let mut cur = crate::profile::load_profile(db);
-            if !prof.nickname.trim().is_empty() {
+            let mut changed = false;
+            if !prof.nickname.trim().is_empty() && cur.display_name != prof.nickname {
                 cur.display_name = prof.nickname.clone();
+                changed = true;
             }
-            if !prof.bio.is_empty() {
+            if !prof.bio.is_empty() && cur.bio != prof.bio {
                 cur.bio = prof.bio.clone();
+                changed = true;
             }
-            if crate::profile::save_profile(db, cur).is_ok() {
+            let want_show_stats = !prof.privacy_hide_nsfw;
+            if cur.show_stats != want_show_stats {
+                cur.show_stats = want_show_stats;
+                changed = true;
+            }
+            if let Some(dr) = data_root {
+                for (rel_opt, slot) in [
+                    (&prof.avatar_rel_path, &mut cur.avatar_path),
+                    (&prof.banner_rel_path, &mut cur.banner_path),
+                ] {
+                    if let Some(rel) = rel_opt.as_deref() {
+                        if is_allowed_profile_asset_rel(rel) && dr.join(rel).is_file() && slot != rel {
+                            *slot = rel.to_string();
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed && crate::profile::save_profile(db, cur).is_ok() {
                 applied += 1;
+            }
+        }
+        if let Some(s) = store {
+            for xp in &delta.xp_events {
+                if let Ok(true) = s.put_xp_event(xp, false) {
+                    applied += 1;
+                }
             }
         }
     }
 
     if selection.trackers {
         for t in &delta.work_trackers {
+            let existing = db
+                .list_work_trackers(&t.work_key.normalized_url)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|cur| cur.service_id == t.service_id);
+            if let Some(ref cur) = existing {
+                if cur.remote_title == t.remote_title
+                    && cur.remote_id == t.remote_id
+                    && cur.status == t.status
+                    && cur.progress == t.progress
+                    && cur.total_units == t.total_units
+                    && (cur.score * 1000.0).round() as i64 == (t.score * 1000.0).round() as i64
+                    && cur.started_at == t.started_at
+                    && cur.finished_at == t.finished_at
+                {
+                    continue;
+                }
+            }
             let dto = WorkTrackerDto {
                 id: format!("{}::{}", t.work_key.normalized_url, t.service_id),
                 work_key: t.work_key.normalized_url.clone(),
@@ -485,6 +1350,180 @@ pub fn apply_delta_to_app_db(
     }
 
     applied
+}
+
+async fn recv_media_batch(
+    stream: &mut TcpStream,
+    ch: &mut nox_core_sync::CipherChannel,
+    store: &SyncStore,
+    data_root: &Path,
+    db: Option<&AppDb>,
+    first_timeout: Duration,
+) -> usize {
+    let media_root = data_root.join("sync_media");
+    let _ = std::fs::create_dir_all(&media_root);
+    let mut received_rels = Vec::new();
+    for i in 0..MAX_MEDIA_FILES_PER_SYNC {
+        let timeout = if i == 0 {
+            first_timeout
+        } else {
+            Duration::from_millis(1200)
+        };
+        let Ok(Ok(saved_path)) =
+            tokio::time::timeout(timeout, recv_media_resumable(stream, ch, store, &media_root)).await
+        else {
+            break;
+        };
+        if let Ok(Some(rel)) = copy_validated_profile_asset(data_root, &media_root, &saved_path) {
+            received_rels.push(rel);
+        }
+    }
+    if let Some(app_db) = db {
+        if !received_rels.is_empty() {
+            let mut prof = crate::profile::load_profile(app_db);
+            let mut changed = false;
+            for rel in &received_rels {
+                if rel.starts_with("profile/avatar.") && prof.avatar_path != *rel {
+                    prof.avatar_path = rel.clone();
+                    changed = true;
+                } else if rel.starts_with("profile/banner.") && prof.banner_path != *rel {
+                    prof.banner_path = rel.clone();
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = crate::profile::save_profile(app_db, prof);
+            }
+        }
+    }
+    received_rels.len()
+}
+
+async fn send_profile_media_batch(
+    stream: &mut TcpStream,
+    ch: &mut nox_core_sync::CipherChannel,
+    data_root: &Path,
+) -> usize {
+    let mut sent = 0usize;
+    for rel in list_existing_profile_assets(data_root) {
+        let fp = data_root.join(&rel);
+        if fp.is_file() {
+            let tid = format!("media_{}", rel.replace('/', "_"));
+            if send_media_resumable(stream, ch, &tid, &rel, &fp).await.is_ok() {
+                sent += 1;
+            }
+        }
+    }
+    sent
+}
+
+pub async fn handle_sync_session(
+    mut stream: TcpStream,
+    store: Arc<SyncStore>,
+    identity: Arc<DeviceIdentity>,
+    active_code: Arc<Mutex<PairingCode>>,
+    display_name: String,
+    platform: String,
+    peer_addr: String,
+    peer_port: u16,
+    data_root: PathBuf,
+    db_path: PathBuf,
+) -> Option<(usize, u64)> {
+    let first_raw = tokio::time::timeout(
+        Duration::from_secs(10),
+        nox_core_sync::protocol::read_frame(&mut stream),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let start_msg = serde_json::from_slice::<PlainHandshakeMsg>(&first_raw).ok()?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (peer, mut ch) = match &start_msg {
+        PlainHandshakeMsg::PairStart { .. } => {
+            let code = active_code.lock().ok().map(|c| c.clone())?;
+            pair_as_responder_with_start(
+                &mut stream,
+                &identity,
+                &display_name,
+                &platform,
+                &store,
+                &code,
+                &peer_addr,
+                peer_port,
+                now_ms,
+                start_msg,
+            )
+            .await
+            .ok()?
+        }
+        PlainHandshakeMsg::ResumeStart { .. } => {
+            resume_as_responder(&mut stream, &identity, &store, start_msg)
+                .await
+                .ok()?
+        }
+        _ => return None,
+    };
+
+    let mut total_app_applied = 0usize;
+    let mut total_store_applied = 0u64;
+    let mut last_sel = SyncCategorySelection::default();
+    while let Ok(Ok((_bid, store_applied, is_final, rx))) = tokio::time::timeout(
+        Duration::from_secs(30),
+        recv_and_apply_delta_batch(&mut stream, &mut ch, &store),
+    )
+    .await
+    {
+        total_store_applied += store_applied;
+        let sel = rx.selection.clone().unwrap_or_default();
+        last_sel = sel.clone();
+        if let Ok(app_db) = AppDb::open(&db_path) {
+            total_app_applied +=
+                apply_delta_to_app_db_with_context(&app_db, Some(&data_root), Some(&store), &rx, &sel);
+            if is_final {
+                let (lamport, reply) =
+                    export_stable_outbound_delta(&app_db, &data_root, &identity.device_id, &store, &sel);
+                let _ = send_delta_batch(
+                    &mut stream,
+                    &mut ch,
+                    "resp_echo",
+                    &identity.device_id,
+                    lamport,
+                    reply,
+                    true,
+                )
+                .await;
+                let _ = store.mark_first_sync_done(&peer.device_id);
+                break;
+            }
+        } else if is_final {
+            break;
+        }
+    }
+
+    if last_sel.media_assets {
+        let app_db_opt = AppDb::open(&db_path).ok();
+        let _ = recv_media_batch(
+            &mut stream,
+            &mut ch,
+            &store,
+            &data_root,
+            app_db_opt.as_ref(),
+            Duration::from_millis(1200),
+        )
+        .await;
+        if let Some(ref app_db) = app_db_opt {
+            refresh_outbound_digest_if_initialized(
+                app_db,
+                &data_root,
+                &identity.device_id,
+                &store,
+                &last_sel,
+            );
+        }
+        let _ = send_profile_media_batch(&mut stream, &mut ch, &data_root).await;
+    }
+
+    Some((total_app_applied, total_store_applied))
 }
 
 pub struct DesktopSyncService {
@@ -574,7 +1613,7 @@ impl DesktopSyncService {
                 return;
             };
             loop {
-                let Ok((mut stream, peer_addr)) = listener.accept().await else {
+                let Ok((stream, peer_addr)) = listener.accept().await else {
                     break;
                 };
                 let store_c = store.clone();
@@ -585,64 +1624,17 @@ impl DesktopSyncService {
                 let dr_c = data_root.clone();
                 let dbp_c = db_path.clone();
                 tokio::spawn(async move {
-                    let Ok(first_raw) = tokio::time::timeout(
-                        Duration::from_secs(10),
-                        nox_core_sync::protocol::read_frame(&mut stream),
-                    )
-                    .await
-                    else {
-                        return;
-                    };
-                    let Ok(first_raw) = first_raw else { return; };
-                    let Ok(start_msg) = serde_json::from_slice::<PlainHandshakeMsg>(&first_raw) else {
-                        return;
-                    };
-                    let now_ms = chrono::Utc::now().timestamp_millis();
-                    let session = match &start_msg {
-                        PlainHandshakeMsg::PairStart { .. } => {
-                            let Some(code) = code_c.lock().ok().map(|c| c.clone()) else { return; };
-                            pair_as_responder_with_start(
-                                &mut stream, &id_c, &disp_c, &plat_c, &store_c, &code,
-                                &peer_addr.ip().to_string(), peer_addr.port(), now_ms, start_msg,
-                            )
-                            .await
-                        }
-                        PlainHandshakeMsg::ResumeStart { .. } => {
-                            resume_as_responder(&mut stream, &id_c, &store_c, start_msg).await
-                        }
-                        _ => return,
-                    };
-                    let Ok((peer, mut ch)) = session else { return; };
-                    // Keep encrypted channel alive for delta exchange!
-                    while let Ok(Ok((_bid, _applied, is_final, rx))) = tokio::time::timeout(
-                        Duration::from_secs(30),
-                        recv_and_apply_delta_batch(&mut stream, &mut ch, &store_c),
-                    )
-                    .await
-                    {
-                        let sel = rx.selection.clone().unwrap_or_default();
-                        if let Ok(app_db) = AppDb::open(&dbp_c) {
-                            let _ = apply_delta_to_app_db(&app_db, &rx, &sel);
-                            if is_final {
-                                let lamport = store_c.next_lamport().unwrap_or(1);
-                                let reply = export_app_db_delta(&app_db, &dr_c, &id_c.device_id, lamport, &sel);
-                                let _ = send_delta_batch(
-                                    &mut stream, &mut ch, "resp_echo", &id_c.device_id, lamport, reply, true,
-                                )
-                                .await;
-                                let _ = store_c.mark_first_sync_done(&peer.device_id);
-                                break;
-                            }
-                        } else if is_final {
-                            break;
-                        }
-                    }
-                    // Accept optional incoming binary media asset (avatar/banner)
-                    let media_root = dr_c.join("sync_media");
-                    let _ = std::fs::create_dir_all(&media_root);
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(10),
-                        recv_media_resumable(&mut stream, &mut ch, &store_c, &media_root),
+                    let _ = handle_sync_session(
+                        stream,
+                        store_c,
+                        id_c,
+                        code_c,
+                        disp_c,
+                        plat_c,
+                        peer_addr.ip().to_string(),
+                        peer_addr.port(),
+                        dr_c,
+                        dbp_c,
                     )
                     .await;
                 });
@@ -738,6 +1730,81 @@ impl DesktopSyncService {
         })
     }
 
+    /// Restores the WAL-safe `.db.pre_sync.bak` created prior to the last sync run.
+    pub fn rollback_pre_sync_backup(&self) -> Result<(), String> {
+        let bak_path = self.db_path.with_extension("db.pre_sync.bak");
+        if !bak_path.is_file() {
+            return Err("Nenhum backup pré-sync encontrado.".into());
+        }
+        let app_db = AppDb::open(&self.db_path)?;
+        app_db.restore_from_backup_file(&bak_path, &self.db_path)
+    }
+
+    /// Returns local counts, cached peer/store summary and diff indicators, pending outbox, and pre-sync backup status.
+    pub fn preview_sync_diff(&self, peer_id: &str) -> Result<serde_json::Value, String> {
+        let app_db = AppDb::open(&self.db_path)?;
+        let local_works = app_db.list_library_items(None)?;
+        let local_progress = app_db.list_all_chapter_progress()?;
+        let local_history = app_db.list_history(None)?;
+        let local_repos = app_db.list_repos(None)?;
+        let local_ext_repos = app_db.list_external_repos()?;
+        let local_extensions = app_db.list_extensions()?;
+        let local_trackers = app_db.list_all_work_trackers()?;
+        let local_categories: Vec<String> = app_db
+            .get_setting("library.categories")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let store_summary = self
+            .store
+            .build_summary(&self.identity.device_id, &desktop_display_name())
+            .map_err(|e| e.to_string())?;
+        let store_work_ids: HashSet<String> = self
+            .store
+            .list_works(false)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| w.key.stable_id())
+            .collect();
+        let local_work_ids: HashSet<String> =
+            local_works.iter().map(|w| w.stable_id.clone()).collect();
+        let works_only_local = local_work_ids.difference(&store_work_ids).count();
+        let works_only_store = store_work_ids.difference(&local_work_ids).count();
+
+        let bak_path = self.db_path.with_extension("db.pre_sync.bak");
+        let bak_bytes = std::fs::metadata(&bak_path).map(|m| m.len()).unwrap_or(0);
+        let peer = self.store.get_trusted_peer(peer_id).ok().flatten();
+
+        Ok(serde_json::json!({
+            "peerId": peer_id,
+            "peerFound": peer.is_some(),
+            "peerDisplayName": peer.as_ref().map(|p| p.display_name.clone()),
+            "peerPlatform": peer.as_ref().map(|p| p.platform.clone()),
+            "pendingOutbox": self.store.pending_outbox_count().unwrap_or(0),
+            "hasPreSyncBackup": bak_path.is_file(),
+            "preSyncBackupPath": bak_path.to_string_lossy(),
+            "preSyncBackupBytes": bak_bytes,
+            "localCounts": {
+                "library": local_works.len(),
+                "categories": local_categories.len(),
+                "progress": local_progress.len(),
+                "history": local_history.len(),
+                "repos": local_repos.len(),
+                "externalRepos": local_ext_repos.len(),
+                "extensions": local_extensions.len(),
+                "trackers": local_trackers.len(),
+            },
+            "cachedStoreSummary": store_summary,
+            "diff": {
+                "worksOnlyInLocal": works_only_local,
+                "worksOnlyInCachedStore": works_only_store,
+                "progressDelta": (local_progress.len() as i64) - (store_summary.progress_count as i64),
+                "historyDelta": (local_history.len() as i64) - (store_summary.history_count as i64),
+                "reposDelta": ((local_repos.len() + local_ext_repos.len()) as i64) - (store_summary.repo_count as i64),
+            }
+        }))
+    }
+
     /// Executes a real resumed encrypted TCP delta sync with a paired peer, honoring granular categories.
     pub async fn execute_sync_with_peer(
         &self,
@@ -756,8 +1823,12 @@ impl DesktopSyncService {
             .store
             .create_safety_snapshot("pre_execute_sync")
             .map_err(|e| format!("Falha criando snapshot pré-sync: {e}"))?;
+        let app_db = AppDb::open(&self.db_path)?;
         if self.db_path.is_file() {
-            let _ = std::fs::copy(&self.db_path, self.db_path.with_extension("db.pre_sync.bak"));
+            let _ = app_db.create_wal_safe_backup(
+                &self.db_path,
+                &self.db_path.with_extension("db.pre_sync.bak"),
+            )?;
         }
 
         let addr = format!("{}:{}", peer.last_host, peer.last_port);
@@ -769,9 +1840,13 @@ impl DesktopSyncService {
             .await
             .map_err(|e| format!("Falha retomando sessão criptografada: {e}"))?;
 
-        let app_db = AppDb::open(&self.db_path)?;
-        let lamport = self.store.next_lamport().map_err(|e| e.to_string())?;
-        let outbound = export_app_db_delta(&app_db, &self.data_root, &self.identity.device_id, lamport, &selection);
+        let (lamport, outbound) = export_stable_outbound_delta(
+            &app_db,
+            &self.data_root,
+            &self.identity.device_id,
+            &self.store,
+            &selection,
+        );
         let sent_works = outbound.works.len();
         let sent_progress = outbound.progress.len();
         let batch_id = format!("sync_{}", chrono::Utc::now().timestamp_millis());
@@ -780,25 +1855,51 @@ impl DesktopSyncService {
             .map_err(|e| format!("Falha enviando delta: {e}"))?;
 
         let mut received_applied = 0usize;
-        if let Ok(Ok((_bid, _store_app, _fin, rx))) = tokio::time::timeout(
+        let mut store_received_applied = 0u64;
+        if let Ok(Ok((_bid, store_app, _fin, rx))) = tokio::time::timeout(
             Duration::from_secs(15),
             recv_and_apply_delta_batch(&mut stream, &mut ch, &self.store),
         )
         .await
         {
-            received_applied = apply_delta_to_app_db(&app_db, &rx, &selection);
+            store_received_applied = store_app;
+            received_applied = apply_delta_to_app_db_with_context(
+                &app_db,
+                Some(&self.data_root),
+                Some(&self.store),
+                &rx,
+                &selection,
+            );
+            refresh_outbound_digest_if_initialized(
+                &app_db,
+                &self.data_root,
+                &self.identity.device_id,
+                &self.store,
+                &selection,
+            );
         }
 
         let mut media_sent = 0usize;
+        let mut media_received = 0usize;
         if selection.media_assets {
-            for rel in ["profile/avatar.png", "profile/banner.png"] {
-                let fp = self.data_root.join(rel);
-                if fp.is_file() {
-                    let tid = format!("media_{}", rel.replace('/', "_"));
-                    if send_media_resumable(&mut stream, &mut ch, &tid, rel, &fp).await.is_ok() {
-                        media_sent += 1;
-                    }
-                }
+            media_sent = send_profile_media_batch(&mut stream, &mut ch, &self.data_root).await;
+            media_received = recv_media_batch(
+                &mut stream,
+                &mut ch,
+                &self.store,
+                &self.data_root,
+                Some(&app_db),
+                Duration::from_millis(3000),
+            )
+            .await;
+            if media_received > 0 {
+                refresh_outbound_digest_if_initialized(
+                    &app_db,
+                    &self.data_root,
+                    &self.identity.device_id,
+                    &self.store,
+                    &selection,
+                );
             }
         }
 
@@ -810,7 +1911,9 @@ impl DesktopSyncService {
             "sentWorks": sent_works,
             "sentProgress": sent_progress,
             "receivedApplied": received_applied,
+            "storeReceivedApplied": store_received_applied,
             "mediaTransferred": media_sent,
+            "mediaReceived": media_received,
         }))
     }
 
@@ -952,6 +2055,7 @@ fn uuid_hex_short() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nox_core_domain::XpEvent;
     use tempfile::TempDir;
 
     #[test]
@@ -1053,15 +2157,17 @@ mod tests {
             let (_, _, _, rx) = recv_and_apply_delta_batch(&mut s2, &mut ch2, &b_store).await.unwrap();
             let app_db_b = AppDb::open(&b_dbp).unwrap();
             let sel = rx.selection.clone().unwrap_or_default();
-            let applied = apply_delta_to_app_db(&app_db_b, &rx, &sel);
-            let reply = export_app_db_delta(&app_db_b, &b_dr, &b_id.device_id, 2, &sel);
-            send_delta_batch(&mut s2, &mut ch2, "r1", &b_id.device_id, 2, reply, true).await.unwrap();
+            let applied = apply_delta_to_app_db_with_context(&app_db_b, Some(&b_dr), Some(&b_store), &rx, &sel);
+            let (lam, reply) = export_stable_outbound_delta(&app_db_b, &b_dr, &b_id.device_id, &b_store, &sel);
+            send_delta_batch(&mut s2, &mut ch2, "r1", &b_id.device_id, lam, reply, true).await.unwrap();
             applied
         });
 
         let code_str = svc_b.active_code.lock().unwrap().code.clone();
         let peer = svc_a.pair_peer("127.0.0.1", addr.port(), &code_str).await.unwrap();
-        let res = svc_a.execute_sync_with_peer(&peer.device_id, SyncCategorySelection::default()).await.unwrap();
+        let mut sel = SyncCategorySelection::default();
+        sel.media_assets = false;
+        let res = svc_a.execute_sync_with_peer(&peer.device_id, sel).await.unwrap();
         let applied_b = srv.await.unwrap();
         assert_eq!(res["ok"], true);
         assert_eq!(res["sentWorks"], 1);
@@ -1069,5 +2175,213 @@ mod tests {
         let db_b = AppDb::open(&svc_b.db_path).unwrap();
         assert_eq!(db_b.list_library_items(Some("manga")).unwrap()[0].title, "Frieren");
         assert!(db_b.get_setting("tg.botToken").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn real_tcp_resume_second_sync_is_strictly_zero_apply() {
+        let tmp_a = TempDir::new().unwrap();
+        let tmp_b = TempDir::new().unwrap();
+        let svc_a = DesktopSyncService::open(tmp_a.path()).unwrap();
+        let svc_b = DesktopSyncService::open(tmp_b.path()).unwrap();
+
+        let db_a = AppDb::open(&svc_a.db_path).unwrap();
+        db_a.upsert_library_item(&LibraryItemDto {
+            stable_id: WorkKey::new(ContentType::Anime, 42, "/anime/dandadan").stable_id(),
+            content_type: "anime".into(),
+            source_id: 42,
+            url: "/anime/dandadan".into(),
+            title: "Dandadan".into(),
+            author: Some("Tatsu".into()),
+            cover_url: Some("https://example.org/cover.png".into()),
+            category: "Assistindo".into(),
+            favorite: true,
+            chapters_read: 3,
+            chapters_total: 12,
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db_a.set_setting("library.categories", "[\"Lendo\",\"Assistindo\"]").unwrap();
+        db_a.upsert_chapter_progress(&ChapterProgressDto {
+            content_type: "anime".into(),
+            source_pkg: "pkg.anime".into(),
+            manga_url: "/anime/dandadan".into(),
+            chapter_url: "/anime/dandadan/ep-1".into(),
+            chapter_name: "Ep 1".into(),
+            page_index: 0,
+            position_sec: 125.0,
+            duration_sec: 1440.0,
+            completed: false,
+            read_at: String::new(),
+        })
+        .unwrap();
+        db_a.record_history(&HistoryEntryDto {
+            content_type: "anime".into(),
+            manga_title: "Dandadan".into(),
+            manga_url: "/anime/dandadan".into(),
+            chapter_name: "Ep 1".into(),
+            chapter_url: "/anime/dandadan/ep-1".into(),
+            source_pkg: "pkg.anime".into(),
+            source_id: "42".into(),
+            cover_url: None,
+            page_index: 0,
+            position_sec: 125.0,
+            duration_sec: 1440.0,
+            read_at: String::new(),
+        })
+        .unwrap();
+        db_a.upsert_repo_full("https://example.org/repo.json", "Repo A", "keiyoushi", "k", "manga", 1)
+            .unwrap();
+        db_a.upsert_external_repo(&ExternalRepoDto {
+            id: "ext_demo".into(),
+            name: "Ext Demo".into(),
+            format: "lnreader".into(),
+            url: "https://example.org/novels.json".into(),
+            enabled: true,
+            item_count: 5,
+            added_at: String::new(),
+        })
+        .unwrap();
+        db_a.set_setting("srcpref.anime.pkg.anime.quality", "\"1080p\"").unwrap();
+        db_a.set_setting("srcpref.anime.pkg.anime.token", "\"SECRET\"").unwrap();
+        db_a.upsert_work_tracker(&WorkTrackerDto {
+            id: "/anime/dandadan::anilist".into(),
+            work_key: "/anime/dandadan".into(),
+            service_id: "anilist".into(),
+            remote_title: "DAN DA DAN".into(),
+            remote_id: "171018".into(),
+            status: "watching".into(),
+            progress: 1,
+            total_units: 12,
+            score: 9.0,
+            started_at: String::new(),
+            finished_at: String::new(),
+            updated_at: String::new(),
+        })
+        .unwrap();
+        svc_a
+            .store
+            .put_xp_event(
+                &XpEvent {
+                    event_id: "xp_ep1".into(),
+                    kind: "episode".into(),
+                    delta_xp: 25,
+                    occurred_at_ms: 1_700_000_000_000,
+                    device_id: svc_a.identity.device_id.clone(),
+                },
+                false,
+            )
+            .unwrap();
+
+        // Create .gif and .webp profile assets and register avatar_path as the app does on upload
+        let prof_a = svc_a.data_root.join("profile");
+        std::fs::create_dir_all(&prof_a).unwrap();
+        std::fs::write(prof_a.join("avatar.gif"), b"GIF89a-demo-avatar").unwrap();
+        std::fs::write(prof_a.join("wallpaper.webp"), b"RIFF-demo-wallpaper").unwrap();
+        let mut p_a = crate::profile::load_profile(&db_a);
+        p_a.avatar_path = "profile/avatar.gif".into();
+        crate::profile::save_profile(&db_a, p_a).unwrap();
+
+        // Seed peer B with an existing category to verify merge preserves order
+        let db_b = AppDb::open(&svc_b.db_path).unwrap();
+        db_b.set_setting("library.categories", "[\"Favoritos\"]").unwrap();
+        db_b.set_setting("ui.theme", "\"obsidian\"").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let b_id = svc_b.identity.clone();
+        let b_store = svc_b.store.clone();
+        let b_code = svc_b.active_code.clone();
+        let b_dbp = svc_b.db_path.clone();
+        let b_dr = svc_b.data_root.clone();
+
+        let srv = tokio::spawn(async move {
+            // 1) pair, 2) first sync, 3) second sync
+            let mut results = Vec::new();
+            for _ in 0..3 {
+                let (stream, paddr) = listener.accept().await.unwrap();
+                let r = handle_sync_session(
+                    stream,
+                    b_store.clone(),
+                    b_id.clone(),
+                    b_code.clone(),
+                    "B".into(),
+                    "linux".into(),
+                    paddr.ip().to_string(),
+                    paddr.port(),
+                    b_dr.clone(),
+                    b_dbp.clone(),
+                )
+                .await;
+                results.push(r);
+            }
+            results
+        });
+
+        let code_str = svc_b.active_code.lock().unwrap().code.clone();
+        let peer = svc_a.pair_peer("127.0.0.1", addr.port(), &code_str).await.unwrap();
+
+        let res1 = svc_a
+            .execute_sync_with_peer(&peer.device_id, SyncCategorySelection::default())
+            .await
+            .unwrap();
+        assert_eq!(res1["ok"], true);
+        assert_eq!(res1["mediaTransferred"], 2);
+        assert!(svc_a.db_path.with_extension("db.pre_sync.bak").is_file());
+
+        // Second consecutive sync with zero changes must apply 0 on both AppDb and SyncStore
+        let res2 = svc_a
+            .execute_sync_with_peer(&peer.device_id, SyncCategorySelection::default())
+            .await
+            .unwrap();
+        assert_eq!(res2["receivedApplied"], 0, "2nd sync initiator AppDb applied: {res2}");
+        assert_eq!(res2["storeReceivedApplied"], 0, "2nd sync initiator SyncStore applied: {res2}");
+
+        let srv_res = srv.await.unwrap();
+        let (b_app_1, b_store_1) = srv_res[1].unwrap();
+        let (b_app_2, b_store_2) = srv_res[2].unwrap();
+        assert!(b_app_1 > 0, "1st sync responder AppDb should apply > 0");
+        assert!(b_store_1 > 0, "1st sync responder SyncStore should apply > 0");
+        assert_eq!(b_app_2, 0, "2nd sync responder AppDb must apply 0");
+        assert_eq!(b_store_2, 0, "2nd sync responder SyncStore must apply 0");
+
+        // Verify parity, category order merge, secret exclusion, real source_id/content_type, and media assets
+        let db_b_after = AppDb::open(&svc_b.db_path).unwrap();
+        let cats: Vec<String> =
+            serde_json::from_str(&db_b_after.get_setting("library.categories").unwrap().unwrap()).unwrap();
+        assert_eq!(cats, vec!["Favoritos", "Lendo", "Assistindo"]);
+        assert_eq!(db_b_after.list_repos(None).unwrap().len(), 1);
+        assert_eq!(db_b_after.list_external_repos().unwrap().len(), 1);
+        assert_eq!(
+            db_b_after.get_setting("srcpref.anime.pkg.anime.quality").unwrap().as_deref(),
+            Some("\"1080p\"")
+        );
+        assert!(db_b_after.get_setting("srcpref.anime.pkg.anime.token").unwrap().is_none());
+        assert_eq!(svc_b.store.total_xp().unwrap(), 25);
+        assert_eq!(
+            std::fs::read(svc_b.data_root.join("profile/avatar.gif")).unwrap(),
+            b"GIF89a-demo-avatar"
+        );
+        assert_eq!(
+            std::fs::read(svc_b.data_root.join("profile/wallpaper.webp")).unwrap(),
+            b"RIFF-demo-wallpaper"
+        );
+        let delta_b = export_app_db_delta_with_store(
+            &db_b_after,
+            &svc_b.data_root,
+            &svc_b.identity.device_id,
+            1,
+            &SyncCategorySelection::default(),
+            Some(&svc_b.store),
+        );
+        assert_eq!(delta_b.work_trackers[0].work_key.content_type, ContentType::Anime);
+        assert_eq!(delta_b.work_trackers[0].work_key.source_id, 42);
+        assert_eq!(delta_b.progress[0].work_key.content_type, ContentType::Anime);
+        assert_eq!(delta_b.progress[0].work_key.source_id, 42);
+
+        // Verify preview_sync_diff and rollback_pre_sync_backup
+        let preview = svc_a.preview_sync_diff(&peer.device_id).unwrap();
+        assert_eq!(preview["hasPreSyncBackup"], true);
+        assert_eq!(preview["localCounts"]["library"], 1);
+        assert!(svc_a.rollback_pre_sync_backup().is_ok());
     }
 }

@@ -12,6 +12,7 @@
   let prefs = $state<Record<string, any>>({
     'library.defaultCategory': 'Default',
     'library.categorizedDisplay': false,
+    'library.categorizedDisplaySettings': false,
     'library.autoUpdateInterval': 0,
     'library.autoUpdateWifiOnly': true,
     'library.autoUpdateMetadata': false,
@@ -41,9 +42,19 @@
   let newCat = $state('');
 
   async function save(k: string, v: any) {
+    const prev = prefs[k];
     prefs = { ...prefs, [k]: v };
-    try { await invoke('set_app_setting', { key: k, valueJson: JSON.stringify(v) }); } catch {}
-    window.dispatchEvent(new CustomEvent('nox-library-pref-changed', { detail: { key: k, value: v } }));
+    try {
+      await invoke('set_app_setting', { key: k, valueJson: JSON.stringify(v) });
+      if (k === 'library.categorizedDisplaySettings') {
+        prefs = { ...prefs, 'library.categorizedDisplay': Boolean(v) };
+        await invoke('set_app_setting', { key: 'library.categorizedDisplay', valueJson: JSON.stringify(Boolean(v)) });
+      }
+      window.dispatchEvent(new CustomEvent('nox-library-pref-changed', { detail: { key: k, value: v } }));
+    } catch (e) {
+      prefs = { ...prefs, [k]: prev };
+      onNotify(typeof e === 'string' ? e : 'Erro ao salvar preferência da biblioteca.', 'err');
+    }
   }
 
   $effect(() => {
@@ -54,6 +65,9 @@
           if (all[k] !== undefined) {
             try { next[k] = JSON.parse(all[k]); } catch {}
           }
+        }
+        if (all['library.categorizedDisplaySettings'] === undefined && all['library.categorizedDisplay'] !== undefined) {
+          try { next['library.categorizedDisplaySettings'] = Boolean(JSON.parse(all['library.categorizedDisplay'])); } catch {}
         }
         prefs = next;
       })
@@ -105,7 +119,7 @@
         onchange={(v) => save('library.defaultCategory', String(v))}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibição categorizada</span></div><button class="nox-switch" class:on={prefs['library.categorizedDisplay']} onclick={() => save('library.categorizedDisplay', !prefs['library.categorizedDisplay'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibição categorizada</span><span class="pref-sub">Mantém ordenação e visualização independentes por categoria</span></div><button type="button" aria-label="Exibição categorizada" class="nox-switch" class:on={prefs['library.categorizedDisplaySettings']} onclick={() => save('library.categorizedDisplaySettings', !prefs['library.categorizedDisplaySettings'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar abas de categorias</span></div><button class="nox-switch" class:on={prefs['library.showCategoryTabs']} onclick={() => save('library.showCategoryTabs', !prefs['library.showCategoryTabs'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar contador de obras</span></div><button class="nox-switch" class:on={prefs['library.showItemCount']} onclick={() => save('library.showItemCount', !prefs['library.showItemCount'])}></button></div>
   </div>
@@ -169,7 +183,7 @@
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pausar atualização automática se estiver offline</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateWifiOnly']} onclick={() => save('library.autoUpdateWifiOnly', !prefs['library.autoUpdateWifiOnly'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Atualizar metadados automaticamente</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateMetadata']} onclick={() => save('library.autoUpdateMetadata', !prefs['library.autoUpdateMetadata'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar contador de atualizações</span></div><button class="nox-switch" class:on={prefs['library.showUpdatesCount']} onclick={() => save('library.showUpdatesCount', !prefs['library.showUpdatesCount'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar contador de atualizações</span><span class="pref-sub">Exibe a contagem de capítulos novos nas atualizações</span></div><button type="button" aria-label="Mostrar contador de atualizações" class="nox-switch" class:on={prefs['library.showUpdatesCount']} onclick={() => save('library.showUpdatesCount', !prefs['library.showUpdatesCount'])}></button></div>
   </div>
 
   <div class="group-label">Duplicatas, mesclagem e descoberta</div>

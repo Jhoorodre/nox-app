@@ -94,17 +94,46 @@
   let prefRememberVolume = $state(true);
   let prefAutoPlayNext = $state(true);
   let prefProgressThreshold = $state(0.85);
+  let prefTimeToDisappear = $state(4000);
+  let prefSmoothSeek = $state(false);
+  let prefDebanding = $state('NONE');
+  let prefGpuNext = $state(false);
+  let prefAnime4k = $state('OFF');
+  let prefYuv420p = $state(true);
+  let prefCacheSec = $state(120);
+  let prefAudioLang = $state('jpn,ja,pt-BR,por,eng');
+  let prefAudioPitch = $state(true);
+  let prefAudioChannels = $state('auto-safe');
+  let prefVolumeBoostCap = $state(130);
+  let prefSubLang = $state('pt-BR,pt,por,eng');
+  let prefSubFontSize = $state(55);
+  let prefSubScale = $state(1.0);
+  let prefSubBold = $state(false);
+  let prefSubItalic = $state(false);
+  let prefSubPos = $state(100);
+  let prefSubBlackBars = $state(false);
+  let prefMpvConf = $state('');
+  let prefMpvScripts = $state(false);
   let autoAdvancedForUrl = $state('');
   let aspectMode = $state('auto');
   let debandOn = $state(false);
   let subDelaySec = $state(0);
   let showExtraControls = $state(false);
   let extSubPath = $state('');
+  let prefsReady = $state(false);
+
+  const hudBgAlpha = $derived(Math.max(0.28, Math.min(0.96, prefPanelOpacity / 100 + 0.25)));
 
   $effect(() => {
     invoke<Record<string, string>>('get_all_app_settings')
       .then((all) => {
-        const g = (k: string) => { try { return all[k] !== undefined ? JSON.parse(all[k]) : undefined; } catch { return undefined; } };
+        const g = (k: string) => {
+          try {
+            return all[k] !== undefined ? JSON.parse(all[k]) : undefined;
+          } catch {
+            return undefined;
+          }
+        };
         if (g('player.skipLength') !== undefined) prefSkipLength = Math.max(2, Number(g('player.skipLength')) || 10);
         if (g('player.skipIntro') !== undefined) prefSkipIntro = Boolean(g('player.skipIntro'));
         if (g('player.defaultIntroLen') !== undefined) prefIntroLen = Math.max(15, Number(g('player.defaultIntroLen')) || 85);
@@ -112,16 +141,45 @@
         if (g('player.rememberVolume') !== undefined) prefRememberVolume = Boolean(g('player.rememberVolume'));
         if (g('player.autoPlayNext') !== undefined) prefAutoPlayNext = Boolean(g('player.autoPlayNext'));
         if (g('player.progressThreshold') !== undefined) prefProgressThreshold = Math.max(0.5, Math.min(1, Number(g('player.progressThreshold')) || 0.85));
+        if (g('player.timeToDisappear') !== undefined) prefTimeToDisappear = Math.max(1000, Math.min(30000, Number(g('player.timeToDisappear')) || 4000));
+        if (g('player.smoothSeek') !== undefined) prefSmoothSeek = Boolean(g('player.smoothSeek'));
+        if (g('player.debanding') !== undefined) {
+          prefDebanding = String(g('player.debanding') || 'NONE');
+          debandOn = prefDebanding !== 'NONE';
+        }
+        if (g('player.gpuNext') !== undefined) prefGpuNext = Boolean(g('player.gpuNext'));
+        if (g('player.anime4k') !== undefined) prefAnime4k = String(g('player.anime4k') || 'OFF');
+        if (g('player.yuv420p') !== undefined) prefYuv420p = Boolean(g('player.yuv420p'));
+        if (g('player.cacheSec') !== undefined) prefCacheSec = Math.max(10, Math.min(600, Number(g('player.cacheSec')) || 120));
+        if (g('player.audioLang') !== undefined) prefAudioLang = String(g('player.audioLang') || '');
+        if (g('player.audioPitch') !== undefined) prefAudioPitch = Boolean(g('player.audioPitch'));
+        if (g('player.audioChannels') !== undefined) prefAudioChannels = String(g('player.audioChannels') || 'auto-safe');
+        if (g('player.volumeBoostCap') !== undefined) prefVolumeBoostCap = Math.max(100, Math.min(300, Number(g('player.volumeBoostCap')) || 130));
+        if (g('player.subLang') !== undefined) prefSubLang = String(g('player.subLang') || '');
+        if (g('player.subFontSize') !== undefined) prefSubFontSize = Math.max(16, Math.min(120, Number(g('player.subFontSize')) || 55));
+        if (g('player.subScale') !== undefined) prefSubScale = Math.max(0.25, Math.min(3, Number(g('player.subScale')) || 1.0));
+        if (g('player.subBold') !== undefined) prefSubBold = Boolean(g('player.subBold'));
+        if (g('player.subItalic') !== undefined) prefSubItalic = Boolean(g('player.subItalic'));
+        if (g('player.subPos') !== undefined) prefSubPos = Math.max(0, Math.min(100, Number(g('player.subPos')) || 100));
+        if (g('player.subBlackBars') !== undefined) prefSubBlackBars = Boolean(g('player.subBlackBars'));
+        if (g('player.subDelay') !== undefined) subDelaySec = Number(g('player.subDelay')) || 0;
+        if (g('player.aspect') !== undefined) aspectMode = String(g('player.aspect') || 'auto');
+        if (g('player.mpvConf') !== undefined) prefMpvConf = String(g('player.mpvConf') || '');
+        if (g('player.mpvScripts') !== undefined) prefMpvScripts = Boolean(g('player.mpvScripts'));
         if (g('player.hwdec') !== undefined) hwdecMode = g('player.hwdec') ? 'auto-copy' : 'no';
         if (prefRememberVolume && g('player.lastVolume') !== undefined) {
           const lv = Number(g('player.lastVolume'));
-          if (Number.isFinite(lv)) status = { ...status, volume: lv };
+          if (Number.isFinite(lv)) status = { ...status, volume: Math.max(0, Math.min(prefVolumeBoostCap, lv)) };
         }
         if (g('player.fullscreen') === true) {
           playerRoot?.requestFullscreen?.().catch(() => {});
         }
+        prefsReady = true;
+        if (status.embeddedAvailable && status.playing) {
+          invoke('mpv_apply_prefs').catch(() => {});
+        }
       })
-      .catch(() => {});
+      .catch(() => { prefsReady = true; });
   });
 
   const epIdx = $derived(episodes.findIndex((e) => e.url === currentEpisodeUrl));
@@ -186,12 +244,45 @@
     return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
   }
 
-  function pingHud() {
-    showHud = true;
+  function scheduleHudHide() {
     if (hudTimer) clearTimeout(hudTimer);
     hudTimer = window.setTimeout(() => {
-      if (status.playing && !status.paused && !showEpisodes) showHud = false;
-    }, 3000);
+      if (status.playing && !status.paused && !showEpisodes && !showExtraControls) {
+        showHud = false;
+      }
+    }, prefTimeToDisappear);
+  }
+
+  function pingHud() {
+    showHud = true;
+    scheduleHudHide();
+  }
+
+  function isViewportTarget(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    return (
+      el.classList.contains('player-viewport') ||
+      el.tagName === 'CANVAS' ||
+      el.tagName === 'VIDEO'
+    );
+  }
+
+  function onViewportClick(e: MouseEvent) {
+    if (!isViewportTarget(e.target)) return;
+    if (showExtraControls) {
+      showExtraControls = false;
+      scheduleHudHide();
+      return;
+    }
+    showHud = !showHud;
+    if (showHud) scheduleHudHide();
+    else if (hudTimer) clearTimeout(hudTimer);
+  }
+
+  function onViewportDblClick(e: MouseEvent) {
+    if (!isViewportTarget(e.target)) return;
+    toggleFullscreen();
   }
 
   let cachedImgData: ImageData | null = null;
@@ -269,6 +360,9 @@
       });
       status = st;
       if (st.embeddedAvailable) {
+        // Re-apply persisted player.* settings once libmpv runtime exists.
+        void invoke('mpv_apply_prefs').catch(() => {});
+        void prefsReady;
         frameActive = true;
         await tick();
         renderLoop();
@@ -357,7 +451,7 @@
   }
 
   async function setVolume(vol: number) {
-    const clamped = Math.max(0, Math.min(130, Math.round(vol)));
+    const clamped = Math.max(0, Math.min(prefVolumeBoostCap, Math.round(vol)));
     if (useHtml5Fallback && videoEl) videoEl.volume = Math.max(0, Math.min(1, clamped / 100));
     else status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_volume', value: String(clamped) });
     if (prefRememberVolume) {
@@ -420,13 +514,14 @@
   function onKey(e: KeyboardEvent) {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.key === 'Escape') {
+      if (showExtraControls) { showExtraControls = false; return; }
       if (showEpisodes) { showEpisodes = false; return; }
       if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
       handleClose();
     } else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowRight') seekDelta(prefSkipLength);
     else if (e.key === 'ArrowLeft') seekDelta(-prefSkipLength);
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setVolume(Math.min(130, (status.volume || 100) + 5)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setVolume(Math.min(prefVolumeBoostCap, (status.volume || 100) + 5)); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); setVolume(Math.max(0, (status.volume || 100) - 5)); }
     else if (e.key === '[') setSpeed(Math.max(0.5, +(status.speed - 0.25).toFixed(2)));
     else if (e.key === ']') setSpeed(Math.min(3.0, +(status.speed + 0.25).toFixed(2)));
@@ -442,8 +537,8 @@
   class:immersive
   bind:this={playerRoot}
   onmousemove={pingHud}
-  onclick={(e) => { if ((e.target as HTMLElement)?.tagName === 'CANVAS') togglePlay(); }}
-  ondblclick={(e) => { if ((e.target as HTMLElement)?.tagName === 'CANVAS') toggleFullscreen(); }}
+  onclick={onViewportClick}
+  ondblclick={onViewportDblClick}
   role="region"
   aria-label="Player de vídeo Project Nox"
 >
@@ -487,7 +582,7 @@
     {/if}
 
     {#if errorMsg}
-      <div class="player-err">
+      <div class="player-err" onclick={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()}>
         <span>{errorMsg}</span>
         {#if videoOptions.length > 1}
           <button type="button" class="btn btn-tonal btn-sm" onclick={() => {
@@ -499,7 +594,12 @@
     {/if}
 
     <!-- Top Overlay HUD -->
-    <div class={['hud-top', !showHud && 'hidden']}>
+    <div
+      class={['hud-top', !showHud && 'hidden']}
+      style:background="linear-gradient(to bottom, rgba(0, 0, 0, {hudBgAlpha}), transparent)"
+      onclick={(e) => e.stopPropagation()}
+      ondblclick={(e) => e.stopPropagation()}
+    >
       {#if onClose}
         <button type="button" class="icon-btn" onclick={handleClose} title="Voltar (Esc)">
           <Icon name="back" size={22} />
@@ -533,7 +633,7 @@
 
     <!-- Episode Drawer -->
     {#if showEpisodes && episodes.length > 0}
-      <aside class="ep-drawer" onclick={(e) => e.stopPropagation()}>
+      <aside class="ep-drawer" onclick={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()}>
         <div class="ep-drawer-head">
           <strong>Episódios</strong>
           <button type="button" class="icon-btn" onclick={() => (showEpisodes = false)}>
@@ -556,158 +656,188 @@
     {/if}
 
     <!-- Bottom Overlay HUD -->
-    <div class={['hud-bottom', !showHud && 'hidden']} onclick={(e) => e.stopPropagation()}>
-      <input
-        type="range"
-        min="0"
-        max={Math.max(1, status.durationSec)}
-        step="0.5"
-        value={status.positionSec}
-        class="seek-slider"
-        oninput={(e) => seekTo(Number((e.target as HTMLInputElement).value))}
-      />
-      <div class="hud-controls">
-        {#if hasPrevEp}
-          <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx + 1])} title="Episódio anterior">
-            <Icon name="skipPrev" />
-          </button>
+    <div
+      class={['hud-bottom', !showHud && 'hidden']}
+      style:background="linear-gradient(to top, rgba(0, 0, 0, {Math.min(0.96, hudBgAlpha + 0.08)}), transparent)"
+      onclick={(e) => e.stopPropagation()}
+      ondblclick={(e) => e.stopPropagation()}
+    >
+      <div class="hud-bottom-inner">
+        {#if showExtraControls}
+          <div
+            class="extra-popover"
+            role="dialog"
+            aria-label="Mais ajustes de vídeo e legenda"
+            style:background="rgba(12, 8, 20, {Math.max(0.84, hudBgAlpha)})"
+            onclick={(e) => e.stopPropagation()}
+            ondblclick={(e) => e.stopPropagation()}
+          >
+            <div class="extra-field">
+              <span class="extra-label">Proporção:</span>
+              <NoxSelect
+                compact
+                minWidth="92px"
+                ariaLabel="Proporção"
+                value={aspectMode}
+                options={[
+                  { value: 'auto', label: 'Auto' },
+                  { value: '16:9', label: '16:9' },
+                  { value: '4:3', label: '4:3' },
+                  { value: '21:9', label: '21:9' },
+                ]}
+                onchange={(v) => setAspect(String(v))}
+              />
+            </div>
+            <button type="button" class="btn btn-sm {debandOn ? 'btn-primary' : 'btn-tonal'}" onclick={toggleDeband}>
+              Debanding: {debandOn ? 'Ligado' : 'Off'}
+            </button>
+            <div class="extra-delay">
+              <span class="extra-label">Leg. atraso: {subDelaySec.toFixed(1)}s</span>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(-0.5)}>-0.5s</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(0)}>0</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(0.5)}>+0.5s</button>
+            </div>
+            <div class="extra-sub-row">
+              <input
+                class="nox-input extra-sub-input"
+                placeholder="Caminho de legenda externa (.srt/.ass/.vtt)"
+                bind:value={extSubPath}
+                onkeydown={(e) => e.key === 'Enter' && addExternalSub()}
+              />
+              <button type="button" class="btn btn-tonal btn-sm" onclick={addExternalSub}>Carregar</button>
+            </div>
+          </div>
         {/if}
-        <button type="button" class="icon-btn" onclick={() => seekDelta(-10)} title="-10s">-10</button>
-        <button type="button" class="btn-play-round" onclick={togglePlay} title={status.paused ? 'Reproduzir (Espaço)' : 'Pausar (Espaço)'}>
-          <Icon name={status.paused ? 'play' : 'pause'} size={22} />
-        </button>
-        <button type="button" class="icon-btn" onclick={() => seekDelta(10)} title="+10s">+10</button>
-        {#if prefSkipIntro}
-          <button type="button" class="btn btn-tonal btn-sm" onclick={() => seekDelta(prefIntroLen)} title="Pular abertura">
-            +{prefIntroLen}s
-          </button>
-        {/if}
-        {#if hasNextEp}
-          <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx - 1])} title="Próximo episódio">
-            <Icon name="skipNext" />
-          </button>
-        {/if}
-        <span class="time-label">{fmtTime(status.positionSec)} / {fmtTime(status.durationSec)}</span>
-
-        <div class="hud-spacer"></div>
-
-        <button type="button" class="icon-btn" onclick={toggleMute} title="Mudo (M)">
-          <Icon name={status.muted || status.volume === 0 ? 'mute' : 'volume'} />
-        </button>
         <input
           type="range"
           min="0"
-          max="130"
-          value={status.volume}
-          class="vol-slider"
-          oninput={(e) => setVolume(Number((e.target as HTMLInputElement).value))}
+          max={Math.max(1, status.durationSec)}
+          step="0.5"
+          value={status.positionSec}
+          class="seek-slider"
+          oninput={(e) => seekTo(Number((e.target as HTMLInputElement).value))}
         />
-
-        {#if videoOptions.length > 1}
-          <NoxSelect
-            compact
-            minWidth="130px"
-            ariaLabel="Servidor / qualidade"
-            value={activeUrl}
-            options={videoOptions.map((v, i) => ({ value: v.url, label: v.quality || `Servidor ${i + 1}` }))}
-            onchange={(v) => switchQuality(String(v))}
-          />
-        {/if}
-
-        <NoxSelect
-          compact
-          minWidth="86px"
-          ariaLabel="Decodificação"
-          value={hwdecMode}
-          options={[
-            { value: 'auto-copy', label: 'HW Auto' },
-            { value: 'vaapi-copy', label: 'VA-API' },
-            { value: 'vulkan-copy', label: 'Vulkan' },
-            { value: 'd3d11va-copy', label: 'D3D11VA' },
-            { value: 'no', label: 'Software' },
-          ]}
-          onchange={(v) => setHwdec(String(v))}
-        />
-
-        <NoxSelect
-          compact
-          minWidth="74px"
-          ariaLabel="Velocidade"
-          value={status.speed}
-          options={[
-            { value: 0.5, label: '0.5x' },
-            { value: 0.75, label: '0.75x' },
-            { value: 1, label: '1.0x' },
-            { value: 1.25, label: '1.25x' },
-            { value: 1.5, label: '1.5x' },
-            { value: 2, label: '2.0x' },
-          ]}
-          onchange={(v) => setSpeed(Number(v))}
-        />
-
-        {#if status.audioTracks.length > 0}
-          <NoxSelect
-            compact
-            minWidth="88px"
-            ariaLabel="Áudio"
-            value={status.activeAudio > 0 ? status.activeAudio : (status.audioTracks[0]?.id ?? 0)}
-            options={status.audioTracks.map((tr) => ({ value: tr.id, label: (tr.lang || tr.title || `Áudio ${tr.id}`).toUpperCase() }))}
-            onchange={(v) => setAudioTrack(Number(v))}
-          />
-        {/if}
-
-        {#if status.subtitleTracks.length > 0}
-          <NoxSelect
-            compact
-            minWidth="92px"
-            ariaLabel="Legendas"
-            value={status.activeSub > 0 ? status.activeSub : 0}
-            options={[
-              { value: 0, label: 'Sem leg.' },
-              ...status.subtitleTracks.map((tr) => ({ value: tr.id, label: (tr.lang || tr.title || `Leg. ${tr.id}`).toUpperCase() })),
-            ]}
-            onchange={(v) => setSubTrack(Number(v))}
-          />
-        {/if}
-
-        <button type="button" class="icon-btn" onclick={() => (showExtraControls = !showExtraControls)} title="Mais ajustes de vídeo e legenda" aria-label="Mais ajustes de vídeo e legenda">
-          <Icon name="settings" size={18} />
-        </button>
-
-        <button type="button" class="icon-btn" onclick={toggleFullscreen} title="Tela cheia (F)">
-          <Icon name="fullscreen" />
-        </button>
-      </div>
-      {#if showExtraControls}
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(12,8,20,0.92);border:1px solid rgba(147,51,234,0.35)">
-          <NoxSelect
-            compact
-            minWidth="92px"
-            ariaLabel="Proporção"
-            value={aspectMode}
-            options={[
-              { value: 'auto', label: 'Auto' },
-              { value: '16:9', label: '16:9' },
-              { value: '4:3', label: '4:3' },
-              { value: '21:9', label: '21:9' },
-            ]}
-            onchange={(v) => setAspect(String(v))}
-          />
-          <button type="button" class="btn btn-sm {debandOn ? 'btn-primary' : 'btn-tonal'}" onclick={toggleDeband}>
-            Debanding: {debandOn ? 'Ligado' : 'Off'}
+        <div class="hud-controls">
+          {#if hasPrevEp}
+            <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx + 1])} title="Episódio anterior">
+              <Icon name="skipPrev" />
+            </button>
+          {/if}
+          <button type="button" class="icon-btn" onclick={() => seekDelta(-prefSkipLength)} title="-{prefSkipLength}s">-{prefSkipLength}</button>
+          <button type="button" class="btn-play-round" onclick={togglePlay} title={status.paused ? 'Reproduzir (Espaço)' : 'Pausar (Espaço)'}>
+            <Icon name={status.paused ? 'play' : 'pause'} size={22} />
           </button>
-          <div style="display:flex;gap:4px;align-items:center;font-size:12px">
-            <span style="opacity:0.8">Leg. atraso: {subDelaySec.toFixed(1)}s</span>
-            <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(-0.5)}>-0.5s</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(0)}>0</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(0.5)}>+0.5s</button>
-          </div>
-          <div style="display:flex;gap:6px;align-items:center;flex:1;min-width:200px">
-            <input class="nox-input" style="height:28px;font-size:12px;flex:1" placeholder="Caminho de legenda externa (.srt/.ass/.vtt)" bind:value={extSubPath} onkeydown={(e) => e.key === 'Enter' && addExternalSub()} />
-            <button type="button" class="btn btn-tonal btn-sm" onclick={addExternalSub}>Carregar</button>
-          </div>
+          <button type="button" class="icon-btn" onclick={() => seekDelta(prefSkipLength)} title="+{prefSkipLength}s">+{prefSkipLength}</button>
+          {#if prefSkipIntro}
+            <button type="button" class="btn btn-tonal btn-sm" onclick={() => seekDelta(prefIntroLen)} title="Pular abertura">
+              +{prefIntroLen}s
+            </button>
+          {/if}
+          {#if hasNextEp}
+            <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx - 1])} title="Próximo episódio">
+              <Icon name="skipNext" />
+            </button>
+          {/if}
+          <span class="time-label">{fmtTime(status.positionSec)} / {fmtTime(status.durationSec)}</span>
+
+          <div class="hud-spacer"></div>
+
+          <button type="button" class="icon-btn" onclick={toggleMute} title="Mudo (M)">
+            <Icon name={status.muted || status.volume === 0 ? 'mute' : 'volume'} />
+          </button>
+          <input
+            type="range"
+            min="0"
+            max={prefVolumeBoostCap}
+            value={status.volume}
+            class="vol-slider"
+            oninput={(e) => setVolume(Number((e.target as HTMLInputElement).value))}
+          />
+
+          {#if videoOptions.length > 1}
+            <NoxSelect
+              compact
+              minWidth="130px"
+              ariaLabel="Servidor / qualidade"
+              value={activeUrl}
+              options={videoOptions.map((v, i) => ({ value: v.url, label: v.quality || `Servidor ${i + 1}` }))}
+              onchange={(v) => switchQuality(String(v))}
+            />
+          {/if}
+
+          <NoxSelect
+            compact
+            minWidth="86px"
+            ariaLabel="Decodificação"
+            value={hwdecMode}
+            options={[
+              { value: 'auto-copy', label: 'HW Auto' },
+              { value: 'vaapi-copy', label: 'VA-API' },
+              { value: 'vulkan-copy', label: 'Vulkan' },
+              { value: 'd3d11va-copy', label: 'D3D11VA' },
+              { value: 'no', label: 'Software' },
+            ]}
+            onchange={(v) => setHwdec(String(v))}
+          />
+
+          <NoxSelect
+            compact
+            minWidth="74px"
+            ariaLabel="Velocidade"
+            value={status.speed}
+            options={[
+              { value: 0.5, label: '0.5x' },
+              { value: 0.75, label: '0.75x' },
+              { value: 1, label: '1.0x' },
+              { value: 1.25, label: '1.25x' },
+              { value: 1.5, label: '1.5x' },
+              { value: 2, label: '2.0x' },
+            ]}
+            onchange={(v) => setSpeed(Number(v))}
+          />
+
+          {#if status.audioTracks.length > 0}
+            <NoxSelect
+              compact
+              minWidth="88px"
+              ariaLabel="Áudio"
+              value={status.activeAudio > 0 ? status.activeAudio : (status.audioTracks[0]?.id ?? 0)}
+              options={status.audioTracks.map((tr) => ({ value: tr.id, label: (tr.lang || tr.title || `Áudio ${tr.id}`).toUpperCase() }))}
+              onchange={(v) => setAudioTrack(Number(v))}
+            />
+          {/if}
+
+          {#if status.subtitleTracks.length > 0}
+            <NoxSelect
+              compact
+              minWidth="92px"
+              ariaLabel="Legendas"
+              value={status.activeSub > 0 ? status.activeSub : 0}
+              options={[
+                { value: 0, label: 'Sem leg.' },
+                ...status.subtitleTracks.map((tr) => ({ value: tr.id, label: (tr.lang || tr.title || `Leg. ${tr.id}`).toUpperCase() })),
+              ]}
+              onchange={(v) => setSubTrack(Number(v))}
+            />
+          {/if}
+
+          <button
+            type="button"
+            class="icon-btn"
+            class:active={showExtraControls}
+            onclick={() => { showExtraControls = !showExtraControls; if (showExtraControls) { if (hudTimer) clearTimeout(hudTimer); } else { scheduleHudHide(); } }}
+            title="Mais ajustes de vídeo e legenda"
+            aria-label="Mais ajustes de vídeo e legenda"
+            aria-expanded={showExtraControls}
+          >
+            <Icon name="settings" size={18} />
+          </button>
+
+          <button type="button" class="icon-btn" onclick={toggleFullscreen} title="Tela cheia (F)">
+            <Icon name="fullscreen" />
+          </button>
         </div>
-      {/if}
+      </div>
     </div>
   </div>
 </div>
@@ -814,6 +944,59 @@
     flex-direction: column;
     gap: 8px;
     background: linear-gradient(to top, rgba(0, 0, 0, 0.92), transparent);
+  }
+  .hud-bottom-inner {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+  }
+  .extra-popover {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: 0;
+    z-index: 25;
+    width: min(640px, calc(100vw - 40px));
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(12, 8, 20, 0.94);
+    border: 1px solid rgba(147, 51, 234, 0.42);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  }
+  .extra-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .extra-label {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.85);
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .extra-delay {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    font-size: 12px;
+  }
+  .extra-sub-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex: 1 1 220px;
+    min-width: 200px;
+  }
+  .extra-sub-input {
+    height: 30px;
+    font-size: 12px;
+    flex: 1;
+    min-width: 0;
   }
   .hidden {
     opacity: 0;

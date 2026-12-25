@@ -47,11 +47,42 @@
     'track.novelupdatesCustomListMapping': '{}',
   });
 
+  let nuMappingDraft = $state('{}');
+  let nuMappingError = $state('');
+
+  const ANILIST_SCORE_TYPES = new Set(['POINT_10', 'POINT_10_DECIMAL', 'POINT_100', 'POINT_5', 'POINT_3']);
+  const MANGABAKA_SCORE_TYPES = new Set(['STEP_1', 'STEP_0_5', 'PERCENT']);
+
   const displayServices = $derived(
     catalog.length > 0
       ? catalog
       : trackerServices.map((s) => ({ ...s, mediaTypes: [], authKind: 'token', oauthHint: '' }))
   );
+
+  function normalizeNuMappingJson(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+    let parsed: unknown = raw;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim() || '{}';
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return { ok: false, error: 'JSON inválido no mapeamento do NovelUpdates.' };
+      }
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'O mapeamento do NovelUpdates deve ser um objeto JSON (ex.: {"0": "1"}).'};
+    }
+    const normalized: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const key = k.trim();
+      const val = typeof v === 'number' && Number.isInteger(v) ? String(v) : typeof v === 'string' ? v.trim() : '';
+      if (!key || !/^\d+$/.test(val)) {
+        return { ok: false, error: `Entrada inválida para "${key || '?'}": informe um ID numérico de lista.` };
+      }
+      normalized[key] = val;
+    }
+    return { ok: true, value: JSON.stringify(normalized) };
+  }
 
   onMount(() => {
     invoke<CatalogItem[]>('tracker_list_catalog').then((c) => (catalog = c)).catch(() => {});
@@ -60,10 +91,23 @@
         const next = { ...prefs };
         for (const k of Object.keys(next)) {
           if (all[k] !== undefined) {
-            try { next[k] = JSON.parse(all[k]); } catch {}
+            try {
+              next[k] = JSON.parse(all[k]);
+            } catch {
+              if (typeof next[k] === 'string') next[k] = all[k];
+            }
           }
         }
+        if (!ANILIST_SCORE_TYPES.has(String(next['track.anilistScoreType']))) {
+          next['track.anilistScoreType'] = 'POINT_10';
+        }
+        if (!MANGABAKA_SCORE_TYPES.has(String(next['track.mangabakaScoreType']))) {
+          next['track.mangabakaScoreType'] = 'STEP_1';
+        }
+        const checkedNu = normalizeNuMappingJson(next['track.novelupdatesCustomListMapping']);
+        next['track.novelupdatesCustomListMapping'] = checkedNu.ok ? checkedNu.value : '{}';
         prefs = next;
+        nuMappingDraft = String(next['track.novelupdatesCustomListMapping']);
       })
       .catch(() => {});
 
@@ -78,14 +122,38 @@
     return () => { unlisten?.(); };
   });
 
-  async function save(key: string, val: any) {
+  async function save(key: string, val: any): Promise<boolean> {
+    if (key === 'track.anilistScoreType' && !ANILIST_SCORE_TYPES.has(String(val))) {
+      onNotify('Tipo de pontuação AniList inválido.', 'err');
+      return false;
+    }
+    if (key === 'track.mangabakaScoreType' && !MANGABAKA_SCORE_TYPES.has(String(val))) {
+      onNotify('Tipo de pontuação MangaBaka inválido.', 'err');
+      return false;
+    }
+    const prev = prefs[key];
     prefs = { ...prefs, [key]: val };
     try {
       await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) });
       window.dispatchEvent(new CustomEvent('nox-tracking-pref-changed', { detail: { key, value: val } }));
+      return true;
     } catch (e) {
+      prefs = { ...prefs, [key]: prev };
       onNotify(typeof e === 'string' ? e : 'Erro salvando preferência de rastreamento.', 'err');
+      return false;
     }
+  }
+
+  async function saveNuCustomListMapping() {
+    const res = normalizeNuMappingJson(nuMappingDraft);
+    if (!res.ok) {
+      nuMappingError = res.error;
+      onNotify(res.error, 'err');
+      return;
+    }
+    nuMappingError = '';
+    nuMappingDraft = res.value;
+    await save('track.novelupdatesCustomListMapping', res.value);
   }
 
   function trackerFor(id: string) {
@@ -136,7 +204,7 @@
       <div>
         <strong>{svc.name}</strong>
         <div class="setting-sub">
-          {svc.desc}{svc.oauthHint ? ` • ${svc.oauthHint}` : ''}{acc?.connected ? ` • Conectado${acc.username ? ` como ${acc.username}` : ''}` : ''}
+          {svc.desc}{svc.oauthHint ? ` • ${svc.oauthHint}` : ''}{acc?.connected ? ` • Conectado${acc.username ? ` como ${acc.username}` : ''}` : ' • AUTH_REQUIRED (não conectado)'}
         </div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -225,17 +293,28 @@
       <input class="nox-input" type="password" placeholder="Token OAuth / API key" bind:value={tokenModal.token} />
       <div style="display:flex;gap:8px;justify-content:flex-end">
         <button type="button" class="btn btn-ghost btn-sm" onclick={() => (tokenModal = null)}>Cancelar</button>
-        <button type="button" class="btn btn-accent btn-sm" onclick={async () => {
+        <button type="button" class="btn btn-accent btn-sm" disabled={busy || !tokenModal.username.trim() || !tokenModal.token.trim()} onclick={async () => {
           if (!tokenModal) return;
-          await invoke('save_tracker_account', {
-            serviceId: tokenModal.id,
-            serviceName: tokenModal.name,
-            username: tokenModal.username,
-            token: tokenModal.token || null,
-          });
-          onNotify(`${tokenModal.name} conectado localmente!`, 'ok');
-          tokenModal = null;
-          await onReloadTrackers();
+          const user = tokenModal.username.trim();
+          const tok = tokenModal.token.trim();
+          if (!user || !tok) {
+            onNotify('Informe usuário/URL e token válido (AUTH_REQUIRED).', 'err');
+            return;
+          }
+          busy = true;
+          try {
+            await invoke('save_tracker_account', {
+              serviceId: tokenModal.id,
+              serviceName: tokenModal.name,
+              username: user,
+              token: tok,
+            });
+            onNotify(`${tokenModal.name}: credencial salva localmente (validação remota pendente).`, 'ok');
+            tokenModal = null;
+            await onReloadTrackers();
+          } catch (e) {
+            onNotify(typeof e === 'string' ? e : 'Erro ao salvar credencial do rastreador.', 'err');
+          } finally { busy = false; }
         }}>Salvar</button>
       </div>
     </div>
@@ -298,7 +377,10 @@
 
   {#if prefs['track.novelupdatesUseCustomList']}
     <label style="font-size:13px;color:var(--text-dim)">Mapeamento NovelUpdates (JSON)
-      <textarea class="nox-textarea" rows="2" style="width:100%;margin-top:4px" value={prefs['track.novelupdatesCustomListMapping']} onblur={(e) => save('track.novelupdatesCustomListMapping', (e.currentTarget as HTMLTextAreaElement).value)}></textarea>
+      <textarea class="nox-textarea" rows="2" style="width:100%;margin-top:4px" bind:value={nuMappingDraft} placeholder={`{"0":"1","1":"2"}`} onblur={saveNuCustomListMapping}></textarea>
+      {#if nuMappingError}
+        <span style="color:var(--danger, #f87171);font-size:12px">{nuMappingError}</span>
+      {/if}
     </label>
   {/if}
 </div>

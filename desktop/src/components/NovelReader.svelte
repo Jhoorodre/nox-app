@@ -43,13 +43,93 @@
   let progressPct = $state(0);
   let lastSaved = 0;
 
-  const paragraphs = $derived(
+  let trAutoTranslateNovels = $state(true);
+  let trNovelToLang = $state('pt-BR');
+  let trNovelFromLang = $state('auto');
+  let trNovelEngine = $state(10);
+  let trNovelPreserveHtml = $state(true);
+  let trNovelAutoGlossary = $state(true);
+  let trNovelStrictOffline = $state(false);
+  let trForceTranslate = $state(false);
+  let trGlossaryJson = $state('{}');
+
+  let translating = $state(false);
+  let translatedParagraphs = $state<string[] | null>(null);
+  let showTranslated = $state(false);
+  let trBanner = $state<{ msg: string; kind: 'ok' | 'info' | 'err'; allowForce?: boolean } | null>(null);
+  let lastChapterKey = '';
+
+  const sourceParagraphs = $derived(
     text
       .split(/\n{2,}|\r\n\r\n/)
       .map((p) => p.trim())
       .filter(Boolean)
   );
+  const paragraphs = $derived(
+    showTranslated && translatedParagraphs && translatedParagraphs.length > 0
+      ? translatedParagraphs
+      : sourceParagraphs
+  );
   const estMinutes = $derived(Math.max(1, Math.round(text.split(/\s+/).filter(Boolean).length / 220)));
+
+  function mapEngineOrdinalToProvider(engine: number): string {
+    switch (engine) {
+      case 0: return 'offline';
+      case 3: return 'groq';
+      case 6: return 'deepseek';
+      case 8: return 'custom';
+      case 9: return 'mymemory';
+      case 11: return 'grok';
+      case 12: return 'openrouter';
+      case 13: return 'openai';
+      default: return 'google_free';
+    }
+  }
+
+  function parseGlossaryJson(raw: string): Record<string, string> {
+    if (!raw || !raw.trim()) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (k.trim() && v !== undefined && v !== null) out[k] = String(v);
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function maskHtmlTags(raw: string): { masked: string; tags: Array<[string, string]> } {
+    const tags: Array<[string, string]> = [];
+    const masked = raw.replace(/<[^>]+>/g, (tag) => {
+      const token = `NOXHTML${String(tags.length).padStart(4, '0')}ZXQ`;
+      tags.push([token, tag]);
+      return token;
+    });
+    return { masked, tags };
+  }
+
+  function restoreHtmlTags(translated: string, tags: Array<[string, string]>): string {
+    let out = translated;
+    for (const [token, tag] of tags) {
+      out = out.replace(token, tag);
+    }
+    return out;
+  }
+
+  function applyTranslationPref(key: string, value: any) {
+    if (key === 'tr.autoTranslateNovels') trAutoTranslateNovels = Boolean(value);
+    else if (key === 'tr.novelTranslateToLanguage') trNovelToLang = String(value);
+    else if (key === 'tr.novelTranslateFromLanguage') trNovelFromLang = String(value);
+    else if (key === 'tr.novelTranslationEngine') trNovelEngine = Number(value);
+    else if (key === 'tr.novelTranslationPreserveHtml') trNovelPreserveHtml = Boolean(value);
+    else if (key === 'tr.novelTranslationAutoGlossary') trNovelAutoGlossary = Boolean(value);
+    else if (key === 'tr.novelTranslationStrictOfflineMode') trNovelStrictOffline = Boolean(value);
+    else if (key === 'tr.forceTranslate') trForceTranslate = Boolean(value);
+    else if (key === 'tr.glossaryJson') trGlossaryJson = String(value ?? '{}');
+  }
 
   $effect(() => {
     invoke<Record<string, string>>('get_all_app_settings')
@@ -59,9 +139,137 @@
         if (m['novel.lineHeight']) lineHeight = Number(JSON.parse(m['novel.lineHeight']));
         if (m['novel.maxWidth']) maxWidth = Number(JSON.parse(m['novel.maxWidth']));
         if (m['novel.theme']) readerTheme = JSON.parse(m['novel.theme']);
+        const trKeys = [
+          'tr.autoTranslateNovels',
+          'tr.novelTranslateToLanguage',
+          'tr.novelTranslateFromLanguage',
+          'tr.novelTranslationEngine',
+          'tr.novelTranslationPreserveHtml',
+          'tr.novelTranslationAutoGlossary',
+          'tr.novelTranslationStrictOfflineMode',
+          'tr.forceTranslate',
+          'tr.glossaryJson',
+        ];
+        for (const k of trKeys) {
+          if (m[k] !== undefined) {
+            try { applyTranslationPref(k, JSON.parse(m[k])); } catch {}
+          }
+        }
       })
       .catch(() => {});
+    const onTrPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (typeof key === 'string') applyTranslationPref(key, value);
+    };
+    window.addEventListener('nox-translation-pref-changed', onTrPref);
+    return () => window.removeEventListener('nox-translation-pref-changed', onTrPref);
   });
+
+  $effect(() => {
+    const key = `${chapterTitle}\u0000${text.length}\u0000${text.slice(0, 64)}`;
+    if (key !== lastChapterKey) {
+      lastChapterKey = key;
+      translatedParagraphs = null;
+      showTranslated = false;
+      trBanner = null;
+    }
+  });
+
+  async function translateChapter(forceOverride = false) {
+    if (translating || loading || sourceParagraphs.length === 0) return;
+    if (trNovelStrictOffline) {
+      trBanner = {
+        kind: 'err',
+        msg: 'Modo estritamente offline ativo para Light Novels: tradução externa desabilitada nas configurações.',
+      };
+      return;
+    }
+    const providerId = mapEngineOrdinalToProvider(trNovelEngine);
+    if (providerId === 'offline') {
+      trBanner = {
+        kind: 'err',
+        msg: 'O motor ML Kit offline não está disponível para Light Novels no desktop. Escolha Ultra Tradução ou outro provedor nas configurações.',
+      };
+      return;
+    }
+
+    translating = true;
+    trBanner = { kind: 'info', msg: `Preparando tradução para ${trNovelToLang}...` };
+    try {
+      const useForce = forceOverride || trForceTranslate;
+      const sample = sourceParagraphs.slice(0, 6).join(' ').slice(0, 1200);
+      const verdict = await invoke<{ decision: string; detectedLang: string }>('ocr_detect_language', {
+        sampleText: sample,
+        targetLang: trNovelToLang,
+        hintLang: trNovelFromLang !== 'auto' ? trNovelFromLang : null,
+        forceTranslate: useForce,
+      });
+      if (verdict.decision === 'SKIPPED_SAME_LANGUAGE' && !useForce) {
+        trBanner = {
+          kind: 'info',
+          msg: `Capítulo já parece estar em ${verdict.detectedLang}. Tradução dispensada.`,
+          allowForce: true,
+        };
+        return;
+      }
+
+      const glossary = trNovelAutoGlossary ? parseGlossaryJson(trGlossaryJson) : {};
+      const prepared = sourceParagraphs.map((p) => {
+        if (trNovelPreserveHtml) return maskHtmlTags(p);
+        const stripped = p.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        return { masked: stripped, tags: [] as Array<[string, string]> };
+      });
+
+      const BATCH_SIZE = 20;
+      const out: string[] = [];
+      let usedProvider = providerId;
+      let usedFallback = false;
+
+      for (let i = 0; i < prepared.length; i += BATCH_SIZE) {
+        const slice = prepared.slice(i, i + BATCH_SIZE);
+        trBanner = {
+          kind: 'info',
+          msg: `Traduzindo parágrafos ${i + 1}–${Math.min(i + BATCH_SIZE, prepared.length)} de ${prepared.length}...`,
+        };
+        const res = await invoke<{ providerUsed: string; translations: string[]; fallbackUsed?: boolean }>('ocr_translate_batch', {
+          request: {
+            texts: slice.map((item) => item.masked),
+            sourceLang: trNovelFromLang !== 'auto' ? trNovelFromLang : (verdict.detectedLang || 'auto'),
+            targetLang: trNovelToLang,
+            providerId,
+            glossary,
+          },
+        });
+        usedProvider = res.providerUsed || usedProvider;
+        if (res.fallbackUsed) usedFallback = true;
+        slice.forEach((item, idx) => {
+          const translated = res.translations[idx] ?? item.masked;
+          out.push(trNovelPreserveHtml ? restoreHtmlTags(translated, item.tags) : translated);
+        });
+      }
+
+      translatedParagraphs = out;
+      showTranslated = true;
+      trBanner = {
+        kind: 'ok',
+        msg: usedFallback
+          ? `Tradução concluída via fallback (${usedProvider}) · ${out.length} parágrafo(s).`
+          : `Tradução concluída (${usedProvider}) · ${out.length} parágrafo(s).`,
+      };
+    } catch (e) {
+      const raw = typeof e === 'string' ? e : 'Falha ao traduzir capítulo.';
+      const isAuth = /401|403|api[_ ]?key|auth|unauthoriz/i.test(raw);
+      const isOffline = /erro de rede|dns|connect|timed out|offline|network/i.test(raw);
+      const msg = isAuth
+        ? `Autenticação necessária ou chave inválida para o provedor selecionado (${raw}).`
+        : isOffline
+          ? `Sem conexão ou provedor indisponível no momento (${raw}).`
+          : raw;
+      trBanner = { kind: 'err', msg };
+    } finally {
+      translating = false;
+    }
+  }
 
   function savePref(key: string, val: any) {
     invoke('set_app_setting', { key, valueJson: JSON.stringify(val) }).catch(() => {});
@@ -113,12 +321,48 @@
     </button>
     <div class="nr-titles">
       <div class="nr-work">{workTitle}</div>
-      <div class="nr-ch">{chapterTitle} · ~{estMinutes} min{runtimeLabel ? ` · ${runtimeLabel}` : ''}</div>
+      <div class="nr-ch">
+        {chapterTitle} · ~{estMinutes} min{runtimeLabel ? ` · ${runtimeLabel}` : ''}{showTranslated ? ` · ${trNovelToLang}` : ''}{trAutoTranslateNovels && !showTranslated ? ' · Auto' : ''}
+      </div>
     </div>
+    {#if translatedParagraphs && translatedParagraphs.length > 0}
+      <button
+        type="button"
+        class="btn btn-tonal btn-sm"
+        onclick={() => (showTranslated = !showTranslated)}
+        title={showTranslated ? 'Exibir texto original' : 'Exibir tradução'}
+      >
+        {showTranslated ? 'Original' : 'Traduzido'}
+      </button>
+    {/if}
+    <button
+      type="button"
+      class="btn btn-tonal btn-sm"
+      disabled={translating || loading || sourceParagraphs.length === 0}
+      onclick={() => translateChapter(false)}
+      title={`Traduzir capítulo para ${trNovelToLang}`}
+    >
+      <Icon name="translate" size={16} />
+      <span>{translating ? 'Traduzindo...' : 'Traduzir'}</span>
+    </button>
     <button type="button" class="icon-btn" onclick={() => (controlsOpen = !controlsOpen)} title="Configurações de leitura">
       <Icon name="palette" size={20} />
     </button>
   </header>
+
+  {#if trBanner}
+    <div class="nr-tr-banner nr-tr-{trBanner.kind}" role="status">
+      <span class="nr-tr-msg">{trBanner.msg}</span>
+      <div class="nr-tr-actions">
+        {#if trBanner.allowForce}
+          <button type="button" class="btn btn-accent btn-sm" disabled={translating} onclick={() => translateChapter(true)}>
+            Forçar tradução
+          </button>
+        {/if}
+        <button type="button" class="icon-btn" onclick={() => (trBanner = null)} aria-label="Fechar aviso">×</button>
+      </div>
+    </div>
+  {/if}
 
   {#if controlsOpen}
     <div class="nr-settings">
@@ -273,4 +517,20 @@
   }
   .nr-bar { flex: 1; height: 4px; border-radius: 99px; background: rgba(147, 51, 234, 0.22); overflow: hidden; }
   .nr-bar-fill { height: 100%; background: var(--accent, #fbbf24); }
+
+  .nr-tr-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 18px;
+    font-size: 0.82rem;
+    border-bottom: 1px solid rgba(147, 51, 234, 0.25);
+    flex-shrink: 0;
+  }
+  .nr-tr-info { background: rgba(147, 51, 234, 0.16); color: inherit; }
+  .nr-tr-ok { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
+  .nr-tr-err { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+  .nr-tr-msg { flex: 1; min-width: 0; }
+  .nr-tr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 </style>

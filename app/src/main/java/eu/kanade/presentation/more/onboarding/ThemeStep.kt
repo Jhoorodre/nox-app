@@ -60,7 +60,7 @@ internal class ThemeStep : OnboardingStep {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .padding(bottom = 4.dp),
         ) {
             AppThemeModePreferenceWidget(
                 value = themeMode,
@@ -76,12 +76,12 @@ internal class ThemeStep : OnboardingStep {
                 onItemClick = { appThemePref.set(it) },
             )
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = MaterialTheme.padding.small))
+            HorizontalDivider(modifier = Modifier.padding(vertical = MaterialTheme.padding.extraSmall))
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = MaterialTheme.padding.medium, vertical = MaterialTheme.padding.small),
+                    .padding(horizontal = MaterialTheme.padding.medium, vertical = MaterialTheme.padding.extraSmall),
             ) {
                 Text(
                     text = stringResource(MR.strings.onboarding_performance_title),
@@ -90,14 +90,14 @@ internal class ThemeStep : OnboardingStep {
                 )
                 val options = listOf(
                     PerformanceProfile.AUTO to MR.strings.pref_performance_auto,
-                    PerformanceProfile.MAX_PERFORMANCE to MR.strings.pref_performance_max,
                     PerformanceProfile.BALANCED to MR.strings.pref_performance_balanced,
+                    PerformanceProfile.MAX_PERFORMANCE to MR.strings.pref_performance_max,
                     PerformanceProfile.VISUAL_QUALITY to MR.strings.pref_performance_quality,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(top = 6.dp),
+                    modifier = Modifier.padding(top = 4.dp),
                 ) {
                     options.forEach { (option, labelRes) ->
                         FilterChip(

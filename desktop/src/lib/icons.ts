@@ -14,6 +14,11 @@ export type IconName =
   | 'novel'
   | 'search'
   | 'filter'
+  | 'filterList'
+  | 'list'
+  | 'arrowUp'
+  | 'arrowDown'
+  | 'minus'
   | 'dots'
   | 'plus'
   | 'close'
@@ -58,6 +63,11 @@ export type IconName =
   | 'external'
   | 'lock'
   | 'inbox'
+  | 'clock'
+  | 'eye'
+  | 'eyeOff'
+  | 'edit'
+  | 'message'
   | 'nox';
 
 export const ICON_PATHS: Record<IconName, string> = {
@@ -71,6 +81,11 @@ export const ICON_PATHS: Record<IconName, string> = {
   novel: 'M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z',
   search: 'M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z',
   filter: 'M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z',
+  filterList: 'M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z',
+  list: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
+  arrowUp: 'M7 14l5-5 5 5z',
+  arrowDown: 'M7 10l5 5 5-5z',
+  minus: 'M19 13H5v-2h14v2z',
   dots: 'M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
   plus: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
   close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',

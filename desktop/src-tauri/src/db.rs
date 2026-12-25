@@ -1,9 +1,161 @@
 use crate::repo::RepoSource;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+pub const PATH_SETTING_KEYS: &[&str] = &[
+    "storage.rootDir",
+    "storage.downloadsDir",
+    "storage.baseDir",
+    "storage.backupsDir",
+    "appearance.customBackground",
+    "profile.avatarPath",
+    "profile.bannerPath",
+    "profile.wallpaperPath",
+];
+
+/// Local directory roots delegating to `nox_core_domain::paths` for portable `{nox_*}` tokens.
+#[derive(Debug, Clone)]
+pub struct LocalPathTokenRoots {
+    pub nox_base: PathBuf,
+    pub nox_downloads: PathBuf,
+    pub nox_profile: PathBuf,
+    pub nox_backups: PathBuf,
+}
+
+impl LocalPathTokenRoots {
+    pub fn from_data_root(data_root: &Path) -> Self {
+        let cfg = crate::storage::load_config(data_root);
+        let nox_base = PathBuf::from(&cfg.base_dir);
+        let nox_downloads = crate::storage::effective_downloads_root(&cfg);
+        let nox_profile = data_root.join("profile");
+        let nox_backups = nox_base.join("autobackup");
+        Self {
+            nox_base,
+            nox_downloads,
+            nox_profile,
+            nox_backups,
+        }
+    }
+
+    pub fn to_domain_roots(&self) -> nox_core_domain::paths::LocalPathRoots {
+        nox_core_domain::paths::LocalPathRoots {
+            base: self.nox_base.to_string_lossy().into_owned(),
+            downloads: self.nox_downloads.to_string_lossy().into_owned(),
+            profile: self.nox_profile.to_string_lossy().into_owned(),
+            backups: self.nox_backups.to_string_lossy().into_owned(),
+        }
+    }
+
+    pub fn is_path_setting_key(key: &str) -> bool {
+        PATH_SETTING_KEYS.contains(&key)
+    }
+
+    fn is_foreign_absolute_path(s: &str) -> bool {
+        let t = s.trim();
+        if t.starts_with('/') || t.starts_with("\\\\") {
+            return true;
+        }
+        let bytes = t.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'/' || bytes[2] == b'\\')
+        {
+            return true;
+        }
+        let lower = t.to_ascii_lowercase();
+        lower.starts_with("content://") || lower.starts_with("file://")
+    }
+
+    /// Replaces matching local or well-known cross-platform roots with `{nox_*}` logical tokens.
+    pub fn normalize_value(&self, key: &str, raw: &str) -> String {
+        if !Self::is_path_setting_key(key) {
+            return raw.to_string();
+        }
+        let (is_json_str, inner) = match serde_json::from_str::<String>(raw) {
+            Ok(s) => (true, s),
+            Err(_) => (false, raw.to_string()),
+        };
+        let transformed = self.normalize_plain_path(&inner);
+        if is_json_str {
+            serde_json::to_string(&transformed).unwrap_or(transformed)
+        } else {
+            transformed
+        }
+    }
+
+    pub fn normalize_plain_path(&self, raw_path: &str) -> String {
+        if raw_path.trim().is_empty() {
+            return String::new();
+        }
+        let roots = self.to_domain_roots();
+        nox_core_domain::paths::normalize_cross_platform_path(raw_path, Some(&roots))
+    }
+
+    /// Resolves `{nox_*}` logical tokens to local paths; returns `None` for unmapped foreign
+    /// absolute paths, unknown tokens, or unsafe traversal components.
+    pub fn resolve_value(&self, key: &str, raw: &str) -> Option<String> {
+        if !Self::is_path_setting_key(key) {
+            return Some(raw.to_string());
+        }
+        let (is_json_str, inner) = match serde_json::from_str::<String>(raw) {
+            Ok(s) => (true, s),
+            Err(_) => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+                    if !val.is_string() {
+                        return Some(raw.to_string());
+                    }
+                }
+                (false, raw.to_string())
+            }
+        };
+        let resolved = self.resolve_plain_path(&inner)?;
+        if is_json_str {
+            serde_json::to_string(&resolved).ok()
+        } else {
+            Some(resolved)
+        }
+    }
+
+    pub fn resolve_plain_path(&self, raw_path: &str) -> Option<String> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Some(String::new());
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("content://") || lower.starts_with("file://") {
+            return None;
+        }
+        let roots = self.to_domain_roots();
+        nox_core_domain::paths::resolve_cross_platform_path(trimmed, &roots, cfg!(windows))
+    }
+}
+
+fn sanitize_ext_for_backup(ext: &InstalledExtension) -> serde_json::Value {
+    serde_json::json!({
+        "pkgName": ext.pkg_name,
+        "name": ext.name,
+        "versionName": ext.version_name,
+        "versionCode": ext.version_code,
+        "apkSha256": ext.apk_sha256,
+        "trustOrigin": ext.trust_origin,
+        "jarPath": "",
+        "extClass": ext.ext_class,
+        "repoUrl": nox_core_domain::sanitize_repo_url(&ext.repo_url).unwrap_or_default(),
+        "iconUrl": ext.icon_url,
+        "iconPath": "",
+        "mediaType": ext.media_type,
+        "isNsfw": ext.is_nsfw,
+        "bridgeSha256": ext.bridge_sha256,
+        "converterVersion": ext.converter_version,
+        "sources": ext.sources,
+        "installedAt": ext.installed_at,
+        "status": "synced_pending",
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,6 +382,7 @@ impl AppDb {
                 UNIQUE(work_key, service_id)
             );
             CREATE INDEX IF NOT EXISTS idx_library_type_updated ON library_items(content_type, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_library_type_cat_title ON library_items(content_type, category, title);
             CREATE INDEX IF NOT EXISTS idx_ext_media_pkg ON installed_extensions(media_type, pkg_name);
             CREATE INDEX IF NOT EXISTS idx_work_trackers_work ON work_trackers(work_key);",
         )
@@ -1509,8 +1662,197 @@ impl AppDb {
     }
 
     pub fn is_secret_setting_key(key: &str) -> bool {
-        let k = key.to_ascii_lowercase();
-        k.contains("token") || k.contains("secret") || k.contains("password") || k.contains("apikey") || k.contains("api_key") || k.contains("api_hash") || k.contains("apihash")
+        nox_core_domain::is_forbidden_secret_key(key)
+    }
+
+    /// Creates a consistent WAL-safe backup copy of `db_path` at `dst` using checkpoint + temp file + sync_all + atomic rename.
+    pub fn create_wal_safe_backup(&self, db_path: &Path, dst: &Path) -> Result<u64, String> {
+        if !db_path.is_file() {
+            return Err(format!("Banco de dados não encontrado: {}", db_path.display()));
+        }
+        if let Some(parent) = dst.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Falha criando pasta de backup: {e}"))?;
+            }
+        }
+        let tmp_path = dst.with_extension("bak.tmp");
+        let _conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        _conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| format!("Falha no checkpoint WAL antes do backup: {e}"))?;
+        let copy_res = (|| -> Result<u64, String> {
+            let mut src_f = std::fs::File::open(db_path)
+                .map_err(|e| format!("Falha abrindo banco para backup: {e}"))?;
+            let mut tmp_f = std::fs::File::create(&tmp_path)
+                .map_err(|e| format!("Falha criando arquivo temporário de backup: {e}"))?;
+            std::io::copy(&mut src_f, &mut tmp_f)
+                .map_err(|e| format!("Falha copiando banco para backup: {e}"))?;
+            tmp_f
+                .sync_all()
+                .map_err(|e| format!("Falha sincronizando backup em disco: {e}"))?;
+            drop(tmp_f);
+            std::fs::rename(&tmp_path, dst)
+                .map_err(|e| format!("Falha finalizando backup atômico: {e}"))?;
+            std::fs::metadata(dst)
+                .map(|m| m.len())
+                .map_err(|e| format!("Falha lendo tamanho do backup: {e}"))
+        })();
+        if copy_res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        copy_res
+    }
+
+    /// Validates `src` with SQLite `PRAGMA quick_check;` and restores it into the live DB atomically via SQLite online backup API.
+    pub fn restore_from_backup_file(&self, src: &Path, db_path: &Path) -> Result<(), String> {
+        if !src.is_file() {
+            return Err(format!("Arquivo de backup não encontrado: {}", src.display()));
+        }
+        let src_conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("Arquivo de backup SQLite inválido ou ilegível: {e}"))?;
+        let check: String = src_conn
+            .query_row("PRAGMA quick_check;", [], |r| r.get(0))
+            .map_err(|e| format!("Falha verificando integridade do backup: {e}"))?;
+        if !check.eq_ignore_ascii_case("ok") {
+            return Err(format!("Backup falhou na verificação de integridade: {check}"));
+        }
+
+        let safety_bak = db_path.with_extension("db.pre_restore.bak");
+        let same_file = matches!(
+            (std::fs::canonicalize(src), std::fs::canonicalize(&safety_bak)),
+            (Ok(a), Ok(b)) if a == b
+        );
+        if db_path.is_file() && !same_file {
+            let _ = self.create_wal_safe_backup(db_path, &safety_bak)?;
+        }
+
+        let mut conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        {
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut conn)
+                .map_err(|e| format!("Falha iniciando restauração SQLite: {e}"))?;
+            backup
+                .run_to_completion(128, std::time::Duration::from_millis(5), None)
+                .map_err(|e| format!("Falha restaurando banco SQLite: {e}"))?;
+        }
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
+
+    /// Looks up `(content_type, source_id)` for a work URL (or `stable_id`) in `library_items`,
+    /// falling back to `reading_history`.
+    pub fn lookup_library_meta_for_url(&self, url: &str) -> Option<(String, i64)> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let norm = nox_core_domain::normalize_relative_or_abs_url(trimmed);
+        let conn = self.conn.lock().ok()?;
+        let direct: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT content_type, source_id FROM library_items
+                 WHERE url=?1 OR stable_id=?1 OR rtrim(url, '/')=rtrim(?1, '/') OR url=?2
+                 LIMIT 1",
+                params![trimmed, norm],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        if direct.is_some() {
+            return direct;
+        }
+        let from_hist: Option<(String, String)> = conn
+            .query_row(
+                "SELECT content_type, source_id FROM reading_history
+                 WHERE manga_url=?1 OR rtrim(manga_url, '/')=rtrim(?1, '/') OR manga_url=?2
+                 ORDER BY read_at DESC LIMIT 1",
+                params![trimmed, norm],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        from_hist.map(|(ct, sid)| (ct, sid.parse::<i64>().unwrap_or(0)))
+    }
+
+    /// Looks up the work title for a `(content_type, url)` pair from `library_items` or `reading_history`.
+    pub fn lookup_library_title_for_url(&self, content_type: &str, url: &str) -> Option<String> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let norm = nox_core_domain::normalize_relative_or_abs_url(trimmed);
+        let conn = self.conn.lock().ok()?;
+        let from_lib: Option<String> = conn
+            .query_row(
+                "SELECT title FROM library_items
+                 WHERE content_type=?1 AND (url=?2 OR rtrim(url, '/')=rtrim(?2, '/') OR url=?3)
+                   AND trim(title) != ''
+                 LIMIT 1",
+                params![content_type, trimmed, norm],
+                |r| r.get(0),
+            )
+            .ok();
+        if from_lib.is_some() {
+            return from_lib;
+        }
+        conn.query_row(
+            "SELECT manga_title FROM reading_history
+             WHERE content_type=?1 AND (manga_url=?2 OR rtrim(manga_url, '/')=rtrim(?2, '/') OR manga_url=?3)
+               AND trim(manga_title) != ''
+             ORDER BY read_at DESC LIMIT 1",
+            params![content_type, trimmed, norm],
+            |r| r.get(0),
+        )
+        .ok()
+    }
+
+    /// Reuses an existing `source_pkg` for `(content_type, manga_url, chapter_url)` so synced
+    /// history does not create a duplicate `chapter_progress` row under `"sync"`.
+    pub fn lookup_history_source_pkg(&self, content_type: &str, manga_url: &str, chapter_url: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        let from_prog: Option<String> = conn
+            .query_row(
+                "SELECT source_pkg FROM chapter_progress
+                 WHERE content_type=?1 AND manga_url=?2 AND chapter_url=?3 AND trim(source_pkg) != ''
+                 LIMIT 1",
+                params![content_type, manga_url, chapter_url],
+                |r| r.get(0),
+            )
+            .ok();
+        if from_prog.is_some() {
+            return from_prog;
+        }
+        conn.query_row(
+            "SELECT source_pkg FROM reading_history
+             WHERE content_type=?1 AND manga_url=?2 AND trim(source_pkg) != ''
+             ORDER BY read_at DESC LIMIT 1",
+            params![content_type, manga_url],
+            |r| r.get(0),
+        )
+        .ok()
+    }
+
+    /// Explicitly resets `completed = 0` for a chapter progress entry (used for `ExplicitMarkUnreadReset`).
+    pub fn reset_chapter_progress_completed(&self, p: &ChapterProgressDto) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO chapter_progress (
+                content_type, source_pkg, manga_url, chapter_url, chapter_name,
+                page_index, position_sec, duration_sec, completed, read_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)
+            ON CONFLICT(content_type, source_pkg, manga_url, chapter_url) DO UPDATE SET
+                chapter_name=excluded.chapter_name,
+                page_index=excluded.page_index,
+                position_sec=excluded.position_sec,
+                duration_sec=CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE chapter_progress.duration_sec END,
+                completed=0,
+                read_at=excluded.read_at",
+            params![
+                p.content_type, p.source_pkg, p.manga_url, p.chapter_url, p.chapter_name,
+                p.page_index, p.position_sec, p.duration_sec, now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn stats_summary(&self) -> Result<serde_json::Value, String> {
@@ -1551,23 +1893,366 @@ impl AppDb {
     }
 
     pub fn export_backup_payload(&self) -> Result<serde_json::Value, String> {
+        self.export_backup_payload_internal(None)
+    }
+
+    pub fn export_backup_payload_with_roots(&self, data_root: &Path) -> Result<serde_json::Value, String> {
+        self.export_backup_payload_internal(Some(data_root))
+    }
+
+    fn export_backup_payload_internal(&self, data_root: Option<&Path>) -> Result<serde_json::Value, String> {
         let library = self.list_library_items(None)?;
         let history = self.list_history(None)?;
         let progress = self.list_all_chapter_progress()?;
         let trackers = self.list_all_work_trackers()?;
-        let repos = self.list_repos(None)?;
+        let repos: Vec<ExtensionRepoMeta> = self
+            .list_repos(None)?
+            .into_iter()
+            .filter_map(|mut r| {
+                r.url = nox_core_domain::sanitize_repo_url(&r.url)?;
+                Some(r)
+            })
+            .collect();
+        let external_repos: Vec<ExternalRepoDto> = self
+            .list_external_repos()?
+            .into_iter()
+            .filter_map(|mut r| {
+                r.url = nox_core_domain::sanitize_repo_url(&r.url)?;
+                Some(r)
+            })
+            .collect();
+        let installed_extensions: Vec<serde_json::Value> = self
+            .list_extensions()?
+            .iter()
+            .map(sanitize_ext_for_backup)
+            .collect();
+        let tracker_accounts = self.list_tracker_accounts()?;
+        let roots = data_root.map(LocalPathTokenRoots::from_data_root);
         let mut settings = self.get_all_settings()?;
-        settings.retain(|k, _| !Self::is_secret_setting_key(k));
+        settings.retain(|k, _| !Self::is_secret_setting_key(k) && !k.starts_with("sync.last_outbound_"));
+        if let Some(ref r) = roots {
+            for (k, v) in settings.iter_mut() {
+                *v = r.normalize_value(k, v);
+            }
+        }
         Ok(serde_json::json!({
             "format": "project-nox-desktop-backup",
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "exportedAtUtc": chrono::Utc::now().to_rfc3339(),
             "library": library,
             "history": history,
             "chapterProgress": progress,
             "workTrackers": trackers,
             "repos": repos,
+            "externalRepos": external_repos,
+            "installedExtensions": installed_extensions,
+            "trackerAccounts": tracker_accounts,
             "settings": settings,
+        }))
+    }
+
+    /// Dry-run preview of a backup import without modifying the database.
+    pub fn preview_backup_import(&self, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.preview_backup_import_internal(payload, None)
+    }
+
+    pub fn preview_backup_import_with_roots(
+        &self,
+        payload: &serde_json::Value,
+        data_root: &Path,
+    ) -> Result<serde_json::Value, String> {
+        self.preview_backup_import_internal(payload, Some(data_root))
+    }
+
+    fn preview_backup_import_internal(
+        &self,
+        payload: &serde_json::Value,
+        data_root: Option<&Path>,
+    ) -> Result<serde_json::Value, String> {
+        let fmt = payload.get("format").and_then(|v| v.as_str()).unwrap_or("");
+        if fmt != "project-nox-desktop-backup" {
+            return Err("Formato de backup inválido (esperado 'project-nox-desktop-backup').".into());
+        }
+
+        let existing_lib: HashMap<String, LibraryItemDto> = self
+            .list_library_items(None)?
+            .into_iter()
+            .map(|i| (i.stable_id.clone(), i))
+            .collect();
+        let (mut lib_new, mut lib_upd, mut lib_same) = (0usize, 0usize, 0usize);
+        if let Some(arr) = payload.get("library").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(item) = serde_json::from_value::<LibraryItemDto>(v.clone()) {
+                    match existing_lib.get(&item.stable_id) {
+                        None => lib_new += 1,
+                        Some(cur)
+                            if cur.title == item.title
+                                && cur.author == item.author
+                                && cur.cover_url == item.cover_url
+                                && cur.category == item.category
+                                && cur.favorite == item.favorite
+                                && cur.chapters_read == item.chapters_read
+                                && cur.chapters_total == item.chapters_total =>
+                        {
+                            lib_same += 1;
+                        }
+                        Some(_) => lib_upd += 1,
+                    }
+                }
+            }
+        }
+
+        let existing_hist: HashMap<(String, String, String), HistoryEntryDto> = self
+            .list_history(None)?
+            .into_iter()
+            .map(|h| ((h.content_type.clone(), h.source_pkg.clone(), h.manga_url.clone()), h))
+            .collect();
+        let (mut hist_new, mut hist_upd, mut hist_same) = (0usize, 0usize, 0usize);
+        if let Some(arr) = payload.get("history").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(h) = serde_json::from_value::<HistoryEntryDto>(v.clone()) {
+                    let key = (
+                        infer_extension_media_type(&h.source_pkg, "", "", &h.content_type),
+                        h.source_pkg.clone(),
+                        h.manga_url.clone(),
+                    );
+                    match existing_hist.get(&key) {
+                        None => hist_new += 1,
+                        Some(cur)
+                            if cur.chapter_url == h.chapter_url
+                                && cur.page_index == h.page_index
+                                && (cur.position_sec - h.position_sec).abs() < 0.01 =>
+                        {
+                            hist_same += 1;
+                        }
+                        Some(_) => hist_upd += 1,
+                    }
+                }
+            }
+        }
+
+        let existing_prog: HashMap<(String, String, String, String), ChapterProgressDto> = self
+            .list_all_chapter_progress()?
+            .into_iter()
+            .map(|p| {
+                (
+                    (
+                        p.content_type.clone(),
+                        p.source_pkg.clone(),
+                        p.manga_url.clone(),
+                        p.chapter_url.clone(),
+                    ),
+                    p,
+                )
+            })
+            .collect();
+        let (mut prog_new, mut prog_upd, mut prog_same) = (0usize, 0usize, 0usize);
+        if let Some(arr) = payload.get("chapterProgress").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(p) = serde_json::from_value::<ChapterProgressDto>(v.clone()) {
+                    let key = (
+                        p.content_type.clone(),
+                        p.source_pkg.clone(),
+                        p.manga_url.clone(),
+                        p.chapter_url.clone(),
+                    );
+                    match existing_prog.get(&key) {
+                        None => prog_new += 1,
+                        Some(cur)
+                            if cur.page_index == p.page_index
+                                && (cur.position_sec - p.position_sec).abs() < 0.01
+                                && (cur.completed || !p.completed) =>
+                        {
+                            prog_same += 1;
+                        }
+                        Some(_) => prog_upd += 1,
+                    }
+                }
+            }
+        }
+
+        let existing_trackers: HashMap<(String, String), WorkTrackerDto> = self
+            .list_all_work_trackers()?
+            .into_iter()
+            .map(|t| ((t.work_key.clone(), t.service_id.clone()), t))
+            .collect();
+        let (mut trk_new, mut trk_upd, mut trk_same) = (0usize, 0usize, 0usize);
+        if let Some(arr) = payload.get("workTrackers").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(t) = serde_json::from_value::<WorkTrackerDto>(v.clone()) {
+                    match existing_trackers.get(&(t.work_key.clone(), t.service_id.clone())) {
+                        None => trk_new += 1,
+                        Some(cur)
+                            if cur.remote_id == t.remote_id
+                                && cur.remote_title == t.remote_title
+                                && cur.status == t.status
+                                && cur.progress == t.progress
+                                && (cur.score - t.score).abs() < 0.001 =>
+                        {
+                            trk_same += 1;
+                        }
+                        Some(_) => trk_upd += 1,
+                    }
+                }
+            }
+        }
+
+        let existing_repos: HashMap<String, ExtensionRepoMeta> = self
+            .list_repos(None)?
+            .into_iter()
+            .map(|r| (r.url.clone(), r))
+            .collect();
+        let (mut repo_new, mut repo_upd, mut repo_same, mut skipped_invalid_urls) =
+            (0usize, 0usize, 0usize, 0usize);
+        if let Some(arr) = payload.get("repos").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(r) = serde_json::from_value::<ExtensionRepoMeta>(v.clone()) {
+                    let Some(clean_url) = nox_core_domain::sanitize_repo_url(&r.url) else {
+                        skipped_invalid_urls += 1;
+                        continue;
+                    };
+                    match existing_repos.get(&clean_url) {
+                        None => repo_new += 1,
+                        Some(cur)
+                            if cur.name == r.name
+                                && cur.format == r.format
+                                && cur.media_type == r.media_type =>
+                        {
+                            repo_same += 1;
+                        }
+                        Some(_) => repo_upd += 1,
+                    }
+                }
+            }
+        }
+
+        let existing_ext_repos: HashMap<String, ExternalRepoDto> = self
+            .list_external_repos()?
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        let (mut erepo_new, mut erepo_upd, mut erepo_same) = (0usize, 0usize, 0usize);
+        if let Some(arr) = payload.get("externalRepos").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(r) = serde_json::from_value::<ExternalRepoDto>(v.clone()) {
+                    let Some(clean_url) = nox_core_domain::sanitize_repo_url(&r.url) else {
+                        skipped_invalid_urls += 1;
+                        continue;
+                    };
+                    match existing_ext_repos.get(&r.id) {
+                        None => erepo_new += 1,
+                        Some(cur)
+                            if cur.name == r.name
+                                && cur.format == r.format
+                                && cur.url == clean_url
+                                && cur.enabled == r.enabled =>
+                        {
+                            erepo_same += 1;
+                        }
+                        Some(_) => erepo_upd += 1,
+                    }
+                }
+            }
+        }
+
+        let existing_exts: HashSet<String> = self
+            .list_extensions()?
+            .into_iter()
+            .filter(|e| !e.jar_path.trim().is_empty() && Path::new(&e.jar_path).is_file())
+            .map(|e| e.pkg_name)
+            .collect();
+        let (mut ext_queue_new, mut ext_already_installed) = (0usize, 0usize);
+        if let Some(arr) = payload.get("installedExtensions").and_then(|v| v.as_array()) {
+            for v in arr {
+                let pkg = v
+                    .get("pkgName")
+                    .or_else(|| v.get("pkg_name"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                if pkg.is_empty() {
+                    continue;
+                }
+                if existing_exts.contains(pkg) {
+                    ext_already_installed += 1;
+                } else {
+                    ext_queue_new += 1;
+                }
+            }
+        }
+
+        let existing_taccts: HashMap<String, TrackerAccountDto> = self
+            .list_tracker_accounts()?
+            .into_iter()
+            .map(|a| (a.service_id.clone(), a))
+            .collect();
+        let (mut tacct_new, mut tacct_upd, mut tacct_same) = (0usize, 0usize, 0usize);
+        if let Some(arr) = payload.get("trackerAccounts").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(a) = serde_json::from_value::<TrackerAccountDto>(v.clone()) {
+                    match existing_taccts.get(&a.service_id) {
+                        None => tacct_new += 1,
+                        Some(cur)
+                            if cur.service_name == a.service_name && cur.username == a.username =>
+                        {
+                            tacct_same += 1;
+                        }
+                        Some(_) => tacct_upd += 1,
+                    }
+                }
+            }
+        }
+
+        let existing_settings = self.get_all_settings()?;
+        let roots = data_root.map(LocalPathTokenRoots::from_data_root);
+        let (mut set_new, mut set_upd, mut set_same, mut skipped_secrets, mut skipped_foreign_paths) =
+            (0usize, 0usize, 0usize, 0usize, 0usize);
+        if let Some(obj) = payload.get("settings").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                if Self::is_secret_setting_key(k) {
+                    skipped_secrets += 1;
+                    continue;
+                }
+                let Some(raw) = v.as_str() else { continue };
+                let resolved = if let Some(ref r) = roots {
+                    match r.resolve_value(k, raw) {
+                        Some(s) => s,
+                        None => {
+                            skipped_foreign_paths += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    if LocalPathTokenRoots::is_path_setting_key(k)
+                        && LocalPathTokenRoots::is_foreign_absolute_path(raw.trim_matches('"'))
+                    {
+                        skipped_foreign_paths += 1;
+                        continue;
+                    }
+                    raw.to_string()
+                };
+                match existing_settings.get(k) {
+                    None => set_new += 1,
+                    Some(cur) if cur == &resolved => set_same += 1,
+                    Some(_) => set_upd += 1,
+                }
+            }
+        }
+
+        Ok(serde_json::json!({
+            "dryRun": true,
+            "schemaVersion": payload.get("schemaVersion").and_then(|v| v.as_u64()).unwrap_or(1),
+            "library": { "new": lib_new, "updated": lib_upd, "unchanged": lib_same },
+            "history": { "new": hist_new, "updated": hist_upd, "unchanged": hist_same },
+            "chapterProgress": { "new": prog_new, "updated": prog_upd, "unchanged": prog_same },
+            "workTrackers": { "new": trk_new, "updated": trk_upd, "unchanged": trk_same },
+            "repos": { "new": repo_new, "updated": repo_upd, "unchanged": repo_same },
+            "externalRepos": { "new": erepo_new, "updated": erepo_upd, "unchanged": erepo_same },
+            "installedExtensions": { "queuedForReinstall": ext_queue_new, "alreadyInstalled": ext_already_installed },
+            "trackerAccounts": { "new": tacct_new, "updated": tacct_upd, "unchanged": tacct_same },
+            "settings": { "new": set_new, "updated": set_upd, "unchanged": set_same },
+            "skippedSecrets": skipped_secrets,
+            "skippedForeignPaths": skipped_foreign_paths,
+            "skippedInvalidUrls": skipped_invalid_urls,
         }))
     }
 
@@ -1578,8 +2263,11 @@ impl AppDb {
         }
         let bak_path = db_path.with_extension("db.pre_restore.bak");
         if db_path.is_file() {
-            let _ = std::fs::copy(db_path, &bak_path);
+            let _ = self.create_wal_safe_backup(db_path, &bak_path)?;
         }
+        let data_root = db_path.parent().unwrap_or_else(|| Path::new("."));
+        let roots = LocalPathTokenRoots::from_data_root(data_root);
+
         let mut restored_lib = 0usize;
         if let Some(arr) = payload.get("library").and_then(|v| v.as_array()) {
             for v in arr {
@@ -1616,14 +2304,144 @@ impl AppDb {
                 }
             }
         }
+        let mut restored_repos = 0usize;
+        if let Some(arr) = payload.get("repos").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(r) = serde_json::from_value::<ExtensionRepoMeta>(v.clone()) {
+                    if let Some(clean_url) = nox_core_domain::sanitize_repo_url(&r.url) {
+                        if self
+                            .upsert_repo_full(
+                                &clean_url,
+                                &r.name,
+                                &r.format,
+                                &r.signing_key,
+                                &r.media_type,
+                                r.extension_count.max(0) as usize,
+                            )
+                            .is_ok()
+                        {
+                            restored_repos += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let mut restored_ext_repos = 0usize;
+        if let Some(arr) = payload.get("externalRepos").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(mut r) = serde_json::from_value::<ExternalRepoDto>(v.clone()) {
+                    if let Some(clean_url) = nox_core_domain::sanitize_repo_url(&r.url) {
+                        r.url = clean_url;
+                        if self.upsert_external_repo(&r).is_ok() {
+                            restored_ext_repos += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let mut restored_extensions_queued = 0usize;
+        if let Some(arr) = payload.get("installedExtensions").and_then(|v| v.as_array()) {
+            let local_real_jars: HashSet<String> = self
+                .list_extensions()?
+                .into_iter()
+                .filter(|e| !e.jar_path.trim().is_empty() && Path::new(&e.jar_path).is_file())
+                .map(|e| e.pkg_name)
+                .collect();
+            let mut queue: Vec<serde_json::Value> = self
+                .get_setting("extensions.reinstall_queue")?
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let mut seen_pkgs: HashSet<String> = queue
+                .iter()
+                .filter_map(|e| {
+                    e.get("pkgName")
+                        .or_else(|| e.get("pkg_name"))
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect();
+            let mut queue_changed = false;
+            for v in arr {
+                let Some(pkg) = v
+                    .get("pkgName")
+                    .or_else(|| v.get("pkg_name"))
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    continue;
+                };
+                // Never clobber real locally-installed extension JARs.
+                if local_real_jars.contains(pkg) {
+                    continue;
+                }
+                let mut entry = v.clone();
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.insert("jarPath".into(), serde_json::json!(""));
+                    obj.insert("iconPath".into(), serde_json::json!(""));
+                    obj.insert("status".into(), serde_json::json!("synced_pending"));
+                    if let Some(ru) = obj.get("repoUrl").and_then(|x| x.as_str()).map(|s| s.to_string()) {
+                        obj.insert(
+                            "repoUrl".into(),
+                            serde_json::json!(nox_core_domain::sanitize_repo_url(&ru).unwrap_or_default()),
+                        );
+                    }
+                }
+                if seen_pkgs.insert(pkg.to_string()) {
+                    queue.push(entry);
+                    restored_extensions_queued += 1;
+                    queue_changed = true;
+                } else if let Some(slot) = queue.iter_mut().find(|e| {
+                    e.get("pkgName")
+                        .or_else(|| e.get("pkg_name"))
+                        .and_then(|x| x.as_str())
+                        == Some(pkg)
+                }) {
+                    if *slot != entry {
+                        *slot = entry;
+                        restored_extensions_queued += 1;
+                        queue_changed = true;
+                    }
+                }
+            }
+            if queue_changed {
+                if let Ok(js) = serde_json::to_string(&queue) {
+                    let _ = self.set_setting("extensions.reinstall_queue", &js);
+                }
+            }
+        }
+        let mut restored_tracker_accounts = 0usize;
+        if let Some(arr) = payload.get("trackerAccounts").and_then(|v| v.as_array()) {
+            let existing_conn: HashMap<String, bool> = self
+                .list_tracker_accounts()?
+                .into_iter()
+                .map(|a| (a.service_id, a.connected))
+                .collect();
+            for v in arr {
+                if let Ok(a) = serde_json::from_value::<TrackerAccountDto>(v.clone()) {
+                    // Credentials/OAuth tokens are never stored in backups; keep local connection state only.
+                    let connected = existing_conn.get(&a.service_id).copied().unwrap_or(false);
+                    if self
+                        .upsert_tracker_account(&a.service_id, &a.service_name, &a.username, connected)
+                        .is_ok()
+                    {
+                        restored_tracker_accounts += 1;
+                    }
+                }
+            }
+        }
         let mut restored_settings = 0usize;
+        let mut skipped_foreign_paths = 0usize;
         if let Some(obj) = payload.get("settings").and_then(|v| v.as_object()) {
             for (k, v) in obj {
-                if Self::is_secret_setting_key(k) {
+                if Self::is_secret_setting_key(k) || k.starts_with("sync.last_outbound_") {
                     continue;
                 }
                 if let Some(s) = v.as_str() {
-                    let _ = self.set_setting(k, s);
+                    let Some(resolved) = roots.resolve_value(k, s) else {
+                        skipped_foreign_paths += 1;
+                        continue;
+                    };
+                    let _ = self.set_setting(k, &resolved);
                     restored_settings += 1;
                 }
             }
@@ -1633,7 +2451,12 @@ impl AppDb {
             "restoredHistory": restored_hist,
             "restoredProgress": restored_prog,
             "restoredTrackers": restored_trackers,
+            "restoredRepos": restored_repos,
+            "restoredExternalRepos": restored_ext_repos,
+            "restoredExtensionsQueued": restored_extensions_queued,
+            "restoredTrackerAccounts": restored_tracker_accounts,
             "restoredSettings": restored_settings,
+            "skippedForeignPaths": skipped_foreign_paths,
             "backupCopy": bak_path.to_string_lossy(),
         }))
     }
@@ -2175,5 +2998,246 @@ mod tests {
         assert!(db2_path.with_extension("db.pre_restore.bak").is_file());
         assert_eq!(db2.list_library_items(Some("manga")).unwrap()[0].title, "One Piece");
         assert!(db2.get_setting("tg.botToken").unwrap().is_none());
+    }
+
+    #[test]
+    fn wal_safe_backup_and_restore_roundtrip() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("nox_desktop.db");
+        let bak_path = tmp.path().join("nox_desktop.db.pre_sync.bak");
+        let db = AppDb::open(&db_path).unwrap();
+        db.set_setting("ui.theme", "\"obsidian\"").unwrap();
+        let size = db.create_wal_safe_backup(&db_path, &bak_path).unwrap();
+        assert!(size > 0);
+        assert!(bak_path.is_file());
+
+        // Mutate live DB and restore from WAL-safe backup
+        db.set_setting("ui.theme", "\"changed\"").unwrap();
+        db.restore_from_backup_file(&bak_path, &db_path).unwrap();
+        assert_eq!(db.get_setting("ui.theme").unwrap().as_deref(), Some("\"obsidian\""));
+
+        // Corrupt file must fail integrity check without overwriting live DB
+        let corrupt = tmp.path().join("corrupt.db");
+        std::fs::write(&corrupt, b"not a sqlite file").unwrap();
+        assert!(db.restore_from_backup_file(&corrupt, &db_path).is_err());
+        assert_eq!(db.get_setting("ui.theme").unwrap().as_deref(), Some("\"obsidian\""));
+    }
+
+    #[test]
+    fn backup_parity_repos_extensions_preview_secrets_and_path_tokens() {
+        let tmp_src = TempDir::new().unwrap();
+        let base_src = tmp_src.path().join("ProjectNoxSrc");
+        let dl_src = base_src.join("downloads");
+        std::fs::create_dir_all(&dl_src).unwrap();
+        crate::storage::save_config(
+            tmp_src.path(),
+            &crate::storage::StorageConfig {
+                onboarding_done: true,
+                base_dir: base_src.to_string_lossy().into_owned(),
+                downloads_override_dir: None,
+                save_as_cbz: false,
+            },
+        )
+        .unwrap();
+
+        let src_db_path = tmp_src.path().join("nox_desktop.db");
+        let src_db = AppDb::open(&src_db_path).unwrap();
+        src_db
+            .upsert_repo_full(
+                "https://example.org/index.min.json?lang=pt&token=DROPME",
+                "Repo Test",
+                "keiyoushi",
+                "deadbeef",
+                "manga",
+                42,
+            )
+            .unwrap();
+        src_db
+            .upsert_external_repo(&ExternalRepoDto {
+                id: "ext_1".into(),
+                name: "Ext Repo".into(),
+                format: "lnreader".into(),
+                url: "https://example.org/novels.json?sig=DROPME".into(),
+                enabled: true,
+                item_count: 10,
+                added_at: String::new(),
+            })
+            .unwrap();
+        src_db
+            .upsert_extension(&InstalledExtension {
+                pkg_name: "eu.kanade.tachiyomi.extension.pt.demo".into(),
+                name: "Demo PT".into(),
+                version_name: "1.4.2".into(),
+                version_code: 42,
+                apk_sha256: "abc".into(),
+                trust_origin: "official".into(),
+                jar_path: "/home/secret-user/local/demo.jar".into(),
+                ext_class: "Demo".into(),
+                repo_url: "https://example.org/index.min.json".into(),
+                icon_url: "https://example.org/icon.png".into(),
+                icon_path: "/home/secret-user/local/icon.png".into(),
+                media_type: "manga".into(),
+                is_nsfw: false,
+                bridge_sha256: String::new(),
+                converter_version: 0,
+                sources: vec![],
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            })
+            .unwrap();
+        src_db
+            .upsert_tracker_account("anilist", "AniList", "noxuser", true)
+            .unwrap();
+        src_db
+            .set_setting(
+                "storage.downloadsDir",
+                &serde_json::to_string(&dl_src.to_string_lossy()).unwrap(),
+            )
+            .unwrap();
+        src_db
+            .set_setting("ai.openai_model", "\"gpt-4o-mini\"")
+            .unwrap();
+        src_db
+            .set_setting("openai_api_key", "\"sk-NEVER\"")
+            .unwrap();
+        src_db
+            .set_setting("tr_deepl_key", "\"NEVER\"")
+            .unwrap();
+
+        let exp = src_db.export_backup_payload_with_roots(tmp_src.path()).unwrap();
+        let exts = exp["installedExtensions"].as_array().unwrap();
+        assert_eq!(exts.len(), 1);
+        assert_eq!(exts[0]["jarPath"], "");
+        assert_eq!(exts[0]["iconPath"], "");
+        assert_eq!(exp["repos"].as_array().unwrap().len(), 1);
+        assert!(!exp["repos"][0]["url"].as_str().unwrap().contains("DROPME"));
+        assert_eq!(exp["externalRepos"].as_array().unwrap().len(), 1);
+        assert!(!exp["externalRepos"][0]["url"].as_str().unwrap().contains("DROPME"));
+        assert_eq!(exp["trackerAccounts"].as_array().unwrap().len(), 1);
+        assert_eq!(exp["settings"]["storage.downloadsDir"], "\"{nox_downloads}\"");
+        assert!(!exp["settings"].as_object().unwrap().contains_key("openai_api_key"));
+
+        // Non-secret AI model preference check (delegates directly to nox_core_domain::is_forbidden_secret_key)
+        if !nox_core_domain::is_forbidden_secret_key("ai.openai_model") {
+            assert_eq!(exp["settings"]["ai.openai_model"], "\"gpt-4o-mini\"");
+        }
+
+        // Import into a different root (simulating cross-platform restore)
+        let tmp_dst = TempDir::new().unwrap();
+        let base_dst = tmp_dst.path().join("ProjectNoxDst");
+        let dl_dst = base_dst.join("custom_dl");
+        std::fs::create_dir_all(&dl_dst).unwrap();
+        crate::storage::save_config(
+            tmp_dst.path(),
+            &crate::storage::StorageConfig {
+                onboarding_done: true,
+                base_dir: base_dst.to_string_lossy().into_owned(),
+                downloads_override_dir: Some(dl_dst.to_string_lossy().into_owned()),
+                save_as_cbz: false,
+            },
+        )
+        .unwrap();
+        let dst_db_path = tmp_dst.path().join("nox_desktop.db");
+        let dst_db = AppDb::open(&dst_db_path).unwrap();
+
+        // Add a foreign absolute path setting to ensure preview & import skip it cleanly
+        let mut exp_with_foreign = exp.clone();
+        exp_with_foreign["settings"]["appearance.customBackground"] =
+            serde_json::json!("\"/storage/emulated/0/Pictures/bg.png\"");
+
+        // Dry-run preview must not write anything
+        let preview = dst_db
+            .preview_backup_import_with_roots(&exp_with_foreign, tmp_dst.path())
+            .unwrap();
+        assert_eq!(preview["dryRun"], true);
+        assert_eq!(preview["repos"]["new"], 1);
+        assert_eq!(preview["externalRepos"]["new"], 1);
+        assert_eq!(preview["installedExtensions"]["queuedForReinstall"], 1);
+        assert_eq!(preview["trackerAccounts"]["new"], 1);
+        assert_eq!(preview["skippedForeignPaths"], 1);
+        assert!(dst_db.list_repos(None).unwrap().is_empty());
+
+        // Real import preserves existing local JARs and resolves `{nox_downloads}` to `dl_dst`
+        let local_jar = tmp_dst.path().join("real.jar");
+        std::fs::write(&local_jar, b"jar").unwrap();
+        let mut existing_ext = InstalledExtension {
+            pkg_name: "eu.kanade.tachiyomi.extension.pt.demo".into(),
+            name: "Demo Local".into(),
+            version_name: "1.5.0".into(),
+            version_code: 50,
+            apk_sha256: "xyz".into(),
+            trust_origin: "official".into(),
+            jar_path: local_jar.to_string_lossy().into_owned(),
+            ext_class: "Demo".into(),
+            repo_url: "https://example.org/index.min.json".into(),
+            icon_url: String::new(),
+            icon_path: String::new(),
+            media_type: "manga".into(),
+            is_nsfw: false,
+            bridge_sha256: String::new(),
+            converter_version: 0,
+            sources: vec![],
+            installed_at: "2026-01-02T00:00:00Z".into(),
+        };
+        dst_db.upsert_extension(&existing_ext).unwrap();
+        let res = dst_db.import_backup_payload(&exp_with_foreign, &dst_db_path).unwrap();
+        assert_eq!(res["restoredRepos"], 1);
+        assert_eq!(res["restoredExternalRepos"], 1);
+        assert_eq!(res["restoredExtensionsQueued"], 0);
+        assert_eq!(res["restoredTrackerAccounts"], 1);
+        assert_eq!(res["skippedForeignPaths"], 1);
+        assert_eq!(
+            dst_db.get_extension("eu.kanade.tachiyomi.extension.pt.demo").unwrap().jar_path,
+            local_jar.to_string_lossy()
+        );
+        let expected_dl = serde_json::to_string(&dl_dst.to_string_lossy()).unwrap();
+        assert_eq!(
+            dst_db.get_setting("storage.downloadsDir").unwrap().as_deref(),
+            Some(expected_dl.as_str())
+        );
+        assert!(dst_db.get_setting("appearance.customBackground").unwrap().is_none());
+
+        // When extension is NOT locally installed, it goes into extensions.reinstall_queue
+        existing_ext.pkg_name = "other.pkg".into();
+        let mut exp2 = exp.clone();
+        exp2["installedExtensions"][0]["pkgName"] = serde_json::json!("eu.kanade.tachiyomi.extension.pt.missing");
+        let res2 = dst_db.import_backup_payload(&exp2, &dst_db_path).unwrap();
+        assert_eq!(res2["restoredExtensionsQueued"], 1);
+        let q = dst_db.get_setting("extensions.reinstall_queue").unwrap().unwrap();
+        assert!(q.contains("eu.kanade.tachiyomi.extension.pt.missing"));
+        assert!(q.contains("synced_pending"));
+        // Tracker account imported without faking connected=true
+        let acct = dst_db.list_tracker_accounts().unwrap();
+        assert_eq!(acct[0].username, "noxuser");
+        assert!(!acct[0].connected);
+    }
+
+    #[test]
+    fn lookup_library_meta_returns_real_content_type_and_source_id() {
+        let tmp = TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("meta.db")).unwrap();
+        db.upsert_library_item(&LibraryItemDto {
+            stable_id: "anime_1".into(),
+            content_type: "anime".into(),
+            source_id: 987654,
+            url: "/anime/frieren/".into(),
+            title: "Frieren Anime".into(),
+            author: None,
+            cover_url: None,
+            category: "Assistindo".into(),
+            favorite: true,
+            chapters_read: 4,
+            chapters_total: 28,
+            updated_at: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            db.lookup_library_meta_for_url("/anime/frieren"),
+            Some(("anime".to_string(), 987654))
+        );
+        assert_eq!(
+            db.lookup_library_title_for_url("anime", "/anime/frieren"),
+            Some("Frieren Anime".to_string())
+        );
+        assert_eq!(db.lookup_library_meta_for_url("/does/not/exist"), None);
     }
 }

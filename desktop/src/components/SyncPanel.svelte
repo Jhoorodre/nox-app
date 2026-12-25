@@ -23,6 +23,7 @@
   let pairing = $state(false);
   let snapshots = $state<Array<{ snapshotId: string; fileName: string; sizeBytes: number }>>([]);
   let showSnapshots = $state(false);
+  let peerDiffPreview = $state<Record<string, any>>({});
 
   // Automatic First-Sync Modal (default: Priorizar o celular — Recomendado)
   let showFirstSyncModal = $state(false);
@@ -273,6 +274,19 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button
                 type="button"
+                class="btn btn-tonal btn-sm"
+                onclick={async () => {
+                  try {
+                    const prev = await invoke<any>('nox_sync_preview_diff', { peerId: peer.deviceId });
+                    peerDiffPreview = { ...peerDiffPreview, [peer.deviceId]: prev };
+                    onNotify('Pré-visualização de sincronização atualizada.', 'ok');
+                  } catch (e) {
+                    onNotify(typeof e === 'string' ? e : 'Falha ao pré-visualizar sincronização.', 'err');
+                  }
+                }}
+              >Pré-visualizar</button>
+              <button
+                type="button"
                 class="btn btn-primary btn-sm"
                 onclick={async () => {
                   try {
@@ -309,6 +323,14 @@
               >Desconectar</button>
             </div>
           </div>
+          {#if peerDiffPreview[peer.deviceId]}
+            {@const pv = peerDiffPreview[peer.deviceId]}
+            <div class="sync-muted" style="font-size:12px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,0.04)">
+              Local: {pv.localCounts?.library ?? 0} obras · {pv.localCounts?.progress ?? 0} progressos · {pv.localCounts?.repos ?? 0} repos ·
+              Dif. (só local / só cache): {pv.diff?.worksOnlyInLocal ?? 0}/{pv.diff?.worksOnlyInCachedStore ?? 0} ·
+              Pendentes: {pv.pendingOutbox ?? 0} · Rollback disponível: {pv.hasPreSyncBackup ? 'sim' : 'não'}
+            </div>
+          {/if}
         {/each}
       {/if}
     </div>
@@ -341,9 +363,24 @@
 
     {#if showSnapshots}
       <div class="card sync-list">
-        <div style="display:flex;justify-content:space-between;align-items:center">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <h4 style="margin:0">Cópias de segurança automáticas</h4>
-          <button type="button" class="btn btn-ghost btn-sm" onclick={() => (showSnapshots = false)}>Fechar</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button
+              type="button"
+              class="btn btn-tonal btn-sm"
+              onclick={async () => {
+                try {
+                  await invoke('nox_sync_rollback_pre_sync');
+                  await onRefresh();
+                  onNotify('Última sincronização desfeita via .pre_sync.bak!', 'ok');
+                } catch (e) {
+                  onNotify(typeof e === 'string' ? e : 'Nenhum backup .pre_sync.bak disponível.', 'err');
+                }
+              }}
+            >Desfazer última sincronização (.pre_sync.bak)</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => (showSnapshots = false)}>Fechar</button>
+          </div>
         </div>
         {#if snapshots.length === 0}
           <p class="sync-muted" style="margin:0">Nenhuma cópia criada ainda. Uma cópia é salva automaticamente antes da primeira sincronização.</p>

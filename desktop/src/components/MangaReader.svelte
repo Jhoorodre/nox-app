@@ -67,12 +67,76 @@
   let showTranslationsPref = $state(true);
   let hudVisible = $state(true);
   let settingsOpen = $state(false);
+  const TARGET_LANGUAGES = [
+    { value: 'pt-BR', label: 'Português (BR)' },
+    { value: 'pt', label: 'Português (PT)' },
+    { value: 'en', label: 'Inglês' },
+    { value: 'es', label: 'Espanhol' },
+    { value: 'fr', label: 'Francês' },
+    { value: 'de', label: 'Alemão' },
+    { value: 'it', label: 'Italiano' },
+    { value: 'ja', label: 'Japonês' },
+    { value: 'ko', label: 'Coreano' },
+    { value: 'zh', label: 'Chinês' },
+    { value: 'ru', label: 'Russo' },
+    { value: 'ar', label: 'Árabe (RTL)' },
+    { value: 'id', label: 'Indonésio' },
+    { value: 'tr', label: 'Turco' },
+    { value: 'vi', label: 'Vietnamita' },
+    { value: 'pl', label: 'Polonês' },
+  ];
+
+  function mapEngineOrdinalToProvider(engine: number): string {
+    switch (engine) {
+      case 0: return 'offline';
+      case 3: return 'groq';
+      case 6: return 'deepseek';
+      case 8: return 'custom';
+      case 9: return 'mymemory';
+      case 11: return 'grok';
+      case 12: return 'openrouter';
+      case 13: return 'openai';
+      default: return 'google_free';
+    }
+  }
+
+  function parseGlossaryJson(raw: string): Record<string, string> {
+    if (!raw || !raw.trim()) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (k.trim() && v !== undefined && v !== null) out[k] = String(v);
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
   let ocrOpen = $state(false);
   let ocrBusy = $state(false);
   let ocrMsg = $state('');
   let ocrTargetLang = $state('pt-BR');
+  let ocrSourceLang = $state('auto');
   let ocrProvider = $state('google_free');
   let ocrForceTranslate = $state(false);
+  let ocrGlossaryJson = $state('{}');
+  let ocrTranslationEngine = $state(10);
+  let ocrFallbackEngine = $state(1);
+  let ocrTemperature = $state('0.3');
+  let ocrMaxOutputTokens = $state('8192');
+  let ocrStrictOfflineMode = $state(false);
+  let ocrAllowPaidKeyFallback = $state(false);
+  let ocrKeepStylizedOriginal = $state(true);
+  let ocrFontPerBalloonType = $state(true);
+  let ocrBlendLetteringIntoArt = $state(false);
+  let ocrBalloonContourFitting = $state(true);
+  let ocrHybridInpainting = $state(true);
+  let ocrTranslationFont = $state(3);
+  let ocrSaveInCbz = $state(false);
+  let ocrLiveWholeChapter = $state(false);
   let ocrSkippedSameLang = $state(false);
   let ocrRegions = $state<Array<{ x: number; y: number; w: number; h: number; sourceText: string; translatedText: string; confidence?: number; isVertical?: boolean }>>([]);
   let translatedPages = $state<Record<number, string>>({});
@@ -103,7 +167,7 @@
       const verdict = await invoke<{ decision: string; detectedLang: string }>('ocr_detect_language', {
         sampleText: joined,
         targetLang: ocrTargetLang,
-        hintLang: null,
+        hintLang: ocrSourceLang !== 'auto' ? ocrSourceLang : null,
         forceTranslate: useForce,
       });
       if (verdict.decision === 'SKIPPED_SAME_LANGUAGE' && !useForce) {
@@ -111,14 +175,19 @@
         ocrMsg = `Conteúdo já está em ${verdict.detectedLang}. Tradução dispensada.`;
         return;
       }
+      if (ocrStrictOfflineMode || ocrProvider === 'offline') {
+        ocrRegions = regions.map((r) => ({ ...r, translatedText: r.sourceText }));
+        ocrMsg = `${ocrRegions.length} balão(ões) detectados localmente. Tradução online bloqueada (modo offline).`;
+        return;
+      }
       ocrMsg = `Traduzindo ${regions.length} trecho(s)...`;
       const tr = await invoke<{ providerUsed: string; translations: string[] }>('ocr_translate_batch', {
         request: {
           texts: regions.map((r) => r.sourceText),
-          sourceLang: verdict.detectedLang || 'auto',
+          sourceLang: ocrSourceLang !== 'auto' ? ocrSourceLang : (verdict.detectedLang || 'auto'),
           targetLang: ocrTargetLang,
           providerId: ocrProvider,
-          glossary: {},
+          glossary: parseGlossaryJson(ocrGlossaryJson),
         },
       });
       ocrRegions = regions.map((r, i) => ({
@@ -201,6 +270,31 @@
           + (invertedColors ? ' invert(100%)' : '')
   );
 
+  function applyTranslationPref(key: string, value: any) {
+    if (key === 'tr.translateToLanguage') ocrTargetLang = String(value);
+    else if (key === 'tr.translateFromLanguage') ocrSourceLang = String(value);
+    else if (key === 'tr.forceTranslate') ocrForceTranslate = Boolean(value);
+    else if (key === 'tr.glossaryJson') ocrGlossaryJson = String(value ?? '{}');
+    else if (key === 'tr.translationEngine') {
+      ocrTranslationEngine = Number(value);
+      ocrProvider = ocrStrictOfflineMode ? 'offline' : mapEngineOrdinalToProvider(ocrTranslationEngine);
+    } else if (key === 'tr.translationFallbackEngine') ocrFallbackEngine = Number(value);
+    else if (key === 'tr.translationEngineTemperature') ocrTemperature = String(value);
+    else if (key === 'tr.translationEngineMaxOutputTokens') ocrMaxOutputTokens = String(value);
+    else if (key === 'tr.strictOfflineMode') {
+      ocrStrictOfflineMode = Boolean(value);
+      ocrProvider = ocrStrictOfflineMode ? 'offline' : mapEngineOrdinalToProvider(ocrTranslationEngine);
+    } else if (key === 'tr.allowPaidKeyFallback') ocrAllowPaidKeyFallback = Boolean(value);
+    else if (key === 'tr.keepStylizedOriginal') ocrKeepStylizedOriginal = Boolean(value);
+    else if (key === 'tr.fontPerBalloonType') ocrFontPerBalloonType = Boolean(value);
+    else if (key === 'tr.blendLetteringIntoArt') ocrBlendLetteringIntoArt = Boolean(value);
+    else if (key === 'tr.balloonContourFitting') ocrBalloonContourFitting = Boolean(value);
+    else if (key === 'tr.hybridInpainting') ocrHybridInpainting = Boolean(value);
+    else if (key === 'tr.translationFont') ocrTranslationFont = Number(value);
+    else if (key === 'tr.saveTranslationDirectlyInCbz') ocrSaveInCbz = Boolean(value);
+    else if (key === 'tr.liveTranslateWholeChapter') ocrLiveWholeChapter = Boolean(value);
+  }
+
   $effect(() => {
     invoke<Record<string, string>>('get_all_app_settings')
       .then((all) => {
@@ -222,10 +316,34 @@
             else if (st === 'original') fit = 'original';
           }
         } catch {}
-        try { if (all['tr.translateToLanguage'] !== undefined) ocrTargetLang = String(JSON.parse(all['tr.translateToLanguage'])); } catch {}
+        const trKeys = [
+          'tr.translateToLanguage',
+          'tr.translateFromLanguage',
+          'tr.forceTranslate',
+          'tr.glossaryJson',
+          'tr.translationEngine',
+          'tr.translationFallbackEngine',
+          'tr.translationEngineTemperature',
+          'tr.translationEngineMaxOutputTokens',
+          'tr.strictOfflineMode',
+          'tr.allowPaidKeyFallback',
+          'tr.keepStylizedOriginal',
+          'tr.fontPerBalloonType',
+          'tr.blendLetteringIntoArt',
+          'tr.balloonContourFitting',
+          'tr.hybridInpainting',
+          'tr.translationFont',
+          'tr.saveTranslationDirectlyInCbz',
+          'tr.liveTranslateWholeChapter',
+        ];
+        for (const k of trKeys) {
+          if (all[k] !== undefined) {
+            try { applyTranslationPref(k, JSON.parse(all[k])); } catch {}
+          }
+        }
       })
       .catch(() => {});
-    const onPref = (e: Event) => {
+    const onReaderPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
       if (key === 'reader.brightness') brightness = Number(value);
       else if (key === 'reader.contrast') contrast = Number(value);
@@ -237,8 +355,16 @@
       else if (key === 'reader.mouseWheelStep') mouseWheelStep = Math.max(40, Number(value) || 120);
       else if (key === 'reader.showTranslations') showTranslationsPref = Boolean(value);
     };
-    window.addEventListener('nox-reader-pref-changed', onPref);
-    return () => window.removeEventListener('nox-reader-pref-changed', onPref);
+    const onTrPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (typeof key === 'string') applyTranslationPref(key, value);
+    };
+    window.addEventListener('nox-reader-pref-changed', onReaderPref);
+    window.addEventListener('nox-translation-pref-changed', onTrPref);
+    return () => {
+      window.removeEventListener('nox-reader-pref-changed', onReaderPref);
+      window.removeEventListener('nox-translation-pref-changed', onTrPref);
+    };
   });
 
   function effectiveFitFor(idx: number): ReaderFitMode {
@@ -513,28 +639,51 @@
         <span class="rs-label">Ultra OCR &amp; Tradução (Local)</span>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <NoxSelect
-            minWidth="140px"
+            minWidth="150px"
             ariaLabel="Idioma de destino"
             value={ocrTargetLang}
-            options={[
-              { value: 'pt-BR', label: 'Português (BR)' },
-              { value: 'en', label: 'Inglês' },
-              { value: 'es', label: 'Espanhol' },
-              { value: 'ar', label: 'Árabe (RTL)' },
-            ]}
+            options={TARGET_LANGUAGES}
             onchange={(v) => (ocrTargetLang = String(v))}
           />
           <NoxSelect
-            minWidth="9.5rem"
+            minWidth="10.5rem"
             ariaLabel="Provedor de tradução"
             value={ocrProvider}
             options={[
-              { value: 'google_free', label: 'Google Free' },
+              { value: 'google_free', label: 'Google Free (Ultra)' },
               { value: 'mymemory', label: 'MyMemory' },
+              { value: 'openai', label: 'OpenAI' },
+              { value: 'openrouter', label: 'OpenRouter' },
+              { value: 'groq', label: 'Groq' },
+              { value: 'deepseek', label: 'DeepSeek' },
+              { value: 'grok', label: 'Grok (xAI)' },
+              { value: 'custom', label: 'Custom OpenAI' },
               { value: 'offline', label: 'Apenas OCR local' },
             ]}
             onchange={(v) => (ocrProvider = String(v))}
           />
+        </div>
+        {#if !showTranslationsPref && Object.keys(translatedPages).length > 0}
+          <div style="font-size:11.5px;color:#fbbf24;margin-top:2px">
+            Sobreposição de traduções oculta nas configurações do leitor (<code>reader.showTranslations</code>).
+          </div>
+        {/if}
+        {#if ocrStrictOfflineMode}
+          <div style="font-size:11.5px;color:#fbbf24;margin-top:2px">
+            Modo estritamente offline ativo (tradução externa bloqueada).
+          </div>
+        {/if}
+        <div style="font-size:11px;color:var(--text-dim);margin-top:2px">
+          Fonte #{ocrTranslationFont} · Origem: {ocrSourceLang} · Fallback: #{ocrFallbackEngine} · Temp: {ocrTemperature} · Máx. tokens: {ocrMaxOutputTokens}
+          {#if ocrForceTranslate} · Forçar ativo{/if}
+          {#if ocrAllowPaidKeyFallback} · Fallback pago{/if}
+          {#if ocrKeepStylizedOriginal} · Preservar estilizado{/if}
+          {#if ocrFontPerBalloonType} · Fonte/balão{/if}
+          {#if ocrBlendLetteringIntoArt} · Mesclar arte{/if}
+          {#if ocrBalloonContourFitting} · Contorno{/if}
+          {#if ocrHybridInpainting} · Inpaint híbrido{/if}
+          {#if ocrSaveInCbz} · Salvar CBZ{/if}
+          {#if ocrLiveWholeChapter} · Cap. inteiro{/if}
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
           <button type="button" class="btn btn-primary btn-sm" disabled={ocrBusy} onclick={() => runOcrAndTranslateCurrent(false)}>
@@ -668,12 +817,13 @@
     {#if isContinuous}
       <div class="webtoon-stack" style={stackStyle}>
         {#each pages as p, idx (idx)}
+          {@const pageSrc = showTranslationsPref ? (translatedPages[idx] || imgCache.get(idx)) : imgCache.get(idx)}
           <div class="webtoon-slot" data-page-idx={idx}>
             {#if idx < winStart || idx > winEnd}
               <div style="min-height:900px;width:100%" aria-hidden="true"></div>
-            {:else if translatedPages[idx] || imgCache.get(idx)}
+            {:else if pageSrc}
               <img
-                src={translatedPages[idx] || imgCache.get(idx)}
+                src={pageSrc}
                 alt={`Página ${idx + 1}`}
                 class="webtoon-img"
                 class:gapless={mode === 'webtoon'}
@@ -696,9 +846,10 @@
       {@const ef = effectiveFitFor(currentIndex)}
       <div class="paged-wrap fit-{ef}" style={pagedStyle}>
         {#each shown as idx (idx)}
-          {#if translatedPages[idx] || imgCache.get(idx)}
+          {@const pageSrc = showTranslationsPref ? (translatedPages[idx] || imgCache.get(idx)) : imgCache.get(idx)}
+          {#if pageSrc}
             <img
-              src={translatedPages[idx] || imgCache.get(idx)}
+              src={pageSrc}
               alt={`Página ${idx + 1}`}
               class="paged-img fit-{ef}"
               style={ef === 'width' ? `width: ${widthPct}%; max-width: 100%; height: auto;` : ''}

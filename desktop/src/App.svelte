@@ -55,6 +55,14 @@
   import TrackerModal from './components/TrackerModal.svelte';
   import WorkDetail from './components/WorkDetail.svelte';
   import ProfileShowcaseView from './components/ProfileShowcaseView.svelte';
+  import VirtualGrid from './components/VirtualGrid.svelte';
+  import LibrarySettingsSheet, {
+    type LibraryDisplayMode,
+    type LibraryFilterState,
+    type LibraryOverlayState,
+    type LibrarySortKey,
+    type TriState,
+  } from './components/LibrarySettingsSheet.svelte';
 
   // Core UI state (clean-install defaults strictly match Android v0.4.0/0.4.1)
   let activeTab = $state<NavTab>('library');
@@ -89,9 +97,27 @@
   let workOriginTab = $state<NavTab>('browse');
   let libCategories = $state<string[]>(['Default', 'Lendo', 'Planejados', 'Concluídos']);
   let selectedLibCat = $state('ALL');
-  let libDisplayMode = $state('compact_grid');
+  let libDisplayMode = $state<LibraryDisplayMode>('compact_grid');
   let libGridColumns = $state(0);
-  let libSortMode = $state('alpha');
+  let libSortMode = $state<LibrarySortKey>('alpha');
+  let libSortAsc = $state(true);
+  let libRandomSeed = $state(1);
+  let showLibSettings = $state(false);
+  let libFilters = $state<LibraryFilterState>({
+    downloaded: 'DISABLED',
+    unread: 'DISABLED',
+    started: 'DISABLED',
+    bookmarked: 'DISABLED',
+    completed: 'DISABLED',
+    tracked: 'DISABLED',
+  });
+  let libOverlays = $state<LibraryOverlayState>({
+    downloadBadge: false,
+    unreadBadge: true,
+    localBadge: true,
+    languageBadge: true,
+    continueButton: false,
+  });
   let libShowCategoryTabs = $state(true);
   let libShowItemCount = $state(true);
   let libShowUnreadBadge = $state(true);
@@ -118,9 +144,14 @@
   let statsData = $state<any | null>(null);
   let backupBusy = $state(false);
   let backupPathInput = $state('');
+  let backupPreview = $state<any | null>(null);
+  let credPassphrase = $state('');
+  let credKeysInput = $state('tr_openai_key,tr_gemini_key,tr_openrouter_key,tr_groq_key,tr_deepseek_key,tr_anthropic_key');
+  let credBundleJson = $state('');
+  let credBusy = $state(false);
   let lastBackupInfo = $state<any | null>(null);
   let savedSearches = $state<Array<{ id: string; query: string; sourceName: string; mediaType: string }>>([]);
-  let showNsfw = $state(false);
+  let showNsfw = $state(true);
   let skipDuplicates = $state(true);
   let discordShieldNsfw = $state(true);
   let enabledExtLangs = $state<string[]>(defaultEnabledExtLangs('pt-BR'));
@@ -187,6 +218,10 @@
   let activeSourceId = $state('');
   let activeSourceName = $state('');
   let browseQuery = $state('');
+  let sourceMode = $state<'popular' | 'latest' | 'search'>('popular');
+  let sourceSupportsLatest = $state(false);
+  let sourceFilters = $state<any[]>([]);
+  let showSourceFilters = $state(false);
   let searchResults = $state<any[]>([]);
   let coverCache = new SvelteMap<string, string>();
   let coverFailed = new SvelteMap<string, boolean>();
@@ -407,6 +442,7 @@
   // OCR & Translation (loaded lazily)
   let sampleLangText = $state('Bom dia! Você está pronto para ler este capítulo agora?');
   let targetLangCode = $state('pt-BR');
+  let sampleForceTranslate = $state(false);
   let langVerdict = $state<any | null>(null);
   let aiProviders = $state<any[]>([]);
   let ocrProbe = $state<any | null>(null);
@@ -534,22 +570,37 @@
     return base;
   });
 
-  // Filtered library by media tab + category + search + sortMode
+  // Filtered library by media tab + category + search + tri-state filters + sortMode (1:1 Android LibrarySettingsDialog)
   const filteredLibrary = $derived.by(() => {
+    const matchTri = (state: TriState, cond: boolean) =>
+      state === 'DISABLED' ? true : state === 'INCLUDE' ? cond : !cond;
     const base = libraryItems
       .filter((it) => it.contentType === mediaTab)
       .filter((it) => !downloadedOnly || (it.chaptersRead > 0 && it.category === 'Local'))
+      .filter((it) => matchTri(libFilters.downloaded, it.category === 'Local'))
+      .filter((it) => matchTri(libFilters.unread, it.chaptersTotal > it.chaptersRead))
+      .filter((it) => matchTri(libFilters.started, it.chaptersRead > 0))
+      .filter((it) => matchTri(libFilters.bookmarked, Boolean(it.favorite)))
+      .filter((it) => matchTri(libFilters.completed, it.chaptersTotal > 0 && it.chaptersRead >= it.chaptersTotal))
       .filter((it) => selectedLibCat === 'ALL' || (it.category || 'Default') === selectedLibCat)
       .filter((it) => !libSearch.trim() || it.title.toLowerCase().includes(libSearch.toLowerCase()));
     const copy = [...base];
-    if (libSortMode === 'unread') {
-      copy.sort((a, b) => (b.chaptersTotal - b.chaptersRead) - (a.chaptersTotal - a.chaptersRead));
+    const dir = libSortAsc ? 1 : -1;
+    if (libSortMode === 'random') {
+      const h = (s: string) => {
+        let x = libRandomSeed | 0;
+        for (let i = 0; i < s.length; i++) x = (Math.imul(x, 31) + s.charCodeAt(i)) | 0;
+        return x >>> 0;
+      };
+      copy.sort((a, b) => h(a.stableId) - h(b.stableId));
+    } else if (libSortMode === 'unread') {
+      copy.sort((a, b) => ((a.chaptersTotal - a.chaptersRead) - (b.chaptersTotal - b.chaptersRead)) * dir);
     } else if (libSortMode === 'total') {
-      copy.sort((a, b) => b.chaptersTotal - a.chaptersTotal);
-    } else if (libSortMode === 'last_update' || libSortMode === 'date_added' || libSortMode === 'last_read') {
-      copy.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      copy.sort((a, b) => (a.chaptersTotal - b.chaptersTotal) * dir);
+    } else if (libSortMode === 'last_update' || libSortMode === 'date_added' || libSortMode === 'last_read' || libSortMode === 'latest_chapter' || libSortMode === 'chapter_fetch_date') {
+      copy.sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')) * dir);
     } else {
-      copy.sort((a, b) => a.title.localeCompare(b.title));
+      copy.sort((a, b) => a.title.localeCompare(b.title) * dir);
     }
     return copy;
   });
@@ -940,9 +991,12 @@
     loadSetting('ext.autoCheckUpdates', (v) => { if (typeof v === 'boolean') autoCheckExtUpdates = v; });
     loadSetting('lib.skipDuplicates', (v) => { if (typeof v === 'boolean') skipDuplicates = v; });
     loadSetting('library.categories', (v) => { if (Array.isArray(v) && v.length > 0) libCategories = v; });
-    loadSetting('library.displayMode', (v) => { if (typeof v === 'string') libDisplayMode = v; });
+    loadSetting('library.displayMode', (v) => { if (typeof v === 'string') libDisplayMode = v as LibraryDisplayMode; });
     loadSetting('library.gridColumns', (v) => { if (typeof v === 'number') libGridColumns = v; });
-    loadSetting('library.sortMode', (v) => { if (typeof v === 'string') libSortMode = v; });
+    loadSetting('library.sortMode', (v) => { if (typeof v === 'string') libSortMode = v as LibrarySortKey; });
+    loadSetting('library.sortAsc', (v) => { if (typeof v === 'boolean') libSortAsc = v; });
+    loadSetting('library.filters', (v) => { if (v && typeof v === 'object') libFilters = { ...libFilters, ...v }; });
+    loadSetting('library.overlays', (v) => { if (v && typeof v === 'object') { libOverlays = { ...libOverlays, ...v }; libShowUnreadBadge = libOverlays.unreadBadge; } });
     loadSetting('library.showCategoryTabs', (v) => { if (typeof v === 'boolean') libShowCategoryTabs = v; });
     loadSetting('library.showItemCount', (v) => { if (typeof v === 'boolean') libShowItemCount = v; });
     loadSetting('library.showUnreadBadge', (v) => { if (typeof v === 'boolean') libShowUnreadBadge = v; });
@@ -1009,7 +1063,14 @@
       }
     }, 15000);
     const onOpenDuplicates = () => { openDuplicatesScan(); };
+    const onExtPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'ext.showNsfw') showNsfw = Boolean(value);
+      else if (key === 'ext.enabledLangs' && Array.isArray(value)) enabledExtLangs = value;
+      else if (key === 'ext.autoCheckUpdates') autoCheckExtUpdates = Boolean(value);
+    };
     window.addEventListener('nox-library-pref-changed', onLibPref);
+    window.addEventListener('nox-ext-prefs-changed', onExtPref);
     window.addEventListener('nox-perf-changed', onPerfPref);
     window.addEventListener('nox-downloads-pref-changed', onDlPref);
     window.addEventListener('nox-tracking-pref-changed', onTrackPref);
@@ -1019,13 +1080,20 @@
 
     invoke<LibraryItem[]>('list_library', { contentType: null }).then((v) => (libraryItems = v)).catch(() => {});
     invoke<InstalledExt[]>('list_installed_extensions').then((v) => (installed = v)).catch(() => {});
-    invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).then((v) => (extUpdatesList = v)).catch(() => {});
+    invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: autoCheckExtUpdates }).then(async (v) => {
+      extUpdatesList = v;
+      if (autoCheckExtUpdates) {
+        cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null }).catch(() => cachedCatalogs);
+        savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null }).catch(() => savedRepos);
+      }
+    }).catch(() => {});
     invoke<any>('get_app_info').then((v) => (appInfo = v)).catch(() => {});
     refreshStorage(true);
 
     return () => {
       clearInterval(lockTimer);
       window.removeEventListener('nox-library-pref-changed', onLibPref);
+      window.removeEventListener('nox-ext-prefs-changed', onExtPref);
       window.removeEventListener('nox-perf-changed', onPerfPref);
       window.removeEventListener('nox-downloads-pref-changed', onDlPref);
       window.removeEventListener('nox-tracking-pref-changed', onTrackPref);
@@ -1221,13 +1289,26 @@
   async function refreshAllRepos() {
     if (savedRepos.length === 0) return;
     busy = true;
+    let okCount = 0;
+    let failCount = 0;
     try {
       for (const r of savedRepos) {
-        await invoke('add_or_fetch_repo', { url: r.url, mediaType: r.mediaType || 'manga' });
+        try {
+          await invoke('add_or_fetch_repo', { url: r.url, mediaType: r.mediaType || 'manga' });
+          okCount += 1;
+        } catch {
+          failCount += 1;
+        }
       }
       cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
       savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
-      notify('Repositórios atualizados.');
+      extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => extUpdatesList);
+      notify(
+        failCount > 0
+          ? `Repositórios atualizados (${okCount} ok, ${failCount} falha(s)).`
+          : `Repositórios atualizados (${okCount}).`,
+        failCount > 0 ? 'err' : 'ok',
+      );
     } catch (e) {
       notify(typeof e === 'string' ? e : 'Falha ao atualizar.', 'err');
     } finally {
@@ -1391,7 +1472,22 @@
     workChapters = [];
     searchResults = [];
     browseQuery = '';
-    await runSourceSearch();
+    sourceMode = 'popular';
+    sourceFilters = [];
+    showSourceFilters = false;
+    const extObj = installed.find((e) => e.pkgName === pkgName);
+    const srcMeta = extObj?.sources?.find((s) => String(s.id) === String(sourceId)) as any;
+    sourceSupportsLatest = Boolean(srcMeta?.supportsLatest ?? true);
+    if (mediaTab !== 'novel' && extObj?.extClass !== 'novel-js') {
+      invoke<any>('get_source_filters', { pkgName, sourceId, mediaType: mediaTab })
+        .then((res) => {
+          if (activeSourceId !== sourceId) return;
+          if (typeof res?.supportsLatest === 'boolean') sourceSupportsLatest = res.supportsLatest;
+          if (Array.isArray(res?.filters)) sourceFilters = res.filters;
+        })
+        .catch(() => {});
+    }
+    await runSourceSearch('popular');
   }
 
   async function fetchCoverLazy(url: string | undefined, pkgOverride?: string, srcOverride?: string, thumb = true) {
@@ -1455,8 +1551,10 @@
     }
   }
 
-  async function runSourceSearch() {
+  async function runSourceSearch(modeOverride?: 'popular' | 'latest' | 'search') {
     if (!activeExtPkg || !activeSourceId) return;
+    const mode = modeOverride ?? (browseQuery.trim() ? 'search' : sourceMode);
+    sourceMode = mode;
     const gen = ++searchGen;
     busy = true;
     searchLoading = true;
@@ -1465,31 +1563,30 @@
     try {
       const extObj = installed.find((e) => e.pkgName === activeExtPkg);
       const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
+      const activeFilters = sourceFilters.length > 0 ? sourceFilters : null;
       let nextResults: any[] = [];
       let nextRt = '';
       if (isNovel) {
         const pluginUrl = extObj?.repoUrl || '';
         const baseSite = extObj?.sources?.[0]?.baseUrl || '';
-        const res: any = browseQuery.trim()
+        const res: any = mode === 'search' && browseQuery.trim()
           ? await invoke('novel_search', { pluginUrl, site: baseSite, query: browseQuery, page: 1 })
           : await invoke('novel_popular', { pluginUrl, site: baseSite, page: 1 });
         nextResults = res?.novels ?? [];
         nextRt = res?.runtime || '';
       } else if (mediaTab === 'anime') {
-        const res: any = await invoke('anime_search', {
-          pkgName: activeExtPkg,
-          sourceId: activeSourceId,
-          query: browseQuery,
-          page: 1,
-        });
+        const res: any = mode === 'latest'
+          ? await invoke('anime_latest', { pkgName: activeExtPkg, sourceId: activeSourceId, page: 1 })
+          : mode === 'popular' && !browseQuery.trim() && !activeFilters
+            ? await invoke('anime_popular', { pkgName: activeExtPkg, sourceId: activeSourceId, page: 1 })
+            : await invoke('anime_search', { pkgName: activeExtPkg, sourceId: activeSourceId, query: browseQuery, page: 1, filters: activeFilters });
         nextResults = res?.animes ?? [];
       } else {
-        const res: any = await invoke('search_manga', {
-          pkgName: activeExtPkg,
-          sourceId: activeSourceId,
-          query: browseQuery,
-          page: 1,
-        });
+        const res: any = mode === 'latest'
+          ? await invoke('manga_latest', { pkgName: activeExtPkg, sourceId: activeSourceId, page: 1 })
+          : mode === 'popular' && !browseQuery.trim() && !activeFilters
+            ? await invoke('manga_popular', { pkgName: activeExtPkg, sourceId: activeSourceId, page: 1 })
+            : await invoke('search_manga', { pkgName: activeExtPkg, sourceId: activeSourceId, query: browseQuery, page: 1, filters: activeFilters });
         nextResults = res?.mangas ?? [];
       }
       if (gen !== searchGen) return; // drop stale response!
@@ -1645,13 +1742,14 @@
   }
 
   $effect(() => {
+    if (searchLoading) return; // P0-07: never compete with active source search
     // Hydrate remote HTTP covers inside Library & History lazily using thumbs
     const libBatch = filteredLibrary.slice(0, visibleLibCount).filter((x) => x.coverUrl && /^https?:\/\//i.test(x.coverUrl) && !coverCache.has(`t:${x.coverUrl}`));
-    for (const it of libBatch.slice(0, 12)) {
+    for (const it of libBatch.slice(0, 8)) {
       fetchCoverLazy(it.coverUrl, '', String(it.sourceId || 'local'), true);
     }
     const histBatch = historyItems.slice(0, visibleHistCount).filter((h) => h.coverUrl && /^https?:\/\//i.test(h.coverUrl) && !coverCache.has(`t:${h.coverUrl}`));
-    for (const h of histBatch.slice(0, 12)) {
+    for (const h of histBatch.slice(0, 8)) {
       fetchCoverLazy(h.coverUrl, h.sourcePkg, h.sourceId, true);
     }
   });
@@ -2067,6 +2165,9 @@
               </button>
             {/if}
           </div>
+          <button type="button" class="icon-btn" onclick={() => (showLibSettings = true)} title="Filtrar, ordenar e visualizar" aria-label="Filtrar, ordenar e visualizar">
+            <Icon name="filterList" size={20} />
+          </button>
           {#if filteredLibrary.length > 0}
             <button type="button" class="btn btn-tonal" onclick={openDuplicatesScan} title="Buscar obras duplicadas na biblioteca">
               <Icon name="search" size={16} /> <span>Duplicados</span>
@@ -2100,11 +2201,11 @@
               </button>
             </div>
           </div>
-        {:else}
-          <div class={libDisplayMode === 'list' ? 'chapter-list' : 'media-grid'} style={libDisplayMode !== 'list' && libGridColumns > 0 ? `grid-template-columns:repeat(${libGridColumns},minmax(0,1fr))` : ''}>
+        {:else if libDisplayMode === 'list'}
+          <div class="chapter-list">
             {#each filteredLibrary.slice(0, visibleLibCount) as item (item.stableId)}
               {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
-              <button class={libDisplayMode === 'list' ? 'chapter-row history-clickable' : 'media-card'} oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => {
+              <button class="chapter-row history-clickable" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => {
                 pushNavHistory();
                 const itemMedia = item.contentType || mediaTab || 'manga';
                 const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
@@ -2120,29 +2221,11 @@
                 activeTab = 'browse';
                 if (matchExt) openWorkDetails(item);
               }}>
-                {#if libDisplayMode === 'list'}
-                  <div style="width:42px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
-                    {#if libSrc}<img src={libSrc} alt={item.title} style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />{:else}{item.title.slice(0, 1).toUpperCase()}{/if}
-                  </div>
-                  <div style="flex:1;min-width:0;text-align:start"><strong>{item.title}</strong><div style="font-size:12px;color:var(--text-dim)">{(item.category || 'Default') === 'Default' ? 'Padrão' : item.category}</div></div>
-                  {#if libShowUnreadBadge && item.chaptersTotal > item.chaptersRead}<span class="unread-badge" style="position:static">{item.chaptersTotal - item.chaptersRead}</span>{/if}
-                {:else}
-                  <div class="cover-wrap">
-                    {#if libSrc}
-                      <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />
-                    {:else}
-                      <div class="cover-fallback">{item.title.slice(0, 1).toUpperCase()}</div>
-                    {/if}
-                    {#if libShowUnreadBadge && item.chaptersTotal > item.chaptersRead}
-                      <span class="unread-badge">{item.chaptersTotal - item.chaptersRead}</span>
-                    {/if}
-                    {#if libDisplayMode !== 'cover_only'}
-                      <div class="cover-scrim">
-                        <span class="cover-title">{item.title}</span>
-                      </div>
-                    {/if}
-                  </div>
-                {/if}
+                <div style="width:42px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
+                  {#if libSrc}<img src={libSrc} alt={item.title} style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />{:else}{item.title.slice(0, 1).toUpperCase()}{/if}
+                </div>
+                <div style="flex:1;min-width:0;text-align:start"><strong>{item.title}</strong><div style="font-size:12px;color:var(--text-dim)">{(item.category || 'Default') === 'Default' ? 'Padrão' : item.category}</div></div>
+                {#if libOverlays.unreadBadge && libShowUnreadBadge && item.chaptersTotal > item.chaptersRead}<span class="unread-badge" style="position:static">{item.chaptersTotal - item.chaptersRead}</span>{/if}
               </button>
             {/each}
           </div>
@@ -2153,6 +2236,55 @@
               </button>
             </div>
           {/if}
+        {:else}
+          <VirtualGrid
+            items={filteredLibrary}
+            minItemWidth={libDisplayMode === 'comfortable_grid' ? 190 : 164}
+            itemHeight={libDisplayMode === 'cover_only_grid' ? 248 : 268}
+            gap={14}
+            scrollEl={scrollEl}
+            columnsOverride={libGridColumns}
+            getKey={(it) => it.stableId}
+          >
+            {#snippet children(item)}
+              {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
+              <button class="media-card" style="width:100%;height:100%" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => {
+                pushNavHistory();
+                const itemMedia = item.contentType || mediaTab || 'manga';
+                const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
+                if (matchExt) {
+                  activeExtPkg = matchExt.pkgName;
+                  activeSourceId = String(item.sourceId);
+                  activeSourceName = matchExt.sources.find((s) => String(s.id) === String(item.sourceId))?.name || matchExt.name;
+                } else {
+                  activeSourceId = String(item.sourceId || 'local');
+                }
+                workOriginTab = 'library';
+                selectedWork = item;
+                activeTab = 'browse';
+                if (matchExt) openWorkDetails(item);
+              }}>
+                <div class="cover-wrap">
+                  {#if libSrc}
+                    <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />
+                  {:else}
+                    <div class="cover-fallback">{item.title.slice(0, 1).toUpperCase()}</div>
+                  {/if}
+                  {#if libOverlays.unreadBadge && libShowUnreadBadge && item.chaptersTotal > item.chaptersRead}
+                    <span class="unread-badge">{item.chaptersTotal - item.chaptersRead}</span>
+                  {/if}
+                  {#if libOverlays.localBadge && item.category === 'Local'}
+                    <span class="unread-badge" style="top:8px;inset-inline-end:8px;inset-inline-start:auto;background:rgba(124,58,237,0.92);color:#fff">Local</span>
+                  {/if}
+                  {#if libDisplayMode !== 'cover_only_grid' && libDisplayMode !== 'cover_only'}
+                    <div class="cover-scrim">
+                      <span class="cover-title">{item.title}</span>
+                    </div>
+                  {/if}
+                </div>
+              </button>
+            {/snippet}
+          </VirtualGrid>
         {/if}
 
       <!-- === UPDATES (or Recents in Yōkai) === -->
@@ -2363,8 +2495,59 @@
               <Icon name="settings" size={20} />
             </button>
           </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+            <button type="button" class="chip" class:active={sourceMode === 'popular'} onclick={() => { browseQuery = ''; runSourceSearch('popular'); }}>Popular</button>
+            {#if sourceSupportsLatest}
+              <button type="button" class="chip" class:active={sourceMode === 'latest'} onclick={() => { browseQuery = ''; runSourceSearch('latest'); }}>Recentes</button>
+            {/if}
+            {#if sourceFilters.length > 0}
+              <button type="button" class="chip" class:active={showSourceFilters} onclick={() => (showSourceFilters = !showSourceFilters)}>
+                <Icon name="filterList" size={14} /> Filtrar ({sourceFilters.length})
+              </button>
+            {/if}
+            {#if browseQuery.trim()}
+              <button type="button" class="chip" onclick={async () => {
+                const entry = { id: `${activeSourceId}:${browseQuery.trim()}`, query: browseQuery.trim(), sourceName: activeSourceName, mediaType: mediaTab };
+                if (!savedSearches.some((s) => s.id === entry.id)) {
+                  savedSearches = [entry, ...savedSearches];
+                  await invoke('set_saved_searches', { items: savedSearches }).catch(() => {});
+                  notify('Pesquisa salva nas pesquisas rápidas.');
+                }
+              }}>Salvar pesquisa</button>
+            {/if}
+          </div>
+          {#if showSourceFilters && sourceFilters.length > 0}
+            <div class="surface-card" style="display:flex;gap:10px;flex-wrap:wrap;padding:12px;margin-bottom:12px">
+              {#each sourceFilters as flt, idx (idx)}
+                {#if flt.type === 'checkbox'}
+                  <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+                    <input type="checkbox" checked={Boolean(flt.state)} onchange={(e) => { sourceFilters[idx] = { ...flt, state: (e.currentTarget as HTMLInputElement).checked }; }} />
+                    <span>{flt.name}</span>
+                  </label>
+                {:else if flt.type === 'text'}
+                  <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+                    <span>{flt.name}</span>
+                    <input class="nox-input" style="height:28px;width:140px" value={flt.state || ''} onchange={(e) => { sourceFilters[idx] = { ...flt, state: (e.currentTarget as HTMLInputElement).value }; }} />
+                  </label>
+                {:else if flt.type === 'select' && Array.isArray(flt.values)}
+                  <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+                    <span>{flt.name}</span>
+                    <select class="nox-input" style="height:28px" value={flt.state ?? 0} onchange={(e) => { sourceFilters[idx] = { ...flt, state: Number((e.currentTarget as HTMLSelectElement).value) }; }}>
+                      {#each flt.values as opt, oi}<option value={oi}>{opt}</option>{/each}
+                    </select>
+                  </label>
+                {/if}
+              {/each}
+              <button type="button" class="btn btn-primary btn-sm" onclick={() => { showSourceFilters = false; runSourceSearch('search'); }}>Aplicar</button>
+            </div>
+          {/if}
           {#if searchLoading}
-            <StatusState mode="loading" title={`Pesquisando em ${activeSourceName}...`} />
+            <StatusState
+              mode="loading"
+              title={`Pesquisando em ${activeSourceName}...`}
+              cancelLabel="Cancelar pesquisa"
+              onCancel={() => { ++searchGen; searchLoading = false; busy = false; }}
+            />
           {:else if searchError}
             <StatusState
               mode="error"
@@ -3045,8 +3228,12 @@
                   options={LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label }))}
                   onchange={(v) => (targetLangCode = String(v))}
                 />
+                <label style="display:flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--text-muted);cursor:pointer">
+                  <input type="checkbox" bind:checked={sampleForceTranslate} />
+                  <span>Forçar tradução</span>
+                </label>
                 <button class="btn btn-primary" onclick={async () => {
-                  langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode });
+                  langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode, forceTranslate: sampleForceTranslate });
                 }}>
                   <Icon name="translate" size={16} /> <span>{t.smartLangCheck}</span>
                 </button>
@@ -3079,19 +3266,69 @@
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <input class="nox-input" style="flex:1;min-width:220px" placeholder="Caminho .noxbackup.json ou .tachibk" bind:value={backupPathInput} />
+                <button type="button" class="btn btn-ghost btn-sm" disabled={backupBusy || !backupPathInput.trim()} onclick={async () => {
+                  backupBusy = true;
+                  try {
+                    backupPreview = await invoke<any>('preview_backup_import', { path: backupPathInput.trim() });
+                    notify('Pré-visualização do backup carregada.');
+                  } catch (e) { notify(typeof e === 'string' ? e : 'Falha pré-visualizando backup.', 'err'); }
+                  finally { backupBusy = false; }
+                }}>Pré-visualizar</button>
                 <button type="button" class="btn btn-tonal btn-sm" disabled={backupBusy || !backupPathInput.trim()} onclick={async () => {
                   backupBusy = true;
                   try {
                     const res = await invoke<any>('import_full_backup', { path: backupPathInput.trim() });
                     lastBackupInfo = res;
+                    backupPreview = null;
                     notify(res?.kind === 'tachibk_validated' ? res.message : `Backup restaurado (${res.restoredLibrary} obras).`);
                   } catch (e) { notify(typeof e === 'string' ? e : 'Falha restaurando backup.', 'err'); }
                   finally { backupBusy = false; }
                 }}>Importar / Validar</button>
               </div>
+              {#if backupPreview}
+                <div class="surface-card" style="padding:10px;font-size:12px;color:var(--text-muted);display:flex;flex-direction:column;gap:4px">
+                  <strong>Pré-visualização (sem alterar o banco)</strong>
+                  <span>Obras: {backupPreview.library?.new ?? 0} novas / {backupPreview.library?.updated ?? 0} atualizadas · Histórico: {backupPreview.history?.new ?? 0} novas · Progresso: {backupPreview.chapterProgress?.new ?? 0} novas · Repos: {backupPreview.repos?.new ?? 0} novos · Ext. fila: {backupPreview.installedExtensions?.queuedForReinstall ?? 0}</span>
+                  <span>Segredos ignorados: {backupPreview.skippedSecrets ?? 0} · Caminhos estrangeiros ignorados: {backupPreview.skippedForeignPaths ?? 0} · URLs inválidas: {backupPreview.skippedInvalidUrls ?? 0}</span>
+                </div>
+              {/if}
               {#if lastBackupInfo}
                 <div style="font-size:12px;color:var(--text-dim);word-break:break-all">{lastBackupInfo.path || lastBackupInfo.backupCopy || ''}</div>
               {/if}
+              <details style="margin-top:6px;border-top:1px solid var(--border);padding-top:10px">
+                <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--text-muted)">
+                  Pacote criptografado de credenciais (opcional — excluído por padrão)
+                </summary>
+                <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+                  <p style="margin:0;font-size:12px;color:var(--text-dim)">
+                    Por padrão, nenhuma chave/token sai do dispositivo. Use apenas se quiser transferir segredos protegidos por senha (AES-256-GCM + PBKDF2-HMAC-SHA256 310k).
+                  </p>
+                  <input class="nox-input" type="password" autocomplete="off" placeholder="Senha forte (mínimo 8 caracteres)" bind:value={credPassphrase} />
+                  <input class="nox-input" placeholder="Chaves separadas por vírgula" bind:value={credKeysInput} />
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button type="button" class="btn btn-tonal btn-sm" disabled={credBusy || credPassphrase.length < 8} onclick={async () => {
+                      credBusy = true;
+                      try {
+                        const keys = credKeysInput.split(',').map((s) => s.trim()).filter(Boolean);
+                        credBundleJson = await invoke<string>('export_encrypted_cred_bundle', { secretKeys: keys, passphrase: credPassphrase });
+                        notify('Pacote criptografado gerado.');
+                      } catch (e) { notify(typeof e === 'string' ? e : 'Erro exportando credenciais.', 'err'); }
+                      finally { credBusy = false; }
+                    }}>Exportar pacote</button>
+                    <button type="button" class="btn btn-primary btn-sm" disabled={credBusy || credPassphrase.length < 8 || !credBundleJson.trim()} onclick={async () => {
+                      credBusy = true;
+                      try {
+                        const count = await invoke<number>('import_encrypted_cred_bundle', { bundleJson: credBundleJson.trim(), passphrase: credPassphrase });
+                        credPassphrase = '';
+                        credBundleJson = '';
+                        notify(`${count} credencial(is) importada(s) para o cofre local.`);
+                      } catch (e) { notify(typeof e === 'string' ? e : 'Falha importando credenciais.', 'err'); }
+                      finally { credBusy = false; }
+                    }}>Importar pacote</button>
+                  </div>
+                  <textarea class="nox-textarea" rows="3" placeholder="Cole aqui o JSON criptografado para importar (ou copie o gerado)" bind:value={credBundleJson}></textarea>
+                </div>
+              </details>
             </div>
 
           {:else if moreSection === 'settings'}
@@ -3123,7 +3360,7 @@
               {skipDuplicates}
               onSkipDuplicatesChange={(v) => { skipDuplicates = v; saveSetting('lib.skipDuplicates', v); }}
               {showNsfw}
-              onShowNsfwChange={(v) => { showNsfw = v; saveSetting('ext.showNsfw', v); }}
+              onShowNsfwChange={(v) => { showNsfw = v; saveSetting('ext.showNsfw', v); window.dispatchEvent(new CustomEvent('nox-ext-prefs-changed', { detail: { key: 'ext.showNsfw', value: v } })); }}
               {autoCheckExtUpdates}
               onAutoCheckExtUpdatesChange={(v) => { autoCheckExtUpdates = v; saveSetting('ext.autoCheckUpdates', v); }}
               onCheckExtUpdatesNow={() => checkExtUpdatesNow(true)}
@@ -3496,6 +3733,30 @@
       </div>
     </div>
   {/if}
+
+  <!-- Modal: Library Settings (1:1 Android LibrarySettingsDialog) -->
+  <LibrarySettingsSheet
+    open={showLibSettings}
+    filters={libFilters}
+    sortBy={libSortMode}
+    sortAsc={libSortAsc}
+    displayMode={libDisplayMode}
+    gridColumns={libGridColumns}
+    overlays={libOverlays}
+    tabs={{ categoryTabs: libShowCategoryTabs, categoryNumberOfItems: libShowItemCount }}
+    onClose={() => (showLibSettings = false)}
+    onFilterChange={(next) => { libFilters = next; saveSetting('library.filters', next); }}
+    onSortChange={(sb, asc) => { libSortMode = sb; libSortAsc = asc; saveSetting('library.sortMode', sb); saveSetting('library.sortAsc', asc); }}
+    onRandomRefresh={() => { libRandomSeed = (libRandomSeed + 1) | 0; }}
+    onDisplayModeChange={(m) => { libDisplayMode = m; saveSetting('library.displayMode', m); }}
+    onGridColumnsChange={(c) => { libGridColumns = c; saveSetting('library.gridColumns', c); }}
+    onOverlaysChange={(next) => { libOverlays = next; libShowUnreadBadge = next.unreadBadge; saveSetting('library.overlays', next); saveSetting('library.showUnreadBadge', next.unreadBadge); }}
+    onTabsChange={(next) => { libShowCategoryTabs = next.categoryTabs; libShowItemCount = next.categoryNumberOfItems; saveSetting('library.showCategoryTabs', next.categoryTabs); saveSetting('library.showItemCount', next.categoryNumberOfItems); }}
+    onResetFilters={() => {
+      libFilters = { downloaded: 'DISABLED', unread: 'DISABLED', started: 'DISABLED', bookmarked: 'DISABLED', completed: 'DISABLED', tracked: 'DISABLED' };
+      saveSetting('library.filters', libFilters);
+    }}
+  />
 
   <!-- Modal: Language Filter -->
   {#if showLangFilterModal}

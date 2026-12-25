@@ -134,6 +134,27 @@ fn validate_webview_url(raw: &str) -> Result<Url, String> {
     }
 }
 
+pub(crate) fn sanitize_profile_key(raw: &str) -> String {
+    let mapped: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let cleaned = mapped.trim_matches('_').to_string();
+    if cleaned.is_empty() {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
 pub fn source_window_label(source_id: &str) -> String {
     let safe: String = source_id
         .chars()
@@ -202,13 +223,8 @@ pub async fn open_isolated_webview_async(
         }
     }
 
-    let safe_dir: String = source_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    let data_dir = data_root
-        .join("webview-profiles")
-        .join(if safe_dir.is_empty() { "default" } else { &safe_dir });
+    let safe_dir = sanitize_profile_key(source_id);
+    let data_dir = data_root.join("webview-profiles").join(&safe_dir);
     let _ = std::fs::create_dir_all(&data_dir);
 
     let win_title = if title.trim().is_empty() {
@@ -345,13 +361,8 @@ pub fn clear_webview_profile(app: &AppHandle, data_root: &PathBuf, source_id: &s
         let _ = win.clear_all_browsing_data();
         let _ = win.close();
     }
-    let safe_dir: String = source_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    let data_dir = data_root
-        .join("webview-profiles")
-        .join(if safe_dir.is_empty() { "default" } else { &safe_dir });
+    let safe_dir = sanitize_profile_key(source_id);
+    let data_dir = data_root.join("webview-profiles").join(&safe_dir);
     if data_dir.exists() {
         let _ = std::fs::remove_dir_all(&data_dir);
     }

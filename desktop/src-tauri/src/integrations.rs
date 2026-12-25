@@ -14,6 +14,10 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscordPresencePayload {
@@ -22,6 +26,54 @@ pub struct DiscordPresencePayload {
     pub is_nsfw: bool,
     pub shield_nsfw: bool,
     pub media_verb: String, // "Lendo" | "Assistindo" | "Navegando"
+    #[serde(default = "default_true")]
+    pub show_progress: bool,
+    #[serde(default = "default_true")]
+    pub show_cover: bool,
+    #[serde(default = "default_true")]
+    pub show_timestamp: bool,
+    #[serde(default)]
+    pub nsfw_protection_mode: Option<String>, // "HIDE_COMPLETELY" | "MASK_TITLE" | "SHOW_SAFE_LABEL"
+    #[serde(default)]
+    pub custom_message: Option<String>,
+    #[serde(default = "default_true")]
+    pub freeze_timer_on_pause: bool,
+    #[serde(default)]
+    pub is_paused: bool,
+    #[serde(default)]
+    pub start_timestamp: Option<i64>,
+    #[serde(default)]
+    pub end_timestamp: Option<i64>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub presence_style: Option<String>, // "NOX_SIGNATURE" | "MINIMAL" | "DETAILED"
+    #[serde(default)]
+    pub cover_backdrop_style: Option<String>, // "AMBIENT_BLUR" | "DARK_SOLID" | "PURPLE_GLOW"
+}
+
+impl Default for DiscordPresencePayload {
+    fn default() -> Self {
+        Self {
+            state: String::new(),
+            details: String::new(),
+            is_nsfw: false,
+            shield_nsfw: true,
+            media_verb: "Navegando".to_string(),
+            show_progress: true,
+            show_cover: true,
+            show_timestamp: true,
+            nsfw_protection_mode: None,
+            custom_message: None,
+            freeze_timer_on_pause: true,
+            is_paused: false,
+            start_timestamp: None,
+            end_timestamp: None,
+            cover_url: None,
+            presence_style: None,
+            cover_backdrop_style: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,25 +82,298 @@ pub struct SanitizedDiscordActivity {
     pub details: String,
     pub state: String,
     pub redacted: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub nsfw_mode_applied: String,
+    #[serde(default)]
+    pub large_image: Option<String>,
+    #[serde(default)]
+    pub start_timestamp: Option<i64>,
+    #[serde(default)]
+    pub end_timestamp: Option<i64>,
+    #[serde(default)]
+    pub presence_style: String,
+    #[serde(default)]
+    pub cover_backdrop_style: String,
+    #[serde(default)]
+    pub ipc_available: bool,
+    #[serde(default)]
+    pub ipc_status: String,
 }
 
-/// Applies the strict NSFW shield before sending ANY data to Discord IPC.
-/// When `shield_nsfw` is true and `is_nsfw` is true, work title, cover, and link
-/// are unconditionally replaced with generic Project Nox text.
-pub fn apply_discord_nsfw_shield(p: &DiscordPresencePayload) -> SanitizedDiscordActivity {
-    if p.shield_nsfw && p.is_nsfw {
-        SanitizedDiscordActivity {
-            details: "Project Nox".to_string(),
-            state: format!("{} conteúdo privado", p.media_verb),
-            redacted: true,
-        }
-    } else {
-        SanitizedDiscordActivity {
-            details: p.details.clone(),
-            state: p.state.clone(),
-            redacted: false,
-        }
+fn normalize_presence_style(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("").trim().to_ascii_uppercase().as_str() {
+        "MINIMAL" => "MINIMAL",
+        "DETAILED" => "DETAILED",
+        _ => "NOX_SIGNATURE",
     }
+}
+
+fn normalize_cover_backdrop_style(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("").trim().to_ascii_uppercase().as_str() {
+        "DARK_SOLID" => "DARK_SOLID",
+        "PURPLE_GLOW" => "PURPLE_GLOW",
+        _ => "AMBIENT_BLUR",
+    }
+}
+
+fn normalize_nsfw_mode(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("HIDE_COMPLETELY").trim().to_ascii_uppercase().as_str() {
+        "MASK_TITLE" | "BLUR_COVER" => "MASK_TITLE",
+        "SHOW_SAFE_LABEL" | "GENERIC_STATUS" | "GENERIC_SAFE" => "SHOW_SAFE_LABEL",
+        _ => "HIDE_COMPLETELY",
+    }
+}
+
+#[cfg(unix)]
+fn backdrop_label(style: &str) -> &'static str {
+    match style {
+        "DARK_SOLID" => "Project Nox • Preto sólido",
+        "PURPLE_GLOW" => "Project Nox • Obsidian Purple",
+        _ => "Project Nox • Desfoque ambiente",
+    }
+}
+
+fn sanitize_text_field(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars * 4));
+    let mut last_space = true;
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !last_space && count < max_chars {
+                out.push(' ');
+                count += 1;
+                last_space = true;
+            }
+            continue;
+        }
+        if count >= max_chars {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+        last_space = false;
+    }
+    out.trim_end().to_string()
+}
+
+fn sanitize_custom_message(raw: Option<&str>) -> String {
+    let Some(s) = raw else {
+        return String::new();
+    };
+    let collapsed = sanitize_text_field(s, 256);
+    if collapsed.is_empty() {
+        return String::new();
+    }
+    let mut kept = Vec::new();
+    for token in collapsed.split(' ') {
+        let probe = token.trim_start_matches(|c: char| matches!(c, '(' | '[' | '{' | '<' | '"' | '\''));
+        let lower = probe.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("discord://")
+            || lower.starts_with("javascript:")
+            || lower.starts_with("data:")
+            || lower.starts_with("file://")
+        {
+            continue;
+        }
+        if let Some(after_at) = token.strip_prefix('@') {
+            let word: String = after_at
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let wlow = word.to_ascii_lowercase();
+            if wlow == "everyone" || wlow == "here" {
+                kept.push(after_at.to_string());
+                continue;
+            }
+        }
+        kept.push(token.to_string());
+    }
+    sanitize_text_field(&kept.join(" "), 128)
+}
+
+fn sanitize_cover_url(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() || s.chars().count() > 256 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return Some(s.to_string());
+    }
+    if lower.contains("://") || lower.starts_with("javascript:") || lower.starts_with("data:") || s.contains("..") {
+        return None;
+    }
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+fn sanitize_timestamps(p: &DiscordPresencePayload) -> (Option<i64>, Option<i64>) {
+    if !p.show_timestamp || (p.freeze_timer_on_pause && p.is_paused) {
+        return (None, None);
+    }
+    (
+        p.start_timestamp.filter(|&t| t > 0),
+        p.end_timestamp.filter(|&t| t > 0),
+    )
+}
+
+/// Sanitizes a Discord Rich Presence payload according to privacy, NSFW shielding,
+/// timestamp freeze, cover visibility, custom message, and style settings.
+pub fn sanitize_discord_activity(p: &DiscordPresencePayload) -> SanitizedDiscordActivity {
+    let presence_style = normalize_presence_style(p.presence_style.as_deref()).to_string();
+    let cover_backdrop_style =
+        normalize_cover_backdrop_style(p.cover_backdrop_style.as_deref()).to_string();
+    let verb_clean = sanitize_text_field(&p.media_verb, 32);
+    let verb = if verb_clean.is_empty() {
+        "Navegando".to_string()
+    } else {
+        verb_clean
+    };
+
+    if p.shield_nsfw && p.is_nsfw {
+        let mode = normalize_nsfw_mode(p.nsfw_protection_mode.as_deref());
+        return match mode {
+            "MASK_TITLE" => {
+                let raw_details = sanitize_text_field(&p.details, 128);
+                let safe_state = if p.show_progress {
+                    let st = sanitize_text_field(&p.state, 128);
+                    if st.is_empty() {
+                        String::new()
+                    } else if raw_details.chars().count() >= 3
+                        && st.to_lowercase().contains(&raw_details.to_lowercase())
+                    {
+                        verb
+                    } else {
+                        st
+                    }
+                } else {
+                    String::new()
+                };
+                let (start_timestamp, end_timestamp) = sanitize_timestamps(p);
+                SanitizedDiscordActivity {
+                    details: "Project Nox".to_string(),
+                    state: safe_state,
+                    redacted: true,
+                    hidden: false,
+                    nsfw_mode_applied: "MASK_TITLE".to_string(),
+                    large_image: None,
+                    start_timestamp,
+                    end_timestamp,
+                    presence_style,
+                    cover_backdrop_style,
+                    ipc_available: false,
+                    ipc_status: String::new(),
+                }
+            }
+            "SHOW_SAFE_LABEL" => SanitizedDiscordActivity {
+                details: "Project Nox".to_string(),
+                state: format!("{verb} conteúdo privado"),
+                redacted: true,
+                hidden: false,
+                nsfw_mode_applied: "SHOW_SAFE_LABEL".to_string(),
+                large_image: None,
+                start_timestamp: None,
+                end_timestamp: None,
+                presence_style,
+                cover_backdrop_style,
+                ipc_available: false,
+                ipc_status: String::new(),
+            },
+            _ => SanitizedDiscordActivity {
+                details: String::new(),
+                state: String::new(),
+                redacted: true,
+                hidden: true,
+                nsfw_mode_applied: "HIDE_COMPLETELY".to_string(),
+                large_image: None,
+                start_timestamp: None,
+                end_timestamp: None,
+                presence_style,
+                cover_backdrop_style,
+                ipc_available: false,
+                ipc_status: String::new(),
+            },
+        };
+    }
+
+    let raw_details = sanitize_text_field(&p.details, 128);
+    let base_details = if raw_details.is_empty() {
+        "Project Nox".to_string()
+    } else {
+        raw_details
+    };
+    let progress = if p.show_progress {
+        sanitize_text_field(&p.state, 128)
+    } else {
+        String::new()
+    };
+    let custom_msg = sanitize_custom_message(p.custom_message.as_deref());
+
+    let (details, state) = match presence_style.as_str() {
+        "MINIMAL" => {
+            let st = if !custom_msg.is_empty() {
+                custom_msg
+            } else {
+                verb
+            };
+            (base_details, st)
+        }
+        "DETAILED" => {
+            let det = sanitize_text_field(&format!("{verb} • {base_details}"), 128);
+            let mut parts = Vec::new();
+            if !progress.is_empty() {
+                parts.push(progress);
+            }
+            if !custom_msg.is_empty() {
+                parts.push(custom_msg);
+            }
+            (det, sanitize_text_field(&parts.join(" • "), 128))
+        }
+        _ => {
+            let mut parts = Vec::new();
+            if !progress.is_empty() {
+                parts.push(progress);
+            }
+            if !custom_msg.is_empty() {
+                parts.push(custom_msg);
+            }
+            (base_details, sanitize_text_field(&parts.join(" • "), 128))
+        }
+    };
+
+    let large_image = if p.show_cover {
+        sanitize_cover_url(p.cover_url.as_deref())
+    } else {
+        None
+    };
+    let (start_timestamp, end_timestamp) = sanitize_timestamps(p);
+
+    SanitizedDiscordActivity {
+        details,
+        state,
+        redacted: false,
+        hidden: false,
+        nsfw_mode_applied: "NONE".to_string(),
+        large_image,
+        start_timestamp,
+        end_timestamp,
+        presence_style,
+        cover_backdrop_style,
+        ipc_available: false,
+        ipc_status: String::new(),
+    }
+}
+
+/// Backward-compatible alias that applies the full Discord privacy and NSFW shield sanitizer.
+pub fn apply_discord_nsfw_shield(p: &DiscordPresencePayload) -> SanitizedDiscordActivity {
+    sanitize_discord_activity(p)
 }
 
 /// Writes a framed Discord IPC activity message (`op=1`) if a local socket is present.
@@ -59,12 +384,22 @@ pub fn send_discord_ipc_if_available(
     #[cfg(unix)]
     {
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-        let sock_path = Path::new(&runtime).join("discord-ipc-0");
+        let mut sock_path = Path::new(&runtime).join("discord-ipc-0");
+        for idx in 0..10 {
+            let candidate = Path::new(&runtime).join(format!("discord-ipc-{idx}"));
+            if candidate.exists() {
+                sock_path = candidate;
+                break;
+            }
+        }
         return send_discord_ipc_to_path(&sock_path, app_id, payload);
     }
     #[cfg(not(unix))]
     {
-        Ok(apply_discord_nsfw_shield(payload))
+        let mut safe = sanitize_discord_activity(payload);
+        safe.ipc_available = false;
+        safe.ipc_status = "IPC_UNAVAILABLE".to_string();
+        Ok(safe)
     }
 }
 
@@ -74,27 +409,77 @@ pub fn send_discord_ipc_to_path(
     app_id: &str,
     payload: &DiscordPresencePayload,
 ) -> Result<SanitizedDiscordActivity, String> {
-    let safe = apply_discord_nsfw_shield(payload);
-    if app_id.trim().is_empty() || !sock_path.exists() {
+    let mut safe = sanitize_discord_activity(payload);
+    let exists = sock_path.exists();
+    safe.ipc_available = exists;
+    if app_id.trim().is_empty() {
+        safe.ipc_status = if exists {
+            "IPC_AVAILABLE"
+        } else {
+            "IPC_UNAVAILABLE"
+        }
+        .to_string();
+        return Ok(safe);
+    }
+    if !exists {
+        safe.ipc_status = "IPC_UNAVAILABLE".to_string();
         return Ok(safe);
     }
     use std::os::unix::net::UnixStream;
-    if let Ok(mut stream) = UnixStream::connect(sock_path) {
-        let hs = serde_json::json!({ "v": 1, "client_id": app_id }).to_string();
-        let _ = write_discord_frame(&mut stream, 0, hs.as_bytes());
-        let act = serde_json::json!({
-            "cmd": "SET_ACTIVITY",
-            "args": {
-                "pid": std::process::id(),
-                "activity": {
-                    "details": safe.details,
-                    "state": safe.state,
+    match UnixStream::connect(sock_path) {
+        Ok(mut stream) => {
+            let hs = serde_json::json!({ "v": 1, "client_id": app_id.trim() }).to_string();
+            if write_discord_frame(&mut stream, 0, hs.as_bytes()).is_err() {
+                safe.ipc_status = "CONNECT_FAILED".to_string();
+                return Ok(safe);
+            }
+            let activity_val = if safe.hidden {
+                serde_json::Value::Null
+            } else {
+                let mut obj = serde_json::Map::new();
+                obj.insert("details".into(), serde_json::Value::String(safe.details.clone()));
+                if !safe.state.is_empty() {
+                    obj.insert("state".into(), serde_json::Value::String(safe.state.clone()));
                 }
-            },
-            "nonce": format!("nox_{}", chrono::Utc::now().timestamp_millis())
-        })
-        .to_string();
-        let _ = write_discord_frame(&mut stream, 1, act.as_bytes());
+                if let Some(ref img) = safe.large_image {
+                    obj.insert(
+                        "assets".into(),
+                        serde_json::json!({
+                            "large_image": img,
+                            "large_text": backdrop_label(&safe.cover_backdrop_style),
+                        }),
+                    );
+                }
+                let mut ts = serde_json::Map::new();
+                if let Some(start) = safe.start_timestamp {
+                    ts.insert("start".into(), serde_json::Value::from(start));
+                }
+                if let Some(end) = safe.end_timestamp {
+                    ts.insert("end".into(), serde_json::Value::from(end));
+                }
+                if !ts.is_empty() {
+                    obj.insert("timestamps".into(), serde_json::Value::Object(ts));
+                }
+                serde_json::Value::Object(obj)
+            };
+            let act = serde_json::json!({
+                "cmd": "SET_ACTIVITY",
+                "args": {
+                    "pid": std::process::id(),
+                    "activity": activity_val,
+                },
+                "nonce": format!("nox_{}", chrono::Utc::now().timestamp_millis())
+            })
+            .to_string();
+            if write_discord_frame(&mut stream, 1, act.as_bytes()).is_ok() {
+                safe.ipc_status = if safe.hidden { "HIDDEN" } else { "SENT" }.to_string();
+            } else {
+                safe.ipc_status = "CONNECT_FAILED".to_string();
+            }
+        }
+        Err(_) => {
+            safe.ipc_status = "CONNECT_FAILED".to_string();
+        }
     }
     Ok(safe)
 }
@@ -263,11 +648,183 @@ mod tests {
             is_nsfw: true,
             shield_nsfw: true,
             media_verb: "Lendo".into(),
+            ..Default::default()
         };
         let safe = apply_discord_nsfw_shield(&p);
         assert!(safe.redacted);
+        assert!(safe.hidden);
+        assert_eq!(safe.nsfw_mode_applied, "HIDE_COMPLETELY");
         assert!(!safe.details.contains("Secret Adult"));
         assert!(!safe.state.contains("42"));
+        assert!(safe.large_image.is_none());
+        assert!(safe.start_timestamp.is_none());
+        assert!(safe.end_timestamp.is_none());
+    }
+
+    #[test]
+    fn nsfw_mask_title_vs_hide_completely_vs_safe_label() {
+        let base = DiscordPresencePayload {
+            state: "Cap. 12".into(),
+            details: "Private Manga Name".into(),
+            is_nsfw: true,
+            shield_nsfw: true,
+            media_verb: "Lendo".into(),
+            show_progress: true,
+            show_cover: true,
+            show_timestamp: true,
+            cover_url: Some("https://cdn.example.com/private.jpg".into()),
+            custom_message: Some("Lendo escondido".into()),
+            start_timestamp: Some(1_700_000_000),
+            end_timestamp: Some(1_700_003_600),
+            ..Default::default()
+        };
+
+        let hidden = sanitize_discord_activity(&DiscordPresencePayload {
+            nsfw_protection_mode: Some("HIDE_COMPLETELY".into()),
+            ..base.clone()
+        });
+        assert!(hidden.hidden);
+        assert!(hidden.redacted);
+        assert_eq!(hidden.details, "");
+        assert_eq!(hidden.state, "");
+        assert!(hidden.large_image.is_none());
+        assert!(hidden.start_timestamp.is_none());
+        assert!(hidden.end_timestamp.is_none());
+
+        let masked = sanitize_discord_activity(&DiscordPresencePayload {
+            nsfw_protection_mode: Some("MASK_TITLE".into()),
+            ..base.clone()
+        });
+        assert!(!masked.hidden);
+        assert!(masked.redacted);
+        assert_eq!(masked.nsfw_mode_applied, "MASK_TITLE");
+        assert_eq!(masked.details, "Project Nox");
+        assert_eq!(masked.state, "Cap. 12");
+        assert!(!masked.state.contains("Lendo escondido"));
+        assert!(masked.large_image.is_none());
+        assert_eq!(masked.start_timestamp, Some(1_700_000_000));
+
+        // If state itself contains the private title, MASK_TITLE scrubs it back to verb.
+        let masked_leak = sanitize_discord_activity(&DiscordPresencePayload {
+            nsfw_protection_mode: Some("MASK_TITLE".into()),
+            state: "Private Manga Name - Cap. 12".into(),
+            ..base.clone()
+        });
+        assert!(!masked_leak.state.contains("Private Manga Name"));
+        assert_eq!(masked_leak.state, "Lendo");
+
+        let safe_label = sanitize_discord_activity(&DiscordPresencePayload {
+            nsfw_protection_mode: Some("SHOW_SAFE_LABEL".into()),
+            ..base
+        });
+        assert!(!safe_label.hidden);
+        assert!(safe_label.redacted);
+        assert_eq!(safe_label.nsfw_mode_applied, "SHOW_SAFE_LABEL");
+        assert_eq!(safe_label.details, "Project Nox");
+        assert_eq!(safe_label.state, "Lendo conteúdo privado");
+        assert!(safe_label.large_image.is_none());
+        assert!(safe_label.start_timestamp.is_none());
+        assert!(safe_label.end_timestamp.is_none());
+    }
+
+    #[test]
+    fn freeze_timer_on_pause_and_show_timestamp_rules() {
+        let playing = DiscordPresencePayload {
+            state: "Episódio 3".into(),
+            details: "Anime X".into(),
+            media_verb: "Assistindo".into(),
+            show_timestamp: true,
+            freeze_timer_on_pause: true,
+            is_paused: false,
+            start_timestamp: Some(1_700_000_100),
+            end_timestamp: Some(1_700_001_500),
+            ..Default::default()
+        };
+        let s_play = sanitize_discord_activity(&playing);
+        assert_eq!(s_play.start_timestamp, Some(1_700_000_100));
+        assert_eq!(s_play.end_timestamp, Some(1_700_001_500));
+
+        let paused_frozen = sanitize_discord_activity(&DiscordPresencePayload {
+            is_paused: true,
+            freeze_timer_on_pause: true,
+            ..playing.clone()
+        });
+        assert!(paused_frozen.start_timestamp.is_none());
+        assert!(paused_frozen.end_timestamp.is_none());
+
+        let paused_unfrozen = sanitize_discord_activity(&DiscordPresencePayload {
+            is_paused: true,
+            freeze_timer_on_pause: false,
+            ..playing.clone()
+        });
+        assert_eq!(paused_unfrozen.start_timestamp, Some(1_700_000_100));
+        assert_eq!(paused_unfrozen.end_timestamp, Some(1_700_001_500));
+
+        let timestamps_off = sanitize_discord_activity(&DiscordPresencePayload {
+            show_timestamp: false,
+            ..playing
+        });
+        assert!(timestamps_off.start_timestamp.is_none());
+        assert!(timestamps_off.end_timestamp.is_none());
+    }
+
+    #[test]
+    fn custom_message_and_cover_and_progress_and_styles_sanitized() {
+        let long_tail = "a".repeat(200);
+        let p = DiscordPresencePayload {
+            state: "Cap. 99".into(),
+            details: "Obra Normal".into(),
+            media_verb: "Lendo".into(),
+            show_progress: false,
+            show_cover: false,
+            cover_url: Some("https://cdn.example.com/cover.png".into()),
+            custom_message: Some(format!("Noite\n\t@everyone https://evil.test {long_tail}")),
+            presence_style: Some("DETAILED".into()),
+            cover_backdrop_style: Some("PURPLE_GLOW".into()),
+            ..Default::default()
+        };
+        let s = sanitize_discord_activity(&p);
+        assert!(!s.redacted);
+        assert!(!s.state.contains("99"));
+        assert!(!s.state.contains('\n'));
+        assert!(!s.state.contains('\t'));
+        assert!(!s.state.contains("@everyone"));
+        assert!(!s.state.contains("https://evil.test"));
+        assert!(s.state.chars().count() <= 128);
+        assert!(s.large_image.is_none());
+        assert_eq!(s.details, "Lendo • Obra Normal");
+        assert_eq!(s.presence_style, "DETAILED");
+        assert_eq!(s.cover_backdrop_style, "PURPLE_GLOW");
+
+        let minimal = sanitize_discord_activity(&DiscordPresencePayload {
+            show_progress: true,
+            show_cover: true,
+            cover_url: Some("javascript:alert(1)".into()),
+            custom_message: None,
+            presence_style: Some("MINIMAL".into()),
+            cover_backdrop_style: Some("DARK_SOLID".into()),
+            ..p
+        });
+        assert_eq!(minimal.state, "Lendo");
+        assert!(minimal.large_image.is_none());
+        assert_eq!(minimal.presence_style, "MINIMAL");
+        assert_eq!(minimal.cover_backdrop_style, "DARK_SOLID");
+    }
+
+    #[test]
+    fn payload_backward_compat_deserializes_legacy_five_fields() {
+        let json = r#"{"state":"Cap. 5","details":"Solo Leveling","isNsfw":false,"shieldNsfw":true,"mediaVerb":"Lendo"}"#;
+        let p: DiscordPresencePayload = serde_json::from_str(json).unwrap();
+        assert!(p.show_progress);
+        assert!(p.show_cover);
+        assert!(p.show_timestamp);
+        assert!(p.freeze_timer_on_pause);
+        assert!(!p.is_paused);
+        let s = sanitize_discord_activity(&p);
+        assert_eq!(s.details, "Solo Leveling");
+        assert_eq!(s.state, "Cap. 5");
+        assert_eq!(s.presence_style, "NOX_SIGNATURE");
+        assert_eq!(s.cover_backdrop_style, "AMBIENT_BLUR");
     }
 
     #[test]
@@ -312,14 +869,30 @@ mod tests {
             is_nsfw: true,
             shield_nsfw: true,
             media_verb: "Assistindo".into(),
+            nsfw_protection_mode: Some("HIDE_COMPLETELY".into()),
+            ..Default::default()
         };
         let safe = send_discord_ipc_to_path(&sock_path, "1234567890", &p).unwrap();
         assert!(safe.redacted);
+        assert!(safe.hidden);
+        assert!(safe.ipc_available);
+        assert_eq!(safe.ipc_status, "HIDDEN");
         let frames = srv.join().unwrap();
         assert_eq!(frames[0].0, 0);
         assert!(frames[0].1.contains("1234567890"));
         assert_eq!(frames[1].0, 1);
         assert!(frames[1].1.contains("SET_ACTIVITY"));
+        assert!(frames[1].1.contains("\"activity\":null"));
         assert!(!frames[1].1.contains("Private Work"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discord_ipc_probe_with_empty_app_id_reports_honest_availability() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("discord-ipc-missing");
+        let res = send_discord_ipc_to_path(&missing, "", &DiscordPresencePayload::default()).unwrap();
+        assert!(!res.ipc_available);
+        assert_eq!(res.ipc_status, "IPC_UNAVAILABLE");
     }
 }

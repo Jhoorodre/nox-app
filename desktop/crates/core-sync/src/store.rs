@@ -1,8 +1,9 @@
 use crate::protocol::{FirstSyncChoice, FirstSyncDecision, SyncError};
 use nox_core_domain::{
-    sanitize_repo_url, sanitize_shared_prefs, CategoryRecord, ChapterOrEpisodeProgress,
-    ContentType, ExtensionRef, HistoryRecord, LibrarySummary, ReadStateChange, RepoRef,
-    RevisionMeta, SharedPreferencesPatch, WorkRecord, XpEvent,
+    is_forbidden_secret_key, sanitize_repo_url, sanitize_shared_prefs, CategoryRecord,
+    ChapterOrEpisodeProgress, ContentType, ExtensionRef, HistoryRecord, LibrarySummary,
+    ProfileSyncPayload, ReadStateChange, RepoRef, RevisionMeta, SharedPreferencesPatch,
+    SourcePrefRecord, WorkRecord, WorkTrackerRecord, XpEvent,
 };
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
@@ -334,31 +335,52 @@ impl SyncStore {
     ) -> Result<bool, SyncError> {
         let key = format!("{}::{}", prog.work_key.stable_id(), prog.item_url);
         let conn = self.conn.lock().map_err(|_| SyncError::Protocol("lock poisoned".into()))?;
-        let existing: Option<(u64, i64, String, String)> = conn
+        let existing: Option<(u64, i64, String, bool, String)> = conn
             .query_row(
-                "SELECT lamport, updated_at_ms, updated_by_device, payload_json
+                "SELECT lamport, updated_at_ms, updated_by_device, deleted, payload_json
                  FROM sync_entities WHERE kind='progress' AND entity_key=?1",
                 params![key],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get(4)?,
+                    ))
+                },
             )
             .ok();
 
+        let json = serde_json::to_string(prog)?;
         let should_apply = match existing {
             None => true,
-            Some((cur_l, cur_t, cur_dev, _cur_json)) => {
+            Some((cur_l, cur_t, cur_dev, cur_deleted, cur_json)) => {
                 // Explicit mark-unread reset wins when its revision is >= current.
-                if prog.change_kind == ReadStateChange::ExplicitMarkUnreadReset {
+                let rev_wins = if prog.change_kind == ReadStateChange::ExplicitMarkUnreadReset {
                     (prog.revision.lamport, prog.revision.updated_at_ms, &prog.revision.updated_by_device)
                         >= (cur_l, cur_t, &cur_dev)
                 } else {
                     is_newer(&prog.revision, cur_l, cur_t, &cur_dev)
+                };
+                if !rev_wins {
+                    false
+                } else if cur_deleted == prog.revision.deleted {
+                    match (
+                        canonical_json_without_revision(&cur_json),
+                        canonical_json_without_revision(&json),
+                    ) {
+                        (Ok(a), Ok(b)) => a != b,
+                        _ => true,
+                    }
+                } else {
+                    true
                 }
             }
         };
         if !should_apply {
             return Ok(false);
         }
-        let json = serde_json::to_string(prog)?;
         conn.execute(
             "INSERT INTO sync_entities (kind, entity_key, lamport, updated_at_ms, updated_by_device, deleted, payload_json)
              VALUES ('progress', ?1, ?2, ?3, ?4, ?5, ?6)
@@ -438,10 +460,10 @@ impl SyncStore {
         self.merge_raw_entity("extension", &key, &sanitized.revision, &json, enqueue_outbox)
     }
 
-    pub fn put_shared_prefs(&self, patch: &SharedPreferencesPatch) -> Result<(), SyncError> {
+    pub fn put_shared_prefs(&self, patch: &SharedPreferencesPatch) -> Result<bool, SyncError> {
         let rev = match &patch.revision {
             Some(r) => r.clone(),
-            None => return Ok(()),
+            None => return Ok(false),
         };
         let clean = sanitize_shared_prefs(&patch.entries);
         let sanitized = SharedPreferencesPatch {
@@ -449,8 +471,62 @@ impl SyncStore {
             revision: Some(rev.clone()),
         };
         let json = serde_json::to_string(&sanitized)?;
-        let _ = self.merge_raw_entity("prefs", "shared", &rev, &json, false)?;
-        Ok(())
+        self.merge_raw_entity("prefs", "shared", &rev, &json, false)
+    }
+
+    pub fn put_profile(
+        &self,
+        profile: &ProfileSyncPayload,
+        rev: &RevisionMeta,
+        enqueue_outbox: bool,
+    ) -> Result<bool, SyncError> {
+        let json = serde_json::to_string(profile)?;
+        self.merge_raw_entity("profile", "self", rev, &json, enqueue_outbox)
+    }
+
+    pub fn get_profile(&self) -> Result<Option<ProfileSyncPayload>, SyncError> {
+        let conn = self.conn.lock().map_err(|_| SyncError::Protocol("lock poisoned".into()))?;
+        let res = conn.query_row(
+            "SELECT payload_json FROM sync_entities WHERE kind='profile' AND entity_key='self' AND deleted=0",
+            [],
+            |r| r.get::<_, String>(0),
+        );
+        match res {
+            Ok(s) => Ok(Some(serde_json::from_str(&s)?)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(SyncError::Db(e)),
+        }
+    }
+
+    pub fn put_source_pref(
+        &self,
+        pref: &SourcePrefRecord,
+        enqueue_outbox: bool,
+    ) -> Result<bool, SyncError> {
+        if is_forbidden_secret_key(&pref.key) {
+            return Ok(false);
+        }
+        let key = format!("{}:{}::{}", pref.content_type.as_str(), pref.source_pkg, pref.key);
+        let json = serde_json::to_string(pref)?;
+        self.merge_raw_entity("source_pref", &key, &pref.revision, &json, enqueue_outbox)
+    }
+
+    pub fn list_source_prefs(&self) -> Result<Vec<SourcePrefRecord>, SyncError> {
+        self.list_typed("source_pref", false)
+    }
+
+    pub fn put_work_tracker(
+        &self,
+        tracker: &WorkTrackerRecord,
+        enqueue_outbox: bool,
+    ) -> Result<bool, SyncError> {
+        let key = format!("{}::{}", tracker.work_key.stable_id(), tracker.service_id);
+        let json = serde_json::to_string(tracker)?;
+        self.merge_raw_entity("work_tracker", &key, &tracker.revision, &json, enqueue_outbox)
+    }
+
+    pub fn list_work_trackers(&self) -> Result<Vec<WorkTrackerRecord>, SyncError> {
+        self.list_typed("work_tracker", false)
     }
 
     fn merge_raw_entity(
@@ -462,17 +538,35 @@ impl SyncStore {
         enqueue_outbox: bool,
     ) -> Result<bool, SyncError> {
         let conn = self.conn.lock().map_err(|_| SyncError::Protocol("lock poisoned".into()))?;
-        let existing: Option<(u64, i64, String)> = conn
+        let existing: Option<(u64, i64, String, bool, String)> = conn
             .query_row(
-                "SELECT lamport, updated_at_ms, updated_by_device
+                "SELECT lamport, updated_at_ms, updated_by_device, deleted, payload_json
                  FROM sync_entities WHERE kind=?1 AND entity_key=?2",
                 params![kind, key],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get(4)?,
+                    ))
+                },
             )
             .ok();
-        if let Some((cur_l, cur_t, cur_dev)) = existing {
+        if let Some((cur_l, cur_t, cur_dev, cur_deleted, cur_json)) = existing {
             if !is_newer(rev, cur_l, cur_t, &cur_dev) {
                 return Ok(false);
+            }
+            if cur_deleted == rev.deleted {
+                if let (Ok(cur_canon), Ok(new_canon)) = (
+                    canonical_json_without_revision(&cur_json),
+                    canonical_json_without_revision(payload_json),
+                ) {
+                    if cur_canon == new_canon {
+                        return Ok(false);
+                    }
+                }
             }
         }
         conn.execute(
@@ -807,6 +901,16 @@ impl SyncStore {
     pub fn get_shared_prefs_map(&self) -> Result<BTreeMap<String, serde_json::Value>, SyncError> {
         Ok(self.export_all_prefs()?.map(|p| p.entries).unwrap_or_default())
     }
+}
+
+/// Canonicalizes a JSON payload with top-level `revision` stripped so identical
+/// content re-sent with a newer Lamport/timestamp is treated as a no-op.
+fn canonical_json_without_revision(json: &str) -> Result<String, SyncError> {
+    let mut val: serde_json::Value = serde_json::from_str(json)?;
+    if let serde_json::Value::Object(ref mut map) = val {
+        map.remove("revision");
+    }
+    Ok(serde_json::to_string(&val)?)
 }
 
 /// Deterministic total ordering for LWW conflict resolution.

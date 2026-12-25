@@ -13,9 +13,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
+import java.io.File
+import java.io.FileOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.security.MessageDigest
 
 data class DiscoveredLanPeer(
     val deviceId: String,
@@ -175,11 +180,26 @@ class NoxSyncClient(
         return ackObj["applied_count"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
     }
 
-    fun recvDeltaBatchAndAck(session: ConnectedSession): DeltaBatchPayload {
+    fun recvDeltaBatchAndAck(
+        session: ConnectedSession,
+        appliedCountOverride: Long? = null,
+    ): DeltaBatchPayload = recvDeltaBatchAndAck(session) { batch ->
+        appliedCountOverride ?: (batch.works.size + batch.progress.size).toLong()
+    }
+
+    fun recvDeltaBatchAndAck(
+        session: ConnectedSession,
+        applyFn: (DeltaBatchPayload) -> Long,
+    ): DeltaBatchPayload {
         val raw = recvEncrypted(session.input, session.channel)
         val batch = noxSyncJson.decodeFromString<DeltaBatchPayload>(raw)
-        val ack = """{"kind":"delta_ack","batch_id":"${batch.batchId}","applied_count":${batch.works.size + batch.progress.size},"new_lamport":${batch.lamport + 1}}"""
-        sendEncrypted(session.output, session.channel, ack)
+        val applied = applyFn(batch).coerceAtLeast(0L)
+        val ack = DeltaAckPayload(
+            batchId = batch.batchId,
+            appliedCount = applied,
+            newLamport = batch.lamport + 1L,
+        )
+        sendEncrypted(session.output, session.channel, noxSyncJson.encodeToString(ack))
         return batch
     }
 
@@ -209,8 +229,12 @@ class NoxSyncClient(
         try {
             val clientNonce = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
             val sigC = identity.signBytes(clientNonce)
-            val startJson = """{"type":"resume_start","protocol_version":$NOX_SYNC_PROTOCOL_VERSION,"sender_device_id":"${identity.deviceId}","client_nonce_b64":"${NoxSyncCrypto.b64Encode(clientNonce)}","signature_b64":"$sigC"}"""
-            NoxSyncFraming.writeFrame(output, startJson.toByteArray(StandardCharsets.UTF_8))
+            val start = ResumeStartMsg(
+                senderDeviceId = identity.deviceId,
+                clientNonceB64 = NoxSyncCrypto.b64Encode(clientNonce),
+                signatureB64 = sigC,
+            )
+            NoxSyncFraming.writeFrame(output, noxSyncJson.encodeToString(start).toByteArray(StandardCharsets.UTF_8))
 
             val replyRaw = NoxSyncFraming.readFrame(input).toString(StandardCharsets.UTF_8)
             val replyObj = noxSyncJson.parseToJsonElement(replyRaw).jsonObject
@@ -244,24 +268,115 @@ class NoxSyncClient(
 
     fun sendMediaResumable(session: ConnectedSession, transferId: String, relativePath: String, bytes: ByteArray) {
         val shaHex = NoxSyncCrypto.bytesToHex(NoxSyncCrypto.sha256(bytes))
-        val manifest = """{"kind":"media_manifest","transfer_id":"$transferId","relative_path":"$relativePath","total_size":${bytes.size},"sha256_hex":"$shaHex"}"""
-        sendEncrypted(session.output, session.channel, manifest)
+        val manifest = MediaManifestPayload(
+            transferId = transferId,
+            relativePath = relativePath,
+            totalSize = bytes.size.toLong(),
+            sha256Hex = shaHex,
+        )
+        sendEncrypted(session.output, session.channel, noxSyncJson.encodeToString(manifest))
         val reqRaw = recvEncrypted(session.input, session.channel)
-        val reqObj = noxSyncJson.parseToJsonElement(reqRaw).jsonObject
-        var offset = (reqObj["offset"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L).coerceIn(0L, bytes.size.toLong()).toInt()
+        val req = noxSyncJson.decodeFromString<MediaResumeRequestPayload>(reqRaw)
+        var offset = req.offset.coerceIn(0L, bytes.size.toLong()).toInt()
         val chunkSize = 256 * 1024
         while (offset < bytes.size || bytes.isEmpty()) {
             val end = (offset + chunkSize).coerceAtMost(bytes.size)
             val slice = if (bytes.isEmpty()) ByteArray(0) else bytes.copyOfRange(offset, end)
             val isLast = end >= bytes.size
-            val msg = """{"kind":"media_chunk","transfer_id":"$transferId","offset":$offset,"data_b64":"${NoxSyncCrypto.b64Encode(slice)}","is_last":$isLast}"""
-            sendEncrypted(session.output, session.channel, msg)
+            val chunk = MediaChunkPayload(
+                transferId = transferId,
+                offset = offset.toLong(),
+                dataB64 = NoxSyncCrypto.b64Encode(slice),
+                isLast = isLast,
+            )
+            sendEncrypted(session.output, session.channel, noxSyncJson.encodeToString(chunk))
             offset = end
             if (isLast) break
         }
         val doneRaw = recvEncrypted(session.input, session.channel)
-        val doneObj = noxSyncJson.parseToJsonElement(doneRaw).jsonObject
-        require(doneObj["verified_sha256"]?.jsonPrimitive?.content == "true") { "Media SHA-256 verification failed" }
+        val done = noxSyncJson.decodeFromString<MediaCompletePayload>(doneRaw)
+        require(done.verifiedSha256) { "Media SHA-256 verification failed" }
+    }
+
+    /**
+     * Mirrors Rust `recv_media_resumable`: receives one media transfer into [destDir],
+     * blocking traversal, absolute/drive-prefixed paths, and symlink escapes, verifies SHA-256
+     * before atomic rename, and returns `false` on clean EOF when the peer has no media.
+     */
+    fun recvMediaResumable(session: ConnectedSession, destDir: File): Boolean {
+        val manifestRaw = try {
+            recvEncrypted(session.input, session.channel)
+        } catch (_: EOFException) {
+            return false
+        }
+        val manifestObj = noxSyncJson.parseToJsonElement(manifestRaw).jsonObject
+        val kind = manifestObj["kind"]?.jsonPrimitive?.content.orEmpty()
+        if (kind != "media_manifest") {
+            throw IllegalStateException("Expected media_manifest, got $kind")
+        }
+        val manifest = noxSyncJson.decodeFromString<MediaManifestPayload>(manifestRaw)
+        require(manifest.totalSize >= 0L) { "Negative media total_size" }
+
+        val target = safeJoinMediaPath(destDir, manifest.relativePath)
+        val parentDir = target.parentFile ?: throw SecurityException("Unsafe media target parent")
+        parentDir.mkdirs()
+        val partFile = File(parentDir, "${target.name}.noxpart")
+        if (Files.isSymbolicLink(partFile.toPath())) {
+            throw SecurityException("Symlink rejected for media part file: ${manifest.relativePath}")
+        }
+
+        val resumeReq = MediaResumeRequestPayload(
+            transferId = manifest.transferId,
+            offset = 0L,
+        )
+        sendEncrypted(session.output, session.channel, noxSyncJson.encodeToString(resumeReq))
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileOutputStream(partFile, false).use { fos ->
+            while (true) {
+                val frameRaw = recvEncrypted(session.input, session.channel)
+                val frameObj = noxSyncJson.parseToJsonElement(frameRaw).jsonObject
+                val frameKind = frameObj["kind"]?.jsonPrimitive?.content.orEmpty()
+                if (frameKind != "media_chunk") {
+                    partFile.delete()
+                    throw IllegalStateException("Expected media_chunk, got $frameKind")
+                }
+                val chunk = noxSyncJson.decodeFromString<MediaChunkPayload>(frameRaw)
+                require(chunk.transferId == manifest.transferId) { "Media chunk transfer_id mismatch" }
+                val data = NoxSyncCrypto.b64Decode(chunk.dataB64)
+                fos.write(data)
+                digest.update(data)
+                if (chunk.isLast) break
+            }
+            fos.flush()
+        }
+
+        val gotSha = NoxSyncCrypto.bytesToHex(digest.digest())
+        val ok = gotSha.equals(manifest.sha256Hex, ignoreCase = true)
+        val complete = MediaCompletePayload(
+            transferId = manifest.transferId,
+            verifiedSha256 = ok,
+        )
+        sendEncrypted(session.output, session.channel, noxSyncJson.encodeToString(complete))
+        if (!ok) {
+            partFile.delete()
+            throw SecurityException("Media SHA-256 verification failed for ${manifest.relativePath}")
+        }
+        if (Files.isSymbolicLink(target.toPath())) {
+            partFile.delete()
+            throw SecurityException("Symlink rejected for media target: ${manifest.relativePath}")
+        }
+        if (!partFile.renameTo(target)) {
+            if (target.exists() && !target.delete()) {
+                partFile.delete()
+                throw IllegalStateException("Failed to replace existing media file: ${target.name}")
+            }
+            if (!partFile.renameTo(target)) {
+                partFile.copyTo(target, overwrite = true)
+                partFile.delete()
+            }
+        }
+        return true
     }
 
     suspend fun pairAndTestAsync(host: String, port: Int, code: String): Result<TrustedSyncPeer> =
@@ -270,6 +385,46 @@ class NoxSyncClient(
                 pairAndConnect(host, port, code).use { it.peer }
             }
         }
+
+    companion object {
+        /**
+         * Safely joins an untrusted relative media path onto [baseDir], blocking ZIP Slip,
+         * absolute paths, Windows drive letters, NUL bytes, and symlinks along the path.
+         */
+        fun safeJoinMediaPath(baseDir: File, relativePath: String): File {
+            if (relativePath.isEmpty() || relativePath.indexOf('\u0000') >= 0) {
+                throw SecurityException("Unsafe media path (empty or NUL)")
+            }
+            val normalized = relativePath.replace('\\', '/')
+            if (normalized.startsWith('/') || normalized.contains(':')) {
+                throw SecurityException("Absolute or drive-prefixed media path rejected: $relativePath")
+            }
+            val segments = normalized.split('/').filter { it.isNotEmpty() }
+            if (segments.isEmpty()) {
+                throw SecurityException("Empty normalized media path")
+            }
+            for (seg in segments) {
+                if (seg == "." || seg == "..") {
+                    throw SecurityException("Traversal blocked in media path: $relativePath")
+                }
+            }
+            baseDir.mkdirs()
+            val baseCanon = baseDir.canonicalFile
+            var cur = baseDir
+            for (seg in segments) {
+                cur = File(cur, seg)
+                if (Files.isSymbolicLink(cur.toPath())) {
+                    throw SecurityException("Symlink rejected in media path: $relativePath")
+                }
+            }
+            val targetCanon = cur.canonicalFile
+            val basePrefix = baseCanon.path.trimEnd(File.separatorChar) + File.separator
+            if (!targetCanon.path.startsWith(basePrefix)) {
+                throw SecurityException("Media path escaped destination directory: $relativePath")
+            }
+            return cur
+        }
+    }
 }
 
 /**

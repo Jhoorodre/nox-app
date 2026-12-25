@@ -551,6 +551,18 @@
               Processos ativos: {bridgeInfo?.activeWorkers?.length ?? 0} •
               Keiyoushi Runtime: {keiyoushiInfo?.versionName ?? '1.0.0-embedded-nox'} ({keiyoushiInfo?.module ?? 'webviewpatch'})
             </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
+              <button type="button" class="btn btn-tonal btn-sm" onclick={async () => {
+                try {
+                  const diag = await invoke<any>('export_sanitized_diagnostics');
+                  const text = JSON.stringify(diag, null, 2);
+                  try { await navigator.clipboard.writeText(text); } catch {}
+                  onNotify('Diagnóstico sanitizado copiado (zero tokens/credenciais).', 'ok');
+                } catch (e) {
+                  onNotify(typeof e === 'string' ? e : 'Erro gerando diagnóstico.', 'err');
+                }
+              }}>Exportar diagnóstico sanitizado</button>
+            </div>
             <SettingsNetworkAdvanced {onNotify} />
             <div style="display:flex;flex-direction:column;gap:8px">
               <strong style="font-size:0.86rem">Atualização via manifesto assinado (avançado)</strong>
@@ -617,7 +629,7 @@
 <style>
   .settings-shell {
     width: 100%;
-    max-width: 860px;
+    max-width: min(1120px, 100%);
     margin: 0 auto;
     display: flex;
     flex-direction: column;

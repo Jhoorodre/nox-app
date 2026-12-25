@@ -178,6 +178,127 @@ fn push_adaptive_ro_mounts_tokio(cmd: &mut Command, include_net_etc: bool) {
 }
 
 #[cfg(target_os = "linux")]
+const MAX_PROBE_STDERR_CHARS: usize = 400;
+#[cfg(target_os = "linux")]
+const MAX_PROBE_STDERR_KEEP_BYTES: usize = 1600;
+#[cfg(target_os = "linux")]
+const MAX_PROBE_STDERR_DRAIN_BYTES: usize = 256 * 1024;
+
+#[cfg(target_os = "linux")]
+fn read_sysctl_trimmed(path: &str) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>) -> Vec<u8> {
+    use std::io::Read;
+    let Some(mut pipe) = stderr else {
+        return Vec::new();
+    };
+    let mut kept = Vec::with_capacity(MAX_PROBE_STDERR_KEEP_BYTES.min(512));
+    let mut buf = [0u8; 512];
+    let mut drained = 0usize;
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if kept.len() < MAX_PROBE_STDERR_KEEP_BYTES {
+                    let take = (MAX_PROBE_STDERR_KEEP_BYTES - kept.len()).min(n);
+                    kept.extend_from_slice(&buf[..take]);
+                }
+                drained += n;
+                if drained >= MAX_PROBE_STDERR_DRAIN_BYTES {
+                    break;
+                }
+            }
+        }
+    }
+    kept
+}
+
+#[cfg(target_os = "linux")]
+fn truncate_diagnostic(raw: &[u8], max_chars: usize) -> String {
+    let lossy = String::from_utf8_lossy(raw);
+    let mut compact = String::with_capacity(lossy.len().min(max_chars + 16));
+    let mut prev_space = true;
+    for ch in lossy.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                compact.push(' ');
+                prev_space = true;
+            }
+        } else {
+            compact.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = compact.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = trimmed.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn append_userns_hint(
+    detail: &mut String,
+    stderr_snippet: &str,
+    apparmor_restrict: Option<&str>,
+    max_userns: Option<&str>,
+) {
+    let mut matched_sysctl = false;
+    if apparmor_restrict == Some("1") {
+        matched_sysctl = true;
+        detail.push_str(
+            " Diagnóstico: kernel.apparmor_restrict_unprivileged_userns=1 (AppArmor está restringindo user namespaces não privilegiados, comum no Ubuntu 24.04+ e distros endurecidas). Instale/ative o perfil AppArmor oficial do bubblewrap (bwrap) conforme a política da distribuição — a isolação permanece fail-closed.",
+        );
+    }
+    if max_userns == Some("0") {
+        matched_sysctl = true;
+        detail.push_str(
+            " Diagnóstico: user.max_user_namespaces=0 (user namespaces não privilegiados estão desabilitados no kernel). Habilite user namespaces via política sysctl da distribuição para permitir o sandbox — a isolação permanece fail-closed.",
+        );
+    }
+    if !matched_sysctl {
+        let low = stderr_snippet.to_ascii_lowercase();
+        if low.contains("setting up uid map")
+            || low.contains("permission denied")
+            || low.contains("operation not permitted")
+            || low.contains("no permissions to create new namespace")
+        {
+            detail.push_str(
+                " Diagnóstico: criação de user namespace bloqueada pelo kernel/LSM (ex.: AppArmor/SELinux/seccomp/container). Verifique a política de user namespaces e do bwrap na distribuição — a isolação permanece fail-closed.",
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn format_bwrap_failure_detail(
+    bwrap_display: &str,
+    exit_code: Option<i32>,
+    stderr_raw: &[u8],
+    apparmor_restrict: Option<&str>,
+    max_userns: Option<&str>,
+) -> String {
+    let stderr_snippet = truncate_diagnostic(stderr_raw, MAX_PROBE_STDERR_CHARS);
+    let mut detail = format!(
+        "bubblewrap ({bwrap_display}) falhou no teste de isolamento (exit {exit_code:?}); APKs externos bloqueados (fail-closed)."
+    );
+    if !stderr_snippet.is_empty() {
+        detail.push_str(&format!(" stderr: {stderr_snippet}"));
+    }
+    append_userns_hint(&mut detail, &stderr_snippet, apparmor_restrict, max_userns);
+    detail
+}
+
+#[cfg(target_os = "linux")]
 pub fn check_sandbox() -> SandboxStatus {
     let Some(bwrap) = find_bwrap_binary() else {
         return SandboxStatus {
@@ -205,23 +326,117 @@ pub fn check_sandbox() -> SandboxStatus {
     } else {
         probe.arg(probe_bin);
     }
-    let status = probe.stdout(Stdio::null()).stderr(Stdio::null()).status();
-    match status {
-        Ok(s) if s.success() => SandboxStatus {
-            available: true,
-            detail: format!("bubblewrap ativo ({}; pid/ipc/uts namespaces; net isolado na conversão; sem acesso a $HOME).", bwrap.display()),
-            bwrap_path: Some(bwrap),
-        },
-        Ok(s) => SandboxStatus {
-            available: false,
-            detail: format!("bubblewrap ({}) falhou no teste de isolamento (exit {:?}); APKs externos bloqueados.", bwrap.display(), s.code()),
-            bwrap_path: None,
-        },
-        Err(e) => SandboxStatus {
-            available: false,
-            detail: format!("Erro ao testar bubblewrap ({}): {e}; APKs externos bloqueados.", bwrap.display()),
-            bwrap_path: None,
-        },
+    let spawned = probe.stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    match spawned {
+        Ok(mut child) => {
+            let stderr_raw = read_stderr_bounded(child.stderr.take());
+            match child.wait() {
+                Ok(s) if s.success() => SandboxStatus {
+                    available: true,
+                    detail: format!(
+                        "bubblewrap ativo ({}; pid/ipc/uts namespaces; net isolado na conversão; sem acesso a $HOME).",
+                        bwrap.display()
+                    ),
+                    bwrap_path: Some(bwrap),
+                },
+                Ok(s) => {
+                    let apparmor =
+                        read_sysctl_trimmed("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
+                    let max_userns = read_sysctl_trimmed("/proc/sys/user/max_user_namespaces");
+                    SandboxStatus {
+                        available: false,
+                        detail: format_bwrap_failure_detail(
+                            &bwrap.display().to_string(),
+                            s.code(),
+                            &stderr_raw,
+                            apparmor.as_deref(),
+                            max_userns.as_deref(),
+                        ),
+                        bwrap_path: None,
+                    }
+                }
+                Err(e) => {
+                    let apparmor =
+                        read_sysctl_trimmed("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
+                    let max_userns = read_sysctl_trimmed("/proc/sys/user/max_user_namespaces");
+                    let stderr_snippet = truncate_diagnostic(&stderr_raw, MAX_PROBE_STDERR_CHARS);
+                    let mut detail = format!(
+                        "Erro aguardando teste do bubblewrap ({}): {e}; APKs externos bloqueados (fail-closed).",
+                        bwrap.display()
+                    );
+                    if !stderr_snippet.is_empty() {
+                        detail.push_str(&format!(" stderr: {stderr_snippet}"));
+                    }
+                    append_userns_hint(&mut detail, &stderr_snippet, apparmor.as_deref(), max_userns.as_deref());
+                    SandboxStatus {
+                        available: false,
+                        detail,
+                        bwrap_path: None,
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            let apparmor =
+                read_sysctl_trimmed("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
+            let max_userns = read_sysctl_trimmed("/proc/sys/user/max_user_namespaces");
+            let mut detail = format!(
+                "Erro ao testar bubblewrap ({}): {e}; APKs externos bloqueados (fail-closed).",
+                bwrap.display()
+            );
+            append_userns_hint(&mut detail, &e.to_string(), apparmor.as_deref(), max_userns.as_deref());
+            SandboxStatus {
+                available: false,
+                detail,
+                bwrap_path: None,
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_diagnostic_caps_at_400_chars_and_collapses_whitespace() {
+        let raw = format!("bwrap:\n\t{}\n", "é".repeat(600));
+        let out = truncate_diagnostic(raw.as_bytes(), MAX_PROBE_STDERR_CHARS);
+        assert!(out.chars().count() <= MAX_PROBE_STDERR_CHARS);
+        assert!(out.ends_with("..."));
+        assert!(!out.contains('\n'));
+        assert!(!out.contains('\t'));
+    }
+
+    #[test]
+    fn failure_detail_reports_apparmor_and_userns_without_weakening_isolation() {
+        let msg = format_bwrap_failure_detail(
+            "/usr/bin/bwrap",
+            Some(1),
+            b"bwrap: setting up uid map: Permission denied\n",
+            Some("1"),
+            Some("0"),
+        );
+        assert!(msg.contains("exit Some(1)"));
+        assert!(msg.contains("setting up uid map: Permission denied"));
+        assert!(msg.contains("apparmor_restrict_unprivileged_userns=1"));
+        assert!(msg.contains("user.max_user_namespaces=0"));
+        assert!(msg.contains("fail-closed"));
+    }
+
+    #[test]
+    fn failure_detail_falls_back_to_stderr_userns_hint_when_sysctls_normal() {
+        let msg = format_bwrap_failure_detail(
+            "/usr/bin/bwrap",
+            Some(1),
+            b"bwrap: No permissions to create new namespace",
+            Some("0"),
+            Some("65536"),
+        );
+        assert!(msg.contains("No permissions to create new namespace"));
+        assert!(msg.contains("AppArmor/SELinux/seccomp/container"));
+        assert!(!msg.contains("apparmor_restrict_unprivileged_userns=1"));
+        assert!(!msg.contains("max_user_namespaces=0"));
     }
 }
 

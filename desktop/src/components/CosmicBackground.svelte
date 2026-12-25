@@ -159,9 +159,9 @@
           ctx.fillStyle = '#000000';
           ctx.fillRect(0, 0, w, h);
         } else {
-          const grad = ctx.createLinearGradient(0, 0, w, h);
-          if (isDark) { grad.addColorStop(0, '#080412'); grad.addColorStop(0.5, '#100720'); grad.addColorStop(1, '#090414'); }
-          else { grad.addColorStop(0, '#FAF8FF'); grad.addColorStop(0.5, '#F3ECFF'); grad.addColorStop(1, '#FAF8FF'); }
+          const grad = ctx.createRadialGradient(w * 0.5, h * 0.35, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
+          if (isDark) { grad.addColorStop(0, '#130926'); grad.addColorStop(0.55, '#0b0518'); grad.addColorStop(1, '#07030f'); }
+          else { grad.addColorStop(0, '#FFFFFF'); grad.addColorStop(0.55, '#F5F0FF'); grad.addColorStop(1, '#EDE5FF'); }
           ctx.fillStyle = grad;
           ctx.fillRect(0, 0, w, h);
           if (ditherPat) {

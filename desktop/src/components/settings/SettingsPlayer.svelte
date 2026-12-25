@@ -52,6 +52,14 @@
   let testUrl = $state('');
   let p2pEnabled = $state(false);
   let p2pAck = $state(false);
+  let optComponents = $state<any[]>([]);
+  let compBusyId = $state('');
+
+  async function refreshComponents() {
+    try {
+      optComponents = await invoke<any[]>('components_list');
+    } catch {}
+  }
 
   async function save(k: string, v: any) {
     prefs = { ...prefs, [k]: v };
@@ -71,6 +79,7 @@
       })
       .catch(() => {});
     invoke<any>('torrent_get_policy').then((p) => { if (p) p2pEnabled = Boolean(p.p2pEnabled ?? p.enabled); }).catch(() => {});
+    refreshComponents();
   });
 
   async function applyP2p(enable: boolean) {
@@ -241,6 +250,51 @@
           <input type="checkbox" bind:checked={p2pAck} /> Compreendo que BitTorrent expõe meu IP aos demais pares e desejo habilitar manualmente.
         </label>
       {/if}
+    </div>
+    <div class="group-label">Componentes / Downloads opcionais</div>
+    <div class="more-group-card">
+      <div class="pref-row">
+        <div class="pref-copy">
+          <span class="pref-title">Recursos essenciais já estão embutidos</span>
+          <span class="pref-sub">libmpv, JRE 21, bridge de extensões e OCR base vêm no pacote. Os itens abaixo são grandes e opcionais.</span>
+        </div>
+        <button type="button" class="btn btn-tonal btn-sm" onclick={refreshComponents}>Atualizar</button>
+      </div>
+      {#each optComponents as comp (comp.id)}
+        <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+          <div class="pref-copy">
+            <span class="pref-title">{comp.name}</span>
+            <span class="pref-sub">{comp.description} • {comp.installed ? `Instalado (${comp.installedVersion || comp.version})` : (comp.downloadAvailable ? 'Disponível para download' : (comp.unavailableReason || 'Indisponível no momento'))}</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            {#if comp.installed}
+              <button type="button" class="btn btn-tonal btn-sm" disabled={compBusyId === comp.id} onclick={async () => {
+                compBusyId = comp.id;
+                try { await invoke('components_repair', { id: comp.id }); onNotify(`${comp.name}: integridade verificada.`, 'ok'); }
+                catch (e) { onNotify(String(e), 'err'); }
+                finally { compBusyId = ''; await refreshComponents(); }
+              }}>Reparar</button>
+              <button type="button" class="btn btn-danger btn-sm" disabled={compBusyId === comp.id} onclick={async () => {
+                compBusyId = comp.id;
+                try { await invoke('components_remove', { id: comp.id }); onNotify(`${comp.name} removido.`, 'ok'); }
+                catch (e) { onNotify(String(e), 'err'); }
+                finally { compBusyId = ''; await refreshComponents(); }
+              }}>Remover</button>
+            {:else}
+              <button type="button" class="btn btn-primary btn-sm" disabled={!comp.downloadAvailable || compBusyId === comp.id} onclick={async () => {
+                compBusyId = comp.id;
+                try { await invoke('components_install_or_resume', { id: comp.id }); onNotify(`${comp.name} instalado.`, 'ok'); }
+                catch (e) { onNotify(String(e), 'err'); }
+                finally { compBusyId = ''; await refreshComponents(); }
+              }}>{comp.hasPartial ? 'Retomar' : 'Instalar'}</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={async () => {
+                try { await invoke('components_set_declined', { id: comp.id, declined: true }); onNotify('Adiado. Você pode instalar quando quiser.', 'ok'); }
+                catch {}
+              }}>Agora não</button>
+            {/if}
+          </div>
+        </div>
+      {/each}
     </div>
     <div class="group-label">Configuração avançada MPV</div>
     <div class="more-group-card">

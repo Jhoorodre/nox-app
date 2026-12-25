@@ -1,5 +1,7 @@
 mod bridge;
 mod cache;
+mod components;
+mod cred_bundle;
 mod db;
 mod dns_resolver;
 mod integrations;
@@ -11,6 +13,7 @@ mod profile;
 mod repo;
 mod sandbox;
 mod single_instance;
+mod startup_guard;
 mod storage;
 mod sync_service;
 mod telegram;
@@ -41,7 +44,7 @@ use crate::sandbox::{build_convert_command, resolve_resources};
 use crate::single_instance::SingleInstanceGuard;
 use crate::sync_service::{DesktopSyncService, NoxSyncOverviewDto};
 use crate::translation::{
-    detect_chapter_language, list_validated_providers, LanguageDetectionVerdict,
+    list_validated_providers, LanguageDetectionVerdict,
     TranslationProviderInfo,
 };
 use crate::updater::{
@@ -528,6 +531,8 @@ async fn check_extension_updates(
                 if let Ok(js) = serde_json::to_string(&cat) {
                     let _ = state.db.save_repo_catalog_cache(&cat.repo_url, &r.media_type, &js);
                 }
+            } else {
+                startup_guard::log_step(&state.data_root, "repo_refresh_err", &r.url);
             }
         }
     }
@@ -1184,16 +1189,49 @@ async fn search_manga(
     source_id: String,
     query: String,
     page: i32,
+    filters: Option<Value>,
 ) -> Result<Value, String> {
-    let res = call_ext(
-        &state,
-        &pkg_name,
-        "search_manga",
-        json!({ "sourceId": source_id, "query": query, "page": page }),
-    )
-    .await?;
+    let mut params = json!({ "sourceId": source_id, "query": query, "page": page });
+    if let Some(f) = filters.filter(|v| v.is_array()) {
+        params["filters"] = f;
+    }
+    let res = call_ext(&state, &pkg_name, "search_manga", params).await?;
     state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
     Ok(res)
+}
+
+#[tauri::command]
+async fn manga_popular(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    page: i32,
+) -> Result<Value, String> {
+    let res = call_ext(&state, &pkg_name, "manga_popular", json!({ "sourceId": source_id, "page": page })).await?;
+    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
+    Ok(res)
+}
+
+#[tauri::command]
+async fn manga_latest(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    page: i32,
+) -> Result<Value, String> {
+    let res = call_ext(&state, &pkg_name, "manga_latest", json!({ "sourceId": source_id, "page": page })).await?;
+    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
+    Ok(res)
+}
+
+#[tauri::command]
+async fn get_source_filters(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    media_type: String,
+) -> Result<Value, String> {
+    call_ext(&state, &pkg_name, "get_filters", json!({ "sourceId": source_id, "mediaType": media_type })).await
 }
 
 #[tauri::command]
@@ -1769,8 +1807,19 @@ async fn anime_popular(state: State<'_, AppState>, pkg_name: String, source_id: 
 }
 
 #[tauri::command]
-async fn anime_search(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32, query: String) -> Result<Value, String> {
-    let res = call_ext(&state, &pkg_name, "anime_search", json!({ "sourceId": source_id, "page": page, "query": query })).await?;
+async fn anime_search(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32, query: String, filters: Option<Value>) -> Result<Value, String> {
+    let mut params = json!({ "sourceId": source_id, "page": page, "query": query });
+    if let Some(f) = filters.filter(|v| v.is_array()) {
+        params["filters"] = f;
+    }
+    let res = call_ext(&state, &pkg_name, "anime_search", params).await?;
+    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
+    Ok(res)
+}
+
+#[tauri::command]
+async fn anime_latest(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32) -> Result<Value, String> {
+    let res = call_ext(&state, &pkg_name, "anime_latest", json!({ "sourceId": source_id, "page": page })).await?;
     state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
     Ok(res)
 }
@@ -2755,8 +2804,13 @@ async fn ocr_recognize_page(
 async fn ocr_translate_batch(
     state: State<'_, AppState>,
     request: nox_core_ocr::TranslationRequest,
+    prefs: Option<crate::ocr_service::TranslationPrefsOverride>,
 ) -> Result<nox_core_ocr::TranslationResult, String> {
-    state.ocr.translate_batch(request).await
+    let vault = state.data_root.join("vault");
+    state
+        .ocr
+        .translate_batch_with_prefs(request, Some(&vault), prefs)
+        .await
 }
 
 #[tauri::command]
@@ -2765,11 +2819,14 @@ async fn ocr_render_page(
     image_base64: String,
     regions: Vec<nox_core_ocr::TextRegion>,
     use_arabic_font: bool,
+    options: Option<nox_core_ocr::renderer::RenderOptions>,
 ) -> Result<String, String> {
     let ocr = state.ocr.clone();
-    tokio::task::spawn_blocking(move || ocr.render_base64(&image_base64, &regions, use_arabic_font))
-        .await
-        .map_err(|e| format!("Falha worker render: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        ocr.render_base64_with_options(&image_base64, &regions, use_arabic_font, options)
+    })
+    .await
+    .map_err(|e| format!("Falha worker render: {e}"))?
 }
 
 #[tauri::command]
@@ -2834,12 +2891,14 @@ fn ocr_detect_language(
     sample_text: String,
     target_lang: String,
     hint_lang: Option<String>,
+    source_override: Option<String>,
     force_translate: Option<bool>,
 ) -> nox_core_ocr::LanguageVerdict {
-    state.ocr.detect_language(
+    state.ocr.detect_language_with_override(
         &sample_text,
         &target_lang,
         hint_lang.as_deref(),
+        source_override.as_deref(),
         force_translate.unwrap_or(false),
     )
 }
@@ -2880,7 +2939,7 @@ fn get_library_stats(state: State<'_, AppState>) -> Result<Value, String> {
 
 #[tauri::command]
 fn export_full_backup(state: State<'_, AppState>, dest_path: Option<String>) -> Result<Value, String> {
-    let payload = state.db.export_backup_payload()?;
+    let payload = state.db.export_backup_payload_with_roots(&state.data_root)?;
     let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
     let target = if let Some(dp) = dest_path.filter(|s| !s.trim().is_empty()) {
         PathBuf::from(dp.trim())
@@ -2939,6 +2998,56 @@ fn mpv_apply_prefs(state: State<'_, AppState>) -> Result<(), String> {
         state.mpv.apply_preferences(&all);
     }
     Ok(())
+}
+
+#[tauri::command]
+fn mpv_diagnostics(state: State<'_, AppState>) -> Value {
+    state.mpv.diagnostics()
+}
+
+#[tauri::command]
+fn export_sanitized_diagnostics(state: State<'_, AppState>) -> Value {
+    startup_guard::collect_sanitized_env_diagnostics(
+        &state.data_root,
+        env!("CARGO_PKG_VERSION"),
+        &state.bridge.bridge_sha256,
+        state.mpv.diagnostics(),
+        &state.bridge.sandbox.detail,
+    )
+}
+
+#[tauri::command]
+fn components_list(state: State<'_, AppState>) -> Vec<components::ComponentStatusDto> {
+    components::list_components(&state.data_root)
+}
+
+#[tauri::command]
+fn components_set_declined(state: State<'_, AppState>, id: String, declined: bool) -> Result<(), String> {
+    components::set_component_declined_once(&state.data_root, &id, declined)
+}
+
+#[tauri::command]
+async fn components_install_or_resume(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<components::ComponentStatusDto, String> {
+    let spec = components::builtin_optional_components()
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| format!("Componente desconhecido: {id}"))?;
+    let cancel = state.update_cancel.clone();
+    cancel.store(false, Ordering::SeqCst);
+    components::install_or_resume_component(&state.data_root, &spec, cancel).await
+}
+
+#[tauri::command]
+fn components_repair(state: State<'_, AppState>, id: String) -> Result<components::ComponentStatusDto, String> {
+    components::repair_component(&state.data_root, &id)
+}
+
+#[tauri::command]
+fn components_remove(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    components::remove_component(&state.data_root, &id)
 }
 
 fn apply_network_settings(all: &std::collections::HashMap<String, String>) {
@@ -3008,6 +3117,46 @@ fn nox_sync_list_snapshots(state: State<'_, AppState>) -> Vec<crate::sync_servic
 #[tauri::command]
 fn nox_sync_restore_snapshot(state: State<'_, AppState>, snapshot_id: String) -> Result<(), String> {
     state.sync.restore_snapshot(&snapshot_id)
+}
+
+#[tauri::command]
+fn preview_backup_import(state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Informe o caminho do arquivo de backup.".into());
+    }
+    let raw = std::fs::read(trimmed).map_err(|e| format!("Falha lendo arquivo de backup: {e}"))?;
+    let val: Value = serde_json::from_slice(&raw).map_err(|e| format!("JSON de backup inválido: {e}"))?;
+    state.db.preview_backup_import_with_roots(&val, &state.data_root)
+}
+
+#[tauri::command]
+fn nox_sync_preview_diff(state: State<'_, AppState>, peer_id: String) -> Result<Value, String> {
+    state.sync.preview_sync_diff(&peer_id)
+}
+
+#[tauri::command]
+fn nox_sync_rollback_pre_sync(state: State<'_, AppState>) -> Result<(), String> {
+    state.sync.rollback_pre_sync_backup()
+}
+
+#[tauri::command]
+fn export_encrypted_cred_bundle(
+    state: State<'_, AppState>,
+    secret_keys: Vec<String>,
+    passphrase: String,
+) -> Result<String, String> {
+    let refs: Vec<&str> = secret_keys.iter().map(|s| s.as_str()).collect();
+    crate::cred_bundle::export_encrypted_cred_bundle(&state.data_root.join("vault"), &refs, &passphrase)
+}
+
+#[tauri::command]
+fn import_encrypted_cred_bundle(
+    state: State<'_, AppState>,
+    bundle_json: String,
+    passphrase: String,
+) -> Result<usize, String> {
+    crate::cred_bundle::import_encrypted_cred_bundle(&state.data_root.join("vault"), &bundle_json, &passphrase)
 }
 
 #[tauri::command]
@@ -3314,12 +3463,36 @@ pub fn run() {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("project-nox-desktop");
     let _ = std::fs::create_dir_all(&data_root);
+    startup_guard::init_startup_logging(&data_root);
+    startup_guard::log_step(&data_root, "locale", "C numeric locale set");
+    let prev_crashed = startup_guard::begin_startup_attempt(&data_root);
+    let gpu_mode = startup_guard::configure_windows_webview2_fallback(&data_root, prev_crashed);
+    startup_guard::log_step(&data_root, "gpu_mode", &gpu_mode);
+    #[cfg(target_os = "windows")]
+    if startup_guard::detect_webview2_runtime().is_none() {
+        let msg = "Microsoft Edge WebView2 Runtime não foi encontrado neste Windows. Instale o WebView2 Evergreen Runtime (https://developer.microsoft.com/pt-br/microsoft-edge/webview2/) e abra o Project Nox novamente.";
+        startup_guard::log_step(&data_root, "webview2_check", "MISSING");
+        startup_guard::show_fatal_dialog("Project Nox — WebView2 ausente", msg);
+        return;
+    }
     let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| data_root.to_string_lossy().to_string());
     let lock_path = PathBuf::from(runtime_dir).join("project-nox-desktop.lock");
     let instance_guard = SingleInstanceGuard::acquire(&lock_path).ok();
+    startup_guard::log_step(&data_root, "single_instance", if instance_guard.is_some() { "acquired" } else { "already_locked_or_unavailable" });
 
     let db_path = data_root.join("nox_desktop.db");
-    let db = AppDb::open(&db_path).expect("Falha ao inicializar SQLite local");
+    let db = match AppDb::open(&db_path) {
+        Ok(d) => {
+            startup_guard::log_step(&data_root, "sqlite_open", "ok");
+            d
+        }
+        Err(e) => {
+            let msg = format!("Falha ao inicializar banco SQLite local: {e}");
+            startup_guard::log_step(&data_root, "sqlite_open", &msg);
+            startup_guard::show_fatal_dialog("Project Nox — Erro de banco", &msg);
+            return;
+        }
+    };
     let cache = Arc::new(GlobalCacheManager::new(&data_root));
     if let Ok(summary) = db.repair_legacy_history_once(&db_path, &cache) {
         if summary.get("skipped").and_then(|v| v.as_bool()) == Some(false) {
@@ -3334,9 +3507,22 @@ pub fn run() {
     if let Ok(all_settings) = db.get_all_settings() {
         apply_network_settings(&all_settings);
     }
-    let sync = Arc::new(DesktopSyncService::open(&data_root).expect("Falha ao inicializar Nox Sync"));
+    let sync = match DesktopSyncService::open(&data_root) {
+        Ok(s) => {
+            startup_guard::log_step(&data_root, "sync_open", "ok");
+            Arc::new(s)
+        }
+        Err(e) => {
+            let msg = format!("Falha ao inicializar Nox Sync: {e}");
+            startup_guard::log_step(&data_root, "sync_open", &msg);
+            startup_guard::show_fatal_dialog("Project Nox — Erro Nox Sync", &msg);
+            return;
+        }
+    };
     let sync_for_setup = sync.clone();
     let sync_for_exit = sync.clone();
+    let data_root_for_setup = data_root.clone();
+    let data_root_for_exit_log = data_root.clone();
     let resources = resolve_resources().ok();
     let bridge = Arc::new(BridgeManager::new(data_root.clone(), resources));
     let bridge_for_setup = bridge.clone();
@@ -3347,7 +3533,8 @@ pub fn run() {
     let wv_rpc_for_setup = wv_rpc_slot.clone();
     let wv_rpc_for_exit = wv_rpc_slot.clone();
     let mpv = Arc::new(EmbeddedMpvController::new());
-    let ocr = Arc::new(DesktopOcrService::new());
+    mpv.set_shaders_dir(data_root.join("components").join("anime4k-shaders"));
+    let ocr = Arc::new(DesktopOcrService::with_vault_dir(data_root.join("vault")));
     let tdlib = Arc::new(telegram::TdlibClient::new(data_root.join("tdlib_session")));
     let torrent = Arc::new(nox_core_torrent::TorrentSessionManager::new(data_root.join("torrent_cache")));
     let torrent_for_exit = torrent.clone();
@@ -3358,7 +3545,7 @@ pub fn run() {
     let cache_for_thumbs = cache.clone();
     let cache_for_pages = cache.clone();
 
-    tauri::Builder::default()
+        let app = match tauri::Builder::default()
         .setup(move |app| {
             sync_for_setup.start_background();
             let app_handle_wv = app.handle().clone();
@@ -3389,6 +3576,7 @@ pub fn run() {
                 }
             }
             // Clamp initial window size/position safely within primary monitor work area (fixes Win11 1280x800 taskbar clip!)
+            // Window starts visible=false in tauri.conf.json so DWM dark mode & bounds apply BEFORE first paint!
             if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
                 if let Ok(Some(mon)) = win.current_monitor() {
                     let sf = mon.scale_factor();
@@ -3399,7 +3587,11 @@ pub fn run() {
                     let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
                     let _ = win.center();
                 }
+                let _ = win.show();
+                let _ = win.set_focus();
             }
+            startup_guard::log_step(&data_root_for_setup, "window_ready", "ok");
+            startup_guard::mark_startup_ready(&data_root_for_setup);
             let _ = app;
             Ok(())
         })
@@ -3578,10 +3770,20 @@ pub fn run() {
             mpv_command_action,
             mpv_get_frame,
             mpv_apply_prefs,
+            mpv_diagnostics,
+            export_sanitized_diagnostics,
+            components_list,
+            components_set_declined,
+            components_install_or_resume,
+            components_repair,
+            components_remove,
             optimize_memory_now,
             get_library_stats,
             export_full_backup,
             import_full_backup,
+            preview_backup_import,
+            export_encrypted_cred_bundle,
+            import_encrypted_cred_bundle,
             download_and_apply_update,
             cancel_update_download,
             relaunch_after_update,
@@ -3611,6 +3813,8 @@ pub fn run() {
             nox_sync_submit_first_choice,
             nox_sync_list_snapshots,
             nox_sync_restore_snapshot,
+            nox_sync_preview_diff,
+            nox_sync_rollback_pre_sync,
             nox_sync_execute_sync,
             check_for_updates,
             check_official_updates,
@@ -3638,9 +3842,13 @@ pub fn run() {
             remove_local_image,
             anime_popular,
             anime_search,
+            anime_latest,
             anime_details,
             anime_episodes,
             anime_videos,
+            manga_popular,
+            manga_latest,
+            get_source_filters,
             novel_popular,
             novel_search,
             novel_details,
@@ -3648,9 +3856,16 @@ pub fn run() {
             get_saved_searches,
             set_saved_searches,
         ])
-        .build(tauri::generate_context!())
-        .expect("Erro ao construir aplicação Tauri")
-        .run(move |_app_handle, event| {
+        .build(tauri::generate_context!()) {
+            Ok(a) => a,
+            Err(e) => {
+                let msg = format!("Erro ao construir aplicação Tauri: {e}");
+                startup_guard::log_step(&data_root_for_exit_log, "tauri_build", &msg);
+                startup_guard::show_fatal_dialog("Project Nox — Erro de inicialização", &msg);
+                return;
+            }
+        };
+    app.run(move |_app_handle, event| {
             if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
                 let b = bridge_for_exit.clone();
                 let m = mpv_for_exit.clone();

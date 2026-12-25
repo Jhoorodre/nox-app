@@ -2,22 +2,29 @@
 //!
 //! Each `wv-*` instance maps to a hidden, unprivileged Tauri `WebviewWindow` (zero Tauri IPC
 //! capability because `capabilities/default.json` restricts IPC to `"main"`).
-//! ALL Tauri GUI operations (`build`, `navigate`, `eval`, `cookies_for_url`, `destroy`) are
-//! marshalled onto the main UI thread via `AppHandle::run_on_main_thread` + `oneshot` channel
+//! ALL Tauri GUI operations (`build`, `navigate`, `set_cookie`, `eval`, `cookies_for_url`, `destroy`)
+//! are marshalled onto the main UI thread via `AppHandle::run_on_main_thread` + `oneshot` channel
 //! for GTK/WebKitGTK (Linux) and WebView2 COM STA (Windows) safety.
 //! Subresource URLs (`fetch`, `XMLHttpRequest`, media tags, `PerformanceObserver`) are captured
 //! via an injected script and returned alongside real cookies so extensions such as `animeq`,
 //! `streambetter`, and `mangafire` receive `shouldInterceptRequest` replays.
 //! `evaluateJavascript` results return via `on_document_title_changed` (CSP-proof).
+//!
+//! Note on Tauri v2.13.1 header limits: `WebviewWindow` / `WebviewWindowBuilder` expose
+//! `user_agent(...)` and `set_cookie(...)`, NOT `wry`'s `load_url_with_headers`. Therefore
+//! `User-Agent` and `Cookie` headers are applied natively; `Referer` receives a safe
+//! `document.referrer` JS fallback only when unset; other HTTP navigation headers are reported
+//! in `unappliedHeaders` without adding platform crate dependencies or unsafe code.
 
+use crate::webview::sanitize_profile_key;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use rand::RngCore;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
-use tauri::webview::PageLoadEvent;
+use std::time::{Duration, Instant};
+use tauri::webview::{cookie, Cookie, PageLoadEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -26,6 +33,11 @@ use url::Url;
 
 const MAX_REQ_BYTES: usize = 2 * 1024 * 1024;
 const TITLE_PREFIX: &str = "__NOX_WV_RES__:";
+const LOAD_OVERALL_BUDGET: Duration = Duration::from_secs(18);
+const INITIAL_LOAD_CAP: Duration = Duration::from_secs(10);
+const STABILIZE_MAX: Duration = Duration::from_secs(8);
+const STABILIZE_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_COOKIE_UNIX_SECS: i64 = 253_402_300_799; // 9999-12-31T23:59:59Z
 
 #[derive(Clone)]
 pub struct WebViewRpcConfig {
@@ -33,10 +45,18 @@ pub struct WebViewRpcConfig {
     pub token: String,
 }
 
+struct WindowMeta {
+    user_agent: Option<String>,
+    profile_dir: PathBuf,
+    js_iface_keys: HashSet<String>,
+    referer_fallback: Option<String>,
+}
+
 struct PendingMap {
     waiters: HashMap<String, oneshot::Sender<String>>,
-    load_waiters: HashMap<String, oneshot::Sender<String>>,
+    load_waiters: HashMap<String, (bool, oneshot::Sender<String>)>,
     current_urls: HashMap<String, String>,
+    window_meta: HashMap<String, WindowMeta>,
 }
 
 pub struct WebViewRpcServer {
@@ -71,6 +91,272 @@ fn window_label_for(id: &str) -> String {
         .take(40)
         .collect();
     format!("wv-rpc-{}", if safe.is_empty() { "default" } else { &safe })
+}
+
+fn profile_key_for_request(req: &Value, target: Option<&Url>) -> String {
+    for field in ["profileKey", "origin", "sourceId"] {
+        if let Some(raw) = req.get(field).and_then(|v| v.as_str()) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let candidate = if trimmed.contains("://") {
+                    Url::parse(trimmed)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| h.to_string()))
+                        .unwrap_or_else(|| trimmed.to_string())
+                } else {
+                    trimmed.to_string()
+                };
+                return sanitize_profile_key(&candidate);
+            }
+        }
+    }
+    if let Some(host) = target.and_then(|u| u.host_str()) {
+        if !host.trim().is_empty() {
+            return sanitize_profile_key(host);
+        }
+    }
+    if let Some(base_raw) = req.get("baseUrl").and_then(|v| v.as_str()) {
+        if let Ok(u) = Url::parse(base_raw.trim()) {
+            if let Some(host) = u.host_str() {
+                if !host.trim().is_empty() {
+                    return sanitize_profile_key(host);
+                }
+            }
+        }
+    }
+    "default".to_string()
+}
+
+fn js_iface_key_set(spec: Option<&Value>) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    let Some(obj) = spec.and_then(|v| v.as_object()) else {
+        return keys;
+    };
+    for (iface, methods) in obj {
+        keys.insert(iface.clone());
+        if let Some(arr) = methods.as_array() {
+            for m in arr {
+                if let Some(ms) = m.as_str() {
+                    if !ms.is_empty() {
+                        keys.insert(format!("{iface}.{ms}"));
+                    }
+                }
+            }
+        }
+    }
+    keys
+}
+
+struct ParsedHeaders {
+    user_agent: Option<String>,
+    cookie_header: Option<String>,
+    referer_fallback: Option<String>,
+    applied_headers: Vec<String>,
+    unapplied_headers: Vec<String>,
+}
+
+fn extract_headers(req: &Value, explicit_ua: Option<&str>) -> ParsedHeaders {
+    let mut user_agent = explicit_ua
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut cookie_header: Option<String> = None;
+    let mut referer_fallback: Option<String> = None;
+    let mut applied_headers = Vec::new();
+    let mut unapplied_headers = Vec::new();
+
+    if user_agent.is_some() {
+        applied_headers.push("User-Agent".to_string());
+    }
+
+    if let Some(obj) = req.get("headers").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            let val = match v.as_str() {
+                Some(s) => s.trim(),
+                None => continue,
+            };
+            if val.is_empty() {
+                continue;
+            }
+            let kl = k.to_ascii_lowercase();
+            if kl == "user-agent" {
+                if user_agent.is_none() {
+                    user_agent = Some(val.to_string());
+                    applied_headers.push("User-Agent".to_string());
+                }
+            } else if kl == "cookie" {
+                cookie_header = match cookie_header {
+                    Some(prev) => Some(format!("{prev}; {val}")),
+                    None => Some(val.to_string()),
+                };
+            } else if kl == "referer" {
+                if let Ok(ru) = Url::parse(val) {
+                    if matches!(ru.scheme(), "http" | "https") {
+                        referer_fallback = Some(ru.to_string());
+                        unapplied_headers
+                            .push("Referer (document.referrer fallback only)".to_string());
+                    } else {
+                        unapplied_headers.push("Referer".to_string());
+                    }
+                } else {
+                    unapplied_headers.push("Referer".to_string());
+                }
+            } else if !k.trim().is_empty() {
+                unapplied_headers.push(k.trim().to_string());
+            }
+        }
+    }
+
+    ParsedHeaders {
+        user_agent,
+        cookie_header,
+        referer_fallback,
+        applied_headers,
+        unapplied_headers,
+    }
+}
+
+fn valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b';' | b'=' | b','))
+}
+
+fn valid_cookie_value(value: &str) -> bool {
+    !value.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n' || b == b';')
+}
+
+fn domain_matches_host(domain: &str, host: &str) -> bool {
+    let d = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    let h = host.trim().to_ascii_lowercase();
+    if d.is_empty() || h.is_empty() {
+        return false;
+    }
+    h == d || h.ends_with(&format!(".{d}"))
+}
+
+fn parse_cookie_header_str(
+    raw: &str,
+    host: &str,
+    default_secure: bool,
+    out: &mut HashMap<(String, String, String), Cookie<'static>>,
+) {
+    for part in raw.split(';') {
+        let p = part.trim();
+        let Some((name_raw, val_raw)) = p.split_once('=') else {
+            continue;
+        };
+        let name = name_raw.trim();
+        let val = val_raw.trim();
+        if !valid_cookie_name(name) || !valid_cookie_value(val) {
+            continue;
+        }
+        let mut c = Cookie::new(name.to_string(), val.to_string());
+        c.set_domain(host.to_string());
+        c.set_path("/".to_string());
+        c.set_secure(default_secure);
+        c.set_http_only(false);
+        out.insert((name.to_string(), host.to_ascii_lowercase(), "/".to_string()), c);
+    }
+}
+
+fn parse_cookies_to_inject(
+    req: &Value,
+    header_cookie: Option<&str>,
+    target: &Url,
+) -> Vec<Cookie<'static>> {
+    let Some(host) = target.host_str() else {
+        return Vec::new();
+    };
+    let default_secure = target.scheme() == "https";
+    let mut map: HashMap<(String, String, String), Cookie<'static>> = HashMap::new();
+
+    if let Some(hc) = header_cookie {
+        parse_cookie_header_str(hc, host, default_secure, &mut map);
+    }
+
+    if let Some(raw_ck) = req.get("cookies") {
+        if let Some(s) = raw_ck.as_str() {
+            parse_cookie_header_str(s, host, default_secure, &mut map);
+        } else if let Some(arr) = raw_ck.as_array() {
+            for item in arr {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                if !valid_cookie_name(name) || !valid_cookie_value(value) {
+                    continue;
+                }
+                let raw_domain = obj
+                    .get("domain")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let domain = match raw_domain {
+                    Some(d) if domain_matches_host(d, host) => d.to_string(),
+                    Some(_) => continue, // Refuse foreign-domain cookie injection
+                    None => host.to_string(),
+                };
+                let path = obj
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty() && s.starts_with('/'))
+                    .unwrap_or("/")
+                    .to_string();
+                let secure = obj
+                    .get("secure")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(default_secure);
+                let http_only = obj
+                    .get("httpOnly")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+
+                let mut c = Cookie::new(name.to_string(), value.to_string());
+                c.set_domain(domain.clone());
+                c.set_path(path.clone());
+                c.set_secure(secure);
+                c.set_http_only(http_only);
+
+                if let Some(exp_raw) = obj.get("expiresAt").and_then(|v| v.as_i64()) {
+                    let secs = if exp_raw > 10_000_000_000 {
+                        exp_raw / 1000
+                    } else {
+                        exp_raw
+                    };
+                    if secs > 0 && secs <= MAX_COOKIE_UNIX_SECS {
+                        if let Ok(dt) = cookie::time::OffsetDateTime::from_unix_timestamp(secs) {
+                            c.set_expires(cookie::Expiration::DateTime(dt));
+                        }
+                    }
+                }
+
+                map.insert((name.to_string(), domain.to_ascii_lowercase(), path), c);
+            }
+        }
+    }
+
+    map.into_values().collect()
+}
+
+fn cookie_to_json(c: &Cookie<'static>) -> Value {
+    let raw_domain = c.domain().unwrap_or("");
+    let host_only = !raw_domain.starts_with('.');
+    let expires_at = c
+        .expires_datetime()
+        .map(|dt| dt.unix_timestamp().saturating_mul(1000));
+    json!({
+        "name": c.name(),
+        "value": c.value(),
+        "domain": raw_domain.trim_start_matches('.'),
+        "path": c.path().unwrap_or("/"),
+        "secure": c.secure().unwrap_or(false),
+        "httpOnly": c.http_only().unwrap_or(false),
+        "hostOnly": host_only,
+        "expiresAt": expires_at,
+    })
 }
 
 fn capture_init_script() -> &'static str {
@@ -164,6 +450,29 @@ fn capture_init_script() -> &'static str {
 })();"#
 }
 
+fn stabilize_probe_script() -> String {
+    format!(
+        r#"(() => {{
+  const href = String(location.href || '');
+  const rs = String(document.readyState || '');
+  const metaRefresh = !!document.querySelector('meta[http-equiv="refresh" i]');
+  const rawTitle = String(document.title || '');
+  const effTitle = rawTitle.startsWith('{TITLE_PREFIX}') ? String(window.__noxOrigTitle || '') : rawTitle;
+  const title = effTitle.toLowerCase();
+  const bodyText = ((document.body && document.body.innerText) || '').slice(0, 1200).toLowerCase();
+  const hasCfEl = !!document.querySelector('#challenge-form, #cf-challenge-running, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]');
+  const challenge = hasCfEl
+    || title.includes('just a moment')
+    || title.includes('attention required')
+    || title.includes('ddos-guard')
+    || bodyText.includes('checking your browser')
+    || bodyText.includes('verify you are human')
+    || bodyText.includes('cf-browser-verification');
+  return {{ href, readyState: rs, metaRefresh, challenge }};
+}})()"#
+    )
+}
+
 async fn run_on_main<T, F>(app: &AppHandle, f: F) -> Result<T, String>
 where
     T: Send + 'static,
@@ -205,6 +514,7 @@ impl WebViewRpcServer {
                 waiters: HashMap::new(),
                 load_waiters: HashMap::new(),
                 current_urls: HashMap::new(),
+                window_meta: HashMap::new(),
             })),
             shutdown_tx: Mutex::new(Some(tx)),
         });
@@ -323,40 +633,183 @@ impl WebViewRpcServer {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn ensure_and_navigate(
         &self,
         id: &str,
+        profile_key: &str,
         target: Url,
         user_agent: Option<String>,
         js_interfaces: Option<Value>,
-    ) -> Result<(), String> {
+        cookies: Vec<Cookie<'static>>,
+        referer_fallback: Option<String>,
+        load_waiter: Option<(bool, oneshot::Sender<String>)>,
+    ) -> Result<usize, String> {
         let label = window_label_for(id);
-        let safe_dir: String = id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(40)
-            .collect();
-        let profile_dir = self
-            .data_root
-            .join("webview-rpc")
-            .join(if safe_dir.is_empty() { "default" } else { &safe_dir });
+        let profile_dir = self.data_root.join("webview-profiles").join(profile_key);
+        let eff_ua = user_agent.filter(|s| !s.trim().is_empty());
+        let req_iface_keys = js_iface_key_set(js_interfaces.as_ref());
+
+        // Destroy and rebuild cleanly if UA, profile dir, JS interface init set, or referer fallback changed.
+        let needs_recreate = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|pm| {
+                pm.window_meta.get(&label).map(|meta| {
+                    meta.user_agent != eff_ua
+                        || meta.profile_dir != profile_dir
+                        || meta.referer_fallback != referer_fallback
+                        || !req_iface_keys.is_subset(&meta.js_iface_keys)
+                })
+            })
+            .unwrap_or(false);
+
+        if needs_recreate {
+            let lbl_drop = label.clone();
+            let pending_drop = self.pending.clone();
+            let _ = run_on_main(&self.app, move |app| {
+                if let Some(win) = app.get_webview_window(&lbl_drop) {
+                    let _ = win.destroy();
+                }
+                if let Ok(mut pm) = pending_drop.lock() {
+                    pm.window_meta.remove(&lbl_drop);
+                }
+                Ok(())
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+
         let pending_title = self.pending.clone();
         let pending_load = self.pending.clone();
+        let pending_meta = self.pending.clone();
+        let meta_ua = eff_ua.clone();
+        let meta_profile_dir = profile_dir.clone();
+        let meta_referer = referer_fallback.clone();
+        let lbl_meta = label.clone();
 
         run_on_main(&self.app, move |app| {
+            let mut injected = 0usize;
+
             if let Some(win) = app.get_webview_window(&label) {
-                win.navigate(target).map_err(|e| format!("Falha ao navegar WebView oculta: {e}"))?;
-                return Ok(());
+                for ck in &cookies {
+                    if win.set_cookie(ck.clone()).is_ok() {
+                        injected += 1;
+                    }
+                }
+                if let Some(spec) = js_interfaces.as_ref().filter(|v| v.is_object()) {
+                    let spec_json = serde_json::to_string(spec).unwrap_or_else(|_| "{}".into());
+                    let _ = win.eval(&format!(
+                        "try{{if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});}}catch(_){{}}"
+                    ));
+                }
+                if let Some((ignore_blank, ltx)) = load_waiter {
+                    if let Ok(mut pm) = pending_meta.lock() {
+                        pm.load_waiters.insert(label.clone(), (ignore_blank, ltx));
+                    }
+                }
+                win.navigate(target)
+                    .map_err(|e| format!("Falha ao navegar WebView oculta: {e}"))?;
+                return Ok(injected);
             }
+
             let _ = std::fs::create_dir_all(&profile_dir);
             let label_for_load = label.clone();
             let mut init_js = capture_init_script().to_string();
-            if let Some(spec) = js_interfaces.filter(|v| v.is_object()) {
-                let spec_json = serde_json::to_string(&spec).unwrap_or_else(|_| "{}".into());
-                init_js.push_str(&format!("\ntry{{if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});}}catch(_){{}}"));
+            if let Some(ref ref_url) = referer_fallback {
+                let ref_lit = serde_json::to_string(ref_url).unwrap_or_else(|_| "\"\"".into());
+                init_js.push_str(&format!(
+                    "\ntry{{if(!document.referrer)Object.defineProperty(document,'referrer',{{get:()=>{ref_lit},configurable:true}});}}catch(_){{}}"
+                ));
             }
+            if let Some(spec) = js_interfaces.as_ref().filter(|v| v.is_object()) {
+                let spec_json = serde_json::to_string(spec).unwrap_or_else(|_| "{}".into());
+                init_js.push_str(&format!(
+                    "\ntry{{if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});}}catch(_){{}}"
+                ));
+            }
+
+            let need_pre_cookies = !cookies.is_empty();
+            let initial_url = if need_pre_cookies {
+                Url::parse("about:blank").unwrap_or_else(|_| target.clone())
+            } else {
+                target.clone()
+            };
+
+            if !need_pre_cookies {
+                if let Some((ignore_blank, ltx)) = load_waiter {
+                    if let Ok(mut pm) = pending_meta.lock() {
+                        pm.load_waiters.insert(label.clone(), (ignore_blank, ltx));
+                    }
+                    let mut builder =
+                        WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(initial_url))
+                            .title("nox-wv-worker")
+                            .inner_size(1280.0, 720.0)
+                            .visible(false)
+                            .skip_taskbar(true)
+                            .data_directory(profile_dir)
+                            .initialization_script(&init_js)
+                            .on_document_title_changed(move |_win, title| {
+                                if let Some(rest) = title.strip_prefix(TITLE_PREFIX) {
+                                    if let Some((nonce, json_val)) = rest.split_once(':') {
+                                        if let Ok(mut pm) = pending_title.lock() {
+                                            if let Some(tx) = pm.waiters.remove(nonce) {
+                                                let _ = tx.send(json_val.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            })
+                            .on_page_load(move |_win, payload| {
+                                if matches!(payload.event(), PageLoadEvent::Finished) {
+                                    let final_u = payload.url().to_string();
+                                    if let Ok(mut pm) = pending_load.lock() {
+                                        if final_u != "about:blank" {
+                                            pm.current_urls
+                                                .insert(label_for_load.clone(), final_u.clone());
+                                        }
+                                        let skip = pm
+                                            .load_waiters
+                                            .get(&label_for_load)
+                                            .is_some_and(|(ign, _)| *ign && final_u == "about:blank");
+                                        if skip {
+                                            return;
+                                        }
+                                        if let Some((_, tx)) = pm.load_waiters.remove(&label_for_load) {
+                                            let _ = tx.send(final_u);
+                                        }
+                                    }
+                                }
+                            });
+                    if let Some(ua) = eff_ua {
+                        builder = builder.user_agent(&ua);
+                    }
+                    if let Err(e) = builder.build() {
+                        if let Ok(mut pm) = pending_meta.lock() {
+                            pm.load_waiters.remove(&lbl_meta);
+                        }
+                        return Err(format!("Falha criando WebView oculta: {e}"));
+                    }
+                    if let Ok(mut pm) = pending_meta.lock() {
+                        pm.window_meta.insert(
+                            lbl_meta,
+                            WindowMeta {
+                                user_agent: meta_ua,
+                                profile_dir: meta_profile_dir,
+                                js_iface_keys: req_iface_keys,
+                                referer_fallback: meta_referer,
+                            },
+                        );
+                    }
+                    return Ok(0);
+                }
+            }
+
+            // Build on about:blank first so injected cookies are already in the store
+            // before the very first HTTP navigation request is sent to `target`.
             let mut builder =
-                WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(target))
+                WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(initial_url))
                     .title("nox-wv-worker")
                     .inner_size(1280.0, 720.0)
                     .visible(false)
@@ -378,20 +831,61 @@ impl WebViewRpcServer {
                         if matches!(payload.event(), PageLoadEvent::Finished) {
                             let final_u = payload.url().to_string();
                             if let Ok(mut pm) = pending_load.lock() {
-                                pm.current_urls.insert(label_for_load.clone(), final_u.clone());
-                                if let Some(tx) = pm.load_waiters.remove(&label_for_load) {
+                                if final_u != "about:blank" {
+                                    pm.current_urls
+                                        .insert(label_for_load.clone(), final_u.clone());
+                                }
+                                let skip = pm
+                                    .load_waiters
+                                    .get(&label_for_load)
+                                    .is_some_and(|(ign, _)| *ign && final_u == "about:blank");
+                                if skip {
+                                    return;
+                                }
+                                if let Some((_, tx)) = pm.load_waiters.remove(&label_for_load) {
                                     let _ = tx.send(final_u);
                                 }
                             }
                         }
                     });
-            if let Some(ua) = user_agent.filter(|s| !s.trim().is_empty()) {
+            if let Some(ua) = eff_ua {
                 builder = builder.user_agent(&ua);
             }
-            builder
+            let win = builder
                 .build()
                 .map_err(|e| format!("Falha criando WebView oculta: {e}"))?;
-            Ok(())
+
+            if let Ok(mut pm) = pending_meta.lock() {
+                pm.window_meta.insert(
+                    lbl_meta.clone(),
+                    WindowMeta {
+                        user_agent: meta_ua,
+                        profile_dir: meta_profile_dir,
+                        js_iface_keys: req_iface_keys,
+                        referer_fallback: meta_referer,
+                    },
+                );
+            }
+
+            if need_pre_cookies {
+                for ck in &cookies {
+                    if win.set_cookie(ck.clone()).is_ok() {
+                        injected += 1;
+                    }
+                }
+                if let Some((ignore_blank, ltx)) = load_waiter {
+                    if let Ok(mut pm) = pending_meta.lock() {
+                        pm.load_waiters.insert(lbl_meta.clone(), (ignore_blank, ltx));
+                    }
+                }
+                if let Err(e) = win.navigate(target) {
+                    if let Ok(mut pm) = pending_meta.lock() {
+                        pm.load_waiters.remove(&lbl_meta);
+                    }
+                    return Err(format!("Falha ao navegar WebView oculta: {e}"));
+                }
+            }
+            Ok(injected)
         })
         .await
     }
@@ -405,6 +899,11 @@ impl WebViewRpcServer {
         let script_lit = serde_json::to_string(script).unwrap_or_else(|_| "\"\"".into());
         let wrapper = format!(
             r#"(async () => {{
+  try {{
+    if (typeof document.title === 'string' && !document.title.startsWith('{TITLE_PREFIX}')) {{
+      window.__noxOrigTitle = document.title;
+    }}
+  }} catch (_e) {{}}
   let __r = null;
   try {{ __r = await eval({script_lit}); }} catch (_e) {{ __r = null; }}
   let __enc = "null";
@@ -444,91 +943,254 @@ impl WebViewRpcServer {
 
         match op {
             "load_url" => {
+                let total_start = Instant::now();
                 let raw_url = req.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let parsed = match Url::parse(raw_url) {
                     Ok(u) if matches!(u.scheme(), "http" | "https") => u,
                     _ => return json!({ "error": "invalid_url" }),
                 };
-                let ua = req.get("userAgent").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let profile_key = profile_key_for_request(&req, Some(&parsed));
+                let explicit_ua = req.get("userAgent").and_then(|v| v.as_str());
+                let mut hdrs = extract_headers(&req, explicit_ua);
+                let cookies_to_inject =
+                    parse_cookies_to_inject(&req, hdrs.cookie_header.as_deref(), &parsed);
+                if !cookies_to_inject.is_empty() {
+                    hdrs.applied_headers.push("Cookie".to_string());
+                }
                 let js_ifaces = req.get("jsInterfaces").cloned().filter(|v| v.is_object());
+
                 let (ltx, lrx) = oneshot::channel::<String>();
-                if let Ok(mut pm) = self.pending.lock() {
-                    pm.load_waiters.insert(label.clone(), ltx);
-                }
-                if let Err(e) = self.ensure_and_navigate(id, parsed.clone(), ua, js_ifaces).await {
-                    if let Ok(mut pm) = self.pending.lock() {
-                        pm.load_waiters.remove(&label);
+                let load_start = Instant::now();
+                let cookies_injected = match self
+                    .ensure_and_navigate(
+                        id,
+                        &profile_key,
+                        parsed.clone(),
+                        hdrs.user_agent.clone(),
+                        js_ifaces.clone(),
+                        cookies_to_inject,
+                        hdrs.referer_fallback.clone(),
+                        Some((true, ltx)),
+                    )
+                    .await
+                {
+                    Ok(n) => n,
+                    Err(e) => {
+                        if let Ok(mut pm) = self.pending.lock() {
+                            pm.load_waiters.remove(&label);
+                        }
+                        return json!({ "error": e });
                     }
-                    return json!({ "error": e });
-                }
-                let final_url = match tokio::time::timeout(Duration::from_secs(12), lrx).await {
+                };
+
+                let load_timeout = LOAD_OVERALL_BUDGET
+                    .saturating_sub(total_start.elapsed())
+                    .min(INITIAL_LOAD_CAP);
+                let mut final_url = match tokio::time::timeout(load_timeout, lrx).await {
                     Ok(Ok(u)) => u,
                     _ => {
                         if let Ok(mut pm) = self.pending.lock() {
                             pm.load_waiters.remove(&label);
-                            pm.current_urls.get(&label).cloned().unwrap_or_else(|| parsed.to_string())
+                            pm.current_urls
+                                .get(&label)
+                                .cloned()
+                                .unwrap_or_else(|| parsed.to_string())
                         } else {
                             parsed.to_string()
                         }
                     }
                 };
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                let load_ms = load_start.elapsed().as_millis() as u64;
+
+                // Passive redirect/stability polling (max 8s, bounded inside 18s total budget).
+                // Never attempts to bypass or solve CAPTCHA/Cloudflare interstitials.
+                let stab_start = Instant::now();
+                let stab_budget = LOAD_OVERALL_BUDGET
+                    .saturating_sub(total_start.elapsed())
+                    .saturating_sub(Duration::from_secs(2))
+                    .min(STABILIZE_MAX);
+                let probe_js = stabilize_probe_script();
+                let mut last_stable_href: Option<String> = None;
+                let mut stable_count = 0u32;
+                let mut challenge_detected = false;
+
+                if !stab_budget.is_zero() {
+                    loop {
+                        let remaining = stab_budget.saturating_sub(stab_start.elapsed());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        let probe_timeout = remaining.min(Duration::from_secs(2));
+                        let probe_raw = self
+                            .eval_and_capture(&label, &probe_js, probe_timeout)
+                            .await;
+                        if let Ok(probe) = serde_json::from_str::<Value>(&probe_raw) {
+                            if probe.is_object() {
+                                let href = probe
+                                    .get("href")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if let Ok(hu) = Url::parse(href) {
+                                    if matches!(hu.scheme(), "http" | "https") {
+                                        final_url = hu.to_string();
+                                    }
+                                }
+                                let ready_state = probe
+                                    .get("readyState")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let meta_refresh = probe
+                                    .get("metaRefresh")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                let challenge = probe
+                                    .get("challenge")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                challenge_detected = challenge;
+
+                                if ready_state == "complete" && !meta_refresh && !challenge {
+                                    if last_stable_href.as_deref() == Some(href) {
+                                        stable_count += 1;
+                                    } else {
+                                        last_stable_href = Some(href.to_string());
+                                        stable_count = 1;
+                                    }
+                                    if stable_count >= 2 {
+                                        break;
+                                    }
+                                } else {
+                                    last_stable_href = None;
+                                    stable_count = 0;
+                                }
+                            } else {
+                                last_stable_href = None;
+                                stable_count = 0;
+                            }
+                        } else {
+                            last_stable_href = None;
+                            stable_count = 0;
+                        }
+
+                        if stab_start.elapsed() + STABILIZE_POLL_INTERVAL >= stab_budget {
+                            break;
+                        }
+                        tokio::time::sleep(STABILIZE_POLL_INTERVAL).await;
+                    }
+                }
+                let stabilize_ms = stab_start.elapsed().as_millis() as u64;
+
+                let cookies_start = Instant::now();
                 let lbl_ck = label.clone();
                 let fu_ck = final_url.clone();
-                let cookies = run_on_main(&self.app, move |app| {
+                let (cookies, cookie_list) = run_on_main(&self.app, move |app| {
                     let Some(win) = app.get_webview_window(&lbl_ck) else {
-                        return Ok(String::new());
+                        return Ok((String::new(), Vec::<Value>::new()));
                     };
-                    let out = Url::parse(&fu_ck)
+                    let list = Url::parse(&fu_ck)
                         .ok()
                         .and_then(|u| win.cookies_for_url(u).ok())
-                        .map(|list| {
-                            list.into_iter()
-                                .map(|c| format!("{}={}", c.name(), c.value()))
-                                .collect::<Vec<_>>()
-                                .join("; ")
-                        })
                         .unwrap_or_default();
-                    Ok(out)
+                    let legacy = list
+                        .iter()
+                        .map(|c| format!("{}={}", c.name(), c.value()))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    let attrs: Vec<Value> = list.iter().map(cookie_to_json).collect();
+                    Ok((legacy, attrs))
                 })
                 .await
-                .unwrap_or_default();
+                .unwrap_or_else(|_| (String::new(), Vec::new()));
+                let cookies_ms = cookies_start.elapsed().as_millis() as u64;
 
+                let eval_start = Instant::now();
+                let eval_budget = LOAD_OVERALL_BUDGET
+                    .saturating_sub(total_start.elapsed())
+                    .max(Duration::from_millis(750))
+                    .min(Duration::from_secs(3));
+                if let Some(spec) = js_ifaces.as_ref() {
+                    let spec_json = serde_json::to_string(spec).unwrap_or_else(|_| "{}".into());
+                    let _ = self
+                        .eval_and_capture(
+                            &label,
+                            &format!("if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});true"),
+                            eval_budget.min(Duration::from_millis(1200)),
+                        )
+                        .await;
+                }
                 let reqs_raw = self
                     .eval_and_capture(
                         &label,
                         "((() => { const jc = (window.__noxJsCalls || []).splice(0, 500); return { reqs: (window.__noxWvReqs || []).slice(0, 200), console: (window.__noxWvConsole || []).slice(0, 200), jsCalls: jc }; })())",
-                        Duration::from_secs(5),
+                        eval_budget,
                     )
                     .await;
-                let captured: Value = serde_json::from_str(&reqs_raw).unwrap_or_else(|_| json!({}));
+                let eval_ms = eval_start.elapsed().as_millis() as u64;
+                let total_ms = total_start.elapsed().as_millis() as u64;
+
+                let captured: Value =
+                    serde_json::from_str(&reqs_raw).unwrap_or_else(|_| json!({}));
                 let requests = captured.get("reqs").cloned().unwrap_or_else(|| json!([]));
-                let console = captured.get("console").cloned().unwrap_or_else(|| json!([]));
-                let js_calls = captured.get("jsCalls").cloned().unwrap_or_else(|| json!([]));
+                let console = captured
+                    .get("console")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let js_calls = captured
+                    .get("jsCalls")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
                 json!({
                     "finalUrl": final_url,
                     "cookies": cookies,
+                    "cookieList": cookie_list,
+                    "cookiesInjected": cookies_injected,
                     "requests": requests,
                     "console": console,
-                    "jsCalls": js_calls
+                    "jsCalls": js_calls,
+                    "profileKey": profile_key,
+                    "challengeDetected": challenge_detected,
+                    "appliedHeaders": hdrs.applied_headers,
+                    "unappliedHeaders": hdrs.unapplied_headers,
+                    "loadMs": load_ms,
+                    "stabilizeMs": stabilize_ms,
+                    "cookiesMs": cookies_ms,
+                    "evalMs": eval_ms,
+                    "totalMs": total_ms
                 })
             }
             "load_data" => {
                 let data = req.get("data").and_then(|v| v.as_str()).unwrap_or("");
-                let mime = req.get("mimeType").and_then(|v| v.as_str()).unwrap_or("text/html");
-                let enc = req.get("encoding").and_then(|v| v.as_str()).unwrap_or("UTF-8");
-                let data_url = format!("data:{mime};charset={enc};base64,{}", B64.encode(data.as_bytes()));
+                let mime = req
+                    .get("mimeType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("text/html");
+                let enc = req
+                    .get("encoding")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UTF-8");
+                let data_url =
+                    format!("data:{mime};charset={enc};base64,{}", B64.encode(data.as_bytes()));
                 let Ok(parsed) = Url::parse(&data_url) else {
                     return json!({ "error": "invalid_data_url" });
                 };
+                let profile_key = profile_key_for_request(&req, None);
                 let (ltx, lrx) = oneshot::channel::<String>();
-                if let Ok(mut pm) = self.pending.lock() {
-                    pm.load_waiters.insert(label.clone(), ltx);
-                }
-                match self.ensure_and_navigate(id, parsed, None, None).await {
-                    Ok(()) => {
+                match self
+                    .ensure_and_navigate(
+                        id,
+                        &profile_key,
+                        parsed,
+                        None,
+                        None,
+                        Vec::new(),
+                        None,
+                        Some((true, ltx)),
+                    )
+                    .await
+                {
+                    Ok(_) => {
                         let _ = tokio::time::timeout(Duration::from_secs(8), lrx).await;
-                        json!({ "ok": true })
+                        json!({ "ok": true, "profileKey": profile_key })
                     }
                     Err(e) => {
                         if let Ok(mut pm) = self.pending.lock() {
@@ -542,18 +1204,24 @@ impl WebViewRpcServer {
                 let script = req.get("script").and_then(|v| v.as_str()).unwrap_or("");
                 if let Some(spec) = req.get("jsInterfaces").filter(|v| v.is_object()) {
                     let spec_json = serde_json::to_string(spec).unwrap_or_else(|_| "{}".into());
-                    let _ = self.eval_and_capture(
-                        &label,
-                        &format!("if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});true"),
-                        Duration::from_secs(3),
-                    ).await;
+                    let _ = self
+                        .eval_and_capture(
+                            &label,
+                            &format!("if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});true"),
+                            Duration::from_secs(3),
+                        )
+                        .await;
                 }
-                let val = self.eval_and_capture(&label, script, Duration::from_secs(12)).await;
-                let jc_raw = self.eval_and_capture(
-                    &label,
-                    "((window.__noxJsCalls || []).splice(0, 500))",
-                    Duration::from_secs(3),
-                ).await;
+                let val = self
+                    .eval_and_capture(&label, script, Duration::from_secs(12))
+                    .await;
+                let jc_raw = self
+                    .eval_and_capture(
+                        &label,
+                        "((window.__noxJsCalls || []).splice(0, 500))",
+                        Duration::from_secs(3),
+                    )
+                    .await;
                 let js_calls: Value = serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!([]));
                 json!({ "value": val, "jsCalls": js_calls })
             }
@@ -580,16 +1248,10 @@ impl WebViewRpcServer {
                 if let Ok(mut pm) = self.pending.lock() {
                     pm.load_waiters.remove(&label);
                     pm.current_urls.remove(&label);
+                    pm.window_meta.remove(&label);
                 }
-                let safe_dir: String = id
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                    .take(40)
-                    .collect();
-                let profile_dir = self.data_root.join("webview-rpc").join(safe_dir);
-                if profile_dir.exists() {
-                    let _ = std::fs::remove_dir_all(&profile_dir);
-                }
+                // Keep persistent webview profile directory on disk so cookies/session/localStorage
+                // survive across RPC and interactive WebView sessions.
                 json!({ "ok": true })
             }
             _ => json!({ "error": "unknown_op" }),
@@ -613,4 +1275,94 @@ async fn write_http(stream: &mut TcpStream, status: u16, body: &str) {
     let _ = stream.write_all(hdr.as_bytes()).await;
     let _ = stream.write_all(body.as_bytes()).await;
     let _ = stream.flush().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_key_prefers_explicit_then_origin_source_host() {
+        let u = Url::parse("https://Example.COM/manga/1").unwrap();
+        assert_eq!(
+            profile_key_for_request(&json!({ "id": "wv-uuid-123", "profileKey": "MangaDex_PT" }), Some(&u)),
+            "mangadex_pt"
+        );
+        assert_eq!(
+            profile_key_for_request(&json!({ "id": "wv-uuid-123", "origin": "https://cdn.site.org/a" }), Some(&u)),
+            "cdn_site_org"
+        );
+        assert_eq!(
+            profile_key_for_request(&json!({ "id": "wv-uuid-123", "sourceId": "12345" }), Some(&u)),
+            "12345"
+        );
+        assert_eq!(
+            profile_key_for_request(&json!({ "id": "wv-uuid-123" }), Some(&u)),
+            "example_com"
+        );
+        assert_eq!(
+            profile_key_for_request(&json!({ "id": "wv-uuid-123", "profileKey": "../../etc/passwd" }), None),
+            "etc_passwd"
+        );
+        assert_eq!(
+            profile_key_for_request(&json!({ "id": "wv-uuid-123" }), None),
+            "default"
+        );
+    }
+
+    #[test]
+    fn extract_headers_applies_ua_merges_cookie_and_reports_unapplied() {
+        let req = json!({
+            "headers": {
+                "User-Agent": "CustomUA/1.0",
+                "Cookie": "a=1; b=2",
+                "Referer": "https://ref.example.com/list",
+                "Origin": "https://ref.example.com"
+            }
+        });
+        let parsed = extract_headers(&req, None);
+        assert_eq!(parsed.user_agent.as_deref(), Some("CustomUA/1.0"));
+        assert_eq!(parsed.cookie_header.as_deref(), Some("a=1; b=2"));
+        assert_eq!(
+            parsed.referer_fallback.as_deref(),
+            Some("https://ref.example.com/list")
+        );
+        assert!(parsed.applied_headers.contains(&"User-Agent".to_string()));
+        assert!(parsed.unapplied_headers.contains(&"Origin".to_string()));
+        assert!(parsed
+            .unapplied_headers
+            .iter()
+            .any(|h| h.starts_with("Referer")));
+    }
+
+    #[test]
+    fn parse_cookies_injects_valid_and_rejects_foreign_domain() {
+        let target = Url::parse("https://sub.example.com/page").unwrap();
+        let req = json!({
+            "cookies": [
+                {
+                    "name": "session",
+                    "value": "abc",
+                    "domain": ".example.com",
+                    "path": "/",
+                    "secure": true,
+                    "httpOnly": true,
+                    "expiresAt": 1900000000000i64
+                },
+                {
+                    "name": "evil",
+                    "value": "x",
+                    "domain": "evil.org"
+                }
+            ]
+        });
+        let list = parse_cookies_to_inject(&req, Some("a=1; session=old"), &target);
+        assert!(list.iter().any(|c| c.name() == "a" && c.value() == "1"));
+        let sess = list.iter().find(|c| c.name() == "session").unwrap();
+        assert_eq!(sess.value(), "abc");
+        assert_eq!(sess.http_only(), Some(true));
+        assert_eq!(sess.secure(), Some(true));
+        assert_eq!(sess.expires_datetime().unwrap().unix_timestamp(), 1_900_000_000);
+        assert!(!list.iter().any(|c| c.name() == "evil"));
+    }
 }

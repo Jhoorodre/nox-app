@@ -126,6 +126,59 @@ object DesktopCookieJar : CookieJar {
         saveFromResponse(url, listOf(parsed))
     }
 
+    @JvmStatic
+    @JvmOverloads
+    fun setCookieStructured(
+        urlStr: String?,
+        name: String?,
+        value: String?,
+        domain: String? = null,
+        path: String? = "/",
+        secure: Boolean = false,
+        httpOnly: Boolean = false,
+        expiresAt: Long = 253402300799999L,
+        hostOnly: Boolean? = null,
+    ): Boolean {
+        val url = urlStr?.toHttpUrlOrNull() ?: return false
+        val cleanName = name?.trim().orEmpty()
+        if (cleanName.isEmpty()) return false
+        val cleanValue = value ?: ""
+        val urlHost = url.host.lowercase()
+        val rawDomain = domain?.trim().orEmpty()
+        val isHostOnly = hostOnly ?: (
+            rawDomain.isEmpty() ||
+                (!rawDomain.startsWith(".") && rawDomain.equals(urlHost, ignoreCase = true))
+            )
+        val cleanDomain = rawDomain.removePrefix(".").lowercase().ifBlank { urlHost }
+        // Only accept cookies matching the request host or a parent domain
+        if (urlHost != cleanDomain && !urlHost.endsWith(".$cleanDomain")) {
+            return false
+        }
+        val cleanPath = path?.trim().orEmpty().ifBlank { "/" }
+        val normExpires = normalizeExpiresAt(expiresAt)
+        val sc = StoredCookie(
+            name = cleanName,
+            value = cleanValue,
+            domain = cleanDomain,
+            hostOnly = isHostOnly,
+            path = cleanPath,
+            expiresAt = normExpires,
+            secure = secure,
+            httpOnly = httpOnly,
+        )
+        // Validate via OkHttp Cookie.Builder before storing (allows expired cookies so they delete existing ones)
+        val probe = sc.copy(expiresAt = System.currentTimeMillis() + 60_000L).toOkHttp() ?: return false
+        if (probe.name.isEmpty()) return false
+        setCookiesBulk(urlStr, listOf(sc))
+        return true
+    }
+
+    internal fun normalizeExpiresAt(raw: Long): Long = when {
+        raw <= 0L -> 253402300799999L
+        raw < 10_000_000_000L -> raw * 1000L
+        else -> raw
+    }
+
     fun setCookiesBulk(urlStr: String, items: List<StoredCookie>) {
         val url = urlStr.toHttpUrlOrNull() ?: return
         synchronized(this) {

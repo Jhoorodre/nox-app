@@ -1,5 +1,7 @@
 package android.webkit;
 
+import eu.kanade.tachiyomi.network.DesktopCookieJar;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -23,6 +25,93 @@ public final class WebViewRpcBridge {
 
     public static boolean isAvailable() {
         return RPC_URL != null && !RPC_URL.trim().isEmpty();
+    }
+
+    /**
+     * Derives a stable, filesystem-safe WebView profile key from the URL origin/host
+     * so cookies persist across WebView lifecycles without reusing random instance IDs.
+     */
+    public static String deriveProfileKey(String urlStr) {
+        if (urlStr == null || urlStr.trim().isEmpty()) return "default";
+        try {
+            java.net.URI uri = java.net.URI.create(urlStr.trim());
+            String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "https";
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) return "default";
+            host = host.toLowerCase(Locale.ROOT);
+            int port = uri.getPort();
+            boolean includePort = port > 0 && !(("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80));
+            String raw = includePort ? (host + "_" + port) : host;
+            String safe = raw.replaceAll("[^a-z0-9-]", "_").replaceAll("_+", "_");
+            if (safe.startsWith("_")) safe = safe.substring(1);
+            if (safe.endsWith("_")) safe = safe.substring(0, safe.length() - 1);
+            if (safe.length() > 32) {
+                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                byte[] digest = md.digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                StringBuilder hex = new StringBuilder();
+                for (int i = 0; i < 4; i++) hex.append(String.format("%02x", digest[i]));
+                safe = safe.substring(0, 23) + "_" + hex;
+            }
+            return safe.isEmpty() ? "default" : safe;
+        } catch (Throwable ignored) {
+            return "default";
+        }
+    }
+
+    private static String resolveProfileKey(WebView view, String explicitProfileKey, String fallbackUrl) {
+        if (explicitProfileKey != null && !explicitProfileKey.trim().isEmpty() && !"default".equals(explicitProfileKey)) {
+            return explicitProfileKey.trim();
+        }
+        if (view != null) {
+            String vp = view.getProfileKey();
+            if (vp != null && !vp.trim().isEmpty() && !"default".equals(vp)) {
+                return vp.trim();
+            }
+        }
+        return deriveProfileKey(fallbackUrl);
+    }
+
+    private static void syncResponseCookies(String initialUrl, String finalUrl, org.json.JSONObject resp) {
+        String target = (finalUrl != null && !finalUrl.isEmpty()) ? finalUrl : initialUrl;
+        org.json.JSONArray cookieList = resp.optJSONArray("cookieList");
+        boolean syncedStructured = false;
+        if (cookieList != null && cookieList.length() > 0) {
+            for (int i = 0; i < cookieList.length(); i++) {
+                org.json.JSONObject co = cookieList.optJSONObject(i);
+                if (co == null) continue;
+                String cName = co.optString("name", "").trim();
+                if (cName.isEmpty()) continue;
+                String cValue = co.isNull("value") ? "" : co.optString("value", "");
+                String cDomain = co.isNull("domain") ? "" : co.optString("domain", "");
+                String cPath = co.isNull("path") ? "/" : co.optString("path", "/");
+                boolean cSecure = co.optBoolean("secure", false);
+                boolean cHttpOnly = co.optBoolean("httpOnly", false);
+                long cExpiresAt = (co.has("expiresAt") && !co.isNull("expiresAt"))
+                    ? co.optLong("expiresAt", 253402300799999L)
+                    : 253402300799999L;
+                Boolean cHostOnly = (co.has("hostOnly") && !co.isNull("hostOnly"))
+                    ? Boolean.valueOf(co.optBoolean("hostOnly"))
+                    : null;
+                boolean stored = DesktopCookieJar.setCookieStructured(
+                    target, cName, cValue, cDomain, cPath, cSecure, cHttpOnly, cExpiresAt, cHostOnly
+                );
+                if (!stored && initialUrl != null && !initialUrl.equals(target)) {
+                    stored = DesktopCookieJar.setCookieStructured(
+                        initialUrl, cName, cValue, cDomain, cPath, cSecure, cHttpOnly, cExpiresAt, cHostOnly
+                    );
+                }
+                if (stored) syncedStructured = true;
+            }
+        }
+        if (!syncedStructured) {
+            String newCookies = resp.optString("cookies", "");
+            if (!newCookies.isEmpty()) {
+                for (String part : newCookies.split(";")) {
+                    String p = part.trim();
+                    if (!p.isEmpty()) CookieManager.getInstance().setCookie(target, p);
+                }
+            }
+        }
     }
 
     private static org.json.JSONObject post(org.json.JSONObject payload) {
@@ -56,13 +145,24 @@ public final class WebViewRpcBridge {
     }
 
     public static void loadUrl(WebView view, WebViewClient client, WebChromeClient chromeClient, String id, String url, String ua, Map<String, String> headers) {
+        loadUrl(view, client, chromeClient, id, resolveProfileKey(view, null, url), url, ua, headers);
+    }
+
+    public static void loadUrl(WebView view, WebViewClient client, WebChromeClient chromeClient, String id, String profileKey, String url, String ua, Map<String, String> headers) {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "load_url");
         req.put("id", id);
+        req.put("profileKey", resolveProfileKey(view, profileKey, url));
         req.put("url", url);
         req.put("userAgent", ua != null ? ua : "");
         if (headers != null && !headers.isEmpty()) {
-            req.put("headers", new org.json.JSONObject(headers));
+            org.json.JSONObject hObj = new org.json.JSONObject();
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                if (e.getKey() != null && !e.getKey().trim().isEmpty() && e.getValue() != null) {
+                    hObj.put(e.getKey().trim(), e.getValue());
+                }
+            }
+            if (hObj.length() > 0) req.put("headers", hObj);
         }
         if (view != null) {
             org.json.JSONObject ifaces = view.describeJsInterfaces();
@@ -80,15 +180,9 @@ public final class WebViewRpcBridge {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
         }
 
-        // Sync cookies learned by real WebView back into OkHttp CookieManager
-        String newCookies = resp.optString("cookies", "");
+        // Sync cookies learned by real WebView back into OkHttp DesktopCookieJar (structured preferred, legacy fallback)
         String finalUrl = resp.optString("finalUrl", url);
-        if (!newCookies.isEmpty()) {
-            for (String part : newCookies.split(";")) {
-                String p = part.trim();
-                if (!p.isEmpty()) CookieManager.getInstance().setCookie(finalUrl, p);
-            }
-        }
+        syncResponseCookies(url, finalUrl, resp);
         // Replay intercepted subresource requests to WebViewClient.shouldInterceptRequest (e.g. animeq m3u8 / mangafire tokens!)
         org.json.JSONArray intercepted = resp.optJSONArray("requests");
         if (intercepted != null && client != null) {
@@ -144,9 +238,14 @@ public final class WebViewRpcBridge {
     }
 
     public static void loadData(WebView view, WebViewClient client, String id, String baseUrl, String data, String mime, String encoding) {
+        loadData(view, client, id, resolveProfileKey(view, null, baseUrl), baseUrl, data, mime, encoding);
+    }
+
+    public static void loadData(WebView view, WebViewClient client, String id, String profileKey, String baseUrl, String data, String mime, String encoding) {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "load_data");
         req.put("id", id);
+        req.put("profileKey", resolveProfileKey(view, profileKey, baseUrl));
         req.put("baseUrl", baseUrl != null ? baseUrl : "about:blank");
         req.put("data", data != null ? data : "");
         req.put("mimeType", mime != null ? mime : "text/html");
@@ -218,6 +317,8 @@ public final class WebViewRpcBridge {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "eval_js");
         req.put("id", id);
+        String pk = resolveProfileKey(view, null, view != null ? view.getUrl() : null);
+        if (!"default".equals(pk)) req.put("profileKey", pk);
         req.put("script", script != null ? script : "");
         if (view != null) {
             org.json.JSONObject ifaces = view.describeJsInterfaces();
@@ -232,16 +333,30 @@ public final class WebViewRpcBridge {
     }
 
     public static void stop(String id) {
+        stop(id, null);
+    }
+
+    public static void stop(String id, String profileKey) {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "stop");
         req.put("id", id);
+        if (profileKey != null && !profileKey.trim().isEmpty() && !"default".equals(profileKey)) {
+            req.put("profileKey", profileKey.trim());
+        }
         post(req);
     }
 
     public static void destroy(String id) {
+        destroy(id, null);
+    }
+
+    public static void destroy(String id, String profileKey) {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "destroy");
         req.put("id", id);
+        if (profileKey != null && !profileKey.trim().isEmpty() && !"default".equals(profileKey)) {
+            req.put("profileKey", profileKey.trim());
+        }
         post(req);
     }
 }

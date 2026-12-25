@@ -5,14 +5,18 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-#[cfg(not(target_os = "windows"))]
-use tokio::process::{Child, ChildStdin, ChildStdout};
 #[cfg(target_os = "windows")]
 use tokio::fs::File as TokioFile;
-use tokio::sync::Mutex;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+#[cfg(not(target_os = "windows"))]
+use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::sync::{oneshot, Mutex};
+
+const MEDIA_RPC_TIMEOUT_SEC: u64 = 10;
+const MAX_CONSECUTIVE_GENERAL_TIMEOUTS: u32 = 2;
 
 #[cfg(not(target_os = "windows"))]
 enum WorkerProc {
@@ -72,6 +76,115 @@ type PipeIn = TokioFile;
 #[cfg(target_os = "windows")]
 type PipeOut = TokioFile;
 
+enum RpcOutcome {
+    Response(Result<Value, String>),
+    TransportDead(String),
+}
+
+type PendingRpcMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<RpcOutcome>>>>;
+
+fn is_isolated_media_method(method: &str) -> bool {
+    matches!(method, "fetch_cover" | "fetch_image" | "fetch_page_image")
+}
+
+fn is_control_method(method: &str) -> bool {
+    matches!(method, "ping" | "keiyoushi_status")
+}
+
+fn rpc_timeout_for(method: &str, default_timeout_sec: u64) -> Duration {
+    if is_isolated_media_method(method) {
+        Duration::from_secs(default_timeout_sec.min(MEDIA_RPC_TIMEOUT_SEC))
+    } else {
+        Duration::from_secs(default_timeout_sec)
+    }
+}
+
+fn parse_rpc_response_line(line: &str) -> Result<(Option<u64>, Result<Value, String>), String> {
+    let val: Value =
+        serde_json::from_str(line).map_err(|e| format!("Resposta IPC inválida: {e}"))?;
+    let id = val.get("id").and_then(|v| v.as_u64());
+    let result = if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(val.get("result").cloned().unwrap_or(Value::Null))
+    } else {
+        let code = val
+            .pointer("/error/code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ERROR");
+        let msg = val
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Erro desconhecido");
+        Err(format!("[{code}] {msg}"))
+    };
+    Ok((id, result))
+}
+
+fn route_rpc_response(pending: &PendingRpcMap, line: &str) -> Result<bool, String> {
+    let (id_opt, result) = parse_rpc_response_line(line)?;
+    let Some(id) = id_opt else {
+        return Ok(false);
+    };
+    let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id));
+    if let Some(tx) = waiter {
+        let _ = tx.send(RpcOutcome::Response(result));
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+fn fail_all_pending(pending: &PendingRpcMap, alive: &AtomicBool, reason: &str) {
+    alive.store(false, Ordering::SeqCst);
+    let waiters: Vec<oneshot::Sender<RpcOutcome>> = match pending.lock() {
+        Ok(mut map) => map.drain().map(|(_, tx)| tx).collect(),
+        Err(poisoned) => poisoned.into_inner().drain().map(|(_, tx)| tx).collect(),
+    };
+    for tx in waiters {
+        let _ = tx.send(RpcOutcome::TransportDead(reason.to_string()));
+    }
+}
+
+fn spawn_stdout_reader<R>(
+    stdout: R,
+    pending: PendingRpcMap,
+    alive: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    // Ignore stray non-JSON output or late responses for timed-out IDs
+                    // so a single noisy line cannot tear down healthy multiplexed waiters.
+                    let _ = route_rpc_response(&pending, &line);
+                }
+                Ok(None) => {
+                    fail_all_pending(
+                        &pending,
+                        &alive,
+                        "Processo JVM auxiliar encerrou inesperadamente (EOF). Tente novamente para recuperar.",
+                    );
+                    break;
+                }
+                Err(e) => {
+                    fail_all_pending(
+                        &pending,
+                        &alive,
+                        &format!("Falha lendo resposta do worker JVM: {e}"),
+                    );
+                    break;
+                }
+            }
+        }
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerInfo {
@@ -81,13 +194,91 @@ pub struct WorkerInfo {
 }
 
 struct WorkerHandle {
-    child: WorkerProc,
-    stdin: PipeIn,
-    stdout: BufReader<PipeOut>,
-    next_id: u64,
-    loaded_jars: HashSet<String>,
-    last_used: std::time::Instant,
+    child: Mutex<WorkerProc>,
+    stdin: Arc<Mutex<PipeIn>>,
+    next_id: AtomicU64,
+    alive: Arc<AtomicBool>,
+    pending: PendingRpcMap,
+    loaded_jars: Mutex<HashSet<String>>,
+    load_lock: Mutex<()>,
+    last_used: StdMutex<std::time::Instant>,
+    consecutive_general_timeouts: AtomicU32,
     stderr_tail: Arc<Mutex<std::collections::VecDeque<String>>>,
+    reader_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl WorkerHandle {
+    fn touch(&self) {
+        if let Ok(mut ts) = self.last_used.lock() {
+            *ts = std::time::Instant::now();
+        }
+    }
+
+    fn last_used(&self) -> std::time::Instant {
+        self.last_used
+            .lock()
+            .map(|ts| *ts)
+            .unwrap_or_else(|_| std::time::Instant::now())
+    }
+
+    fn is_alive_fast(&self) -> bool {
+        if !self.alive.load(Ordering::SeqCst) {
+            return false;
+        }
+        if let Ok(mut c) = self.child.try_lock() {
+            let alive = c.is_alive();
+            if !alive {
+                self.alive.store(false, Ordering::SeqCst);
+            }
+            alive
+        } else {
+            self.alive.load(Ordering::SeqCst)
+        }
+    }
+
+    fn remove_waiter(&self, id: u64) {
+        if let Ok(mut map) = self.pending.lock() {
+            map.remove(&id);
+        }
+    }
+}
+
+async fn shutdown_worker(w: Arc<WorkerHandle>, reason: &str) {
+    w.alive.store(false, Ordering::SeqCst);
+    let _ = tokio::time::timeout(Duration::from_millis(500), async {
+        let mut stdin = w.stdin.lock().await;
+        let _ = stdin
+            .write_all(b"{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n")
+            .await;
+        let _ = stdin.flush().await;
+    })
+    .await;
+    {
+        let mut child = w.child.lock().await;
+        if tokio::time::timeout(Duration::from_secs(2), child.wait_brief())
+            .await
+            .is_err()
+        {
+            child.kill_proc().await;
+            let _ = child.wait_brief().await;
+        }
+    }
+    if let Some(task) = w.reader_task.lock().await.take() {
+        task.abort();
+    }
+    fail_all_pending(&w.pending, &w.alive, reason);
+}
+
+async fn force_kill_worker(w: Arc<WorkerHandle>, reason: &str) {
+    fail_all_pending(&w.pending, &w.alive, reason);
+    {
+        let mut child = w.child.lock().await;
+        child.kill_proc().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait_brief()).await;
+    }
+    if let Some(task) = w.reader_task.lock().await.take() {
+        task.abort();
+    }
 }
 
 pub struct BridgeManager {
@@ -98,7 +289,7 @@ pub struct BridgeManager {
     timeout_sec: u64,
     idle_sec: u64,
     max_warm_workers: usize,
-    workers: Mutex<HashMap<String, Arc<Mutex<WorkerHandle>>>>,
+    workers: Mutex<HashMap<String, Arc<WorkerHandle>>>,
     wv_rpc: std::sync::Mutex<Option<crate::webview_rpc::WebViewRpcConfig>>,
 }
 
@@ -166,75 +357,82 @@ impl BridgeManager {
         self.data_root.join("sandbox").join(origin_hash)
     }
 
+    async fn remove_worker_if_same(&self, origin_hash: &str, handle: &Arc<WorkerHandle>) {
+        let mut map = self.workers.lock().await;
+        if map
+            .get(origin_hash)
+            .is_some_and(|cur| Arc::ptr_eq(cur, handle))
+        {
+            map.remove(origin_hash);
+        }
+    }
+
     pub async fn active_workers(&self) -> Vec<WorkerInfo> {
         let map = self.workers.lock().await;
         let mut out = Vec::new();
-        for (k, w_arc) in map.iter() {
-            if let Ok(mut w) = w_arc.try_lock() {
-                let alive = w.child.is_alive();
-                out.push(WorkerInfo {
-                    origin_hash: k.clone(),
-                    pid: w.child.pid(),
-                    alive,
-                });
+        for (k, w) in map.iter() {
+            let (alive, pid) = if let Ok(mut c) = w.child.try_lock() {
+                let proc_alive = c.is_alive();
+                let flag_alive = w.alive.load(Ordering::SeqCst);
+                if !proc_alive && flag_alive {
+                    w.alive.store(false, Ordering::SeqCst);
+                }
+                (proc_alive && flag_alive, c.pid())
             } else {
-                out.push(WorkerInfo {
-                    origin_hash: k.clone(),
-                    pid: None,
-                    alive: true,
-                });
-            }
+                (w.alive.load(Ordering::SeqCst), None)
+            };
+            out.push(WorkerInfo {
+                origin_hash: k.clone(),
+                pid,
+                alive,
+            });
         }
         out
     }
 
-    async fn get_or_spawn(&self, origin_hash: &str) -> Result<Arc<Mutex<WorkerHandle>>, String> {
+    async fn get_or_spawn(&self, origin_hash: &str) -> Result<Arc<WorkerHandle>, String> {
         let res = self
             .resources
             .as_ref()
             .ok_or("Recursos JRE/bridge não disponíveis.")?;
         let mut map = self.workers.lock().await;
         if let Some(existing) = map.get(origin_hash) {
-            let dead = {
-                let mut guard = existing.lock().await;
-                let alive = guard.child.is_alive();
-                if alive {
-                    guard.last_used = std::time::Instant::now();
-                }
-                !alive
-            };
-            if !dead {
+            if existing.is_alive_fast() {
+                existing.touch();
                 return Ok(existing.clone());
             }
-            map.remove(origin_hash);
+            if let Some(dead) = map.remove(origin_hash) {
+                tokio::spawn(async move {
+                    force_kill_worker(dead, "Worker JVM encerrado antes de reiniciar.").await;
+                });
+            }
         }
 
-        // Prune dead workers and evict least-recently-used idle worker when pool is full
+        // Prune dead workers and evict least-recently-used worker when pool is full
         let mut dead_keys = Vec::new();
         let mut lru_candidate: Option<(String, std::time::Instant)> = None;
-        for (k, w_arc) in map.iter() {
-            if let Ok(mut w) = w_arc.try_lock() {
-                if !w.child.is_alive() {
-                    dead_keys.push(k.clone());
-                } else if lru_candidate.as_ref().map(|(_, ts)| w.last_used < *ts).unwrap_or(true) {
-                    lru_candidate = Some((k.clone(), w.last_used));
+        for (k, w) in map.iter() {
+            if !w.is_alive_fast() {
+                dead_keys.push(k.clone());
+            } else {
+                let ts = w.last_used();
+                if lru_candidate.as_ref().map(|(_, cur)| ts < *cur).unwrap_or(true) {
+                    lru_candidate = Some((k.clone(), ts));
                 }
             }
         }
         for k in dead_keys {
-            map.remove(&k);
+            if let Some(dead) = map.remove(&k) {
+                tokio::spawn(async move {
+                    force_kill_worker(dead, "Worker JVM inativo removido.").await;
+                });
+            }
         }
         if map.len() >= self.max_warm_workers {
             if let Some((evict_key, _)) = lru_candidate {
                 if let Some(evicted) = map.remove(&evict_key) {
                     tokio::spawn(async move {
-                        let mut w = evicted.lock().await;
-                        let _ = w.stdin.write_all(b"{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n").await;
-                        let _ = w.stdin.flush().await;
-                        if tokio::time::timeout(Duration::from_secs(2), w.child.wait_brief()).await.is_err() {
-                            w.child.kill_proc().await;
-                            let _ = w.child.wait_brief().await;
-                        }
+                        shutdown_worker(evicted, "Worker JVM removido por limite de pool.").await;
                     });
                 }
             }
@@ -250,7 +448,14 @@ impl BridgeManager {
 
         #[cfg(not(target_os = "windows"))]
         let (child, stdin, stdout) = {
-            let mut cmd = build_worker_command(res, &self.sandbox, &origin_data, &ext_dir, self.idle_sec, wv_pair)?;
+            let mut cmd = build_worker_command(
+                res,
+                &self.sandbox,
+                &origin_data,
+                &ext_dir,
+                self.idle_sec,
+                wv_pair,
+            )?;
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -266,7 +471,12 @@ impl BridgeManager {
                     let mut reader = BufReader::new(stderr).lines();
                     while let Ok(Some(line)) = reader.next_line().await {
                         let lower = line.to_ascii_lowercase();
-                        if lower.contains("cookie") || lower.contains("password") || lower.contains("senha") || lower.contains("authorization") || lower.contains("token") {
+                        if lower.contains("cookie")
+                            || lower.contains("password")
+                            || lower.contains("senha")
+                            || lower.contains("authorization")
+                            || lower.contains("token")
+                        {
                             continue;
                         }
                         let clipped: String = line.chars().take(240).collect();
@@ -308,13 +518,25 @@ impl BridgeManager {
                 "ProjectNox.ExtWorker",
                 "Project Nox Extension Worker",
                 true,
-                &[res.jre_dir.as_path(), res.bridge_dir.as_path(), ext_dir.as_path()],
+                &[
+                    res.jre_dir.as_path(),
+                    res.bridge_dir.as_path(),
+                    ext_dir.as_path(),
+                ],
                 &[origin_data.as_path()],
                 &res.jre_java,
                 &args,
             )?;
-            let si = TokioFile::from_std(proc.stdin.take().ok_or("Falha abrindo stdin AppContainer")?);
-            let so = TokioFile::from_std(proc.stdout.take().ok_or("Falha abrindo stdout AppContainer")?);
+            let si = TokioFile::from_std(
+                proc.stdin
+                    .take()
+                    .ok_or("Falha abrindo stdin AppContainer")?,
+            );
+            let so = TokioFile::from_std(
+                proc.stdout
+                    .take()
+                    .ok_or("Falha abrindo stdout AppContainer")?,
+            );
             if let Some(se) = proc.stderr.take() {
                 let se_async = TokioFile::from_std(se);
                 let tail_clone = stderr_tail.clone();
@@ -322,7 +544,12 @@ impl BridgeManager {
                     let mut reader = BufReader::new(se_async).lines();
                     while let Ok(Some(line)) = reader.next_line().await {
                         let lower = line.to_ascii_lowercase();
-                        if lower.contains("cookie") || lower.contains("password") || lower.contains("senha") || lower.contains("authorization") || lower.contains("token") {
+                        if lower.contains("cookie")
+                            || lower.contains("password")
+                            || lower.contains("senha")
+                            || lower.contains("authorization")
+                            || lower.contains("token")
+                        {
                             continue;
                         }
                         let clipped: String = line.chars().take(240).collect();
@@ -337,15 +564,23 @@ impl BridgeManager {
             (WorkerProc::AppContainer(proc), si, so)
         };
 
-        let handle = Arc::new(Mutex::new(WorkerHandle {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            next_id: 1,
-            loaded_jars: HashSet::new(),
-            last_used: std::time::Instant::now(),
+        let alive = Arc::new(AtomicBool::new(true));
+        let pending: PendingRpcMap = Arc::new(StdMutex::new(HashMap::new()));
+        let reader_handle = spawn_stdout_reader(stdout, pending.clone(), alive.clone());
+
+        let handle = Arc::new(WorkerHandle {
+            child: Mutex::new(child),
+            stdin: Arc::new(Mutex::new(stdin)),
+            next_id: AtomicU64::new(1),
+            alive,
+            pending,
+            loaded_jars: Mutex::new(HashSet::new()),
+            load_lock: Mutex::new(()),
+            last_used: StdMutex::new(std::time::Instant::now()),
+            consecutive_general_timeouts: AtomicU32::new(0),
             stderr_tail,
-        }));
+            reader_task: Mutex::new(Some(reader_handle)),
+        });
         map.insert(origin_hash.to_string(), handle.clone());
         Ok(handle)
     }
@@ -357,9 +592,7 @@ impl BridgeManager {
         params: Value,
     ) -> Result<Value, String> {
         let handle = self.get_or_spawn(origin_hash).await?;
-        let mut w = handle.lock().await;
-        let id = w.next_id;
-        w.next_id += 1;
+        let id = handle.next_id.fetch_add(1, Ordering::Relaxed);
         let line = serde_json::to_string(&json!({
             "id": id,
             "method": method,
@@ -367,60 +600,115 @@ impl BridgeManager {
         }))
         .map_err(|e| format!("Erro serializando RPC: {e}"))?;
 
-        let timeout = Duration::from_secs(self.timeout_sec);
-        let res = tokio::time::timeout(timeout, async {
-            w.stdin
-                .write_all(format!("{line}\n").as_bytes())
+        let (tx, rx) = oneshot::channel::<RpcOutcome>();
+        {
+            let mut pending = handle
+                .pending
+                .lock()
+                .map_err(|_| "Fila IPC do worker JVM corrompida.".to_string())?;
+            pending.insert(id, tx);
+        }
+
+        if !handle.alive.load(Ordering::SeqCst) {
+            handle.remove_waiter(id);
+            self.remove_worker_if_same(origin_hash, &handle).await;
+            return Err("Processo JVM auxiliar já encerrou. Tente novamente para recuperar.".into());
+        }
+
+        let timeout = rpc_timeout_for(method, self.timeout_sec);
+        let write_timeout = timeout.min(Duration::from_secs(5));
+        let payload = format!("{line}\n");
+
+        // Lock stdin ONLY while writing one RPC line and flushing; release immediately
+        // so concurrent calls can pipeline/multiplex without blocking on stdout reads.
+        let write_res = tokio::time::timeout(write_timeout, async {
+            let mut stdin = handle.stdin.lock().await;
+            stdin
+                .write_all(payload.as_bytes())
                 .await
                 .map_err(|e| format!("Falha enviando comando ao worker JVM: {e}"))?;
-            w.stdin
+            stdin
                 .flush()
                 .await
                 .map_err(|e| format!("Falha no flush IPC: {e}"))?;
-            let mut resp_line = String::new();
-            let n = w
-                .stdout
-                .read_line(&mut resp_line)
-                .await
-                .map_err(|e| format!("Falha lendo resposta do worker JVM: {e}"))?;
-            if n == 0 {
-                return Err("Processo JVM auxiliar encerrou inesperadamente (EOF). Tente novamente para recuperar.".into());
-            }
-            Ok::<String, String>(resp_line)
+            Ok::<(), String>(())
         })
         .await;
 
-        let resp_line = match res {
-            Ok(Ok(l)) => l,
-            Ok(Err(e)) => {
-                // Drop dead worker so next call cleanly restarts it
-                w.child.kill_proc().await;
-                drop(w);
-                self.workers.lock().await.remove(origin_hash);
-                return Err(e);
+        let write_err = match write_res {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some(format!(
+                "Timeout ({}s) ao enviar comando '{method}' ao worker JVM.",
+                write_timeout.as_secs()
+            )),
+        };
+        if let Some(err) = write_err {
+            handle.remove_waiter(id);
+            self.remove_worker_if_same(origin_hash, &handle).await;
+            force_kill_worker(handle, &err).await;
+            return Err(err);
+        }
+
+        handle.touch();
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(RpcOutcome::Response(res))) => {
+                if !is_isolated_media_method(method) {
+                    handle
+                        .consecutive_general_timeouts
+                        .store(0, Ordering::SeqCst);
+                }
+                handle.touch();
+                res
+            }
+            Ok(Ok(RpcOutcome::TransportDead(reason))) => {
+                self.remove_worker_if_same(origin_hash, &handle).await;
+                force_kill_worker(handle, &reason).await;
+                Err(reason)
+            }
+            Ok(Err(_)) => {
+                let reason = "Processo JVM auxiliar encerrou inesperadamente (canal IPC fechado). Tente novamente para recuperar.".to_string();
+                self.remove_worker_if_same(origin_hash, &handle).await;
+                force_kill_worker(handle, &reason).await;
+                Err(reason)
             }
             Err(_) => {
-                w.child.kill_proc().await;
-                drop(w);
-                self.workers.lock().await.remove(origin_hash);
-                return Err(format!("Timeout ({}s) aguardando resposta do processo JVM auxiliar; worker reiniciado.", self.timeout_sec));
+                handle.remove_waiter(id);
+                if is_isolated_media_method(method) {
+                    return Err(format!(
+                        "Timeout ({}s) aguardando resposta de '{method}'; worker JVM mantido ativo.",
+                        timeout.as_secs()
+                    ));
+                }
+                if is_control_method(method) {
+                    let msg = format!(
+                        "Timeout ({}s) no controle/ping '{method}' do worker JVM; worker reiniciado.",
+                        timeout.as_secs()
+                    );
+                    self.remove_worker_if_same(origin_hash, &handle).await;
+                    force_kill_worker(handle, &msg).await;
+                    return Err(msg);
+                }
+                let stalls = handle
+                    .consecutive_general_timeouts
+                    .fetch_add(1, Ordering::SeqCst)
+                    + 1;
+                if stalls >= MAX_CONSECUTIVE_GENERAL_TIMEOUTS || !handle.is_alive_fast() {
+                    let msg = format!(
+                        "Timeout ({}s) repetido ({stalls}x) aguardando '{method}' do processo JVM auxiliar; worker reiniciado.",
+                        timeout.as_secs()
+                    );
+                    self.remove_worker_if_same(origin_hash, &handle).await;
+                    force_kill_worker(handle, &msg).await;
+                    Err(msg)
+                } else {
+                    Err(format!(
+                        "Timeout ({}s) aguardando resposta de '{method}'; worker JVM mantido ativo ({stalls}/{MAX_CONSECUTIVE_GENERAL_TIMEOUTS}).",
+                        timeout.as_secs()
+                    ))
+                }
             }
-        };
-
-        let val: Value = serde_json::from_str(&resp_line)
-            .map_err(|e| format!("Resposta IPC inválida: {e}"))?;
-        if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-            Ok(val.get("result").cloned().unwrap_or(Value::Null))
-        } else {
-            let code = val
-                .pointer("/error/code")
-                .and_then(|v| v.as_str())
-                .unwrap_or("ERROR");
-            let msg = val
-                .pointer("/error/message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Erro desconhecido");
-            Err(format!("[{code}] {msg}"))
         }
     }
 
@@ -434,37 +722,46 @@ impl BridgeManager {
         params: Value,
     ) -> Result<Value, String> {
         let origin_hash = Self::origin_hash(trust_origin);
-        let needs_load = {
-            let handle = self.get_or_spawn(&origin_hash).await?;
-            let w = handle.lock().await;
-            !w.loaded_jars.contains(jar_file_name)
-        };
-        if needs_load {
-            #[cfg(target_os = "linux")]
-            let container_jar = format!("/ext/{jar_file_name}");
-            #[cfg(not(target_os = "linux"))]
-            let container_jar = self
-                .ext_jars_dir(&origin_hash)
-                .join(jar_file_name)
-                .to_string_lossy()
-                .to_string();
-            self.send_rpc(
-                &origin_hash,
-                "load_extension",
-                json!({
-                    "jarPath": container_jar,
-                    "packageName": pkg_name,
-                    "extensionClass": ext_class
-                }),
-            )
-            .await?;
-            let handle = self.get_or_spawn(&origin_hash).await?;
-            handle.lock().await.loaded_jars.insert(jar_file_name.to_string());
+        let handle = self.get_or_spawn(&origin_hash).await?;
+        let already_loaded = handle.loaded_jars.lock().await.contains(jar_file_name);
+        if !already_loaded {
+            let _load_guard = handle.load_lock.lock().await;
+            let still_missing = !handle.loaded_jars.lock().await.contains(jar_file_name);
+            if still_missing {
+                #[cfg(target_os = "linux")]
+                let container_jar = format!("/ext/{jar_file_name}");
+                #[cfg(not(target_os = "linux"))]
+                let container_jar = self
+                    .ext_jars_dir(&origin_hash)
+                    .join(jar_file_name)
+                    .to_string_lossy()
+                    .to_string();
+                self.send_rpc(
+                    &origin_hash,
+                    "load_extension",
+                    json!({
+                        "jarPath": container_jar,
+                        "packageName": pkg_name,
+                        "extensionClass": ext_class
+                    }),
+                )
+                .await?;
+                handle
+                    .loaded_jars
+                    .lock()
+                    .await
+                    .insert(jar_file_name.to_string());
+            }
         }
         self.send_rpc(&origin_hash, method, params).await
     }
 
-    pub async fn call_rpc(&self, trust_origin: &str, method: &str, params: Value) -> Result<Value, String> {
+    pub async fn call_rpc(
+        &self,
+        trust_origin: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
         let origin_hash = Self::origin_hash(trust_origin);
         self.send_rpc(&origin_hash, method, params).await
     }
@@ -472,12 +769,10 @@ impl BridgeManager {
     pub async fn recent_diagnostics(&self) -> Vec<String> {
         let map = self.workers.lock().await;
         let mut out = Vec::new();
-        for (origin, w_arc) in map.iter() {
-            if let Ok(w) = w_arc.try_lock() {
-                if let Ok(q) = w.stderr_tail.try_lock() {
-                    for line in q.iter() {
-                        out.push(format!("[{origin}] {line}"));
-                    }
+        for (origin, w) in map.iter() {
+            if let Ok(q) = w.stderr_tail.try_lock() {
+                for line in q.iter() {
+                    out.push(format!("[{origin}] {line}"));
                 }
             }
         }
@@ -496,38 +791,18 @@ impl BridgeManager {
             let mut map = self.workers.lock().await;
             map.remove(&origin_hash)
         };
-        if let Some(w_arc) = removed {
-            let mut w = w_arc.lock().await;
-            let _ = w
-                .stdin
-                .write_all(b"{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n")
-                .await;
-            let _ = w.stdin.flush().await;
-            let waited = tokio::time::timeout(Duration::from_secs(2), w.child.wait_brief()).await;
-            if waited.is_err() {
-                w.child.kill_proc().await;
-                let _ = w.child.wait_brief().await;
-            }
+        if let Some(w) = removed {
+            shutdown_worker(w, "Worker JVM descarregado.").await;
         }
     }
 
     pub async fn shutdown_all(&self) {
-        let entries: Vec<(String, Arc<Mutex<WorkerHandle>>)> = {
+        let entries: Vec<(String, Arc<WorkerHandle>)> = {
             let mut map = self.workers.lock().await;
             map.drain().collect()
         };
-        for (_k, w_arc) in entries {
-            let mut w = w_arc.lock().await;
-            let _ = w
-                .stdin
-                .write_all(b"{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n")
-                .await;
-            let _ = w.stdin.flush().await;
-            let waited = tokio::time::timeout(Duration::from_secs(2), w.child.wait_brief()).await;
-            if waited.is_err() {
-                w.child.kill_proc().await;
-                let _ = w.child.wait_brief().await;
-            }
+        for (_k, w) in entries {
+            shutdown_worker(w, "Bridge encerrada.").await;
         }
     }
 
@@ -537,5 +812,114 @@ impl BridgeManager {
             .and_then(|s| s.to_str())
             .map(|s| s.to_string())
             .ok_or_else(|| "Nome de arquivo JAR inválido.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_isolation_uses_short_media_timeout() {
+        assert_eq!(rpc_timeout_for("fetch_cover", 30), Duration::from_secs(10));
+        assert_eq!(rpc_timeout_for("fetch_image", 30), Duration::from_secs(10));
+        assert_eq!(
+            rpc_timeout_for("fetch_page_image", 30),
+            Duration::from_secs(10)
+        );
+        assert_eq!(rpc_timeout_for("fetch_cover", 4), Duration::from_secs(4));
+        assert_eq!(rpc_timeout_for("anime_search", 30), Duration::from_secs(30));
+        assert_eq!(rpc_timeout_for("search_manga", 45), Duration::from_secs(45));
+    }
+
+    #[test]
+    fn route_rpc_response_matches_out_of_order_and_ignores_stale() {
+        let pending: PendingRpcMap = Arc::new(StdMutex::new(HashMap::new()));
+        let (tx1, mut rx1) = oneshot::channel();
+        let (tx2, mut rx2) = oneshot::channel();
+        {
+            let mut map = pending.lock().unwrap();
+            map.insert(1, tx1);
+            map.insert(2, tx2);
+        }
+
+        // Stray non-JSON log line must not break pending waiters
+        assert!(route_rpc_response(&pending, "not-json").is_err());
+        assert_eq!(pending.lock().unwrap().len(), 2);
+
+        // Unknown / timed-out ID is ignored cleanly
+        assert_eq!(
+            route_rpc_response(&pending, r#"{"id":99,"ok":true,"result":{"late":true}}"#).unwrap(),
+            false
+        );
+
+        // ID 2 arrives before ID 1 (error envelope)
+        assert_eq!(
+            route_rpc_response(
+                &pending,
+                r#"{"id":2,"ok":false,"error":{"code":"BRIDGE_ERROR","message":"boom"}}"#
+            )
+            .unwrap(),
+            true
+        );
+        // ID 1 arrives second (ok envelope)
+        assert_eq!(
+            route_rpc_response(&pending, r#"{"id":1,"ok":true,"result":{"items":[1,2]}}"#).unwrap(),
+            true
+        );
+
+        match rx2.try_recv().unwrap() {
+            RpcOutcome::Response(Err(e)) => assert_eq!(e, "[BRIDGE_ERROR] boom"),
+            _ => panic!("expected error response for id 2"),
+        }
+        match rx1.try_recv().unwrap() {
+            RpcOutcome::Response(Ok(v)) => assert_eq!(v, json!({"items": [1, 2]})),
+            _ => panic!("expected ok response for id 1"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stdout_reader_multiplexes_and_fails_pending_on_eof() {
+        let (read_half, mut write_half) = tokio::io::duplex(4096);
+        let pending: PendingRpcMap = Arc::new(StdMutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+
+        let (tx1, rx1) = oneshot::channel();
+        let (tx2, rx2) = oneshot::channel();
+        let (tx3, rx3) = oneshot::channel();
+        {
+            let mut map = pending.lock().unwrap();
+            map.insert(1, tx1);
+            map.insert(2, tx2);
+            map.insert(3, tx3);
+        }
+
+        let reader = spawn_stdout_reader(read_half, pending.clone(), alive.clone());
+
+        write_half
+            .write_all(b"stray-noise-line\n{\"id\":2,\"ok\":true,\"result\":\"second\"}\n{\"id\":1,\"ok\":true,\"result\":\"first\"}\n")
+            .await
+            .unwrap();
+        write_half.flush().await.unwrap();
+
+        match rx2.await.unwrap() {
+            RpcOutcome::Response(Ok(v)) => assert_eq!(v, json!("second")),
+            _ => panic!("expected second response"),
+        }
+        match rx1.await.unwrap() {
+            RpcOutcome::Response(Ok(v)) => assert_eq!(v, json!("first")),
+            _ => panic!("expected first response"),
+        }
+
+        // Simulate worker crash / EOF with waiter 3 still pending
+        drop(write_half);
+        reader.await.unwrap();
+
+        assert!(!alive.load(Ordering::SeqCst));
+        assert!(pending.lock().unwrap().is_empty());
+        match rx3.await.unwrap() {
+            RpcOutcome::TransportDead(msg) => assert!(msg.contains("EOF")),
+            _ => panic!("expected TransportDead on EOF"),
+        }
     }
 }

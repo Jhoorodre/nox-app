@@ -7,10 +7,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -34,11 +33,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,7 +75,6 @@ import tachiyomi.presentation.core.components.ScrollbarLazyColumn
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
-import tachiyomi.presentation.core.util.plus
 import tachiyomi.i18n.label_recent_manga
 import tachiyomi.i18n.label_support_us
 import tachiyomi.i18n.nox_sync_subtitle
@@ -137,16 +137,19 @@ fun MoreScreen(
         },
         containerColor = if (bgActive) Color.Transparent else MaterialTheme.colorScheme.background,
     ) { contentPadding ->
-        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val extraBottomPadding = PaddingValues(
-            bottom = if (homeBottomBarPadding > 0.dp) {
-                maxOf(homeBottomBarPadding, navBarBottom) + 28.dp
-            } else {
-                navBarBottom + 28.dp
-            },
-        )
+        val layoutDirection = LocalLayoutDirection.current
+        val bottomNavInset = contentPadding.calculateBottomPadding()
+        val overlayAboveNavBar = (homeBottomBarPadding - bottomNavInset).coerceAtLeast(0.dp)
         ScrollbarLazyColumn(
-            contentPadding = contentPadding + extraBottomPadding,
+            modifier = Modifier
+                .padding(bottom = bottomNavInset)
+                .clipToBounds(),
+            contentPadding = PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                top = contentPadding.calculateTopPadding(),
+                end = contentPadding.calculateEndPadding(layoutDirection),
+                bottom = overlayAboveNavBar + 24.dp,
+            ),
         ) {
             if (layoutStyle != AppLayoutStyle.MIHON) {
                 item {

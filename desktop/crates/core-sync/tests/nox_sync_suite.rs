@@ -464,7 +464,8 @@ async fn resume_session_exchanges_encrypted_delta_without_pairing_code() {
         let hs: PlainHandshakeMsg = serde_json::from_slice(&raw).unwrap();
         let (_, mut ch) = resume_as_responder(&mut s2, &id_b, &store_b, hs).await.unwrap();
         let (_, applied, _, rx) = recv_and_apply_delta_batch(&mut s2, &mut ch, &store_b).await.unwrap();
-        (applied, rx.profile.unwrap().nickname)
+        let stored_nick = store_b.get_profile().unwrap().map(|p| p.nickname).unwrap_or_default();
+        (applied, rx.profile.unwrap().nickname, stored_nick)
     });
 
     let mut c1 = TcpStream::connect(addr).await.unwrap();
@@ -480,7 +481,9 @@ async fn resume_session_exchanges_encrypted_delta_without_pairing_code() {
         ..Default::default()
     };
     send_delta_batch(&mut c2, &mut ch2, "res_batch_1", "dev_a", 10, delta, true).await.unwrap();
-    let (applied, nick) = server.await.unwrap();
-    assert_eq!(applied, 1);
+    let (applied, nick, stored_nick) = server.await.unwrap();
+    // 1 work + 1 profile persisted and counted
+    assert_eq!(applied, 2);
     assert_eq!(nick, "LO");
+    assert_eq!(stored_nick, "LO");
 }

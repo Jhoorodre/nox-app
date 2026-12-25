@@ -14,6 +14,7 @@ import java.util.Map;
  */
 public class WebView extends ViewGroup {
     private final String instanceId = "wv-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+    private volatile String profileKey = "";
     private WebViewClient client = new WebViewClient();
     private WebChromeClient chromeClient = new WebChromeClient();
     private WebSettings settings = new WebSettings();
@@ -28,6 +29,7 @@ public class WebView extends ViewGroup {
     }
 
     public String getInstanceId() { return instanceId; }
+    public String getProfileKey() { return profileKey; }
     public String getUrl() { return currentUrl; }
     public void setWebViewClient(WebViewClient client) { this.client = client != null ? client : new WebViewClient(); }
     public void setWebChromeClient(WebChromeClient client) { this.chromeClient = client != null ? client : new WebChromeClient(); }
@@ -82,13 +84,21 @@ public class WebView extends ViewGroup {
     public void loadUrl(String url, Map<String, String> additionalHttpHeaders) {
         if (destroyed || url == null || url.isEmpty()) return;
         this.currentUrl = url;
-        WebViewRpcBridge.loadUrl(this, client, chromeClient, instanceId, url, settings.getUserAgentString(), additionalHttpHeaders);
+        String derived = WebViewRpcBridge.deriveProfileKey(url);
+        if (!"default".equals(derived) || this.profileKey.isEmpty()) {
+            this.profileKey = derived;
+        }
+        WebViewRpcBridge.loadUrl(this, client, chromeClient, instanceId, this.profileKey, url, settings.getUserAgentString(), additionalHttpHeaders);
     }
 
     public void loadDataWithBaseURL(String baseUrl, String data, String mimeType, String encoding, String historyUrl) {
         if (destroyed) return;
         this.currentUrl = baseUrl != null ? baseUrl : "about:blank";
-        WebViewRpcBridge.loadData(this, client, instanceId, baseUrl, data, mimeType, encoding);
+        String derived = WebViewRpcBridge.deriveProfileKey(baseUrl);
+        if (!"default".equals(derived) || this.profileKey.isEmpty()) {
+            this.profileKey = derived;
+        }
+        WebViewRpcBridge.loadData(this, client, instanceId, this.profileKey, baseUrl, data, mimeType, encoding);
     }
 
     public void evaluateJavascript(String script, ValueCallback<String> resultCallback) {
@@ -105,12 +115,12 @@ public class WebView extends ViewGroup {
     }
 
     public void stopLoading() {
-        WebViewRpcBridge.stop(instanceId);
+        WebViewRpcBridge.stop(instanceId, profileKey);
     }
 
     public void destroy() {
         if (destroyed) return;
         destroyed = true;
-        WebViewRpcBridge.destroy(instanceId);
+        WebViewRpcBridge.destroy(instanceId, profileKey);
     }
 }

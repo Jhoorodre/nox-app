@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
@@ -25,6 +26,7 @@ import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import eu.kanade.tachiyomi.source.getSourcePreferences
+import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
@@ -55,8 +57,11 @@ import java.net.URLClassLoader
 import java.nio.file.Files
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.system.exitProcess
 
@@ -64,9 +69,13 @@ private val json = Json { ignoreUnknownKeys = true }
 private val MAX_LINE_BYTES = 4 * 1024 * 1024
 private val MAX_IMAGE_BYTES = 20 * 1024 * 1024
 private val lastActivity = AtomicLong(System.currentTimeMillis())
+private val inFlight = AtomicInteger(0)
+private val outLock = Any()
 private val loadedSources = ConcurrentHashMap<Long, Source>()
 private val loadedAnimeSources = ConcurrentHashMap<Long, AnimeSource>()
-private val classLoaders = mutableListOf<URLClassLoader>()
+private val classLoaders = CopyOnWriteArrayList<URLClassLoader>()
+private val MEDIA_RPC_METHODS = setOf("fetch_cover", "fetch_image", "fetch_page_image")
+private val INLINE_RPC_METHODS = setOf("ping", "keiyoushi_status")
 
 fun main(args: Array<String>) {
     if (args.isEmpty()) {
@@ -129,56 +138,108 @@ private fun serve(dataDir: File, idleSec: Long) {
     if (idleSec > 0) {
         watchdog.scheduleAtFixedRate({
             val idleMs = System.currentTimeMillis() - lastActivity.get()
-            if (idleMs > idleSec * 1000L) {
+            if (inFlight.get() == 0 && idleMs > idleSec * 1000L) {
                 System.err.println("[BRIDGE] Idle timeout (${idleSec}s) reached, shutting down.")
                 exitProcess(0)
             }
         }, 10, 10, TimeUnit.SECONDS)
     }
 
+    // Separate bounded lanes so slow cover/image fetches never starve catalog/search/episode/video RPCs
+    val generalCounter = AtomicInteger(1)
+    val generalPool = Executors.newFixedThreadPool(6) { r ->
+        Thread(r, "nox-rpc-${generalCounter.getAndIncrement()}").apply { isDaemon = true }
+    }
+    val mediaCounter = AtomicInteger(1)
+    val mediaPool = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "nox-media-${mediaCounter.getAndIncrement()}").apply { isDaemon = true }
+    }
+
+    fun dispatchRpc(out: java.io.PrintStream, id: JsonElement?, method: String, params: JsonObject) {
+        inFlight.incrementAndGet()
+        lastActivity.set(System.currentTimeMillis())
+        try {
+            val resp = try {
+                val result = handleCommand(method, params)
+                okJson(id, result)
+            } catch (e: UnsupportedDesktopApiException) {
+                errorJson(id, "UNSUPPORTED_API", e.message ?: "Unsupported desktop API")
+            } catch (t: Throwable) {
+                val cause = t.cause?.let { c -> " | cause=${c::class.simpleName}: ${c.message ?: ""}" } ?: ""
+                val msg = ("${t::class.simpleName}: ${t.message ?: ""}$cause").take(512)
+                val trace = (t.cause ?: t).stackTrace.take(6).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+                System.err.println("[BRIDGE-ERR] $method -> $msg | $trace")
+                errorJson(id, "BRIDGE_ERROR", msg)
+            }
+            writeJson(out, resp)
+        } finally {
+            lastActivity.set(System.currentTimeMillis())
+            inFlight.decrementAndGet()
+        }
+    }
+
     val out = java.io.PrintStream(System.out, true, Charsets.UTF_8)
     val reader = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
-    while (true) {
-        val line = reader.readLine() ?: break
-        lastActivity.set(System.currentTimeMillis())
-        if (line.isBlank()) continue
-        if (line.length > MAX_LINE_BYTES) {
-            writeJson(out, errorJson(null, "REQUEST_TOO_LARGE", "IPC message exceeds max size"))
-            continue
-        }
+    try {
+        while (true) {
+            val line = reader.readLine() ?: break
+            lastActivity.set(System.currentTimeMillis())
+            if (line.isBlank()) continue
+            if (line.length > MAX_LINE_BYTES) {
+                writeJson(out, errorJson(null, "REQUEST_TOO_LARGE", "IPC message exceeds max size"))
+                continue
+            }
 
-        val req = try {
-            json.parseToJsonElement(line).jsonObject
-        } catch (e: Exception) {
-            writeJson(out, errorJson(null, "INVALID_JSON", e.message ?: "Bad JSON"))
-            continue
-        }
-        val id = req["id"]
-        val method = req["method"]?.jsonPrimitive?.content ?: ""
-        val params = req["params"] as? JsonObject ?: JsonObject(emptyMap())
+            val req = try {
+                json.parseToJsonElement(line).jsonObject
+            } catch (e: Exception) {
+                writeJson(out, errorJson(null, "INVALID_JSON", e.message ?: "Bad JSON"))
+                continue
+            }
+            val id = req["id"]
+            val method = req["method"]?.jsonPrimitive?.content ?: ""
+            val params = req["params"] as? JsonObject ?: JsonObject(emptyMap())
 
-        if (method == "shutdown") {
-            writeJson(out, okJson(id, buildJsonObject { put("bye", true) }))
-            out.flush()
-            watchdog.shutdownNow()
-            exitProcess(0)
-        }
+            if (method == "shutdown") {
+                writeJson(out, okJson(id, buildJsonObject { put("bye", true) }))
+                generalPool.shutdown()
+                mediaPool.shutdown()
+                val deadline = System.currentTimeMillis() + 2000L
+                runCatching {
+                    val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
+                    generalPool.awaitTermination(rem, TimeUnit.MILLISECONDS)
+                }
+                runCatching {
+                    val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
+                    mediaPool.awaitTermination(rem, TimeUnit.MILLISECONDS)
+                }
+                generalPool.shutdownNow()
+                mediaPool.shutdownNow()
+                watchdog.shutdownNow()
+                exitProcess(0)
+            }
 
-        val resp = try {
-            val result = handleCommand(method, params)
-            okJson(id, result)
-        } catch (e: UnsupportedDesktopApiException) {
-            errorJson(id, "UNSUPPORTED_API", e.message ?: "Unsupported desktop API")
-        } catch (t: Throwable) {
-            val cause = t.cause?.let { c -> " | cause=${c::class.simpleName}: ${c.message ?: ""}" } ?: ""
-            val msg = ("${t::class.simpleName}: ${t.message ?: ""}$cause").take(512)
-            val trace = (t.cause ?: t).stackTrace.take(6).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
-            System.err.println("[BRIDGE-ERR] $method -> $msg | $trace")
-            errorJson(id, "BRIDGE_ERROR", msg)
+            if (method in INLINE_RPC_METHODS) {
+                dispatchRpc(out, id, method, params)
+                continue
+            }
+
+            val targetPool = if (method in MEDIA_RPC_METHODS) mediaPool else generalPool
+            try {
+                targetPool.execute { dispatchRpc(out, id, method, params) }
+            } catch (_: RejectedExecutionException) {
+                writeJson(out, errorJson(id, "SHUTTING_DOWN", "Bridge worker is shutting down"))
+            }
         }
-        writeJson(out, resp)
+    } finally {
+        generalPool.shutdown()
+        mediaPool.shutdown()
+        runCatching { generalPool.awaitTermination(1000L, TimeUnit.MILLISECONDS) }
+        runCatching { mediaPool.awaitTermination(1000L, TimeUnit.MILLISECONDS) }
+        generalPool.shutdownNow()
+        mediaPool.shutdownNow()
+        watchdog.shutdownNow()
     }
-    watchdog.shutdownNow()
 }
 
 private fun handleCommand(method: String, params: JsonObject): JsonElement = when (method) {
@@ -203,15 +264,20 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
         }
     }
     "load_extension" -> loadExtension(params)
+    "manga_popular" -> mangaPopular(params)
+    "manga_latest" -> mangaLatest(params)
     "search_manga" -> searchManga(params)
     "manga_details" -> mangaDetails(params)
     "chapter_list" -> chapterList(params)
     "page_list" -> pageList(params)
     "anime_popular" -> animePopular(params)
+    "anime_latest" -> animeLatest(params)
     "anime_search" -> animeSearch(params)
     "anime_details" -> animeDetails(params)
     "anime_episodes" -> animeEpisodes(params)
     "anime_videos" -> animeVideos(params)
+    "latest" -> latestUnified(params)
+    "get_filters" -> getFiltersRpc(params)
     "fetch_image" -> fetchImage(params)
     "fetch_cover" -> fetchCover(params)
     "get_source_preferences" -> getSourcePreferencesRpc(params)
@@ -308,6 +374,7 @@ private fun loadExtension(params: JsonObject): JsonObject {
                         put("lang", s.lang)
                         put("mediaType", "manga")
                         put("baseUrl", if (s is HttpSource) s.baseUrl else "")
+                        put("supportsLatest", (s as? CatalogueSource)?.supportsLatest ?: s.supportsLatest)
                     })
                 }
             }
@@ -319,6 +386,7 @@ private fun loadExtension(params: JsonObject): JsonObject {
                     put("lang", instance.lang)
                     put("mediaType", "manga")
                     put("baseUrl", if (instance is HttpSource) instance.baseUrl else "")
+                    put("supportsLatest", (instance as? CatalogueSource)?.supportsLatest ?: instance.supportsLatest)
                 })
             }
             is AnimeSourceFactory -> {
@@ -330,6 +398,7 @@ private fun loadExtension(params: JsonObject): JsonObject {
                         put("lang", s.lang)
                         put("mediaType", "anime")
                         put("baseUrl", if (s is AnimeHttpSource) s.baseUrl else "")
+                        put("supportsLatest", (s as? AnimeCatalogueSource)?.supportsLatest ?: false)
                     })
                 }
             }
@@ -341,6 +410,7 @@ private fun loadExtension(params: JsonObject): JsonObject {
                     put("lang", instance.lang)
                     put("mediaType", "anime")
                     put("baseUrl", if (instance is AnimeHttpSource) instance.baseUrl else "")
+                    put("supportsLatest", (instance as? AnimeCatalogueSource)?.supportsLatest ?: false)
                 })
             }
             else -> throw IllegalArgumentException("Class $extClass does not implement Source, SourceFactory, AnimeSource, or AnimeSourceFactory")
@@ -392,14 +462,43 @@ private fun animePopular(params: JsonObject): JsonObject {
     }
 }
 
+private fun animeLatest(params: JsonObject): JsonObject {
+    val source = requireAnimeSource(params)
+    val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+    val cat = source as? AnimeCatalogueSource ?: throw IllegalStateException("AnimeSource is not catalogue-capable")
+    if (!cat.supportsLatest) {
+        throw UnsupportedDesktopApiException("LATEST_NOT_SUPPORTED", "AnimeSource does not support latest updates")
+    }
+    val base = if (source is AnimeHttpSource) source.baseUrl else ""
+    val res = runBlocking { cat.getLatestUpdates(page) }
+    return buildJsonObject {
+        put("hasNextPage", res.hasNextPage)
+        put("supportsLatest", true)
+        put("animes", buildJsonArray { for (a in res.animes) add(animeToJson(a, base)) })
+    }
+}
+
 private fun animeSearch(params: JsonObject): JsonObject {
     val source = requireAnimeSource(params)
     val query = params["query"]?.jsonPrimitive?.content ?: ""
     val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+    val filterPatches = params["filters"] as? JsonArray
+    val hasFilters = filterPatches != null && filterPatches.isNotEmpty()
     val cat = source as? AnimeCatalogueSource ?: throw IllegalStateException("AnimeSource is not catalogue-capable")
     val base = if (source is AnimeHttpSource) source.baseUrl else ""
     val res = runBlocking {
-        if (query.isBlank()) cat.getPopularAnime(page) else cat.getSearchAnime(page, query, AnimeFilterList())
+        if (query.isBlank() && !hasFilters) {
+            cat.getPopularAnime(page)
+        } else {
+            val filters = if (hasFilters) {
+                val fl = runCatching { cat.getFilterList() }.getOrElse { AnimeFilterList() }
+                applyAnimeFilterPatches(fl, filterPatches!!)
+                fl
+            } else {
+                AnimeFilterList()
+            }
+            cat.getSearchAnime(page, query, filters)
+        }
     }
     return buildJsonObject {
         put("hasNextPage", res.hasNextPage)
@@ -567,15 +666,320 @@ private fun requireSource(params: JsonObject): Source {
     return loadedSources[id] ?: throw IllegalStateException("Source $id not loaded")
 }
 
+private fun mangaPopular(params: JsonObject): JsonObject {
+    val source = requireSource(params)
+    val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+    val mp = runBlocking {
+        if (source is CatalogueSource) {
+            source.getPopularManga(page)
+        } else {
+            source.getSearchManga(page, "", FilterList())
+        }
+    }
+    return buildJsonObject {
+        put("hasNextPage", mp.hasNextPage)
+        put("supportsLatest", (source as? CatalogueSource)?.supportsLatest ?: source.supportsLatest)
+        put("mangas", buildJsonArray {
+            for (m in mp.mangas) add(mangaToJson(m))
+        })
+    }
+}
+
+private fun mangaLatest(params: JsonObject): JsonObject {
+    val source = requireSource(params)
+    val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+    val cat = source as? CatalogueSource ?: throw IllegalStateException("Source is not catalogue-capable")
+    if (!cat.supportsLatest) {
+        throw UnsupportedDesktopApiException("LATEST_NOT_SUPPORTED", "Source does not support latest updates")
+    }
+    val mp = runBlocking { cat.getLatestUpdates(page) }
+    return buildJsonObject {
+        put("hasNextPage", mp.hasNextPage)
+        put("supportsLatest", true)
+        put("mangas", buildJsonArray {
+            for (m in mp.mangas) add(mangaToJson(m))
+        })
+    }
+}
+
+private fun latestUnified(params: JsonObject): JsonObject {
+    val resolved = resolveSourceByMedia(params)
+    return if (resolved is AnimeSource) animeLatest(params) else mangaLatest(params)
+}
+
+private fun getFiltersRpc(params: JsonObject): JsonObject {
+    val mediaType = params["mediaType"]?.jsonPrimitive?.content?.lowercase().orEmpty()
+    val rawId = params["sourceId"]?.jsonPrimitive?.content?.trim().orEmpty()
+    if (mediaType == "novel" && rawId.toLongOrNull()?.let { loadedSources.containsKey(it) || loadedAnimeSources.containsKey(it) } != true) {
+        return buildJsonObject {
+            put("mediaType", "novel")
+            put("supportsLatest", false)
+            put("filters", buildJsonArray {})
+        }
+    }
+    val resolved = resolveSourceByMedia(params)
+    return when (resolved) {
+        is AnimeCatalogueSource -> {
+            val fl = safeGetFilterList { resolved.getFilterList() }
+            buildJsonObject {
+                put("mediaType", "anime")
+                put("supportsLatest", resolved.supportsLatest)
+                put("filters", buildJsonArray {
+                    for ((idx, f) in fl.withIndex()) {
+                        serializeAnimeFilter(idx, f)?.let { add(it) }
+                    }
+                })
+            }
+        }
+        is CatalogueSource -> {
+            val fl = safeGetFilterList { resolved.getFilterList() }
+            buildJsonObject {
+                put("mediaType", "manga")
+                put("supportsLatest", resolved.supportsLatest)
+                put("filters", buildJsonArray {
+                    for ((idx, f) in fl.withIndex()) {
+                        serializeMangaFilter(idx, f)?.let { add(it) }
+                    }
+                })
+            }
+        }
+        is AnimeSource -> buildJsonObject {
+            put("mediaType", "anime")
+            put("supportsLatest", false)
+            put("filters", buildJsonArray {})
+        }
+        else -> buildJsonObject {
+            put("mediaType", "manga")
+            put("supportsLatest", (resolved as? Source)?.supportsLatest ?: false)
+            put("filters", buildJsonArray {})
+        }
+    }
+}
+
+private inline fun <T> safeGetFilterList(block: () -> List<T>): List<T> = try {
+    block()
+} catch (e: Throwable) {
+    val isUnsupported = e is NotImplementedError || e is AbstractMethodError || e is UnsupportedOperationException
+    if (!isUnsupported) {
+        System.err.println("[BRIDGE] getFilterList failed: ${e::class.simpleName}: ${e.message}")
+    }
+    emptyList()
+}
+
+private fun serializeMangaFilter(index: Int, f: Filter<*>): JsonObject? = runCatching {
+    buildJsonObject {
+        put("index", index)
+        put("name", f.name)
+        when (f) {
+            is Filter.Header -> put("type", "header")
+            is Filter.Separator -> put("type", "separator")
+            is Filter.Select<*> -> {
+                put("type", "select")
+                put("state", f.state)
+                put("values", buildJsonArray { f.values.forEach { add(JsonPrimitive(it?.toString() ?: "")) } })
+            }
+            is Filter.Text -> {
+                put("type", "text")
+                put("state", f.state)
+            }
+            is Filter.CheckBox -> {
+                put("type", "checkbox")
+                put("state", f.state)
+            }
+            is Filter.TriState -> {
+                put("type", "tristate")
+                put("state", f.state)
+            }
+            is Filter.Sort -> {
+                put("type", "sort")
+                put("values", buildJsonArray { f.values.forEach { add(JsonPrimitive(it)) } })
+                val s = f.state
+                if (s == null) {
+                    put("state", JsonNull)
+                } else {
+                    put("state", buildJsonObject {
+                        put("index", s.index)
+                        put("ascending", s.ascending)
+                    })
+                }
+            }
+            is Filter.Group<*> -> {
+                put("type", "group")
+                put("children", buildJsonArray {
+                    f.state.forEachIndexed { cIdx, child ->
+                        if (child is Filter<*>) {
+                            serializeMangaFilter(cIdx, child)?.let { add(it) }
+                        }
+                    }
+                })
+            }
+            else -> put("type", "unknown")
+        }
+    }
+}.getOrNull()
+
+private fun serializeAnimeFilter(index: Int, f: AnimeFilter<*>): JsonObject? = runCatching {
+    buildJsonObject {
+        put("index", index)
+        put("name", f.name)
+        when (f) {
+            is AnimeFilter.Header -> put("type", "header")
+            is AnimeFilter.Separator -> put("type", "separator")
+            is AnimeFilter.Select<*> -> {
+                put("type", "select")
+                put("state", f.state)
+                put("values", buildJsonArray { f.values.forEach { add(JsonPrimitive(it?.toString() ?: "")) } })
+            }
+            is AnimeFilter.Text -> {
+                put("type", "text")
+                put("state", f.state)
+            }
+            is AnimeFilter.CheckBox -> {
+                put("type", "checkbox")
+                put("state", f.state)
+            }
+            is AnimeFilter.TriState -> {
+                put("type", "tristate")
+                put("state", f.state)
+            }
+            is AnimeFilter.Sort -> {
+                put("type", "sort")
+                put("values", buildJsonArray { f.values.forEach { add(JsonPrimitive(it)) } })
+                val s = f.state
+                if (s == null) {
+                    put("state", JsonNull)
+                } else {
+                    put("state", buildJsonObject {
+                        put("index", s.index)
+                        put("ascending", s.ascending)
+                    })
+                }
+            }
+            is AnimeFilter.Group<*> -> {
+                put("type", "group")
+                put("children", buildJsonArray {
+                    f.state.forEachIndexed { cIdx, child ->
+                        if (child is AnimeFilter<*>) {
+                            serializeAnimeFilter(cIdx, child)?.let { add(it) }
+                        }
+                    }
+                })
+            }
+            else -> put("type", "unknown")
+        }
+    }
+}.getOrNull()
+
+private fun applyMangaFilterPatches(list: List<*>, patches: JsonArray) {
+    patches.forEachIndexed { pos, el ->
+        val obj = el as? JsonObject ?: return@forEachIndexed
+        val idx = obj["index"]?.jsonPrimitive?.intOrNull ?: pos
+        val f = list.getOrNull(idx) as? Filter<*> ?: return@forEachIndexed
+        runCatching {
+            when (f) {
+                is Filter.Select<*> -> {
+                    val v = (obj["state"] as? JsonPrimitive)?.intOrNull ?: return@runCatching
+                    if (f.values.isNotEmpty()) f.state = v.coerceIn(0, f.values.lastIndex)
+                }
+                is Filter.Text -> {
+                    val p = obj["state"] as? JsonPrimitive ?: return@runCatching
+                    if (p is JsonNull) return@runCatching
+                    f.state = p.content
+                }
+                is Filter.CheckBox -> {
+                    val v = (obj["state"] as? JsonPrimitive)?.booleanOrNull ?: return@runCatching
+                    f.state = v
+                }
+                is Filter.TriState -> {
+                    val v = (obj["state"] as? JsonPrimitive)?.intOrNull ?: return@runCatching
+                    f.state = v.coerceIn(Filter.TriState.STATE_IGNORE, Filter.TriState.STATE_EXCLUDE)
+                }
+                is Filter.Sort -> {
+                    val raw = obj["state"]
+                    if (raw == null || raw is JsonNull) {
+                        f.state = null
+                    } else if (raw is JsonObject) {
+                        val sIdx = raw["index"]?.jsonPrimitive?.intOrNull ?: return@runCatching
+                        val asc = raw["ascending"]?.jsonPrimitive?.booleanOrNull ?: false
+                        if (f.values.isNotEmpty()) {
+                            f.state = Filter.Sort.Selection(sIdx.coerceIn(0, f.values.lastIndex), asc)
+                        }
+                    }
+                }
+                is Filter.Group<*> -> {
+                    val children = obj["children"] as? JsonArray ?: obj["state"] as? JsonArray ?: return@runCatching
+                    applyMangaFilterPatches(f.state, children)
+                }
+                else -> {}
+            }
+        }
+    }
+}
+
+private fun applyAnimeFilterPatches(list: List<*>, patches: JsonArray) {
+    patches.forEachIndexed { pos, el ->
+        val obj = el as? JsonObject ?: return@forEachIndexed
+        val idx = obj["index"]?.jsonPrimitive?.intOrNull ?: pos
+        val f = list.getOrNull(idx) as? AnimeFilter<*> ?: return@forEachIndexed
+        runCatching {
+            when (f) {
+                is AnimeFilter.Select<*> -> {
+                    val v = (obj["state"] as? JsonPrimitive)?.intOrNull ?: return@runCatching
+                    if (f.values.isNotEmpty()) f.state = v.coerceIn(0, f.values.lastIndex)
+                }
+                is AnimeFilter.Text -> {
+                    val p = obj["state"] as? JsonPrimitive ?: return@runCatching
+                    if (p is JsonNull) return@runCatching
+                    f.state = p.content
+                }
+                is AnimeFilter.CheckBox -> {
+                    val v = (obj["state"] as? JsonPrimitive)?.booleanOrNull ?: return@runCatching
+                    f.state = v
+                }
+                is AnimeFilter.TriState -> {
+                    val v = (obj["state"] as? JsonPrimitive)?.intOrNull ?: return@runCatching
+                    f.state = v.coerceIn(AnimeFilter.TriState.STATE_IGNORE, AnimeFilter.TriState.STATE_EXCLUDE)
+                }
+                is AnimeFilter.Sort -> {
+                    val raw = obj["state"]
+                    if (raw == null || raw is JsonNull) {
+                        f.state = null
+                    } else if (raw is JsonObject) {
+                        val sIdx = raw["index"]?.jsonPrimitive?.intOrNull ?: return@runCatching
+                        val asc = raw["ascending"]?.jsonPrimitive?.booleanOrNull ?: false
+                        if (f.values.isNotEmpty()) {
+                            f.state = AnimeFilter.Sort.Selection(sIdx.coerceIn(0, f.values.lastIndex), asc)
+                        }
+                    }
+                }
+                is AnimeFilter.Group<*> -> {
+                    val children = obj["children"] as? JsonArray ?: obj["state"] as? JsonArray ?: return@runCatching
+                    applyAnimeFilterPatches(f.state, children)
+                }
+                else -> {}
+            }
+        }
+    }
+}
+
 private fun searchManga(params: JsonObject): JsonObject {
     val source = requireSource(params)
     val query = params["query"]?.jsonPrimitive?.content ?: ""
     val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
+    val filterPatches = params["filters"] as? JsonArray
+    val hasFilters = filterPatches != null && filterPatches.isNotEmpty()
     val mp = runBlocking {
-        if (query.isBlank() && source is CatalogueSource) {
+        if (query.isBlank() && !hasFilters && source is CatalogueSource) {
             source.getPopularManga(page)
         } else {
-            source.getSearchManga(page, query, FilterList())
+            val filters = if (hasFilters && source is CatalogueSource) {
+                val fl = runCatching { source.getFilterList() }.getOrElse { FilterList() }
+                applyMangaFilterPatches(fl, filterPatches!!)
+                fl
+            } else {
+                FilterList()
+            }
+            source.getSearchManga(page, query, filters)
         }
     }
     return buildJsonObject {
@@ -735,13 +1139,22 @@ internal fun fetchCover(params: JsonObject): JsonObject {
 
     val maxCoverBytes = 8 * 1024 * 1024
     val client = when {
-        mangaSource is HttpSource -> mangaSource.client
-        animeSource is AnimeHttpSource -> animeSource.client
+        mangaSource is HttpSource -> mangaSource.client.newBuilder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        animeSource is AnimeHttpSource -> animeSource.client.newBuilder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
         else -> okhttp3.OkHttpClient.Builder()
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
             .build()
     }
     val srcHeaders = when {
@@ -1006,7 +1419,9 @@ private fun getCookiesRpc(params: JsonObject): JsonObject {
             for (c in list) {
                 add(buildJsonObject {
                     put("name", c.name)
+                    put("value", c.value)
                     put("domain", c.domain)
+                    put("hostOnly", c.hostOnly)
                     put("path", c.path)
                     put("expiresAt", c.expiresAt)
                     put("secure", c.secure)
@@ -1019,18 +1434,23 @@ private fun getCookiesRpc(params: JsonObject): JsonObject {
 
 private fun setCookiesRpc(params: JsonObject): JsonObject {
     val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
+    val urlHost = url.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
     val arr = params["cookies"]?.jsonArray ?: JsonArray(emptyList())
     val stored = arr.mapNotNull { el ->
         val obj = el as? JsonObject ?: return@mapNotNull null
         val name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
         val value = obj["value"]?.jsonPrimitive?.content ?: return@mapNotNull null
-        val domain = obj["domain"]?.jsonPrimitive?.content.orEmpty()
+        val rawDomain = obj["domain"]?.jsonPrimitive?.content.orEmpty().trim()
         val path = obj["path"]?.jsonPrimitive?.content.orEmpty().ifBlank { "/" }
-        val expiresAt = obj["expiresAt"]?.jsonPrimitive?.longOrNull ?: 253402300799999L
+        val rawExpires = obj["expiresAt"]?.jsonPrimitive?.longOrNull ?: 253402300799999L
+        val expiresAt = DesktopCookieJar.normalizeExpiresAt(rawExpires)
         val secure = obj["secure"]?.jsonPrimitive?.booleanOrNull ?: false
         val httpOnly = obj["httpOnly"]?.jsonPrimitive?.booleanOrNull ?: false
-        val hostOnly = obj["hostOnly"]?.jsonPrimitive?.booleanOrNull ?: !domain.startsWith(".")
-        StoredCookie(name, value, domain.removePrefix("."), hostOnly, path, expiresAt, secure, httpOnly)
+        val hostOnly = obj["hostOnly"]?.jsonPrimitive?.booleanOrNull ?: (
+            rawDomain.isEmpty() ||
+                (!rawDomain.startsWith(".") && rawDomain.equals(urlHost, ignoreCase = true))
+            )
+        StoredCookie(name, value, rawDomain.removePrefix(".").lowercase().ifBlank { urlHost }, hostOnly, path, expiresAt, secure, httpOnly)
     }
     DesktopCookieJar.setCookiesBulk(url, stored)
     return buildJsonObject {
@@ -1230,7 +1650,7 @@ private fun errorJson(id: JsonElement?, code: String, message: String): String =
 }.toString()
 
 private fun writeJson(out: java.io.PrintStream, line: String) {
-    synchronized(out) {
+    synchronized(outLock) {
         out.println(line)
         out.flush()
     }

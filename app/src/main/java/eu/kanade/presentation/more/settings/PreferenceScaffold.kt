@@ -41,12 +41,14 @@ fun PreferenceScaffold(
             PreferenceScreen(
                 items = itemsProvider(),
                 modifier = Modifier
-                    .padding(top = contentPadding.calculateTopPadding())
+                    .padding(
+                        top = contentPadding.calculateTopPadding(),
+                        bottom = contentPadding.calculateBottomPadding(),
+                    )
                     .clipToBounds(),
                 contentPadding = PaddingValues(
                     start = contentPadding.calculateStartPadding(layoutDirection),
                     end = contentPadding.calculateEndPadding(layoutDirection),
-                    bottom = contentPadding.calculateBottomPadding(),
                 ),
             )
         },

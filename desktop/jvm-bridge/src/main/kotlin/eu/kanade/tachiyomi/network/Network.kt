@@ -35,7 +35,12 @@ open class NetworkHelper(
     val defaultUserAgent: String = "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36",
 ) {
     open val client: OkHttpClient by lazy {
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 12
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
             .dns(NoxDns)
             .cookieJar(DesktopCookieJar)
             .connectTimeout(30, TimeUnit.SECONDS)
