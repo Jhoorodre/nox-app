@@ -383,7 +383,6 @@ impl AppDb {
             );
             CREATE INDEX IF NOT EXISTS idx_library_type_updated ON library_items(content_type, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_library_type_cat_title ON library_items(content_type, category, title);
-            CREATE INDEX IF NOT EXISTS idx_ext_media_pkg ON installed_extensions(media_type, pkg_name);
             CREATE INDEX IF NOT EXISTS idx_work_trackers_work ON work_trackers(work_key);",
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
@@ -398,6 +397,11 @@ impl AppDb {
         let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN converter_version INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN position_sec REAL NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN duration_sec REAL NOT NULL DEFAULT 0", []);
+        // Create index on migrated column only after ALTER TABLE succeeds on legacy DBs
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ext_media_pkg ON installed_extensions(media_type, pkg_name)",
+            [],
+        );
         // Reclassify legacy installed extensions safely by pkg_name / repo_url / ext_class
         let _ = conn.execute(
             "UPDATE installed_extensions SET media_type = 'anime'
@@ -3239,5 +3243,57 @@ mod tests {
             Some("Frieren Anime".to_string())
         );
         assert_eq!(db.lookup_library_meta_for_url("/does/not/exist"), None);
+    }
+
+    #[test]
+    fn open_migrates_legacy_db_missing_media_type_column() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("legacy.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE extension_repos (
+                    url TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    signing_key TEXT NOT NULL,
+                    added_at TEXT NOT NULL
+                );
+                CREATE TABLE installed_extensions (
+                    pkg_name TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    version_name TEXT NOT NULL,
+                    version_code INTEGER NOT NULL,
+                    apk_sha256 TEXT NOT NULL,
+                    trust_origin TEXT NOT NULL,
+                    jar_path TEXT NOT NULL,
+                    ext_class TEXT NOT NULL,
+                    repo_url TEXT NOT NULL,
+                    sources_json TEXT NOT NULL,
+                    installed_at TEXT NOT NULL
+                );
+                INSERT INTO installed_extensions VALUES (
+                    'eu.kanade.tachiyomi.animeextension.pt.demo', 'Demo Anime', '1.0', 1, 'sha', 'official',
+                    '/tmp/demo.jar', 'Demo', 'https://example.org/anime-extensoes/index.min.json', '[]', '2026-01-01T00:00:00Z'
+                );
+                CREATE TABLE reading_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    content_type TEXT NOT NULL,
+                    manga_title TEXT NOT NULL,
+                    manga_url TEXT NOT NULL,
+                    chapter_name TEXT NOT NULL,
+                    chapter_url TEXT NOT NULL,
+                    source_pkg TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    cover_url TEXT,
+                    page_index INTEGER NOT NULL DEFAULT 0,
+                    read_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+        }
+        let db = AppDb::open(&db_path).unwrap();
+        let ext = db.get_extension("eu.kanade.tachiyomi.animeextension.pt.demo").unwrap();
+        assert_eq!(ext.media_type, "anime");
     }
 }

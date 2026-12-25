@@ -333,6 +333,8 @@ fn parse_cookies_to_inject(
                     }
                 }
 
+                // Structured cookie supersedes any header-derived cookie for the same name/host/path
+                map.remove(&(name.to_string(), host.to_ascii_lowercase(), path.clone()));
                 map.insert((name.to_string(), domain.to_ascii_lowercase(), path), c);
             }
         }
