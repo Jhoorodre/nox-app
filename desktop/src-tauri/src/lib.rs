@@ -2146,6 +2146,51 @@ fn upsert_library_item(state: State<'_, AppState>, item: LibraryItemDto) -> Resu
 }
 
 #[tauri::command]
+fn find_library_duplicates(
+    state: State<'_, AppState>,
+    content_type: Option<String>,
+) -> Result<Vec<crate::db::DuplicateGroupDto>, String> {
+    let mut groups = state.db.find_library_duplicates(content_type.as_deref())?;
+    for g in &mut groups {
+        for it in &mut g.items {
+            it.cover_url = hydrate_cover_for_ui(it.cover_url.clone(), &state.cache, true);
+        }
+    }
+    Ok(groups)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn migrate_library_work(
+    state: State<'_, AppState>,
+    old_stable_id: String,
+    old_source_pkg: String,
+    old_url: String,
+    new_item: LibraryItemDto,
+    new_source_pkg: String,
+    migrate_progress: Option<bool>,
+    migrate_history: Option<bool>,
+    migrate_category: Option<bool>,
+    migrate_trackers: Option<bool>,
+    keep_old_copy: Option<bool>,
+) -> Result<Value, String> {
+    let mut clean = new_item;
+    clean.cover_url = normalize_cover_for_db(clean.cover_url, &state.cache);
+    state.db.migrate_library_work(
+        &old_stable_id,
+        &old_source_pkg,
+        &old_url,
+        &clean,
+        &new_source_pkg,
+        migrate_progress.unwrap_or(true),
+        migrate_history.unwrap_or(true),
+        migrate_category.unwrap_or(true),
+        migrate_trackers.unwrap_or(true),
+        keep_old_copy.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
 fn list_external_repos(state: State<'_, AppState>) -> Result<Vec<ExternalRepoDto>, String> {
     state.db.list_external_repos()
 }
@@ -2619,8 +2664,16 @@ async fn download_and_apply_update(
 }
 
 #[tauri::command]
-fn detect_language_smart(sample_text: String, target_lang: String) -> LanguageDetectionVerdict {
-    detect_chapter_language(&sample_text, &target_lang)
+fn detect_language_smart(
+    sample_text: String,
+    target_lang: String,
+    force_translate: Option<bool>,
+) -> LanguageDetectionVerdict {
+    crate::translation::detect_chapter_language_with_force(
+        &sample_text,
+        &target_lang,
+        force_translate.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
@@ -2669,8 +2722,16 @@ fn telegram_plan_upload(
     mode: crate::telegram::TelegramUploadMode,
     translation_succeeded: bool,
     skipped_same_language: bool,
+    topic_mode: Option<crate::telegram::TelegramTopicMode>,
+    message_thread_id: Option<i64>,
 ) -> crate::telegram::TelegramTransferPlan {
-    crate::telegram::plan_cloud_upload(mode, translation_succeeded, skipped_same_language)
+    crate::telegram::plan_cloud_upload_with_topic(
+        mode,
+        translation_succeeded,
+        skipped_same_language,
+        topic_mode.unwrap_or(crate::telegram::TelegramTopicMode::Manual),
+        message_thread_id,
+    )
 }
 
 #[tauri::command]
@@ -2717,7 +2778,54 @@ fn ocr_export_cbz(
     pages: Vec<(String, String)>,
     dest_path: String,
 ) -> Result<u64, String> {
-    state.ocr.export_cbz_base64(pages, &dest_path)
+    let resolved = resolve_managed_cbz_path(&state.data_root, &dest_path)?;
+    state.ocr.export_cbz_base64(pages, &resolved.to_string_lossy())
+}
+
+#[tauri::command]
+fn ocr_export_cbz_managed(
+    state: State<'_, AppState>,
+    pages: Vec<(String, String)>,
+    file_name: String,
+) -> Result<Value, String> {
+    let resolved = resolve_managed_cbz_path(&state.data_root, &file_name)?;
+    let bytes = state.ocr.export_cbz_base64(pages, &resolved.to_string_lossy())?;
+    Ok(json!({ "bytes": bytes, "path": resolved.to_string_lossy() }))
+}
+
+fn resolve_managed_cbz_path(data_root: &std::path::Path, raw: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw.trim();
+    let cfg = crate::storage::load_config(data_root);
+    let tr_dir = crate::storage::effective_downloads_root(&cfg).join("translations");
+    let use_managed = trimmed.is_empty()
+        || trimmed.starts_with("/tmp/")
+        || (!trimmed.contains('/') && !trimmed.contains('\\'));
+    let path = if use_managed {
+        let base_name = std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("nox_chapter_traduzido.cbz");
+        let sanitized: String = base_name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ') { c } else { '_' })
+            .collect();
+        let final_name = if sanitized.to_ascii_lowercase().ends_with(".cbz") {
+            sanitized
+        } else {
+            format!("{sanitized}.cbz")
+        };
+        std::fs::create_dir_all(&tr_dir)
+            .map_err(|e| format!("Falha criando pasta de traduções {}: {e}", tr_dir.display()))?;
+        tr_dir.join(final_name)
+    } else {
+        let p = std::path::PathBuf::from(trimmed);
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        p
+    };
+    Ok(path)
 }
 
 #[tauri::command]
@@ -2726,8 +2834,14 @@ fn ocr_detect_language(
     sample_text: String,
     target_lang: String,
     hint_lang: Option<String>,
+    force_translate: Option<bool>,
 ) -> nox_core_ocr::LanguageVerdict {
-    state.ocr.detect_language(&sample_text, &target_lang, hint_lang.as_deref())
+    state.ocr.detect_language(
+        &sample_text,
+        &target_lang,
+        hint_lang.as_deref(),
+        force_translate.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
@@ -3421,6 +3535,8 @@ pub fn run() {
             list_library,
             upsert_library_item,
             remove_library_item,
+            find_library_duplicates,
+            migrate_library_work,
             record_reading_history,
             list_reading_history,
             delete_history_item,
@@ -3484,6 +3600,7 @@ pub fn run() {
             ocr_translate_batch,
             ocr_render_page,
             ocr_export_cbz,
+            ocr_export_cbz_managed,
             ocr_detect_language,
             verify_backup_file,
             nox_sync_overview,

@@ -95,6 +95,11 @@
   let prefAutoPlayNext = $state(true);
   let prefProgressThreshold = $state(0.85);
   let autoAdvancedForUrl = $state('');
+  let aspectMode = $state('auto');
+  let debandOn = $state(false);
+  let subDelaySec = $state(0);
+  let showExtraControls = $state(false);
+  let extSubPath = $state('');
 
   $effect(() => {
     invoke<Record<string, string>>('get_all_app_settings')
@@ -378,6 +383,28 @@
     status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_hwdec', value: mode });
   }
 
+  async function setAspect(mode: string) {
+    aspectMode = mode;
+    const val = mode === 'auto' ? '-1' : mode;
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_aspect', value: val });
+  }
+
+  async function toggleDeband() {
+    debandOn = !debandOn;
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_deband', value: debandOn ? 'yes' : 'no' });
+  }
+
+  async function adjustSubDelay(delta: number) {
+    subDelaySec = delta === 0 ? 0 : +(subDelaySec + delta).toFixed(2);
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_sub_delay', value: String(subDelaySec) });
+  }
+
+  async function addExternalSub() {
+    if (!extSubPath.trim()) return;
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'add_sub', value: extSubPath.trim() });
+    extSubPath = '';
+  }
+
   function toggleFullscreen() {
     if (!document.fullscreenElement) playerRoot?.requestFullscreen?.().catch(() => {});
     else document.exitFullscreen?.().catch(() => {});
@@ -550,6 +577,11 @@
           <Icon name={status.paused ? 'play' : 'pause'} size={22} />
         </button>
         <button type="button" class="icon-btn" onclick={() => seekDelta(10)} title="+10s">+10</button>
+        {#if prefSkipIntro}
+          <button type="button" class="btn btn-tonal btn-sm" onclick={() => seekDelta(prefIntroLen)} title="Pular abertura">
+            +{prefIntroLen}s
+          </button>
+        {/if}
         {#if hasNextEp}
           <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx - 1])} title="Próximo episódio">
             <Icon name="skipNext" />
@@ -638,10 +670,44 @@
           />
         {/if}
 
+        <button type="button" class="icon-btn" onclick={() => (showExtraControls = !showExtraControls)} title="Mais ajustes de vídeo e legenda" aria-label="Mais ajustes de vídeo e legenda">
+          <Icon name="settings" size={18} />
+        </button>
+
         <button type="button" class="icon-btn" onclick={toggleFullscreen} title="Tela cheia (F)">
           <Icon name="fullscreen" />
         </button>
       </div>
+      {#if showExtraControls}
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(12,8,20,0.92);border:1px solid rgba(147,51,234,0.35)">
+          <NoxSelect
+            compact
+            minWidth="92px"
+            ariaLabel="Proporção"
+            value={aspectMode}
+            options={[
+              { value: 'auto', label: 'Auto' },
+              { value: '16:9', label: '16:9' },
+              { value: '4:3', label: '4:3' },
+              { value: '21:9', label: '21:9' },
+            ]}
+            onchange={(v) => setAspect(String(v))}
+          />
+          <button type="button" class="btn btn-sm {debandOn ? 'btn-primary' : 'btn-tonal'}" onclick={toggleDeband}>
+            Debanding: {debandOn ? 'Ligado' : 'Off'}
+          </button>
+          <div style="display:flex;gap:4px;align-items:center;font-size:12px">
+            <span style="opacity:0.8">Leg. atraso: {subDelaySec.toFixed(1)}s</span>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(-0.5)}>-0.5s</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(0)}>0</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(0.5)}>+0.5s</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex:1;min-width:200px">
+            <input class="nox-input" style="height:28px;font-size:12px;flex:1" placeholder="Caminho de legenda externa (.srt/.ass/.vtt)" bind:value={extSubPath} onkeydown={(e) => e.key === 'Enter' && addExternalSub()} />
+            <button type="button" class="btn btn-tonal btn-sm" onclick={addExternalSub}>Carregar</button>
+          </div>
+        </div>
+      {/if}
     </div>
   </div>
 </div>

@@ -1120,6 +1120,161 @@ impl AppDb {
         Ok(out)
     }
 
+    pub fn find_library_duplicates(&self, content_type: Option<&str>) -> Result<Vec<DuplicateGroupDto>, String> {
+        let items = self.list_library_items(content_type)?;
+        let mut groups: std::collections::BTreeMap<(String, String), Vec<LibraryItemDto>> = std::collections::BTreeMap::new();
+        for it in items {
+            let norm: String = it
+                .title
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if norm.is_empty() {
+                continue;
+            }
+            groups.entry((it.content_type.clone(), norm)).or_default().push(it);
+        }
+        Ok(groups
+            .into_iter()
+            .filter(|(_, list)| list.len() > 1)
+            .map(|((ct, norm), list)| DuplicateGroupDto {
+                content_type: ct,
+                normalized_title: norm,
+                items: list,
+            })
+            .collect())
+    }
+
+    pub fn migrate_library_work(
+        &self,
+        old_stable_id: &str,
+        old_source_pkg: &str,
+        old_url: &str,
+        new_item: &LibraryItemDto,
+        new_source_pkg: &str,
+        migrate_progress: bool,
+        migrate_history: bool,
+        migrate_category: bool,
+        migrate_trackers: bool,
+        keep_old_copy: bool,
+    ) -> Result<serde_json::Value, String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| format!("Erro iniciando transação de migração: {e}"))?;
+
+        let old_row: Option<(String, i64, i64, i64)> = tx
+            .query_row(
+                "SELECT category, favorite, chapters_read, chapters_total FROM library_items WHERE stable_id=?1",
+                params![old_stable_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .ok();
+        let (old_cat, old_fav, old_read, old_total) = old_row
+            .unwrap_or_else(|| ("Default".into(), 1, new_item.chapters_read, new_item.chapters_total));
+        let final_cat = if migrate_category { old_cat } else { new_item.category.clone() };
+        let final_read = if migrate_progress { old_read.max(new_item.chapters_read) } else { new_item.chapters_read };
+        let final_total = new_item.chapters_total.max(if migrate_progress { old_total } else { 0 });
+
+        tx.execute(
+            "INSERT INTO library_items (
+                stable_id, content_type, source_id, url, title, author, cover_url,
+                category, favorite, chapters_read, chapters_total, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            ON CONFLICT(stable_id) DO UPDATE SET
+                title=?5, author=?6, cover_url=?7, category=?8, favorite=?9,
+                chapters_read=?10, chapters_total=?11, updated_at=?12",
+            params![
+                new_item.stable_id,
+                new_item.content_type,
+                new_item.source_id,
+                new_item.url,
+                new_item.title,
+                new_item.author,
+                new_item.cover_url,
+                final_cat,
+                old_fav,
+                final_read,
+                final_total,
+                now,
+            ],
+        )
+        .map_err(|e| format!("Erro gravando obra migrada: {e}"))?;
+
+        let mut progress_migrated = 0usize;
+        if migrate_progress {
+            progress_migrated = tx
+                .execute(
+                    "INSERT OR REPLACE INTO chapter_progress (
+                        content_type, source_pkg, manga_url, chapter_url, chapter_name,
+                        page_index, position_sec, duration_sec, completed, read_at
+                    )
+                    SELECT content_type, ?4, ?5, chapter_url, chapter_name,
+                           page_index, position_sec, duration_sec, completed, read_at
+                    FROM chapter_progress
+                    WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3",
+                    params![new_item.content_type, old_source_pkg, old_url, new_source_pkg, new_item.url],
+                )
+                .map_err(|e| format!("Erro migrando progresso: {e}"))?;
+            if !keep_old_copy && (old_source_pkg != new_source_pkg || old_url != new_item.url) {
+                let _ = tx.execute(
+                    "DELETE FROM chapter_progress WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3",
+                    params![new_item.content_type, old_source_pkg, old_url],
+                );
+            }
+        }
+
+        let mut history_migrated = 0usize;
+        if migrate_history {
+            history_migrated = tx
+                .execute(
+                    "UPDATE reading_history
+                     SET source_pkg=?4, source_id=?5, manga_url=?6, manga_title=?7, cover_url=COALESCE(?8, cover_url)
+                     WHERE content_type=?1 AND source_pkg=?2 AND manga_url=?3",
+                    params![
+                        new_item.content_type,
+                        old_source_pkg,
+                        old_url,
+                        new_source_pkg,
+                        new_item.source_id.to_string(),
+                        new_item.url,
+                        new_item.title,
+                        new_item.cover_url,
+                    ],
+                )
+                .map_err(|e| format!("Erro migrando histórico: {e}"))?;
+        }
+
+        let mut trackers_migrated = 0usize;
+        if migrate_trackers && old_stable_id != new_item.stable_id {
+            trackers_migrated = tx
+                .execute(
+                    "UPDATE OR IGNORE work_trackers SET work_key=?2, updated_at=?3 WHERE work_key=?1",
+                    params![old_stable_id, new_item.stable_id, now],
+                )
+                .map_err(|e| format!("Erro migrando trackers: {e}"))?;
+        }
+
+        if !keep_old_copy && old_stable_id != new_item.stable_id {
+            tx.execute("DELETE FROM library_items WHERE stable_id=?1", params![old_stable_id])
+                .map_err(|e| format!("Erro removendo obra original: {e}"))?;
+        }
+
+        tx.commit().map_err(|e| format!("Erro confirmando migração: {e}"))?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "newStableId": new_item.stable_id,
+            "keptOldCopy": keep_old_copy,
+            "progressMigrated": progress_migrated,
+            "historyMigrated": history_migrated,
+            "trackersMigrated": trackers_migrated,
+            "categoryPreserved": final_cat,
+        }))
+    }
+
     pub fn upsert_external_repo(&self, repo: &ExternalRepoDto) -> Result<(), String> {
         let now = chrono::Utc::now().to_rfc3339();
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
@@ -1530,6 +1685,14 @@ pub struct LibraryItemDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DuplicateGroupDto {
+    pub content_type: String,
+    pub normalized_title: String,
+    pub items: Vec<LibraryItemDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExternalRepoDto {
     pub id: String,
     pub name: String,
@@ -1606,6 +1769,114 @@ mod tests {
         assert!(is_extension_update_available(1500010, "15.10", 1600001, "16.1"));
         // Downgrade never triggers update
         assert!(!is_extension_update_available(1600008, "16.8", 1600007, "16.7"));
+    }
+
+    #[test]
+    fn migrate_library_work_preserves_progress_history_categories_and_trackers() {
+        let tmp = TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("nox_mig.db")).unwrap();
+        let old_item = LibraryItemDto {
+            stable_id: "manga:100:/solo".into(),
+            content_type: "manga".into(),
+            source_id: 100,
+            url: "/solo".into(),
+            title: "Solo Leveling!".into(),
+            author: Some("Chugong".into()),
+            cover_url: Some("https://old/cover.jpg".into()),
+            category: "Lendo".into(),
+            favorite: true,
+            chapters_read: 42,
+            chapters_total: 100,
+            updated_at: "2026-12-25T00:00:00Z".into(),
+        };
+        db.upsert_library_item(&old_item).unwrap();
+        db.upsert_library_item(&LibraryItemDto {
+            stable_id: "manga:200:/solo-dup".into(),
+            content_type: "manga".into(),
+            source_id: 200,
+            url: "/solo-dup".into(),
+            title: "solo leveling".into(),
+            author: None,
+            cover_url: None,
+            category: "Default".into(),
+            favorite: true,
+            chapters_read: 0,
+            chapters_total: 50,
+            updated_at: "2026-12-25T00:00:00Z".into(),
+        }).unwrap();
+        let dups = db.find_library_duplicates(Some("manga")).unwrap();
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].normalized_title, "solo leveling");
+        assert_eq!(dups[0].items.len(), 2);
+
+        db.upsert_chapter_progress(&ChapterProgressDto {
+            content_type: "manga".into(),
+            source_pkg: "pkg.old".into(),
+            manga_url: "/solo".into(),
+            chapter_url: "/c42".into(),
+            chapter_name: "Cap 42".into(),
+            page_index: 9,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            completed: true,
+            read_at: "2026-12-25T01:00:00Z".into(),
+        }).unwrap();
+        db.record_history(&HistoryEntryDto {
+            content_type: "manga".into(),
+            manga_title: "Solo Leveling!".into(),
+            manga_url: "/solo".into(),
+            chapter_name: "Cap 42".into(),
+            chapter_url: "/c42".into(),
+            source_pkg: "pkg.old".into(),
+            source_id: "100".into(),
+            cover_url: Some("https://old/cover.jpg".into()),
+            page_index: 9,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            read_at: "2026-12-25T01:00:00Z".into(),
+        }).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO work_trackers (id, work_key, service_id, remote_title, remote_id, status, progress, total_units, score, started_at, finished_at, updated_at)
+                 VALUES ('t1', 'manga:100:/solo', 'anilist', 'Solo Leveling', '105398', 'reading', 42, 200, 9.0, '', '', '2026-12-25T00:00:00Z')",
+                [],
+            ).unwrap();
+        }
+        let target = LibraryItemDto {
+            stable_id: "manga:300:/new-solo".into(),
+            content_type: "manga".into(),
+            source_id: 300,
+            url: "/new-solo".into(),
+            title: "Solo Leveling".into(),
+            author: Some("Chugong".into()),
+            cover_url: Some("https://new/cover.jpg".into()),
+            category: "Default".into(),
+            favorite: true,
+            chapters_read: 0,
+            chapters_total: 200,
+            updated_at: "2026-12-25T02:00:00Z".into(),
+        };
+        let res = db.migrate_library_work(
+            "manga:100:/solo", "pkg.old", "/solo", &target, "pkg.new",
+            true, true, true, true, false,
+        ).unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["progressMigrated"], 1);
+        assert_eq!(res["historyMigrated"], 1);
+        assert_eq!(res["trackersMigrated"], 1);
+        assert_eq!(res["categoryPreserved"], "Lendo");
+
+        let lib = db.list_library_items(Some("manga")).unwrap();
+        assert!(!lib.iter().any(|x| x.stable_id == "manga:100:/solo"));
+        let mig = lib.iter().find(|x| x.stable_id == "manga:300:/new-solo").unwrap();
+        assert_eq!(mig.category, "Lendo");
+        assert_eq!(mig.chapters_read, 42);
+        let prog = db.get_chapter_progress("manga", "pkg.new", "/new-solo", "/c42").unwrap().unwrap();
+        assert_eq!(prog.page_index, 9);
+        let hist = db.list_history(Some("manga")).unwrap();
+        assert_eq!(hist[0].source_pkg, "pkg.new");
+        assert_eq!(hist[0].manga_url, "/new-solo");
     }
 
     #[test]

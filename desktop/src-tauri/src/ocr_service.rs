@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use nox_core_ocr::{
-    detect_language_progressive, export_translated_cbz, render_translated_page,
+    detect_language_progressive_with_force, export_translated_cbz, render_translated_page,
     translate_batch_ultra, LanguageVerdict, PpOcrEngine, TextRegion, TranslationRequest,
     TranslationResult,
 };
@@ -195,7 +195,8 @@ impl DesktopOcrService {
         sample_text: &str,
         target_lang: &str,
         hint_lang: Option<&str>,
+        force_translate: bool,
     ) -> LanguageVerdict {
-        detect_language_progressive(sample_text, target_lang, hint_lang)
+        detect_language_progressive_with_force(sample_text, target_lang, hint_lang, force_translate)
     }
 }

@@ -238,6 +238,140 @@
   let historyCtxItem = $state<HistoryEntry | null>(null);
   let historyScrollTop = 0;
 
+  // R4 Library Duplicates & Source Migration state
+  let showDuplicatesModal = $state(false);
+  let dupLoading = $state(false);
+  let duplicateGroups = $state<Array<{ contentType: string; normalizedTitle: string; items: LibraryItem[] }>>([]);
+  let libCtxItem = $state<LibraryItem | null>(null);
+
+  let migrateSourceWork = $state<LibraryItem | null>(null);
+  let migrateQuery = $state('');
+  let migrateLoading = $state(false);
+  let migrateResults = $state<Array<{ extPkg: string; sourceId: string; sourceName: string; mediaType: string; item: any }>>([]);
+  let migrateTarget = $state<{ extPkg: string; sourceId: string; sourceName: string; mediaType: string; item: any } | null>(null);
+  let migrateOpts = $state({
+    progress: true,
+    history: true,
+    category: true,
+    trackers: true,
+    keepOldCopy: false,
+  });
+
+  function resolveExtPkgForItem(item: LibraryItem): string {
+    const mt = item.contentType || 'manga';
+    const match = installed.find((ex) => (ex.mediaType || 'manga') === mt && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
+    return match?.pkgName || String(item.sourceId || 'local');
+  }
+
+  function resolveSourceName(sourceId: number | string, contentType = 'manga'): string {
+    const sid = String(sourceId);
+    const match = installed.find((ex) => (ex.mediaType || 'manga') === contentType && ex.sources.some((s) => String(s.id) === sid));
+    return match?.sources.find((s) => String(s.id) === sid)?.name || match?.name || `Fonte ${sid}`;
+  }
+
+  async function openDuplicatesScan() {
+    showDuplicatesModal = true;
+    dupLoading = true;
+    try {
+      duplicateGroups = await invoke('find_library_duplicates', { contentType: null });
+    } catch (e) {
+      duplicateGroups = [];
+      notify(typeof e === 'string' ? e : 'Erro ao buscar duplicados.', 'err');
+    } finally {
+      dupLoading = false;
+    }
+  }
+
+  function startMigrateForWork(item: LibraryItem) {
+    migrateSourceWork = item;
+    migrateQuery = item.title;
+    migrateResults = [];
+    migrateTarget = null;
+    activeSourceId = '';
+    activeTab = 'browse';
+    browseTab = 'migrate';
+    runMigrateSearch();
+  }
+
+  async function runMigrateSearch() {
+    if (!migrateSourceWork || !migrateQuery.trim()) return;
+    const mt = migrateSourceWork.contentType || 'manga';
+    const candidates = installed.filter((ex) => (ex.mediaType || 'manga') === mt);
+    migrateLoading = true;
+    migrateResults = [];
+    const found: typeof migrateResults = [];
+    try {
+      for (const ext of candidates) {
+        const src = ext.sources[0];
+        if (!src) continue;
+        if (String(src.id) === String(migrateSourceWork.sourceId)) continue;
+        try {
+          if (mt === 'novel' || ext.extClass === 'novel-js') {
+            const res: any = await invoke('novel_search', { pluginUrl: ext.repoUrl || '', site: src.baseUrl || '', query: migrateQuery.trim(), page: 1 });
+            for (const it of (res?.novels ?? []).slice(0, 6)) {
+              found.push({ extPkg: ext.pkgName, sourceId: String(src.id), sourceName: src.name || ext.name, mediaType: mt, item: it });
+            }
+          } else if (mt === 'anime') {
+            const res: any = await invoke('anime_search', { pkgName: ext.pkgName, sourceId: String(src.id), query: migrateQuery.trim(), page: 1 });
+            for (const it of (res?.animes ?? []).slice(0, 6)) {
+              found.push({ extPkg: ext.pkgName, sourceId: String(src.id), sourceName: src.name || ext.name, mediaType: mt, item: it });
+            }
+          } else {
+            const res: any = await invoke('search_manga', { pkgName: ext.pkgName, sourceId: String(src.id), query: migrateQuery.trim(), page: 1 });
+            for (const it of (res?.mangas ?? []).slice(0, 6)) {
+              found.push({ extPkg: ext.pkgName, sourceId: String(src.id), sourceName: src.name || ext.name, mediaType: mt, item: it });
+            }
+          }
+        } catch {}
+      }
+      migrateResults = found;
+    } finally {
+      migrateLoading = false;
+    }
+  }
+
+  async function confirmMigrateWork() {
+    if (!migrateSourceWork || !migrateTarget) return;
+    const oldItem = migrateSourceWork;
+    const tgt = migrateTarget;
+    const mt = oldItem.contentType || 'manga';
+    const newItem: LibraryItem = {
+      stableId: `${mt}:${tgt.sourceId}:${tgt.item.url}`,
+      contentType: mt,
+      sourceId: Number(tgt.sourceId) || 0,
+      url: tgt.item.url,
+      title: tgt.item.title || oldItem.title,
+      author: tgt.item.author || oldItem.author || null,
+      coverUrl: tgt.item.thumbnailUrl || tgt.item.cover || oldItem.coverUrl || null,
+      category: oldItem.category || 'Default',
+      favorite: true,
+      chaptersRead: oldItem.chaptersRead,
+      chaptersTotal: oldItem.chaptersTotal,
+    };
+    try {
+      await invoke('migrate_library_work', {
+        oldStableId: oldItem.stableId,
+        oldSourcePkg: resolveExtPkgForItem(oldItem),
+        oldUrl: oldItem.url,
+        newItem,
+        newSourcePkg: tgt.extPkg,
+        migrateProgress: migrateOpts.progress,
+        migrateHistory: migrateOpts.history,
+        migrateCategory: migrateOpts.category,
+        migrateTrackers: migrateOpts.trackers,
+        keepOldCopy: migrateOpts.keepOldCopy,
+      });
+      libraryItems = await invoke<LibraryItem[]>('list_library', { contentType: null });
+      historyItems = await invoke<HistoryEntry[]>('list_history', { contentType: null }).catch(() => historyItems);
+      notify(`"${oldItem.title}" migrado para ${tgt.sourceName}!`, 'ok');
+      migrateTarget = null;
+      migrateSourceWork = null;
+      migrateResults = [];
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro ao migrar obra.', 'err');
+    }
+  }
+
   function activeNovelPluginUrl(): string {
     const ext = installed.find((e) => e.pkgName === activeExtPkg)
       || installed.find((e) => (e.mediaType || 'manga') === 'novel' && e.sources.some((s) => s.id === activeSourceId));
@@ -874,10 +1008,12 @@
         appLocked = true;
       }
     }, 15000);
+    const onOpenDuplicates = () => { openDuplicatesScan(); };
     window.addEventListener('nox-library-pref-changed', onLibPref);
     window.addEventListener('nox-perf-changed', onPerfPref);
     window.addEventListener('nox-downloads-pref-changed', onDlPref);
     window.addEventListener('nox-tracking-pref-changed', onTrackPref);
+    window.addEventListener('nox-open-duplicates', onOpenDuplicates);
     window.addEventListener('pointerdown', markActivity, { passive: true });
     window.addEventListener('keydown', markActivity, { passive: true });
 
@@ -893,6 +1029,7 @@
       window.removeEventListener('nox-perf-changed', onPerfPref);
       window.removeEventListener('nox-downloads-pref-changed', onDlPref);
       window.removeEventListener('nox-tracking-pref-changed', onTrackPref);
+      window.removeEventListener('nox-open-duplicates', onOpenDuplicates);
       window.removeEventListener('pointerdown', markActivity);
       window.removeEventListener('keydown', markActivity);
     };
@@ -1931,6 +2068,9 @@
             {/if}
           </div>
           {#if filteredLibrary.length > 0}
+            <button type="button" class="btn btn-tonal" onclick={openDuplicatesScan} title="Buscar obras duplicadas na biblioteca">
+              <Icon name="search" size={16} /> <span>Duplicados</span>
+            </button>
             <button class="btn btn-tonal" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
               <Icon name="folder" size={16} /> <span>{t.localFolder}</span>
             </button>
@@ -1964,7 +2104,7 @@
           <div class={libDisplayMode === 'list' ? 'chapter-list' : 'media-grid'} style={libDisplayMode !== 'list' && libGridColumns > 0 ? `grid-template-columns:repeat(${libGridColumns},minmax(0,1fr))` : ''}>
             {#each filteredLibrary.slice(0, visibleLibCount) as item (item.stableId)}
               {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
-              <button class={libDisplayMode === 'list' ? 'chapter-row history-clickable' : 'media-card'} onclick={() => {
+              <button class={libDisplayMode === 'list' ? 'chapter-row history-clickable' : 'media-card'} oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => {
                 pushNavHistory();
                 const itemMedia = item.contentType || mediaTab || 'manga';
                 const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
@@ -2495,11 +2635,71 @@
           {/if}
 
         {:else if browseTab === 'migrate'}
-          <div class="empty-state">
-            <div class="empty-icon-ring"><Icon name="swap" size={32} /></div>
-            <h3>{t.migrate}</h3>
-            <p>Adicione obras à sua biblioteca para migrá-las entre fontes mantendo histórico e progresso.</p>
-          </div>
+          {#if libraryItems.length === 0}
+            <div class="empty-state">
+              <div class="empty-icon-ring"><Icon name="swap" size={32} /></div>
+              <h3>{t.migrate}</h3>
+              <p>Adicione obras à sua biblioteca para migrá-las entre fontes mantendo histórico e progresso.</p>
+            </div>
+          {:else if !migrateSourceWork}
+            <div style="display:flex;flex-direction:column;gap:12px">
+              <div class="setting-sub">Selecione uma obra da sua biblioteca para buscar em outras fontes instaladas e migrar preservando histórico, progresso e categorias.</div>
+              <div class="chapter-list">
+                {#each libraryItems as item (item.stableId)}
+                  <button type="button" class="chapter-row history-clickable" onclick={() => startMigrateForWork(item)}>
+                    <div style="width:42px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
+                      {#if coverDisplaySrc(item.coverUrl, true)}
+                        <img src={coverDisplaySrc(item.coverUrl, true)} alt={item.title} style="width:100%;height:100%;object-fit:cover" />
+                      {:else}
+                        {item.title.slice(0, 1).toUpperCase()}
+                      {/if}
+                    </div>
+                    <div style="flex:1;min-width:0;text-align:start">
+                      <strong>{item.title}</strong>
+                      <div style="font-size:12px;color:var(--text-dim)">{resolveSourceName(item.sourceId, item.contentType)} · {item.contentType.toUpperCase()} · {item.category || 'Default'}</div>
+                    </div>
+                    <span class="btn btn-tonal btn-sm">Migrar</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {:else}
+            <div style="display:flex;flex-direction:column;gap:12px">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <button type="button" class="btn btn-ghost btn-sm" onclick={() => { migrateSourceWork = null; migrateResults = []; }}>
+                  <Icon name="back" size={16} /> Trocar obra
+                </button>
+                <div style="font-weight:700">Migrando: {migrateSourceWork.title}</div>
+                <span class="setting-sub">({resolveSourceName(migrateSourceWork.sourceId, migrateSourceWork.contentType)})</span>
+              </div>
+              <div class="toolbar-row">
+                <div class="search-box">
+                  <Icon name="search" size={18} />
+                  <input type="text" placeholder="Termo de busca nas fontes destino..." bind:value={migrateQuery} onkeydown={(e) => e.key === 'Enter' && runMigrateSearch()} />
+                </div>
+                <button type="button" class="btn btn-primary" disabled={migrateLoading} onclick={runMigrateSearch}>
+                  {migrateLoading ? 'Buscando...' : 'Buscar nas fontes'}
+                </button>
+              </div>
+              {#if migrateLoading}
+                <StatusState mode="loading" title="Buscando alternativas..." message="Consultando fontes instaladas compatíveis." />
+              {:else if migrateResults.length === 0}
+                <StatusState mode="empty" icon="search" title="Nenhum resultado encontrado" message="Instale outra extensão compatível ou ajuste o termo de busca." onRetry={runMigrateSearch} />
+              {:else}
+                <div class="chapter-list">
+                  {#each migrateResults as mr (`${mr.sourceId}:${mr.item.url}`)}
+                    <button type="button" class="chapter-row history-clickable" onclick={() => (migrateTarget = mr)}>
+                      <div style="flex:1;min-width:0;text-align:start">
+                        <strong>{mr.item.title}</strong>
+                        <div style="font-size:12px;color:var(--text-dim)">{mr.sourceName}</div>
+                      </div>
+                      <span class="btn btn-primary btn-sm">Selecionar</span>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
 
         {:else if browseTab === 'feed'}
           <div class="empty-state" style="min-height:260px">
@@ -3137,12 +3337,100 @@
   {/if}
 
   {#if showShowcaseModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;overflow-y:auto;z-index:110;background:rgba(4,2,10,0.96)">
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;overflow-y:auto;z-index:120;background:#090512">
       <div class="modal-card" style="width:min(1160px,96%);max-height:92%;overflow-y:auto;background:#110a1e">
         <ProfileShowcaseView
           onBack={() => (showShowcaseModal = false)}
           onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
         />
+      </div>
+    </div>
+  {/if}
+
+  {#if libCtxItem}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" onclick={() => (libCtxItem = null)}>
+      <div class="modal-card" style="max-width:340px;display:flex;flex-direction:column;gap:8px" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h3 style="margin:0;font-size:1rem">{libCtxItem.title}</h3>
+          <button type="button" class="icon-btn" aria-label="Fechar" onclick={() => (libCtxItem = null)}><Icon name="close" size={16} /></button>
+        </div>
+        <button type="button" class="btn btn-primary" onclick={() => {
+          const item = libCtxItem!;
+          libCtxItem = null;
+          const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === (item.contentType || 'manga') && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
+          if (matchExt) { activeExtPkg = matchExt.pkgName; activeSourceId = String(item.sourceId); activeSourceName = resolveSourceName(item.sourceId, item.contentType); }
+          selectedWork = item; activeTab = 'browse'; if (matchExt) openWorkDetails(item);
+        }}>Abrir detalhes</button>
+        <button type="button" class="btn btn-tonal" onclick={() => { const it = libCtxItem!; libCtxItem = null; startMigrateForWork(it); }}>Migrar de fonte</button>
+        <button type="button" class="btn btn-tonal" onclick={() => { libCtxItem = null; openDuplicatesScan(); }}>Buscar duplicados</button>
+        <button type="button" class="btn btn-danger" onclick={async () => {
+          const it = libCtxItem!; libCtxItem = null;
+          await invoke('remove_library_item', { stableId: it.stableId }).catch(() => {});
+          libraryItems = await invoke<LibraryItem[]>('list_library', { contentType: null });
+          notify('Removido da biblioteca.');
+        }}>Remover da biblioteca</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if showDuplicatesModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" onclick={() => (showDuplicatesModal = false)}>
+      <div class="modal-card" style="width:min(680px,94vw);max-height:84vh;overflow:auto;display:flex;flex-direction:column;gap:12px" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h3 style="margin:0">Obras duplicadas na biblioteca</h3>
+          <button type="button" class="icon-btn" aria-label="Fechar" onclick={() => (showDuplicatesModal = false)}><Icon name="close" size={18} /></button>
+        </div>
+        {#if dupLoading}
+          <div class="setting-sub">Analisando biblioteca...</div>
+        {:else if duplicateGroups.length === 0}
+          <div class="empty-state" style="min-height:140px">
+            <h3>Nenhuma duplicata encontrada</h3>
+            <p>Todas as obras na sua biblioteca possuem títulos distintos por tipo de mídia.</p>
+          </div>
+        {:else}
+          {#each duplicateGroups as grp (`${grp.contentType}:${grp.normalizedTitle}`)}
+            <div class="surface-card" style="padding:12px;display:flex;flex-direction:column;gap:8px">
+              <div style="font-weight:700">{grp.normalizedTitle} <span class="setting-sub">({grp.contentType} · {grp.items.length} cópias)</span></div>
+              {#each grp.items as dupItem (dupItem.stableId)}
+                <div style="display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap">
+                  <div>
+                    <strong>{dupItem.title}</strong>
+                    <div class="setting-sub">{resolveSourceName(dupItem.sourceId, dupItem.contentType)} · {dupItem.chaptersRead}/{dupItem.chaptersTotal}</div>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button type="button" class="btn btn-tonal btn-sm" onclick={() => { showDuplicatesModal = false; startMigrateForWork(dupItem); }}>Migrar</button>
+                    <button type="button" class="btn btn-danger btn-sm" onclick={async () => {
+                      await invoke('remove_library_item', { stableId: dupItem.stableId }).catch(() => {});
+                      libraryItems = await invoke<LibraryItem[]>('list_library', { contentType: null });
+                      openDuplicatesScan();
+                    }}>Remover</button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if migrateTarget && migrateSourceWork}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" onclick={() => (migrateTarget = null)}>
+      <div class="modal-card" style="width:min(480px,92vw);display:flex;flex-direction:column;gap:12px" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h3 style="margin:0">Confirmar migração</h3>
+          <button type="button" class="icon-btn" aria-label="Fechar" onclick={() => (migrateTarget = null)}><Icon name="close" size={18} /></button>
+        </div>
+        <div class="setting-sub">Migrar <strong>{migrateSourceWork.title}</strong> → <strong>{migrateTarget.item.title}</strong> ({migrateTarget.sourceName})</div>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.progress} /> Preservar progresso de capítulos</label>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.history} /> Preservar histórico</label>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.category} /> Preservar categoria ({migrateSourceWork.category || 'Default'})</label>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.trackers} /> Preservar trackers vinculados</label>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" bind:checked={migrateOpts.keepOldCopy} /> Manter cópia na fonte original</label>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" class="btn btn-ghost" onclick={() => (migrateTarget = null)}>Cancelar</button>
+          <button type="button" class="btn btn-primary" onclick={confirmMigrateWork}>Migrar agora</button>
+        </div>
       </div>
     </div>
   {/if}

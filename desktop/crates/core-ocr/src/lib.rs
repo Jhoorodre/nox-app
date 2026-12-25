@@ -5,7 +5,7 @@ pub mod renderer;
 pub mod translator;
 
 pub use cbz::export_translated_cbz;
-pub use lang::{detect_language_progressive, normalize_lang, LanguageDecision, LanguageVerdict};
+pub use lang::{detect_language_progressive, detect_language_progressive_with_force, normalize_lang, LanguageDecision, LanguageVerdict};
 pub use ppocr::{load_ppocr_dict, PpOcrEngine};
 pub use renderer::{render_translated_page, TextRegion};
 pub use translator::{translate_batch_ultra, TranslationRequest, TranslationResult};

@@ -37,6 +37,22 @@ pub fn normalize_lang_code(raw: &str) -> String {
 /// Zero-network local language classifier used to skip redundant OCR/translation when
 /// content is already in the user's target language (`SKIPPED_SAME_LANGUAGE`).
 pub fn detect_chapter_language(sample_text: &str, target_lang_raw: &str) -> LanguageDetectionVerdict {
+    detect_chapter_language_with_force(sample_text, target_lang_raw, false)
+}
+
+pub fn detect_chapter_language_with_force(
+    sample_text: &str,
+    target_lang_raw: &str,
+    force_translate: bool,
+) -> LanguageDetectionVerdict {
+    let mut verdict = detect_chapter_language_inner(sample_text, target_lang_raw);
+    if force_translate && verdict.decision == LanguageDecision::SkippedSameLanguage {
+        verdict.decision = LanguageDecision::NeedsTranslation;
+    }
+    verdict
+}
+
+fn detect_chapter_language_inner(sample_text: &str, target_lang_raw: &str) -> LanguageDetectionVerdict {
     let target = normalize_lang_code(target_lang_raw);
     let mut ja_count = 0usize;
     let mut ko_count = 0usize;
@@ -225,5 +241,16 @@ mod tests {
         );
         assert_eq!(en.detected_lang, "en");
         assert_eq!(en.decision, LanguageDecision::NeedsTranslation);
+    }
+
+    #[test]
+    fn force_translate_overrides_same_language_skip() {
+        let forced = detect_chapter_language_with_force(
+            "Bom dia! Você está pronto para nossa aventura hoje? Não podemos deixar os amigos esperando.",
+            "pt-BR",
+            true,
+        );
+        assert_eq!(forced.detected_lang, "pt");
+        assert_eq!(forced.decision, LanguageDecision::NeedsTranslation);
     }
 }

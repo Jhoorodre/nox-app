@@ -27,10 +27,21 @@ pub enum TelegramUploadMode {
     TranslatedWhenAuto,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TelegramTopicMode {
+    AutoByWork,
+    AutoByMedia,
+    Manual,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelegramTransferPlan {
     pub mode: TelegramUploadMode,
+    pub topic_mode: TelegramTopicMode,
+    pub message_thread_id: Option<i64>,
+    pub topic_routing: String,
     pub skipped_same_language: bool,
     pub upload_original: bool,
     pub upload_translated: bool,
@@ -44,9 +55,31 @@ pub fn plan_cloud_upload(
     translation_succeeded: bool,
     skipped_same_language: bool,
 ) -> TelegramTransferPlan {
+    plan_cloud_upload_with_topic(mode, translation_succeeded, skipped_same_language, TelegramTopicMode::Manual, None)
+}
+
+pub fn plan_cloud_upload_with_topic(
+    mode: TelegramUploadMode,
+    translation_succeeded: bool,
+    skipped_same_language: bool,
+    topic_mode: TelegramTopicMode,
+    message_thread_id: Option<i64>,
+) -> TelegramTransferPlan {
+    let valid_thread = message_thread_id.filter(|&id| id > 0);
+    let routing = match (&topic_mode, valid_thread) {
+        (TelegramTopicMode::AutoByWork, Some(id)) => format!("WORK_TOPIC:{id}"),
+        (TelegramTopicMode::AutoByWork, None) => "WORK_TOPIC:AUTO_CREATE".into(),
+        (TelegramTopicMode::AutoByMedia, Some(id)) => format!("MEDIA_TOPIC:{id}"),
+        (TelegramTopicMode::AutoByMedia, None) => "MEDIA_TOPIC:AUTO_CREATE".into(),
+        (TelegramTopicMode::Manual, Some(id)) => format!("MANUAL_TOPIC:{id}"),
+        (TelegramTopicMode::Manual, None) => "MAIN_CHAT".into(),
+    };
     if skipped_same_language {
         return TelegramTransferPlan {
             mode,
+            topic_mode,
+            message_thread_id: valid_thread,
+            topic_routing: routing,
             skipped_same_language: true,
             upload_original: true,
             upload_translated: false,
@@ -57,6 +90,9 @@ pub fn plan_cloud_upload(
     match mode {
         TelegramUploadMode::Original => TelegramTransferPlan {
             mode,
+            topic_mode,
+            message_thread_id: valid_thread,
+            topic_routing: routing,
             skipped_same_language: false,
             upload_original: true,
             upload_translated: false,
@@ -65,6 +101,9 @@ pub fn plan_cloud_upload(
         },
         TelegramUploadMode::Translated => TelegramTransferPlan {
             mode,
+            topic_mode,
+            message_thread_id: valid_thread,
+            topic_routing: routing,
             skipped_same_language: false,
             upload_original: false,
             upload_translated: translation_succeeded,
@@ -73,6 +112,9 @@ pub fn plan_cloud_upload(
         },
         TelegramUploadMode::Both => TelegramTransferPlan {
             mode,
+            topic_mode,
+            message_thread_id: valid_thread,
+            topic_routing: routing,
             skipped_same_language: false,
             upload_original: true,
             upload_translated: translation_succeeded,
@@ -81,6 +123,9 @@ pub fn plan_cloud_upload(
         },
         TelegramUploadMode::TranslatedWhenAuto => TelegramTransferPlan {
             mode,
+            topic_mode,
+            message_thread_id: valid_thread,
+            topic_routing: routing,
             skipped_same_language: false,
             upload_original: translation_succeeded,
             upload_translated: translation_succeeded,
@@ -88,6 +133,35 @@ pub fn plan_cloud_upload(
             status_tag: if translation_succeeded { "BOTH" } else { "FAILED_PRESERVED_LOCAL" }.into(),
         },
     }
+}
+
+/// Builds a TDLib `sendMessage` JSON payload for uploading a document, routing into
+/// a Telegram forum topic when `message_thread_id > 0`.
+pub fn build_send_document_request(
+    chat_id: i64,
+    message_thread_id: Option<i64>,
+    file_path: &str,
+    caption: &str,
+) -> Value {
+    let mut req = json!({
+        "@type": "sendMessage",
+        "chat_id": chat_id,
+        "input_message_content": {
+            "@type": "inputMessageDocument",
+            "document": {
+                "@type": "inputFileLocal",
+                "path": file_path,
+            },
+            "caption": {
+                "@type": "formattedText",
+                "text": caption,
+            }
+        }
+    });
+    if let Some(tid) = message_thread_id.filter(|&id| id > 0) {
+        req["message_thread_id"] = json!(tid);
+    }
+    req
 }
 
 struct TdFfi {
@@ -373,5 +447,30 @@ mod tests {
         assert!(p.upload_original);
         assert!(!p.upload_translated);
         assert!(!p.delete_local_after_verify);
+    }
+
+    #[test]
+    fn forum_topic_routing_and_tdlib_message_thread_id() {
+        let p_work = plan_cloud_upload_with_topic(
+            TelegramUploadMode::Original, true, false, TelegramTopicMode::AutoByWork, Some(42),
+        );
+        assert_eq!(p_work.message_thread_id, Some(42));
+        assert_eq!(p_work.topic_routing, "WORK_TOPIC:42");
+
+        let p_media = plan_cloud_upload_with_topic(
+            TelegramUploadMode::Original, true, false, TelegramTopicMode::AutoByMedia, None,
+        );
+        assert_eq!(p_media.topic_routing, "MEDIA_TOPIC:AUTO_CREATE");
+
+        let p_manual = plan_cloud_upload_with_topic(
+            TelegramUploadMode::Original, true, false, TelegramTopicMode::Manual, Some(-1),
+        );
+        assert_eq!(p_manual.message_thread_id, None);
+        assert_eq!(p_manual.topic_routing, "MAIN_CHAT");
+
+        let req = build_send_document_request(-100123456, Some(77), "/tmp/ch1.cbz", "Cap 1");
+        assert_eq!(req["message_thread_id"], 77);
+        let req_main = build_send_document_request(-100123456, None, "/tmp/ch1.cbz", "Cap 1");
+        assert!(req_main.get("message_thread_id").is_none());
     }
 }

@@ -674,6 +674,17 @@ impl EmbeddedMpvController {
                 "set_audio_delay" => set_str("audio-delay", value),
                 "set_sub_delay" => set_str("sub-delay", value),
                 "set_aspect" => set_str("video-aspect-override", value),
+                "set_deband" => set_str("deband", if value == "yes" || value == "true" || value == "1" { "yes" } else { "no" }),
+                "add_sub" => {
+                    if !value.trim().is_empty() {
+                        let c = CString::new("sub-add").unwrap();
+                        if let Ok(vp) = CString::new(value.trim()) {
+                            let mode = CString::new("select").unwrap();
+                            let mut argv = [c.as_ptr(), vp.as_ptr(), mode.as_ptr(), std::ptr::null()];
+                            (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
+                        }
+                    }
+                }
                 "set_zoom" => set_str("video-zoom", value),
                 "stop" => {
                     let c = CString::new("stop").unwrap();

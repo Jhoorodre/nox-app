@@ -474,11 +474,58 @@ pub async fn tracker_search_media(
             }).unwrap_or_default();
             Ok(json!(items))
         }
+        "comick" => {
+            let resp = client
+                .get(format!("https://api.comick.io/v1.0/search?q={enc_q}&limit=10"))
+                .send().await.map_err(|e| format!("Falha buscando no ComicK: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("ComicK retornou HTTP {}.", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.as_array().map(|arr| {
+                arr.iter().map(|n| json!({
+                    "id": n.get("hid").or_else(|| n.get("id")).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default(),
+                    "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    "cover": n.pointer("/md_covers/0/b2key").and_then(|v| v.as_str()).map(|k| format!("https://meo.comick.pictures/{k}")).unwrap_or_default(),
+                    "total": n.get("last_chapter").and_then(|v| v.as_i64()).unwrap_or(0),
+                })).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        "hikka" => {
+            let ep = if mt == "anime" { "anime" } else { "manga" };
+            let resp = client
+                .post(format!("https://api.hikka.io/{ep}?size=10"))
+                .json(&json!({ "query": q }))
+                .send().await.map_err(|e| format!("Falha buscando no Hikka: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Hikka retornou HTTP {}.", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val.get("list").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().map(|n| json!({
+                    "id": n.get("slug").and_then(|v| v.as_str()).unwrap_or(""),
+                    "title": n.get("title_en").or_else(|| n.get("title_original")).and_then(|v| v.as_str()).unwrap_or(""),
+                    "cover": n.get("image").and_then(|v| v.as_str()).unwrap_or(""),
+                    "total": n.get("episodes_total").or_else(|| n.get("chapters")).and_then(|v| v.as_i64()).unwrap_or(0),
+                })).collect()
+            }).unwrap_or_default();
+            Ok(json!(items))
+        }
+        "komga" | "kavita" | "suwayomi" => {
+            Err(format!("REQUER_AUTENTICACAO: configure URL e credenciais do servidor '{sid}' em Configurações > Rastreamento."))
+        }
+        "novellist" | "novelupdates" => {
+            if tok.is_none() {
+                return Err(format!("REQUER_AUTENTICACAO: '{sid}' exige sessão/API autorizada em Configurações > Rastreamento (use RanobeDB para busca pública de novels)."));
+            }
+            Err(format!("API_NAO_EXPOSTA: '{sid}' não disponibiliza endpoint público estável de busca neste cliente."))
+        }
         _ => {
             if tok.is_none() {
                 return Err(format!("REQUER_AUTENTICACAO: conecte '{sid}' em Configurações > Rastreamento."));
             }
-            Ok(json!([]))
+            Err(format!("SERVICO_NAO_SUPORTADO: busca ainda não implementada para '{sid}'."))
         }
     }
 }
@@ -545,8 +592,128 @@ pub async fn tracker_push_progress(
             }
             Ok(json!({ "ok": true, "progress": progress }))
         }
-        "kitsu" | "shikimori" | "bangumi" => {
-            Ok(json!({ "queued": true, "serviceId": sid, "remoteId": rid, "progress": progress }))
+        "kitsu" => {
+            let me_resp = client
+                .get("https://kitsu.io/api/edge/users?filter[self]=true")
+                .header("Accept", "application/vnd.api+json")
+                .bearer_auth(&token)
+                .send().await.map_err(|e| format!("Falha consultando usuário Kitsu: {e}"))?;
+            if !me_resp.status().is_success() {
+                return Err(format!("Kitsu recusou token (HTTP {}).", me_resp.status()));
+            }
+            let me_val: Value = me_resp.json().await.map_err(|e| e.to_string())?;
+            let user_id = me_val.pointer("/data/0/id").and_then(|v| v.as_str())
+                .ok_or_else(|| "Usuário Kitsu não encontrado para este token.".to_string())?;
+            let kitsu_status = match status.to_ascii_lowercase().as_str() {
+                "completed" => "completed",
+                "paused" | "on_hold" => "on_hold",
+                "dropped" => "dropped",
+                "plan_to_read" | "planning" => "planned",
+                _ => "current",
+            };
+            let rel_type = if mt == "anime" { "anime" } else { "manga" };
+            let find_resp = client
+                .get(format!("https://kitsu.io/api/edge/library-entries?filter[userId]={user_id}&filter[{rel_type}Id]={rid}"))
+                .header("Accept", "application/vnd.api+json")
+                .bearer_auth(&token)
+                .send().await.map_err(|e| format!("Falha consultando entrada Kitsu: {e}"))?;
+            let find_val: Value = find_resp.json().await.map_err(|e| e.to_string())?;
+            let existing_id = find_val.pointer("/data/0/id").and_then(|v| v.as_str()).map(str::to_string);
+            let mut attrs = json!({ "status": kitsu_status, "progress": progress });
+            if let Some(sc) = score.filter(|&x| x > 0.0) {
+                attrs["ratingTwenty"] = json!(((sc * 2.0).round() as i64).clamp(2, 20));
+            }
+            let resp = if let Some(eid) = existing_id {
+                client.patch(format!("https://kitsu.io/api/edge/library-entries/{eid}"))
+                    .header("Content-Type", "application/vnd.api+json")
+                    .header("Accept", "application/vnd.api+json")
+                    .bearer_auth(&token)
+                    .json(&json!({ "data": { "type": "libraryEntries", "id": eid, "attributes": attrs } }))
+                    .send().await.map_err(|e| format!("Falha atualizando Kitsu: {e}"))?
+            } else {
+                client.post("https://kitsu.io/api/edge/library-entries")
+                    .header("Content-Type", "application/vnd.api+json")
+                    .header("Accept", "application/vnd.api+json")
+                    .bearer_auth(&token)
+                    .json(&json!({
+                        "data": {
+                            "type": "libraryEntries",
+                            "attributes": attrs,
+                            "relationships": {
+                                "user": { "data": { "type": "users", "id": user_id } },
+                                rel_type: { "data": { "type": rel_type, "id": rid } }
+                            }
+                        }
+                    }))
+                    .send().await.map_err(|e| format!("Falha criando entrada Kitsu: {e}"))?
+            };
+            if !resp.status().is_success() {
+                return Err(format!("Kitsu recusou atualização (HTTP {}).", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            Ok(val)
+        }
+        "shikimori" => {
+            let who = client
+                .get("https://shikimori.one/api/users/whoami")
+                .bearer_auth(&token)
+                .send().await.map_err(|e| format!("Falha consultando usuário Shikimori: {e}"))?;
+            if !who.status().is_success() {
+                return Err(format!("Shikimori recusou token (HTTP {}).", who.status()));
+            }
+            let who_val: Value = who.json().await.map_err(|e| e.to_string())?;
+            let user_id = who_val.get("id").and_then(|v| v.as_i64())
+                .ok_or_else(|| "Usuário Shikimori não encontrado.".to_string())?;
+            let target_id = rid.parse::<i64>().map_err(|_| "ID Shikimori inválido.")?;
+            let sh_status = match status.to_ascii_lowercase().as_str() {
+                "completed" => "completed",
+                "paused" | "on_hold" => "on_hold",
+                "dropped" => "dropped",
+                "plan_to_read" | "planning" => "planned",
+                _ => "watching",
+            };
+            let target_type = if mt == "anime" { "Anime" } else { "Manga" };
+            let mut rate = json!({
+                "user_id": user_id,
+                "target_id": target_id,
+                "target_type": target_type,
+                "status": sh_status,
+            });
+            if mt == "anime" { rate["episodes"] = json!(progress); } else { rate["chapters"] = json!(progress); }
+            if let Some(sc) = score.filter(|&x| x > 0.0) { rate["score"] = json!((sc.round() as i64).clamp(1, 10)); }
+            let resp = client
+                .post("https://shikimori.one/api/v2/user_rates")
+                .bearer_auth(&token)
+                .json(&json!({ "user_rate": rate }))
+                .send().await.map_err(|e| format!("Falha atualizando Shikimori: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Shikimori recusou atualização (HTTP {}).", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            Ok(val)
+        }
+        "bangumi" => {
+            let sid_num = rid.parse::<i64>().map_err(|_| "ID Bangumi inválido.")?;
+            let col_type = match status.to_ascii_lowercase().as_str() {
+                "completed" => 2,
+                "paused" | "on_hold" => 4,
+                "dropped" => 5,
+                "plan_to_read" | "planning" => 1,
+                _ => 3,
+            };
+            let mut payload = json!({ "type": col_type, "ep_status": progress });
+            if let Some(sc) = score.filter(|&x| x > 0.0) {
+                payload["rate"] = json!((sc.round() as i64).clamp(1, 10));
+            }
+            let resp = client
+                .post(format!("https://api.bgm.tv/v0/users/-/collections/{sid_num}"))
+                .bearer_auth(&token)
+                .json(&payload)
+                .send().await.map_err(|e| format!("Falha atualizando Bangumi: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Bangumi recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "bangumi", "remoteId": rid, "progress": progress }))
         }
         _ => Err(format!("REQUER_AUTENTICACAO: envio automático pendente para '{sid}'.")),
     }
@@ -742,5 +909,23 @@ mod tests {
         assert!(mal_url.contains("myanimelist.net/v1/oauth2/authorize"));
         assert!(ver.len() >= 43);
         assert!(oauth_authorize_url_for("unknown_svc").is_err());
+    }
+
+    #[tokio::test]
+    async fn push_progress_never_fakes_success_without_auth() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        for sid in ["kitsu", "shikimori", "bangumi", "anilist", "mal"] {
+            let err = tracker_push_progress(sid, "123", "manga", "reading", 5, None, tmp.path()).await.unwrap_err();
+            assert!(err.contains("REQUER_AUTENTICACAO"), "Expected AUTH error for {sid}, got: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn self_hosted_trackers_require_credentials_instead_of_empty_ok() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        for sid in ["komga", "kavita", "suwayomi", "novellist", "novelupdates"] {
+            let err = tracker_search_media(sid, "solo", "manga", tmp.path()).await.unwrap_err();
+            assert!(err.contains("REQUER_AUTENTICACAO"), "Expected honest AUTH error for {sid}, got: {err}");
+        }
     }
 }

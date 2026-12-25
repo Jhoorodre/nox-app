@@ -44,6 +44,31 @@ pub fn detect_language_progressive(
     target_lang: &str,
     source_declared_lang: Option<&str>,
 ) -> LanguageVerdict {
+    detect_language_progressive_with_force(sample_text, target_lang, source_declared_lang, false)
+}
+
+pub fn detect_language_progressive_with_force(
+    sample_text: &str,
+    target_lang: &str,
+    source_declared_lang: Option<&str>,
+    force_translate: bool,
+) -> LanguageVerdict {
+    let mut verdict = detect_language_progressive_inner(sample_text, target_lang, source_declared_lang);
+    if force_translate && verdict.decision == LanguageDecision::SkippedSameLanguage {
+        verdict.decision = LanguageDecision::Translate;
+        verdict.reason = format!(
+            "Tradução forçada manualmente pelo usuário (detectado: {}, destino: {}).",
+            verdict.detected_lang, verdict.target_lang
+        );
+    }
+    verdict
+}
+
+fn detect_language_progressive_inner(
+    sample_text: &str,
+    target_lang: &str,
+    source_declared_lang: Option<&str>,
+) -> LanguageVerdict {
     let target = normalize_lang(target_lang);
     let text = sample_text.trim();
     if text.len() < 3 {
@@ -156,5 +181,30 @@ fn score_latin_language(text: &str) -> (&'static str, f32) {
         (best_lang, 0.35)
     } else {
         (best_lang, conf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn force_translate_overrides_same_language_skip() {
+        let normal = detect_language_progressive_with_force(
+            "Bom dia! Você está pronto para ler este capítulo agora mesmo?",
+            "pt-BR",
+            Some("pt"),
+            false,
+        );
+        assert_eq!(normal.decision, LanguageDecision::SkippedSameLanguage);
+
+        let forced = detect_language_progressive_with_force(
+            "Bom dia! Você está pronto para ler este capítulo agora mesmo?",
+            "pt-BR",
+            Some("pt"),
+            true,
+        );
+        assert_eq!(forced.decision, LanguageDecision::Translate);
+        assert!(forced.reason.contains("forçada"));
     }
 }

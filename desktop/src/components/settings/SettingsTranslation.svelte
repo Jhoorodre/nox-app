@@ -40,6 +40,7 @@
     'tr.saveTranslationDirectlyInCbz': false,
     'tr.strictOfflineMode': false,
     'tr.allowPaidKeyFallback': false,
+    'tr.forceTranslate': false,
     'tr.translateFromLanguage': 'auto',
     'tr.translateToLanguage': 'pt-BR',
     'tr.translateSoundEffects': false,
@@ -195,6 +196,7 @@
     ['tr.translateSoundEffects', 'Traduzir onomatopeias (SFX)'],
     ['tr.strictOfflineMode', 'Modo estritamente offline (sem APIs externas)'],
     ['tr.allowPaidKeyFallback', 'Permitir fallback para chave paga se gratuita falhar'],
+    ['tr.forceTranslate', 'Forçar tradução mesmo se o capítulo já estiver no idioma de destino'],
   ] as [key, label]}
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">{label}</span></div>
@@ -322,7 +324,11 @@
   <textarea class="nox-textarea" rows="2" bind:value={sampleLangText}></textarea>
   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
     <button type="button" class="btn btn-primary btn-sm" onclick={async () => {
-      langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: prefs['tr.translateToLanguage'] });
+      langVerdict = await invoke('detect_language_smart', {
+        sampleText: sampleLangText,
+        targetLang: prefs['tr.translateToLanguage'],
+        forceTranslate: Boolean(prefs['tr.forceTranslate']),
+      });
     }}>
       <Icon name="translate" size={16} /> <span>{t.smartLangCheck}</span>
     </button>

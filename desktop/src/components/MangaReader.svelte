@@ -72,16 +72,20 @@
   let ocrMsg = $state('');
   let ocrTargetLang = $state('pt-BR');
   let ocrProvider = $state('google_free');
+  let ocrForceTranslate = $state(false);
+  let ocrSkippedSameLang = $state(false);
   let ocrRegions = $state<Array<{ x: number; y: number; w: number; h: number; sourceText: string; translatedText: string; confidence?: number; isVertical?: boolean }>>([]);
   let translatedPages = $state<Record<number, string>>({});
   let fullscreen = $state(false);
 
-  async function runOcrAndTranslateCurrent() {
+  async function runOcrAndTranslateCurrent(forceOverride = false) {
     const src = imgCache.get(currentIndex);
     if (!src) {
       ocrMsg = 'Aguarde o carregamento da página atual.';
       return;
     }
+    const useForce = forceOverride || ocrForceTranslate;
+    ocrSkippedSameLang = false;
     ocrBusy = true;
     ocrMsg = 'Executando PP-OCRv6 local...';
     try {
@@ -100,8 +104,10 @@
         sampleText: joined,
         targetLang: ocrTargetLang,
         hintLang: null,
+        forceTranslate: useForce,
       });
-      if (verdict.decision === 'SKIPPED_SAME_LANGUAGE') {
+      if (verdict.decision === 'SKIPPED_SAME_LANGUAGE' && !useForce) {
+        ocrSkippedSameLang = true;
         ocrMsg = `Conteúdo já está em ${verdict.detectedLang}. Tradução dispensada.`;
         return;
       }
@@ -159,11 +165,11 @@
       return;
     }
     const safeTitle = title.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48) || 'nox_chapter';
-    const dest = `/tmp/${safeTitle}_traduzido.cbz`;
+    const fileName = `${safeTitle}_traduzido.cbz`;
     ocrBusy = true;
     try {
-      const bytes = await invoke<number>('ocr_export_cbz', { pages: entries, destPath: dest });
-      ocrMsg = `CBZ exportado (${Math.round(bytes / 1024)} KB) em ${dest}`;
+      const res = await invoke<{ bytes: number; path: string }>('ocr_export_cbz_managed', { pages: entries, fileName });
+      ocrMsg = `CBZ exportado (${Math.round(res.bytes / 1024)} KB) em ${res.path}`;
     } catch (e) {
       ocrMsg = typeof e === 'string' ? e : 'Falha ao exportar CBZ.';
     } finally {
@@ -531,9 +537,14 @@
           />
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-          <button type="button" class="btn btn-primary btn-sm" disabled={ocrBusy} onclick={runOcrAndTranslateCurrent}>
+          <button type="button" class="btn btn-primary btn-sm" disabled={ocrBusy} onclick={() => runOcrAndTranslateCurrent(false)}>
             {ocrBusy ? 'Processando...' : 'Traduzir página'}
           </button>
+          {#if ocrSkippedSameLang}
+            <button type="button" class="btn btn-accent btn-sm" disabled={ocrBusy} onclick={() => runOcrAndTranslateCurrent(true)}>
+              Forçar tradução
+            </button>
+          {/if}
           <button type="button" class="btn btn-accent btn-sm" disabled={ocrBusy || ocrRegions.length === 0} onclick={applyRenderedPage}>
             Aplicar balões
           </button>
