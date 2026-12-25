@@ -1297,6 +1297,190 @@ impl AppDb {
         .map_err(|e| e.to_string())?;
         Ok(())
     }
+
+    pub fn list_all_work_trackers(&self) -> Result<Vec<WorkTrackerDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn
+            .prepare("SELECT id, work_key, service_id, remote_title, remote_id, status, progress, total_units, score, started_at, finished_at, updated_at FROM work_trackers ORDER BY work_key ASC, service_id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(WorkTrackerDto {
+                    id: r.get(0)?,
+                    work_key: r.get(1)?,
+                    service_id: r.get(2)?,
+                    remote_title: r.get(3)?,
+                    remote_id: r.get(4)?,
+                    status: r.get(5)?,
+                    progress: r.get(6)?,
+                    total_units: r.get(7)?,
+                    score: r.get(8)?,
+                    started_at: r.get(9)?,
+                    finished_at: r.get(10)?,
+                    updated_at: r.get(11)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        Ok(out)
+    }
+
+    pub fn list_all_chapter_progress(&self) -> Result<Vec<ChapterProgressDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn
+            .prepare("SELECT content_type, source_pkg, manga_url, chapter_url, chapter_name, page_index, position_sec, duration_sec, completed, read_at FROM chapter_progress ORDER BY read_at DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ChapterProgressDto {
+                    content_type: r.get(0)?,
+                    source_pkg: r.get(1)?,
+                    manga_url: r.get(2)?,
+                    chapter_url: r.get(3)?,
+                    chapter_name: r.get(4)?,
+                    page_index: r.get(5)?,
+                    position_sec: r.get(6)?,
+                    duration_sec: r.get(7)?,
+                    completed: r.get::<_, i64>(8)? != 0,
+                    read_at: r.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        Ok(out)
+    }
+
+    pub fn is_secret_setting_key(key: &str) -> bool {
+        let k = key.to_ascii_lowercase();
+        k.contains("token") || k.contains("secret") || k.contains("password") || k.contains("apikey") || k.contains("api_key") || k.contains("api_hash") || k.contains("apihash")
+    }
+
+    pub fn stats_summary(&self) -> Result<serde_json::Value, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let count_where = |sql: &str| -> i64 {
+            conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0)
+        };
+        let lib_manga = count_where("SELECT COUNT(*) FROM library_items WHERE content_type='manga'");
+        let lib_anime = count_where("SELECT COUNT(*) FROM library_items WHERE content_type='anime'");
+        let lib_novel = count_where("SELECT COUNT(*) FROM library_items WHERE content_type='novel'");
+        let hist_manga = count_where("SELECT COUNT(*) FROM reading_history WHERE content_type='manga'");
+        let hist_anime = count_where("SELECT COUNT(*) FROM reading_history WHERE content_type='anime'");
+        let hist_novel = count_where("SELECT COUNT(*) FROM reading_history WHERE content_type='novel'");
+        let ext_manga = count_where("SELECT COUNT(*) FROM installed_extensions WHERE media_type='manga'");
+        let ext_anime = count_where("SELECT COUNT(*) FROM installed_extensions WHERE media_type='anime'");
+        let ext_novel = count_where("SELECT COUNT(*) FROM installed_extensions WHERE media_type='novel'");
+        let ch_total = count_where("SELECT COUNT(*) FROM chapter_progress");
+        let ch_completed = count_where("SELECT COUNT(*) FROM chapter_progress WHERE completed=1");
+        let watch_sec: f64 = conn
+            .query_row("SELECT COALESCE(SUM(position_sec), 0.0) FROM chapter_progress WHERE content_type='anime'", [], |r| r.get(0))
+            .unwrap_or(0.0);
+        let tracked_works = count_where("SELECT COUNT(DISTINCT work_key) FROM work_trackers");
+        let repos_count = count_where("SELECT COUNT(*) FROM extension_repos");
+        let db_pages = count_where("PRAGMA page_count");
+        let db_freelist = count_where("PRAGMA freelist_count");
+        Ok(serde_json::json!({
+            "library": { "manga": lib_manga, "anime": lib_anime, "novel": lib_novel, "total": lib_manga + lib_anime + lib_novel },
+            "history": { "manga": hist_manga, "anime": hist_anime, "novel": hist_novel, "total": hist_manga + hist_anime + hist_novel },
+            "extensions": { "manga": ext_manga, "anime": ext_anime, "novel": ext_novel, "total": ext_manga + ext_anime + ext_novel },
+            "chaptersProgressTotal": ch_total,
+            "chaptersCompleted": ch_completed,
+            "animeWatchSeconds": watch_sec.round() as i64,
+            "trackedWorks": tracked_works,
+            "reposCount": repos_count,
+            "dbPageCount": db_pages,
+            "dbFreelistCount": db_freelist,
+        }))
+    }
+
+    pub fn export_backup_payload(&self) -> Result<serde_json::Value, String> {
+        let library = self.list_library_items(None)?;
+        let history = self.list_history(None)?;
+        let progress = self.list_all_chapter_progress()?;
+        let trackers = self.list_all_work_trackers()?;
+        let repos = self.list_repos(None)?;
+        let mut settings = self.get_all_settings()?;
+        settings.retain(|k, _| !Self::is_secret_setting_key(k));
+        Ok(serde_json::json!({
+            "format": "project-nox-desktop-backup",
+            "schemaVersion": 1,
+            "exportedAtUtc": chrono::Utc::now().to_rfc3339(),
+            "library": library,
+            "history": history,
+            "chapterProgress": progress,
+            "workTrackers": trackers,
+            "repos": repos,
+            "settings": settings,
+        }))
+    }
+
+    pub fn import_backup_payload(&self, payload: &serde_json::Value, db_path: &Path) -> Result<serde_json::Value, String> {
+        let fmt = payload.get("format").and_then(|v| v.as_str()).unwrap_or("");
+        if fmt != "project-nox-desktop-backup" {
+            return Err("Formato de backup inválido (esperado 'project-nox-desktop-backup').".into());
+        }
+        let bak_path = db_path.with_extension("db.pre_restore.bak");
+        if db_path.is_file() {
+            let _ = std::fs::copy(db_path, &bak_path);
+        }
+        let mut restored_lib = 0usize;
+        if let Some(arr) = payload.get("library").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(item) = serde_json::from_value::<LibraryItemDto>(v.clone()) {
+                    let _ = self.upsert_library_item(&item);
+                    restored_lib += 1;
+                }
+            }
+        }
+        let mut restored_hist = 0usize;
+        if let Some(arr) = payload.get("history").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(h) = serde_json::from_value::<HistoryEntryDto>(v.clone()) {
+                    let _ = self.record_history(&h);
+                    restored_hist += 1;
+                }
+            }
+        }
+        let mut restored_prog = 0usize;
+        if let Some(arr) = payload.get("chapterProgress").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(p) = serde_json::from_value::<ChapterProgressDto>(v.clone()) {
+                    let _ = self.upsert_chapter_progress(&p);
+                    restored_prog += 1;
+                }
+            }
+        }
+        let mut restored_trackers = 0usize;
+        if let Some(arr) = payload.get("workTrackers").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Ok(t) = serde_json::from_value::<WorkTrackerDto>(v.clone()) {
+                    let _ = self.upsert_work_tracker(&t);
+                    restored_trackers += 1;
+                }
+            }
+        }
+        let mut restored_settings = 0usize;
+        if let Some(obj) = payload.get("settings").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                if Self::is_secret_setting_key(k) {
+                    continue;
+                }
+                if let Some(s) = v.as_str() {
+                    let _ = self.set_setting(k, s);
+                    restored_settings += 1;
+                }
+            }
+        }
+        Ok(serde_json::json!({
+            "restoredLibrary": restored_lib,
+            "restoredHistory": restored_hist,
+            "restoredProgress": restored_prog,
+            "restoredTrackers": restored_trackers,
+            "restoredSettings": restored_settings,
+            "backupCopy": bak_path.to_string_lossy(),
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1680,5 +1864,44 @@ mod tests {
         assert_eq!(res.get("vacuumed").and_then(|v| v.as_bool()), Some(true), "got {res}");
         let after = std::fs::metadata(&db_path).unwrap().len();
         assert!(after < before, "expected VACUUM to shrink {before} -> {after}");
+    }
+
+    #[test]
+    fn backup_export_import_strips_secrets_and_restores_data() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("bak.db");
+        let db = AppDb::open(&db_path).unwrap();
+        db.upsert_library_item(&LibraryItemDto {
+            stable_id: "sid1".into(),
+            content_type: "manga".into(),
+            source_id: 123,
+            url: "/m/1".into(),
+            title: "One Piece".into(),
+            author: Some("Oda".into()),
+            cover_url: Some("noxcover://abc".into()),
+            category: "Lendo".into(),
+            favorite: true,
+            chapters_read: 5,
+            chapters_total: 1100,
+            updated_at: String::new(),
+        }).unwrap();
+        db.set_setting("ui.theme", "\"amoled\"").unwrap();
+        db.set_setting("tg.botToken", "\"SHOULD_NOT_EXPORT\"").unwrap();
+        let exp = db.export_backup_payload().unwrap();
+        let settings = exp.get("settings").and_then(|v| v.as_object()).unwrap();
+        assert!(settings.contains_key("ui.theme"));
+        assert!(!settings.contains_key("tg.botToken"));
+        let stats = db.stats_summary().unwrap();
+        assert_eq!(stats["library"]["manga"].as_i64(), Some(1));
+
+        let tmp2 = tempfile::TempDir::new().unwrap();
+        let db2_path = tmp2.path().join("restore.db");
+        let db2 = AppDb::open(&db2_path).unwrap();
+        let res = db2.import_backup_payload(&exp, &db2_path).unwrap();
+        assert_eq!(res["restoredLibrary"].as_u64(), Some(1));
+        assert_eq!(res["restoredSettings"].as_u64(), Some(1));
+        assert!(db2_path.with_extension("db.pre_restore.bak").is_file());
+        assert_eq!(db2.list_library_items(Some("manga")).unwrap()[0].title, "One Piece");
+        assert!(db2.get_setting("tg.botToken").unwrap().is_none());
     }
 }

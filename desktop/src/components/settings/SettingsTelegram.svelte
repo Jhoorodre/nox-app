@@ -60,9 +60,9 @@
         if (g('tg.namingTemplate') !== undefined) namingTemplate = g('tg.namingTemplate');
         if (g('tg.chatId') !== undefined) chatId = g('tg.chatId') || '';
         if (g('tg.extOrganizeMode') !== undefined) extOrganizeMode = g('tg.extOrganizeMode');
+        if (g('tg.extWifiOnly') !== undefined) extWifiOnly = Boolean(g('tg.extWifiOnly'));
       })
       .catch(() => {});
-    load('tg.extWifiOnly', (v) => (extWifiOnly = Boolean(v)));
   });
 
   const isConnected = $derived(Boolean(telegramInfo?.authenticated));
@@ -331,10 +331,17 @@
           onchange={(v) => { extOrganizeMode = String(v); save('tg.extOrganizeMode', extOrganizeMode); }}
         />
       </div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Baixar somente em rede ilimitada (não tarifada)</span></div><button class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pausar downloads de canais em conexão limitada</span></div><button class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Cache local de arquivos</span><span class="pref-sub">Remove cópias temporárias de CBZ, PDF e EPUB</span></div>
-        <button class="btn btn-ghost btn-sm" onclick={() => onNotify('Cache temporário do Telegram Extensão limpo.', 'ok')}>Limpar cache</button>
+        <button class="btn btn-ghost btn-sm" onclick={async () => {
+          try {
+            const freed = await invoke<number>('cache_clear', { category: 'temp' });
+            onNotify(`Cache temporário limpo (${(freed / 1048576).toFixed(2)} MB liberados).`, 'ok');
+          } catch (e) {
+            onNotify(String(e), 'err');
+          }
+        }}>Limpar cache</button>
       </div>
     </div>
   {/if}

@@ -264,7 +264,7 @@
   <div class="group-label">Tema</div>
   <div class="more-group-card">
     <div class="pref-row" style="flex-wrap:wrap;gap:12px">
-      <div class="pref-copy"><span class="pref-title">Modo do tema</span><span class="pref-sub">Claro, escuro, AMOLED preto puro (#000000) ou seguir sistema</span></div>
+      <div class="pref-copy"><span class="pref-title">Modo do tema</span><span class="pref-sub">Claro, escuro ou preto puro AMOLED</span></div>
       <div class="seg-row">
         {#each [
           { id: 'amoled', label: 'AMOLED' },
@@ -276,7 +276,7 @@
       </div>
     </div>
     <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Preto puro AMOLED (#000000)</span><span class="pref-sub">Padrão do Project Nox no modo escuro</span></div>
+      <div class="pref-copy"><span class="pref-title">Preto puro no modo escuro</span><span class="pref-sub">Fundo totalmente preto para máximo contraste</span></div>
       <button class="nox-switch" class:on={pureAmoled} onclick={() => { pureAmoled = !pureAmoled; save('ui.pureAmoled', pureAmoled); applyThemeVars(appTheme); }}></button>
     </div>
   </div>
@@ -409,19 +409,6 @@
       />
     </div>
     <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Modo tablet</span></div>
-      <NoxSelect
-        value={tabletUiMode}
-        options={[
-          { value: 'AUTOMATIC', label: 'Automático' },
-          { value: 'ALWAYS', label: 'Sempre' },
-          { value: 'LANDSCAPE', label: 'Paisagem' },
-          { value: 'NEVER', label: 'Nunca' },
-        ]}
-        onchange={(v) => { tabletUiMode = String(v); save('ui.tabletUiMode', tabletUiMode); }}
-      />
-    </div>
-    <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Formato de data</span></div>
       <NoxSelect
         value={dateFormat}
@@ -458,7 +445,7 @@
 <style>
   .ap-wrap { display: flex; flex-direction: column; gap: 14px; }
   .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 8px; padding-left: 4px; }
-  .layout-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+  .layout-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; width: 100%; }
   .layout-card { position: relative; text-align: left; padding: 12px; border-radius: 16px; border: 1px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
   .layout-card.selected { border-color: var(--accent); background: rgba(46,16,101,0.55); box-shadow: 0 0 0 1px rgba(251,191,36,0.4); }
   .mini-screen { height: 92px; border-radius: 10px; background: #000; border: 1px solid rgba(255,255,255,0.12); padding: 6px; display: flex; flex-direction: column; gap: 5px; }

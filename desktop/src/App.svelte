@@ -84,6 +84,40 @@
   let navHistory: Array<{ activeTab: NavTab; mediaTab: MediaTab; browseTab: BrowseSubTab; moreSection: MoreSection; settingsCategory: SettingsCategory; activeSourceId: string; activeExtPkg: string; activeSourceName: string; selectedWork: any | null; scrollTop: number }> = [];
   let navForward: typeof navHistory = [];
   let showShowcaseModal = $state(false);
+  let profileAvatarInitial = $state('N');
+  let profileLevel = $state(1);
+  let workOriginTab = $state<NavTab>('browse');
+  let libCategories = $state<string[]>(['Default', 'Lendo', 'Planejados', 'Concluídos']);
+  let selectedLibCat = $state('ALL');
+  let libDisplayMode = $state('compact_grid');
+  let libGridColumns = $state(0);
+  let libSortMode = $state('alpha');
+  let libShowCategoryTabs = $state(true);
+  let libShowItemCount = $state(true);
+  let libShowUnreadBadge = $state(true);
+  let newCatName = $state('');
+  let editingCatOld = $state('');
+  let editingCatNew = $state('');
+  let perfReduceMotion = $state(false);
+  let perfPauseMinimized = $state(true);
+  let perfPreloadPages = $state(4);
+  let downloadsAutoRemove = $state(true);
+  let downloadsRecover = $state(true);
+  let discordEnabled = $state(false);
+  let discordAppId = $state('');
+  let discordIdleText = $state('Navegando no Project Nox');
+  let discordHideInIncognito = $state(true);
+  let discordShowManga = $state(true);
+  let discordShowAnime = $state(true);
+  let discordShowNovel = $state(true);
+  let discordShowNav = $state(true);
+  let securityLockMins = $state(0);
+  let appLocked = $state(false);
+  let lastActivityAt = Date.now();
+  let statsData = $state<any | null>(null);
+  let backupBusy = $state(false);
+  let backupPathInput = $state('');
+  let lastBackupInfo = $state<any | null>(null);
   let savedSearches = $state<Array<{ id: string; query: string; sourceName: string; mediaType: string }>>([]);
   let showNsfw = $state(false);
   let skipDuplicates = $state(true);
@@ -365,13 +399,25 @@
     return base;
   });
 
-  // Filtered library by media tab + search
-  const filteredLibrary = $derived(
-    libraryItems
+  // Filtered library by media tab + category + search + sortMode
+  const filteredLibrary = $derived.by(() => {
+    const base = libraryItems
       .filter((it) => it.contentType === mediaTab)
       .filter((it) => !downloadedOnly || (it.chaptersRead > 0 && it.category === 'Local'))
-      .filter((it) => !libSearch.trim() || it.title.toLowerCase().includes(libSearch.toLowerCase()))
-  );
+      .filter((it) => selectedLibCat === 'ALL' || (it.category || 'Default') === selectedLibCat)
+      .filter((it) => !libSearch.trim() || it.title.toLowerCase().includes(libSearch.toLowerCase()));
+    const copy = [...base];
+    if (libSortMode === 'unread') {
+      copy.sort((a, b) => (b.chaptersTotal - b.chaptersRead) - (a.chaptersTotal - a.chaptersRead));
+    } else if (libSortMode === 'total') {
+      copy.sort((a, b) => b.chaptersTotal - a.chaptersTotal);
+    } else if (libSortMode === 'last_update' || libSortMode === 'date_added' || libSortMode === 'last_read') {
+      copy.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    } else {
+      copy.sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return copy;
+  });
 
   const hiddenNsfwCount = $derived.by(() => {
     if (showNsfw) return 0;
@@ -758,6 +804,82 @@
     loadSetting('ext.showNsfw', (v) => { if (typeof v === 'boolean') showNsfw = v; });
     loadSetting('ext.autoCheckUpdates', (v) => { if (typeof v === 'boolean') autoCheckExtUpdates = v; });
     loadSetting('lib.skipDuplicates', (v) => { if (typeof v === 'boolean') skipDuplicates = v; });
+    loadSetting('library.categories', (v) => { if (Array.isArray(v) && v.length > 0) libCategories = v; });
+    loadSetting('library.displayMode', (v) => { if (typeof v === 'string') libDisplayMode = v; });
+    loadSetting('library.gridColumns', (v) => { if (typeof v === 'number') libGridColumns = v; });
+    loadSetting('library.sortMode', (v) => { if (typeof v === 'string') libSortMode = v; });
+    loadSetting('library.showCategoryTabs', (v) => { if (typeof v === 'boolean') libShowCategoryTabs = v; });
+    loadSetting('library.showItemCount', (v) => { if (typeof v === 'boolean') libShowItemCount = v; });
+    loadSetting('library.showUnreadBadge', (v) => { if (typeof v === 'boolean') libShowUnreadBadge = v; });
+    loadSetting('perf.reduceMotion', (v) => { if (typeof v === 'boolean') perfReduceMotion = v; });
+    loadSetting('perf.pauseMinimized', (v) => { if (typeof v === 'boolean') perfPauseMinimized = v; });
+    loadSetting('perf.preloadPages', (v) => { if (typeof v === 'number') perfPreloadPages = v; });
+    loadSetting('downloads.autoRemoveCompleted', (v) => { if (typeof v === 'boolean') downloadsAutoRemove = v; });
+    loadSetting('downloads.recoverOnRestart', (v) => {
+      if (typeof v === 'boolean') downloadsRecover = v;
+      if (v) {
+        loadSetting('downloads.pendingQueue', (q) => {
+          if (Array.isArray(q) && q.length > 0 && downloads.length === 0) downloads = q;
+        });
+      }
+    });
+    loadSetting('discord.enabled', (v) => { if (typeof v === 'boolean') discordEnabled = v; });
+    loadSetting('discord.applicationId', (v) => { if (typeof v === 'string') discordAppId = v; });
+    loadSetting('discord.idleText', (v) => { if (typeof v === 'string') discordIdleText = v; });
+    loadSetting('discord.hideInIncognito', (v) => { if (typeof v === 'boolean') discordHideInIncognito = v; });
+    loadSetting('discord.showManga', (v) => { if (typeof v === 'boolean') discordShowManga = v; });
+    loadSetting('discord.showAnime', (v) => { if (typeof v === 'boolean') discordShowAnime = v; });
+    loadSetting('discord.showNovel', (v) => { if (typeof v === 'boolean') discordShowNovel = v; });
+    loadSetting('discord.showAppNavigation', (v) => { if (typeof v === 'boolean') discordShowNav = v; });
+    loadSetting('discord.hideNsfw', (v) => { if (typeof v === 'boolean') discordShieldNsfw = v; });
+    loadSetting('security.lockAppAfterMinutes', (v) => { if (typeof v === 'number') securityLockMins = v; });
+    invoke<any>('showcase_get_snapshot')
+      .then((s) => {
+        if (s?.profile?.nickname) profileAvatarInitial = String(s.profile.nickname).trim().slice(0, 1).toUpperCase() || 'N';
+        if (s?.level) profileLevel = Number(s.level) || 1;
+      })
+      .catch(() => {});
+
+    const onLibPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'library.categories' && Array.isArray(value)) libCategories = value;
+      else if (key === 'library.displayMode') libDisplayMode = String(value);
+      else if (key === 'library.gridColumns') libGridColumns = Number(value);
+      else if (key === 'library.sortMode') libSortMode = String(value);
+      else if (key === 'library.showCategoryTabs') libShowCategoryTabs = Boolean(value);
+      else if (key === 'library.showItemCount') libShowItemCount = Boolean(value);
+      else if (key === 'library.showUnreadBadge') libShowUnreadBadge = Boolean(value);
+    };
+    const onPerfPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'perf.reduceMotion') perfReduceMotion = Boolean(value);
+      else if (key === 'perf.pauseMinimized') perfPauseMinimized = Boolean(value);
+      else if (key === 'perf.preloadPages') perfPreloadPages = Number(value);
+    };
+    const onDlPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'downloads.autoRemoveCompleted') downloadsAutoRemove = Boolean(value);
+      else if (key === 'downloads.recoverOnRestart') downloadsRecover = Boolean(value);
+    };
+    const markActivity = () => { lastActivityAt = Date.now(); };
+    const lockTimer = window.setInterval(() => {
+      if (securityLockMins > 0 && !appLocked && Date.now() - lastActivityAt > securityLockMins * 60000) {
+        appLocked = true;
+      }
+    }, 15000);
+    window.addEventListener('nox-library-pref-changed', onLibPref);
+    window.addEventListener('nox-perf-changed', onPerfPref);
+    window.addEventListener('nox-downloads-pref-changed', onDlPref);
+    window.addEventListener('pointerdown', markActivity, { passive: true });
+    window.addEventListener('keydown', markActivity, { passive: true });
+    return () => {
+      clearInterval(lockTimer);
+      window.removeEventListener('nox-library-pref-changed', onLibPref);
+      window.removeEventListener('nox-perf-changed', onPerfPref);
+      window.removeEventListener('nox-downloads-pref-changed', onDlPref);
+      window.removeEventListener('pointerdown', markActivity);
+      window.removeEventListener('keydown', markActivity);
+    };
 
     invoke<LibraryItem[]>('list_library', { contentType: null }).then((v) => (libraryItems = v)).catch(() => {});
     invoke<InstalledExt[]>('list_installed_extensions').then((v) => (installed = v)).catch(() => {});
@@ -829,6 +951,7 @@
       { id: taskId, title: `${selectedWork?.title || 'Obra'} — ${ch.name}`, subtitle: activeSourceName, progress: 15, status: 'running' },
       ...downloads.filter((d) => d.id !== taskId),
     ];
+    if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
     try {
       const res = await invoke<{ savedPath: string; pagesCount: number; isCbz: boolean }>('download_chapter_offline', {
         pkgName: activeExtPkg,
@@ -843,9 +966,13 @@
       downloads = downloads.map((d) =>
         d.id === taskId ? { ...d, progress: 100, status: 'done', subtitle: `${res.pagesCount} pág(s) • ${res.savedPath}` } : d
       );
-      setTimeout(() => {
-        downloads = downloads.filter((d) => !(d.id === taskId && d.status === 'done'));
-      }, 1800);
+      if (downloadsAutoRemove) {
+        setTimeout(() => {
+          downloads = downloads.filter((d) => !(d.id === taskId && d.status === 'done'));
+          if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
+        }, 1800);
+      }
+      if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
       notify(`Capítulo salvo (${res.pagesCount} pág(s))!`);
       await refreshStorage(false);
     } catch (e) {
@@ -909,6 +1036,8 @@
       invoke<any[]>('list_ai_providers').then((v) => (aiProviders = v)).catch(() => {});
     } else if (sec === 'telegram') {
       invoke<any>('telegram_status').then((v) => (telegramInfo = v)).catch(() => {});
+    } else if (sec === 'stats') {
+      invoke<any>('get_library_stats').then((v) => (statsData = v)).catch(() => {});
     } else if (sec === 'settings') {
       invoke<any>('get_bridge_status').then((v) => (bridgeInfo = v)).catch(() => {});
       refreshStorage(false);
@@ -1398,6 +1527,7 @@
         });
         novelChapterText = res?.text || '';
         novelRuntimeLabel = res?.runtime || '';
+        syncDiscordPresence('novel', selectedWork?.title || activeSourceName, ch.name || '', false);
         if (!incognitoMode && selectedWork?.title && selectedWork?.url) {
           invoke('record_reading_history', {
             item: {
@@ -1601,7 +1731,30 @@
     }
   }
 
+  function syncDiscordPresence(kind: 'nav' | 'manga' | 'anime' | 'novel', title = '', detail = '', isNsfw = false) {
+    if (!discordEnabled) return;
+    if (incognitoMode && discordHideInIncognito) return;
+    if (kind === 'manga' && !discordShowManga) return;
+    if (kind === 'anime' && !discordShowAnime) return;
+    if (kind === 'novel' && !discordShowNovel) return;
+    if (kind === 'nav' && !discordShowNav) return;
+    const verb = kind === 'anime' ? 'Assistindo' : kind === 'manga' || kind === 'novel' ? 'Lendo' : 'Navegando';
+    invoke('discord_update_presence', {
+      appId: discordAppId || '',
+      payload: {
+        state: kind === 'nav' ? discordIdleText : detail,
+        details: kind === 'nav' ? 'Project Nox Desktop' : title,
+        isNsfw,
+        shieldNsfw: discordShieldNsfw,
+        mediaVerb: verb,
+      },
+    }).catch(() => {});
+  }
+
   const pageTitle = $derived.by(() => {
+    if (activeTab === 'browse' && activeSourceId && selectedWork) {
+      return workOriginTab === 'library' ? t.library : workOriginTab === 'history' ? t.history : (activeSourceName || t.browse);
+    }
     if (activeTab === 'library') return t.library;
     if (activeTab === 'updates') return layout === 'Yōkai' ? t.recents : t.updates;
     if (activeTab === 'history') return t.history;
@@ -1620,8 +1773,8 @@
   });
 </script>
 
-<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" dir={isRtl ? 'rtl' : 'ltr'}>
-  <CosmicBackground {theme} paused={motionPaused || Boolean(activeChapter) || Boolean(playerOpenUrl) || novelReaderOpen} />
+<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:reduce-motion={perfReduceMotion} dir={isRtl ? 'rtl' : 'ltr'}>
+  <CosmicBackground {theme} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || Boolean(playerOpenUrl) || novelReaderOpen} />
 
   <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
   {#if !activeChapter && !playerOpenUrl}
@@ -1630,14 +1783,16 @@
         ...v,
         badge: v.id === 'browse' ? updatesExtensionsFiltered.length : 0,
       }))}
-      active={activeTab}
+      active={activeTab === 'browse' && selectedWork ? workOriginTab : activeTab}
       position={navPosition}
       layoutStyle={layout}
       hidden={navHidden}
       onSelect={(id) => {
         activeTab = id;
+        workOriginTab = id;
         navHidden = false;
         if (id === 'more') moreSection = 'root';
+        syncDiscordPresence('nav');
         const viewKey = `${id}:${browseTab}:${mediaTab}:${activeSourceId}:${selectedWork?.url || ''}`;
         tick().then(() => { if (scrollEl) scrollEl.scrollTop = scrollPosMap.get(viewKey) || 0; });
       }}
@@ -1655,7 +1810,7 @@
           </button>
         {/if}
         <h1 class="page-title">{pageTitle}</h1>
-        {#if activeTab === 'library' && filteredLibrary.length > 0}
+        {#if activeTab === 'library' && libShowItemCount && filteredLibrary.length > 0}
           <span class="count-pill">{filteredLibrary.length}</span>
         {/if}
         {#if activeTab === 'browse' && browseTab === 'extensions' && filteredExtensions.length > 0}
@@ -1712,6 +1867,14 @@
             <Icon name="more" size={22} />
           </button>
         {/if}
+        <button
+          type="button"
+          class="icon-btn"
+          title="Perfil e Vitrine (Nível {profileLevel})"
+          aria-label="Perfil e Vitrine"
+          onclick={() => (showShowcaseModal = true)}
+          style="width:36px;height:36px;border-radius:999px;background:linear-gradient(145deg,rgba(147,51,234,0.65),rgba(251,191,36,0.35));border:1px solid rgba(251,191,36,0.55);color:#fff;font-weight:800;font-size:0.86rem"
+        >{profileAvatarInitial}</button>
       </div>
     </header>
 
@@ -1735,6 +1898,15 @@
           {/if}
         </div>
 
+        {#if libShowCategoryTabs && libCategories.length > 1}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+            <button type="button" class="chip" class:active={selectedLibCat === 'ALL'} onclick={() => (selectedLibCat = 'ALL')}>Todas</button>
+            {#each libCategories as cat}
+              <button type="button" class="chip" class:active={selectedLibCat === cat} onclick={() => (selectedLibCat = cat)}>{cat}</button>
+            {/each}
+          </div>
+        {/if}
+
         {#if filteredLibrary.length === 0}
           <div class="empty-state">
             <div class="empty-icon-ring"><Icon name="library" size={34} /></div>
@@ -1750,10 +1922,10 @@
             </div>
           </div>
         {:else}
-          <div class="media-grid">
+          <div class={libDisplayMode === 'list' ? 'chapter-list' : 'media-grid'} style={libDisplayMode !== 'list' && libGridColumns > 0 ? `grid-template-columns:repeat(${libGridColumns},minmax(0,1fr))` : ''}>
             {#each filteredLibrary.slice(0, visibleLibCount) as item (item.stableId)}
               {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
-              <button class="media-card" onclick={() => {
+              <button class={libDisplayMode === 'list' ? 'chapter-row history-clickable' : 'media-card'} onclick={() => {
                 pushNavHistory();
                 const itemMedia = item.contentType || mediaTab || 'manga';
                 const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
@@ -1764,23 +1936,34 @@
                 } else {
                   activeSourceId = String(item.sourceId || 'local');
                 }
+                workOriginTab = 'library';
                 selectedWork = item;
                 activeTab = 'browse';
                 if (matchExt) openWorkDetails(item);
               }}>
-                <div class="cover-wrap">
-                  {#if libSrc}
-                    <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />
-                  {:else}
-                    <div class="cover-fallback">{item.title.slice(0, 1).toUpperCase()}</div>
-                  {/if}
-                  {#if item.chaptersTotal > item.chaptersRead}
-                    <span class="unread-badge">{item.chaptersTotal - item.chaptersRead}</span>
-                  {/if}
-                  <div class="cover-scrim">
-                    <span class="cover-title">{item.title}</span>
+                {#if libDisplayMode === 'list'}
+                  <div style="width:42px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
+                    {#if libSrc}<img src={libSrc} alt={item.title} style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />{:else}{item.title.slice(0, 1).toUpperCase()}{/if}
                   </div>
-                </div>
+                  <div style="flex:1;min-width:0;text-align:start"><strong>{item.title}</strong><div style="font-size:12px;color:var(--text-dim)">{item.category || 'Default'}</div></div>
+                  {#if libShowUnreadBadge && item.chaptersTotal > item.chaptersRead}<span class="unread-badge" style="position:static">{item.chaptersTotal - item.chaptersRead}</span>{/if}
+                {:else}
+                  <div class="cover-wrap">
+                    {#if libSrc}
+                      <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />
+                    {:else}
+                      <div class="cover-fallback">{item.title.slice(0, 1).toUpperCase()}</div>
+                    {/if}
+                    {#if libShowUnreadBadge && item.chaptersTotal > item.chaptersRead}
+                      <span class="unread-badge">{item.chaptersTotal - item.chaptersRead}</span>
+                    {/if}
+                    {#if libDisplayMode !== 'cover_only'}
+                      <div class="cover-scrim">
+                        <span class="cover-title">{item.title}</span>
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
               </button>
             {/each}
           </div>
@@ -1862,7 +2045,7 @@
                 >
                   <div style="width:46px;height:64px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
                     {#if h.coverUrl && coverDisplaySrc(h.coverUrl, true)}
-                      <img src={coverDisplaySrc(h.coverUrl, true)} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(h.coverUrl, h.sourcePkg, h.sourceId, true)} />
+                      <img src={coverDisplaySrc(h.coverUrl, true)} alt={h.mangaTitle} style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(h.coverUrl, h.sourcePkg, h.sourceId, true)} />
                     {:else}
                       <Icon name={h.contentType === 'anime' ? 'anime' : h.contentType === 'novel' ? 'novel' : 'manga'} size={18} />
                     {/if}
@@ -1873,7 +2056,7 @@
                       {h.chapterName}{h.contentType === 'manga' && h.pageIndex > 0 ? ` · pág. ${h.pageIndex + 1}` : ''}{h.contentType === 'anime' && (h.positionSec || 0) > 5 ? ` · ${Math.floor((h.positionSec || 0) / 60)}:${String(Math.floor((h.positionSec || 0) % 60)).padStart(2, '0')}` : ''}
                     </div>
                   </div>
-                  <span style="font-size:12px;color:var(--text-dim);white-space:nowrap">{new Date(h.readAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                  <span style="font-size:12px;color:var(--text-dim);white-space:nowrap">{new Date(h.readAt).toLocaleTimeString(locale === 'pt-BR' ? 'pt-BR' : locale, { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
                   <button type="button" class="icon-btn" title="Detalhes da obra" aria-label="Detalhes da obra" onclick={(e) => { e.stopPropagation(); resumeHistoryEntry(h, true); }}>
                     <Icon name="info" size={16} />
                   </button>
@@ -2069,8 +2252,8 @@
             </div>
             <div class="empty-state" style="min-height:240px">
               <div class="empty-icon-ring"><Icon name="globe" size={34} /></div>
-              <h3>{t.noSourcesTitle}</h3>
-              <p>{t.noSourcesDesc}</p>
+              <h3>Nenhuma extensão online instalada</h3>
+              <p>Use a Pasta local acima para arquivos no computador ou instale fontes na aba Extensões.</p>
               <button class="btn btn-primary" onclick={() => (browseTab = 'extensions')}>
                 <Icon name="ext" size={16} /> <span>{t.extensions}</span>
               </button>
@@ -2354,22 +2537,25 @@
                   <span class="pref-title">{t.downloads}</span>
                   <span class="pref-sub">{downloads.length} itens na fila</span>
                 </span>
+                <Icon name="forward" size={18} />
               </button>
               <button class="pref-row" onclick={() => openMoreSection('categories')}>
                 <span class="pref-icon"><Icon name="label" size={24} /></span>
                 <span class="pref-copy"><span class="pref-title">{t.categories}</span></span>
+                <Icon name="forward" size={18} />
               </button>
               <button class="pref-row highlight" onclick={() => openMoreSection('sync')}>
                 <span class="pref-icon"><Icon name="sync" size={24} /></span>
                 <span class="pref-copy">
                   <span class="pref-title">Sincronização entre dispositivos</span>
-                  <span class="pref-sub">Sincronize sua biblioteca e progresso entre Android, Linux e Windows na mesma rede.</span>
+                  <span class="pref-sub">Sincronize sua biblioteca e progresso entre Android, Linux e Windows na mesma rede</span>
                 </span>
                 <Icon name="forward" size={18} />
               </button>
               <button class="pref-row" onclick={() => openMoreSection('stats')}>
                 <span class="pref-icon"><Icon name="stats" size={24} /></span>
                 <span class="pref-copy"><span class="pref-title">{t.stats}</span></span>
+                <Icon name="forward" size={18} />
               </button>
               <button class="pref-row" onclick={() => { openMoreSection('settings'); settingsCategory = 'data'; }}>
                 <span class="pref-icon"><Icon name="storage" size={24} /></span>
@@ -2377,6 +2563,7 @@
                   <span class="pref-title">Dados e armazenamento</span>
                   <span class="pref-sub">Pasta local, backup e restauração</span>
                 </span>
+                <Icon name="forward" size={18} />
               </button>
             </div>
 
@@ -2406,6 +2593,7 @@
                   <span class="pref-title">{t.about}</span>
                   <span class="pref-sub">Project Nox v{appInfo.version}</span>
                 </span>
+                <Icon name="forward" size={18} />
               </button>
             </div>
 
@@ -2440,16 +2628,99 @@
             {/if}
 
           {:else if moreSection === 'categories'}
-            <div class="surface-card">
-              <h3 style="margin-top:0">{t.categories}</h3>
-              <div class="chapter-row"><span>Padrão</span><span class="count-pill">{libraryItems.length}</span></div>
+            <div class="surface-card" style="display:flex;flex-direction:column;gap:12px;padding:18px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                <h3 style="margin:0">{t.categories} ({libCategories.length})</h3>
+                <div style="display:flex;gap:8px">
+                  <input class="nox-input" style="height:36px;min-width:190px" placeholder="Nova categoria..." bind:value={newCatName} onkeydown={(e) => {
+                    if (e.key === 'Enter' && newCatName.trim() && !libCategories.includes(newCatName.trim())) {
+                      const next = [...libCategories, newCatName.trim()];
+                      libCategories = next;
+                      saveSetting('library.categories', next);
+                      newCatName = '';
+                    }
+                  }} />
+                  <button type="button" class="btn btn-primary btn-sm" onclick={() => {
+                    const clean = newCatName.trim();
+                    if (!clean || libCategories.includes(clean)) return;
+                    const next = [...libCategories, clean];
+                    libCategories = next;
+                    saveSetting('library.categories', next);
+                    newCatName = '';
+                    notify(`Categoria "${clean}" criada.`);
+                  }}>Adicionar</button>
+                </div>
+              </div>
+              <div class="chapter-list">
+                {#each libCategories as cat, idx (cat)}
+                  {@const catCount = libraryItems.filter((it) => (it.category || 'Default') === cat).length}
+                  <div class="chapter-row" style="gap:10px;align-items:center">
+                    {#if editingCatOld === cat}
+                      <input class="nox-input" style="flex:1;height:34px" bind:value={editingCatNew} />
+                      <button type="button" class="btn btn-primary btn-sm" onclick={() => {
+                        const clean = editingCatNew.trim();
+                        if (clean && !libCategories.includes(clean)) {
+                          const next = libCategories.map((c) => (c === cat ? clean : c));
+                          libCategories = next;
+                          saveSetting('library.categories', next);
+                        }
+                        editingCatOld = '';
+                      }}>Salvar</button>
+                    {:else}
+                      <span style="flex:1;font-weight:600">{cat}</span>
+                      <span class="count-pill">{catCount}</span>
+                      <button type="button" class="icon-btn" title="Mover acima" disabled={idx === 0} onclick={() => {
+                        const next = [...libCategories];
+                        [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                        libCategories = next;
+                        saveSetting('library.categories', next);
+                      }}>↑</button>
+                      <button type="button" class="icon-btn" title="Mover abaixo" disabled={idx === libCategories.length - 1} onclick={() => {
+                        const next = [...libCategories];
+                        [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                        libCategories = next;
+                        saveSetting('library.categories', next);
+                      }}>↓</button>
+                      {#if cat !== 'Default'}
+                        <button type="button" class="btn btn-ghost btn-sm" onclick={() => { editingCatOld = cat; editingCatNew = cat; }}>Renomear</button>
+                        <button type="button" class="icon-btn" title="Remover" onclick={() => {
+                          const next = libCategories.filter((c) => c !== cat);
+                          libCategories = next;
+                          saveSetting('library.categories', next);
+                        }}><Icon name="close" size={16} /></button>
+                      {/if}
+                    {/if}
+                  </div>
+                {/each}
+              </div>
             </div>
 
           {:else if moreSection === 'stats'}
-            <div class="ext-grid">
-              <div class="surface-card"><div style="font-size:12px;color:var(--text-dim)">Obras na biblioteca</div><div style="font-size:28px;font-weight:800;color:var(--accent)">{libraryItems.length}</div></div>
-              <div class="surface-card"><div style="font-size:12px;color:var(--text-dim)">Extensões instaladas</div><div style="font-size:28px;font-weight:800">{installed.length}</div></div>
-              <div class="surface-card"><div style="font-size:12px;color:var(--text-dim)">Itens no histórico</div><div style="font-size:28px;font-weight:800">{historyItems.length}</div></div>
+            <div style="display:flex;flex-direction:column;gap:14px">
+              <div class="ext-grid">
+                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Mangás na biblioteca</div><div style="font-size:28px;font-weight:800;color:var(--accent)">{statsData?.db?.library?.manga ?? libraryItems.filter((x) => x.contentType === 'manga').length}</div></div>
+                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Animes na biblioteca</div><div style="font-size:28px;font-weight:800;color:var(--primary)">{statsData?.db?.library?.anime ?? libraryItems.filter((x) => x.contentType === 'anime').length}</div></div>
+                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Light Novels</div><div style="font-size:28px;font-weight:800">{statsData?.db?.library?.novel ?? libraryItems.filter((x) => x.contentType === 'novel').length}</div></div>
+                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Capítulos/Ep. concluídos</div><div style="font-size:28px;font-weight:800;color:var(--ok)">{statsData?.db?.chaptersCompleted ?? 0}</div><div style="font-size:11px;color:var(--text-dim)">de {statsData?.db?.chaptersProgressTotal ?? 0} registrados</div></div>
+                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Tempo assistido (Anime)</div><div style="font-size:28px;font-weight:800">{Math.floor((statsData?.db?.animeWatchSeconds ?? 0) / 3600)}h {Math.floor(((statsData?.db?.animeWatchSeconds ?? 0) % 3600) / 60)}m</div></div>
+                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Extensões instaladas</div><div style="font-size:28px;font-weight:800">{statsData?.db?.extensions?.total ?? installed.length}</div><div style="font-size:11px;color:var(--text-dim)">{statsData?.db?.reposCount ?? savedRepos.length} repositório(s) • {statsData?.db?.trackedWorks ?? 0} obras rastreadas</div></div>
+              </div>
+              {#if statsData?.cache?.metrics?.byCategory}
+                <div class="surface-card" style="padding:16px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+                    <h3 style="margin:0;font-size:1rem">Cache inteligente (16 categorias)</h3>
+                    <button type="button" class="btn btn-tonal btn-sm" onclick={() => invoke<any>('get_library_stats').then((v) => (statsData = v)).catch(() => {})}>Atualizar</button>
+                  </div>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px">
+                    {#each Object.entries(statsData.cache.metrics.byCategory) as [catName, cs]}
+                      <div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--outline-variant);font-size:12px">
+                        <strong style="display:block">{catName}</strong>
+                        <span style="color:var(--text-dim)">Hits: {(cs as any).hits} · Miss: {(cs as any).misses} · Rev: {(cs as any).revalidations} · {(((cs as any).bytes || 0) / 1024).toFixed(1)} KB</span>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
             </div>
 
           {:else if moreSection === 'local'}
@@ -2532,9 +2803,35 @@
             </div>
 
           {:else if moreSection === 'backup'}
-            <div class="surface-card">
-              <h3 style="margin-top:0">{t.backup}</h3>
-              <p style="color:var(--text-muted);font-size:14px">Exporte e valide arquivos de backup compatíveis com Project Nox Android.</p>
+            <div class="surface-card" style="display:flex;flex-direction:column;gap:12px;padding:18px">
+              <h3 style="margin:0">{t.backup}</h3>
+              <p style="margin:0;color:var(--text-muted);font-size:14px">Exporte biblioteca, histórico, progresso e configurações (sem tokens) ou valide backups .tachibk do Project Nox Android.</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-primary btn-sm" disabled={backupBusy} onclick={async () => {
+                  backupBusy = true;
+                  try {
+                    lastBackupInfo = await invoke<any>('export_full_backup', { destPath: null });
+                    backupPathInput = lastBackupInfo.path || '';
+                    notify(`Backup salvo (${lastBackupInfo.libraryCount} obras, ${lastBackupInfo.historyCount} histórico).`);
+                  } catch (e) { notify(typeof e === 'string' ? e : 'Erro no backup.', 'err'); }
+                  finally { backupBusy = false; }
+                }}>{backupBusy ? 'Exportando...' : 'Exportar backup agora'}</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input class="nox-input" style="flex:1;min-width:220px" placeholder="Caminho .noxbackup.json ou .tachibk" bind:value={backupPathInput} />
+                <button type="button" class="btn btn-tonal btn-sm" disabled={backupBusy || !backupPathInput.trim()} onclick={async () => {
+                  backupBusy = true;
+                  try {
+                    const res = await invoke<any>('import_full_backup', { path: backupPathInput.trim() });
+                    lastBackupInfo = res;
+                    notify(res?.kind === 'tachibk_validated' ? res.message : `Backup restaurado (${res.restoredLibrary} obras).`);
+                  } catch (e) { notify(typeof e === 'string' ? e : 'Falha restaurando backup.', 'err'); }
+                  finally { backupBusy = false; }
+                }}>Importar / Validar</button>
+              </div>
+              {#if lastBackupInfo}
+                <div style="font-size:12px;color:var(--text-dim);word-break:break-all">{lastBackupInfo.path || lastBackupInfo.backupCopy || ''}</div>
+              {/if}
             </div>
 
           {:else if moreSection === 'settings'}
@@ -2604,6 +2901,16 @@
     </div>
   </main>
 
+  {#if appLocked}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="z-index:9999;backdrop-filter:blur(20px)">
+      <div class="modal-card" style="max-width:360px;text-align:center;display:flex;flex-direction:column;gap:12px">
+        <h3 style="margin:0">Project Nox bloqueado</h3>
+        <p style="margin:0;color:var(--text-dim);font-size:0.9rem">Bloqueio automático por inatividade ({securityLockMins} min).</p>
+        <button type="button" class="btn btn-primary" onclick={() => { lastActivityAt = Date.now(); appLocked = false; }}>Desbloquear</button>
+      </div>
+    </div>
+  {/if}
+
   <!-- True Full-Window Immersive Video Player (hides dock & saves history ONLY after real playback!) -->
   {#if playerOpenUrl}
     <VideoPlayer
@@ -2618,6 +2925,7 @@
       currentEpisodeUrl={playerEpisodeUrl}
       onSelectEpisode={(ep) => openChapter(ep, 0, 0)}
       onPlaybackStarted={(durSec) => {
+        syncDiscordPresence('anime', playerOpenTitle, playerEpisodeName, false);
         if (!incognitoMode && playerWorkUrl && playerOpenTitle && playerEpisodeUrl) {
           invoke('record_reading_history', {
             item: {
@@ -2658,6 +2966,7 @@
       onClose={() => {
         playerOpenUrl = '';
         playerOpenTitle = '';
+        syncDiscordPresence('nav');
         playerEpisodeName = '';
         playerEpisodeUrl = '';
       }}
@@ -2673,7 +2982,7 @@
       initialScrollRatio={novelScrollRatio}
       loading={novelLoading}
       runtimeLabel={novelRuntimeLabel}
-      onBack={() => { novelReaderOpen = false; }}
+      onBack={() => { novelReaderOpen = false; syncDiscordPresence('nav'); }}
       onProgress={(ratio) => {
         if (!incognitoMode && selectedWork?.url && novelChapterUrl) {
           invoke('upsert_chapter_progress', {
@@ -2728,6 +3037,7 @@
         pages={readerPages}
         initialIndex={readerPageIdx}
         initialMode={readerMode}
+        preloadPages={perfPreloadPages}
         initialFit={readerFit}
         initialWidthPct={readerWidthPct}
         onClose={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; }}

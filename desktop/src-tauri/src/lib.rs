@@ -2639,6 +2639,111 @@ fn verify_backup_file(path: String) -> Result<u64, String> {
 }
 
 #[tauri::command]
+async fn optimize_memory_now(state: State<'_, AppState>) -> Result<Value, String> {
+    let mut freed = state.cache.trim_ram_caches();
+    freed += state.cache.clear_category("temp");
+    let before_workers = state.bridge.active_workers().await.len();
+    state.bridge.shutdown_all().await;
+    let vac = state
+        .db
+        .maybe_vacuum_if_needed(&state.data_root.join("nox_desktop.db"))
+        .unwrap_or_else(|e| json!({ "vacuumed": false, "error": e }));
+    Ok(json!({
+        "freedBytes": freed,
+        "unloadedWorkers": before_workers,
+        "vacuum": vac,
+    }))
+}
+
+#[tauri::command]
+fn get_library_stats(state: State<'_, AppState>) -> Result<Value, String> {
+    let db_stats = state.db.stats_summary()?;
+    let cache_stats = state.cache.stats(state.db.count_metadata_cache());
+    let storage = crate::storage::get_status(&state.data_root);
+    Ok(json!({
+        "db": db_stats,
+        "cache": cache_stats,
+        "storage": storage,
+    }))
+}
+
+#[tauri::command]
+fn export_full_backup(state: State<'_, AppState>, dest_path: Option<String>) -> Result<Value, String> {
+    let payload = state.db.export_backup_payload()?;
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
+    let target = if let Some(dp) = dest_path.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(dp.trim())
+    } else {
+        let storage_st = crate::storage::get_status(&state.data_root);
+        let dir = PathBuf::from(&storage_st.config.base_dir).join("autobackup");
+        let _ = std::fs::create_dir_all(&dir);
+        let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+        dir.join(format!("project-nox-backup-{ts}.noxbackup.json"))
+    };
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Falha criando pasta de backup: {e}"))?;
+    }
+    std::fs::write(&target, &bytes).map_err(|e| format!("Falha salvando backup: {e}"))?;
+    Ok(json!({
+        "path": target.to_string_lossy(),
+        "bytes": bytes.len(),
+        "libraryCount": payload.get("library").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+        "historyCount": payload.get("history").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+        "settingsCount": payload.get("settings").and_then(|v| v.as_object()).map(|o| o.len()).unwrap_or(0),
+    }))
+}
+
+#[tauri::command]
+fn import_full_backup(state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Informe o caminho do arquivo de backup.".into());
+    }
+    let p = PathBuf::from(trimmed);
+    if trimmed.to_ascii_lowercase().ends_with(".tachibk") || trimmed.to_ascii_lowercase().ends_with(".proto.gz") {
+        let sz = validate_backup_archive(&p)?;
+        return Ok(json!({
+            "kind": "tachibk_validated",
+            "path": trimmed,
+            "bytes": sz,
+            "message": "Arquivo .tachibk validado com sucesso.",
+        }));
+    }
+    let raw = std::fs::read(&p).map_err(|e| format!("Falha lendo arquivo de backup: {e}"))?;
+    let val: Value = serde_json::from_slice(&raw).map_err(|e| format!("JSON de backup inválido: {e}"))?;
+    let db_path = state.data_root.join("nox_desktop.db");
+    let mut res = state.db.import_backup_payload(&val, &db_path)?;
+    if let Ok(all) = state.db.get_all_settings() {
+        apply_network_settings(&all);
+    }
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("kind".into(), json!("noxbackup_restored"));
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn mpv_apply_prefs(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(all) = state.db.get_all_settings() {
+        state.mpv.apply_preferences(&all);
+    }
+    Ok(())
+}
+
+fn apply_network_settings(all: &std::collections::HashMap<String, String>) {
+    if let Some(raw) = all.get("network.dohProvider") {
+        if let Ok(p) = serde_json::from_str::<i32>(raw) {
+            crate::dns_resolver::set_doh_provider(p);
+        }
+    }
+    if let Some(raw) = all.get("network.defaultUserAgent") {
+        if let Ok(ua) = serde_json::from_str::<String>(raw) {
+            crate::dns_resolver::set_default_user_agent(ua);
+        }
+    }
+}
+
+#[tauri::command]
 fn nox_sync_overview(state: State<'_, AppState>) -> Result<NoxSyncOverviewDto, String> {
     state.sync.overview()
 }
@@ -2787,7 +2892,17 @@ fn get_app_setting(state: State<'_, AppState>, key: String) -> Result<Option<Str
 
 #[tauri::command]
 fn set_app_setting(state: State<'_, AppState>, key: String, value_json: String) -> Result<(), String> {
-    state.db.set_setting(&key, &value_json)
+    state.db.set_setting(&key, &value_json)?;
+    if key == "network.dohProvider" {
+        if let Ok(p) = serde_json::from_str::<i32>(&value_json) {
+            crate::dns_resolver::set_doh_provider(p);
+        }
+    } else if key == "network.defaultUserAgent" {
+        if let Ok(ua) = serde_json::from_str::<String>(&value_json) {
+            crate::dns_resolver::set_default_user_agent(ua);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2992,6 +3107,9 @@ pub fn run() {
         if vac.get("vacuumed").and_then(|v| v.as_bool()) == Some(true) {
             eprintln!("[NOX] Conditional VACUUM completed: {vac}");
         }
+    }
+    if let Ok(all_settings) = db.get_all_settings() {
+        apply_network_settings(&all_settings);
     }
     let sync = Arc::new(DesktopSyncService::open(&data_root).expect("Falha ao inicializar Nox Sync"));
     let sync_for_setup = sync.clone();
@@ -3231,6 +3349,11 @@ pub fn run() {
             mpv_load,
             mpv_command_action,
             mpv_get_frame,
+            mpv_apply_prefs,
+            optimize_memory_now,
+            get_library_stats,
+            export_full_backup,
+            import_full_backup,
             download_and_apply_update,
             cancel_update_download,
             relaunch_after_update,

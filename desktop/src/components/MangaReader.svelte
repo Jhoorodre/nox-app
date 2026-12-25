@@ -24,6 +24,7 @@
     initialMode?: ReaderMode;
     initialFit?: ReaderFitMode;
     initialWidthPct?: number;
+    preloadPages?: number;
     onClose: () => void;
     onPageChange?: (pageIndex: number) => void;
     onModeChange?: (mode: ReaderMode, fit: ReaderFitMode, widthPct: number) => void;
@@ -40,6 +41,7 @@
     initialMode = 'webtoon',
     initialFit = 'auto',
     initialWidthPct = 78,
+    preloadPages = 4,
     onClose,
     onPageChange,
     onModeChange,
@@ -61,6 +63,8 @@
   let readerBgTheme = $state('black');
   let webtoonSidePad = $state(0);
   let showPageNumberPref = $state(true);
+  let mouseWheelStep = $state(120);
+  let showTranslationsPref = $state(true);
   let hudVisible = $state(true);
   let settingsOpen = $state(false);
   let ocrOpen = $state(false);
@@ -201,6 +205,18 @@
         try { if (all['reader.theme'] !== undefined) readerBgTheme = String(JSON.parse(all['reader.theme'])); } catch {}
         try { if (all['reader.webtoonSidePadding'] !== undefined) webtoonSidePad = Number(JSON.parse(all['reader.webtoonSidePadding'])); } catch {}
         try { if (all['reader.showPageNumber'] !== undefined) showPageNumberPref = Boolean(JSON.parse(all['reader.showPageNumber'])); } catch {}
+        try { if (all['reader.mouseWheelStep'] !== undefined) mouseWheelStep = Math.max(40, Number(JSON.parse(all['reader.mouseWheelStep'])) || 120); } catch {}
+        try { if (all['reader.showTranslations'] !== undefined) showTranslationsPref = Boolean(JSON.parse(all['reader.showTranslations'])); } catch {}
+        try {
+          if (all['reader.imageScaleType'] !== undefined) {
+            const st = String(JSON.parse(all['reader.imageScaleType']));
+            if (st === 'fit_width') fit = 'width';
+            else if (st === 'fit_height') fit = 'height';
+            else if (st === 'fit_screen') fit = 'page';
+            else if (st === 'original') fit = 'original';
+          }
+        } catch {}
+        try { if (all['tr.translateToLanguage'] !== undefined) ocrTargetLang = String(JSON.parse(all['tr.translateToLanguage'])); } catch {}
       })
       .catch(() => {});
     const onPref = (e: Event) => {
@@ -212,6 +228,8 @@
       else if (key === 'reader.theme') readerBgTheme = String(value);
       else if (key === 'reader.webtoonSidePadding') webtoonSidePad = Number(value);
       else if (key === 'reader.showPageNumber') showPageNumberPref = Boolean(value);
+      else if (key === 'reader.mouseWheelStep') mouseWheelStep = Math.max(40, Number(value) || 120);
+      else if (key === 'reader.showTranslations') showTranslationsPref = Boolean(value);
     };
     window.addEventListener('nox-reader-pref-changed', onPref);
     return () => window.removeEventListener('nox-reader-pref-changed', onPref);
@@ -270,10 +288,10 @@
     }
   }
 
-  // Prefetch window around currentIndex (current + 3 ahead minimum)
+  // Prefetch window around currentIndex honoring `perf.preloadPages`
   $effect(() => {
     const idx = currentIndex;
-    const ahead = isContinuous ? 4 : 3;
+    const ahead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 4 : 3)));
     loadPage(idx);
     for (let i = 1; i <= ahead; i++) loadPage(idx + i);
     if (mode === 'double_page') loadPage(idx + 1);

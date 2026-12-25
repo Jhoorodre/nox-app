@@ -56,34 +56,45 @@ pub fn send_discord_ipc_if_available(
     app_id: &str,
     payload: &DiscordPresencePayload,
 ) -> Result<SanitizedDiscordActivity, String> {
-    let safe = apply_discord_nsfw_shield(payload);
-    if app_id.trim().is_empty() {
-        return Ok(safe);
-    }
     #[cfg(unix)]
     {
-        use std::os::unix::net::UnixStream;
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
         let sock_path = Path::new(&runtime).join("discord-ipc-0");
-        if sock_path.exists() {
-            if let Ok(mut stream) = UnixStream::connect(&sock_path) {
-                let hs = serde_json::json!({ "v": 1, "client_id": app_id }).to_string();
-                let _ = write_discord_frame(&mut stream, 0, hs.as_bytes());
-                let act = serde_json::json!({
-                    "cmd": "SET_ACTIVITY",
-                    "args": {
-                        "pid": std::process::id(),
-                        "activity": {
-                            "details": safe.details,
-                            "state": safe.state,
-                        }
-                    },
-                    "nonce": format!("nox_{}", chrono::Utc::now().timestamp_millis())
-                })
-                .to_string();
-                let _ = write_discord_frame(&mut stream, 1, act.as_bytes());
-            }
-        }
+        return send_discord_ipc_to_path(&sock_path, app_id, payload);
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(apply_discord_nsfw_shield(payload))
+    }
+}
+
+#[cfg(unix)]
+pub fn send_discord_ipc_to_path(
+    sock_path: &Path,
+    app_id: &str,
+    payload: &DiscordPresencePayload,
+) -> Result<SanitizedDiscordActivity, String> {
+    let safe = apply_discord_nsfw_shield(payload);
+    if app_id.trim().is_empty() || !sock_path.exists() {
+        return Ok(safe);
+    }
+    use std::os::unix::net::UnixStream;
+    if let Ok(mut stream) = UnixStream::connect(sock_path) {
+        let hs = serde_json::json!({ "v": 1, "client_id": app_id }).to_string();
+        let _ = write_discord_frame(&mut stream, 0, hs.as_bytes());
+        let act = serde_json::json!({
+            "cmd": "SET_ACTIVITY",
+            "args": {
+                "pid": std::process::id(),
+                "activity": {
+                    "details": safe.details,
+                    "state": safe.state,
+                }
+            },
+            "nonce": format!("nox_{}", chrono::Utc::now().timestamp_millis())
+        })
+        .to_string();
+        let _ = write_discord_frame(&mut stream, 1, act.as_bytes());
     }
     Ok(safe)
 }
@@ -271,5 +282,44 @@ mod tests {
         assert!(!String::from_utf8_lossy(&raw).contains(secret));
         let loaded = load_local_secret(tmp.path(), "openai_test").unwrap();
         assert_eq!(loaded.as_deref(), Some(secret));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discord_ipc_mock_socket_receives_handshake_and_shielded_activity() {
+        use std::io::Read;
+        use std::os::unix::net::UnixListener;
+        let tmp = tempfile::tempdir().unwrap();
+        let sock_path = tmp.path().join("discord-ipc-0");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut frames = Vec::new();
+            for _ in 0..2 {
+                let mut hdr = [0u8; 8];
+                conn.read_exact(&mut hdr).unwrap();
+                let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+                let len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+                let mut body = vec![0u8; len];
+                conn.read_exact(&mut body).unwrap();
+                frames.push((op, String::from_utf8(body).unwrap()));
+            }
+            frames
+        });
+        let p = DiscordPresencePayload {
+            state: "Episódio 1".into(),
+            details: "Private Work".into(),
+            is_nsfw: true,
+            shield_nsfw: true,
+            media_verb: "Assistindo".into(),
+        };
+        let safe = send_discord_ipc_to_path(&sock_path, "1234567890", &p).unwrap();
+        assert!(safe.redacted);
+        let frames = srv.join().unwrap();
+        assert_eq!(frames[0].0, 0);
+        assert!(frames[0].1.contains("1234567890"));
+        assert_eq!(frames[1].0, 1);
+        assert!(frames[1].1.contains("SET_ACTIVITY"));
+        assert!(!frames[1].1.contains("Private Work"));
     }
 }

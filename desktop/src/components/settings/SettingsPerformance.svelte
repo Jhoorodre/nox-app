@@ -136,8 +136,17 @@
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Processamento em segundo plano</span></div><button class="nox-switch" class:on={bgWorkers} onclick={() => { bgWorkers = !bgWorkers; save('perf.bgWorkers', bgWorkers); }}></button></div>
     <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Economia rápida de memória</span><span class="pref-sub">Libera workers ociosos de extensões</span></div>
-      <button class="btn btn-tonal btn-sm" onclick={() => onNotify('Política de liberação de memória aplicada.', 'ok')}>Otimizar agora</button>
+      <div class="pref-copy"><span class="pref-title">Economia rápida de memória</span><span class="pref-sub">Libera workers ociosos de extensões e cache temporário</span></div>
+      <button class="btn btn-tonal btn-sm" onclick={async () => {
+        try {
+          const res = await invoke<any>('optimize_memory_now');
+          const mb = ((res?.freedBytes || 0) / 1048576).toFixed(2);
+          const wk = res?.unloadedWorkers || 0;
+          onNotify(`Memória otimizada: ${mb} MB liberados e ${wk} workers ociosos encerrados.`, 'ok');
+        } catch (e) {
+          onNotify(typeof e === 'string' ? e : 'Erro otimizando memória.', 'err');
+        }
+      }}>Otimizar agora</button>
     </div>
   </div>
 </div>

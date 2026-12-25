@@ -87,6 +87,37 @@
   let startedNotified = false;
   let lastProgressSave = 0;
   let hwdecMode = $state('auto-copy');
+  let prefSkipLength = $state(10);
+  let prefSkipIntro = $state(true);
+  let prefIntroLen = $state(85);
+  let prefPanelOpacity = $state(60);
+  let prefRememberVolume = $state(true);
+  let prefAutoPlayNext = $state(true);
+  let prefProgressThreshold = $state(0.85);
+  let autoAdvancedForUrl = $state('');
+
+  $effect(() => {
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        const g = (k: string) => { try { return all[k] !== undefined ? JSON.parse(all[k]) : undefined; } catch { return undefined; } };
+        if (g('player.skipLength') !== undefined) prefSkipLength = Math.max(2, Number(g('player.skipLength')) || 10);
+        if (g('player.skipIntro') !== undefined) prefSkipIntro = Boolean(g('player.skipIntro'));
+        if (g('player.defaultIntroLen') !== undefined) prefIntroLen = Math.max(15, Number(g('player.defaultIntroLen')) || 85);
+        if (g('player.panelOpacity') !== undefined) prefPanelOpacity = Math.max(10, Math.min(100, Number(g('player.panelOpacity')) || 60));
+        if (g('player.rememberVolume') !== undefined) prefRememberVolume = Boolean(g('player.rememberVolume'));
+        if (g('player.autoPlayNext') !== undefined) prefAutoPlayNext = Boolean(g('player.autoPlayNext'));
+        if (g('player.progressThreshold') !== undefined) prefProgressThreshold = Math.max(0.5, Math.min(1, Number(g('player.progressThreshold')) || 0.85));
+        if (g('player.hwdec') !== undefined) hwdecMode = g('player.hwdec') ? 'auto-copy' : 'no';
+        if (prefRememberVolume && g('player.lastVolume') !== undefined) {
+          const lv = Number(g('player.lastVolume'));
+          if (Number.isFinite(lv)) status = { ...status, volume: lv };
+        }
+        if (g('player.fullscreen') === true) {
+          playerRoot?.requestFullscreen?.().catch(() => {});
+        }
+      })
+      .catch(() => {});
+  });
 
   const epIdx = $derived(episodes.findIndex((e) => e.url === currentEpisodeUrl));
   const hasPrevEp = $derived(epIdx >= 0 && epIdx < episodes.length - 1);
@@ -252,6 +283,17 @@
                 lastProgressSave = now;
                 onProgress?.(next.positionSec, next.durationSec);
               }
+              if (
+                prefAutoPlayNext &&
+                hasNextEp &&
+                next.durationSec > 30 &&
+                next.positionSec >= next.durationSec - 1.2 &&
+                autoAdvancedForUrl !== activeUrl
+              ) {
+                autoAdvancedForUrl = activeUrl;
+                const nextEp = episodes[epIdx - 1];
+                if (nextEp) onSelectEpisode?.(nextEp);
+              }
             }
           } catch {}
         }, 450);
@@ -310,8 +352,12 @@
   }
 
   async function setVolume(vol: number) {
-    if (useHtml5Fallback && videoEl) videoEl.volume = Math.max(0, Math.min(1, vol / 100));
-    else status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_volume', value: String(vol) });
+    const clamped = Math.max(0, Math.min(130, Math.round(vol)));
+    if (useHtml5Fallback && videoEl) videoEl.volume = Math.max(0, Math.min(1, clamped / 100));
+    else status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_volume', value: String(clamped) });
+    if (prefRememberVolume) {
+      invoke('set_app_setting', { key: 'player.lastVolume', valueJson: JSON.stringify(clamped) }).catch(() => {});
+    }
   }
 
   async function toggleMute() {
@@ -351,8 +397,8 @@
       if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
       handleClose();
     } else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
-    else if (e.key === 'ArrowRight') seekDelta(10);
-    else if (e.key === 'ArrowLeft') seekDelta(-10);
+    else if (e.key === 'ArrowRight') seekDelta(prefSkipLength);
+    else if (e.key === 'ArrowLeft') seekDelta(-prefSkipLength);
     else if (e.key === 'ArrowUp') { e.preventDefault(); setVolume(Math.min(130, (status.volume || 100) + 5)); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); setVolume(Math.max(0, (status.volume || 100) - 5)); }
     else if (e.key === '[') setSpeed(Math.max(0.5, +(status.speed - 0.25).toFixed(2)));
@@ -445,6 +491,15 @@
           onclick={(e) => { e.stopPropagation(); showEpisodes = !showEpisodes; }}
         >
           <Icon name="list" size={16} /> Episódios ({episodes.length})
+        </button>
+      {/if}
+      {#if prefSkipIntro && status.playing && status.positionSec < prefIntroLen + 30}
+        <button
+          type="button"
+          class="btn btn-tonal btn-sm"
+          onclick={(e) => { e.stopPropagation(); seekDelta(prefIntroLen); }}
+        >
+          Pular abertura (+{prefIntroLen}s)
         </button>
       {/if}
     </div>

@@ -265,7 +265,7 @@
     </div>
   </div>
 
-  <div class="group-label">Barra de leitura, teclado e E-Ink</div>
+  <div class="group-label">Barra de leitura e teclado</div>
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Posição da barra de navegação de páginas</span></div>
@@ -279,7 +279,6 @@
       />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical à esquerda</span></div><button class="nox-switch" class:on={stateMap['reader.verticalNavOnLeft']} onclick={() => save('reader.verticalNavOnLeft', !stateMap['reader.verticalNavOnLeft'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Piscar tela (modo E-Ink)</span></div><button class="nox-switch" class:on={stateMap['reader.einkFlash']} onclick={() => save('reader.einkFlash', !stateMap['reader.einkFlash'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Criar pasta por obra ao salvar página</span></div><button class="nox-switch" class:on={stateMap['reader.createFolderPerManga']} onclick={() => save('reader.createFolderPerManga', !stateMap['reader.createFolderPerManga'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Restaurar padrões do leitor</span></div>

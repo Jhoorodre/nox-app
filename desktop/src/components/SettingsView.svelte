@@ -20,6 +20,7 @@
   import SettingsLibrary from './settings/SettingsLibrary.svelte';
   import SettingsReader from './settings/SettingsReader.svelte';
   import SettingsPlayer from './settings/SettingsPlayer.svelte';
+  import SettingsDownloads from './settings/SettingsDownloads.svelte';
   import SettingsTelegram from './settings/SettingsTelegram.svelte';
   import SettingsDiscord from './settings/SettingsDiscord.svelte';
   import SettingsTracking from './settings/SettingsTracking.svelte';
@@ -199,16 +200,51 @@
     } catch {}
   }
 
+  // Backup state
+  let backupBusy = $state(false);
+  let backupPathInput = $state('');
+  let lastBackupInfo = $state<any | null>(null);
+
+  // Browse extra prefs
+  let browsePrefs = $state<Record<string, any>>({
+    'browse.searchPinnedOnly': false,
+    'browse.hideInLibrary': false,
+    'browse.globalSearchConcurrency': 3,
+    'browse.showRepoBadges': true,
+    'browse.localSourceShowHidden': false,
+    'browse.autoCheckExtInterval': 24,
+  });
+
+  async function saveBrowsePref(key: string, val: any) {
+    browsePrefs = { ...browsePrefs, [key]: val };
+    try { await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) }); } catch {}
+    window.dispatchEvent(new CustomEvent('nox-browse-pref-changed', { detail: { key, value: val } }));
+  }
+
   $effect(() => {
     if (category === 'tracking') loadTrackers();
     if (category === 'telegram') onRefreshTelegram();
     if (category === 'translation' && aiProviders.length === 0) onLoadAiProviders();
+    if (category === 'browse') {
+      invoke<Record<string, string>>('get_all_app_settings')
+        .then((all) => {
+          const next = { ...browsePrefs };
+          for (const k of Object.keys(next)) {
+            if (all[k] !== undefined) {
+              try { next[k] = JSON.parse(all[k]); } catch {}
+            }
+          }
+          browsePrefs = next;
+        })
+        .catch(() => {});
+    }
   });
 
-  // Exact Android SettingsMainScreen.kt order + Desktop-specific shortcuts
-  const CATEGORIES: Array<{ id: SettingsCategory; icon: string; title: string; subtitle: string }> = [
+  // Exact Android SettingsMainScreen.kt order with Perfil e Vitrine at position 3
+  const CATEGORIES: Array<{ id: SettingsCategory | 'profile'; icon: string; title: string; subtitle: string }> = [
     { id: 'appearance', icon: 'palette', title: 'Aparência', subtitle: 'Tema AMOLED, layout, escala, barra e visibilidade' },
     { id: 'performance', icon: 'stats', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
+    { id: 'profile', icon: 'user', title: 'Perfil e Vitrine', subtitle: 'Nível, XP, sequência diária, estatísticas e 116 conquistas' },
     { id: 'library', icon: 'library', title: 'Biblioteca', subtitle: 'Duplicatas, categorias e atualização' },
     { id: 'reader', icon: 'manga', title: 'Leitor', subtitle: 'Modos de leitura, direção e ajuste de página' },
     { id: 'player', icon: 'play', title: 'Player', subtitle: 'Preferências de vídeo, legendas, áudio e atalhos' },
@@ -257,8 +293,8 @@
 
     <div class="more-group-card settings-list-card">
       {#each filteredCategories as item (item.id)}
-        <button class="pref-row" onclick={() => onCategoryChange(item.id)}>
-          <span class="pref-icon"><Icon name={item.icon} size={22} /></span>
+        <button class="pref-row" onclick={() => item.id === 'profile' ? onOpenProfile?.() : onCategoryChange(item.id)}>
+          <span class="pref-icon"><Icon name={item.icon === 'user' ? 'stats' : item.icon} size={22} /></span>
           <span class="pref-copy">
             <span class="pref-title">{item.title}</span>
             <span class="pref-sub">{item.subtitle}</span>
@@ -272,16 +308,6 @@
     </div>
 
     <div class="more-group-card settings-list-card" style="margin-top:12px">
-      {#if onOpenProfile}
-        <button type="button" class="pref-row" onclick={onOpenProfile}>
-          <span class="pref-icon"><Icon name="stats" size={22} /></span>
-          <span class="pref-copy">
-            <span class="pref-title">Perfil e Vitrine</span>
-            <span class="pref-sub">Nível, XP, sequência diária, estatísticas e 116 conquistas</span>
-          </span>
-          <Icon name="forward" size={18} />
-        </button>
-      {/if}
       <div class="pref-row highlight" style="cursor:pointer" onclick={onOpenSync} role="button" tabindex="0" onkeydown={(e) => e.key === 'Enter' && onOpenSync()}>
         <span class="pref-icon"><Icon name="sync" size={22} /></span>
         <span class="pref-copy">
@@ -313,8 +339,8 @@
   {:else}
     <div class="settings-sub-header">
       <button class="btn btn-ghost btn-sm" onclick={() => onCategoryChange('main')}>
-        <Icon name="back" size={18} />
-        <span>Configurações</span>
+        <Icon name="back" size={16} />
+        <span>Todas as categorias</span>
       </button>
       <h2>{activeCategoryMeta?.title ?? 'Configurações'}</h2>
     </div>
@@ -347,15 +373,7 @@
       <SettingsPlayer {playerOpenUrl} {playerOpenTitle} {onNotify} />
 
     {:else if category === 'downloads'}
-      <div class="surface-card settings-section-card">
-        <StoragePanel
-          status={storageStatus}
-          indexed={indexedDownloads}
-          onRefresh={onRefreshStorage}
-          onOpenOffline={onOpenOffline}
-          onNotify={onNotify}
-        />
-      </div>
+      <SettingsDownloads {storageStatus} onOpenDataSettings={() => onCategoryChange('data')} {onNotify} />
 
     {:else if category === 'telegram'}
       <SettingsTelegram {telegramInfo} {onRefreshTelegram} {onNotify} />
@@ -386,6 +404,38 @@
         <div class="pref-divider"></div>
         <div class="setting-toggle-row">
           <div>
+            <span>Pesquisar apenas fontes fixadas</span>
+            <div class="setting-sub">Limita a pesquisa global às fontes marcadas como favoritas.</div>
+          </div>
+          <button aria-label="Pesquisar apenas fixadas" class="nox-switch" class:on={browsePrefs['browse.searchPinnedOnly']} onclick={() => saveBrowsePref('browse.searchPinnedOnly', !browsePrefs['browse.searchPinnedOnly'])}></button>
+        </div>
+        <div class="setting-toggle-row">
+          <div>
+            <span>Ocultar obras já na biblioteca</span>
+            <div class="setting-sub">Esconde nos catálogos títulos que você já salvou.</div>
+          </div>
+          <button aria-label="Ocultar já na biblioteca" class="nox-switch" class:on={browsePrefs['browse.hideInLibrary']} onclick={() => saveBrowsePref('browse.hideInLibrary', !browsePrefs['browse.hideInLibrary'])}></button>
+        </div>
+        <div class="setting-toggle-row">
+          <div>
+            <span>Exibir selos de repositório nas extensões</span>
+            <div class="setting-sub">Identifica rapidamente a origem de cada extensão.</div>
+          </div>
+          <button aria-label="Exibir selos de repositório" class="nox-switch" class:on={browsePrefs['browse.showRepoBadges']} onclick={() => saveBrowsePref('browse.showRepoBadges', !browsePrefs['browse.showRepoBadges'])}></button>
+        </div>
+        <div class="setting-toggle-row">
+          <div>
+            <span>Mostrar pastas ocultas na fonte local</span>
+          </div>
+          <button aria-label="Mostrar pastas ocultas" class="nox-switch" class:on={browsePrefs['browse.localSourceShowHidden']} onclick={() => saveBrowsePref('browse.localSourceShowHidden', !browsePrefs['browse.localSourceShowHidden'])}></button>
+        </div>
+        <div class="pref-row" style="padding-left:0;padding-right:0">
+          <div class="pref-copy"><span class="pref-title">Concorrência da pesquisa global ({browsePrefs['browse.globalSearchConcurrency']})</span></div>
+          <input type="range" min="1" max="6" step="1" value={browsePrefs['browse.globalSearchConcurrency']} oninput={(e) => saveBrowsePref('browse.globalSearchConcurrency', Number((e.currentTarget as HTMLInputElement).value))} />
+        </div>
+        <div class="pref-divider"></div>
+        <div class="setting-toggle-row">
+          <div>
             <span>Verificar atualizações de extensões automaticamente</span>
             <div class="setting-sub">Compara versões instaladas com os repositórios ativos e exibe avisos sem interromper sua leitura.</div>
           </div>
@@ -408,9 +458,42 @@
           onNotify={onNotify}
         />
         <div class="pref-divider"></div>
-        <div>
-          <h3 style="margin:0 0 4px">{t.backup}</h3>
-          <p class="setting-sub" style="margin:0">Compatível com backups .tachibk do Project Nox Android.</p>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div>
+            <h3 style="margin:0 0 4px">{t.backup}</h3>
+            <p class="setting-sub" style="margin:0">Exporte biblioteca, histórico, progresso e configurações (sem tokens/segredos) ou valide backups .tachibk do Project Nox Android.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary btn-sm" disabled={backupBusy} onclick={async () => {
+              backupBusy = true;
+              try {
+                lastBackupInfo = await invoke<any>('export_full_backup', { destPath: null });
+                backupPathInput = lastBackupInfo.path || '';
+                onNotify(`Backup exportado (${lastBackupInfo.libraryCount} obras, ${lastBackupInfo.historyCount} histórico).`, 'ok');
+              } catch (e) {
+                onNotify(typeof e === 'string' ? e : 'Erro exportando backup.', 'err');
+              } finally { backupBusy = false; }
+            }}>{backupBusy ? 'Exportando...' : 'Exportar backup agora'}</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input class="nox-input" style="flex:1;min-width:220px" placeholder="Caminho de backup (.noxbackup.json ou .tachibk)" bind:value={backupPathInput} />
+            <button type="button" class="btn btn-tonal btn-sm" disabled={backupBusy || !backupPathInput.trim()} onclick={async () => {
+              backupBusy = true;
+              try {
+                const res = await invoke<any>('import_full_backup', { path: backupPathInput.trim() });
+                lastBackupInfo = res;
+                onNotify(res?.kind === 'tachibk_validated' ? res.message : `Backup restaurado (${res.restoredLibrary} obras, ${res.restoredHistory} histórico).`, 'ok');
+              } catch (e) {
+                onNotify(typeof e === 'string' ? e : 'Falha restaurando backup.', 'err');
+              } finally { backupBusy = false; }
+            }}>Importar / Validar</button>
+          </div>
+          {#if lastBackupInfo}
+            <div class="setting-sub" style="word-break:break-all">
+              Último backup: {lastBackupInfo.path || lastBackupInfo.backupCopy || ''}
+              {lastBackupInfo.bytes ? ` • ${(lastBackupInfo.bytes / 1024).toFixed(1)} KB` : ''}
+            </div>
+          {/if}
         </div>
       </div>
 

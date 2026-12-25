@@ -2,7 +2,8 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
@@ -14,6 +15,49 @@ struct CacheEntry {
 
 static DNS_CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::new();
 static DOH_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static DOH_PROVIDER: AtomicI32 = AtomicI32::new(-1);
+static DEFAULT_UA: OnceLock<RwLock<String>> = OnceLock::new();
+
+pub fn set_doh_provider(provider: i32) {
+    DOH_PROVIDER.store(provider, Ordering::SeqCst);
+    if let Ok(mut guard) = cache().lock() {
+        guard.clear();
+    }
+}
+
+pub fn get_doh_provider() -> i32 {
+    DOH_PROVIDER.load(Ordering::SeqCst)
+}
+
+pub fn set_default_user_agent(ua: String) {
+    let lock = DEFAULT_UA.get_or_init(|| RwLock::new(String::from("ProjectNoxDesktop/0.4.1")));
+    if let Ok(mut w) = lock.write() {
+        let trimmed = ua.trim();
+        *w = if trimmed.is_empty() {
+            String::from("ProjectNoxDesktop/0.4.1")
+        } else {
+            trimmed.to_string()
+        };
+    }
+}
+
+pub fn get_default_user_agent() -> String {
+    let lock = DEFAULT_UA.get_or_init(|| RwLock::new(String::from("ProjectNoxDesktop/0.4.1")));
+    lock.read().map(|r| r.clone()).unwrap_or_else(|_| String::from("ProjectNoxDesktop/0.4.1"))
+}
+
+pub fn doh_endpoints_for(provider: i32, host: &str) -> Vec<String> {
+    match provider {
+        1 => vec![format!("https://1.1.1.1/dns-query?name={host}&type=A")], // Cloudflare
+        2 => vec![format!("https://8.8.8.8/resolve?name={host}&type=A")], // Google
+        3 => vec![format!("https://94.140.14.14/dns-query?name={host}&type=A")], // AdGuard
+        4 => vec![format!("https://9.9.9.9/dns-query?name={host}&type=A")], // Quad9
+        _ => vec![
+            format!("https://1.1.1.1/dns-query?name={host}&type=A"),
+            format!("https://9.9.9.9/dns-query?name={host}&type=A"),
+        ],
+    }
+}
 
 fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     DNS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -54,15 +98,14 @@ struct DohAnswer {
 
 async fn resolve_via_doh(host: &str) -> Result<Vec<IpAddr>, String> {
     // Strict TLS over direct well-known DoH endpoints (never modifies host /etc/resolv.conf).
-    let endpoints = [
-        format!("https://1.1.1.1/dns-query?name={host}&type=A"),
-        format!("https://9.9.9.9/dns-query?name={host}&type=A"),
-    ];
+    let endpoints = doh_endpoints_for(get_doh_provider(), host);
+    let ua = get_default_user_agent();
     let mut last_err = String::from("DoH não retornou registros A válidos");
     for url in endpoints {
         match doh_client()
             .get(&url)
             .header("Accept", "application/dns-json")
+            .header("User-Agent", &ua)
             .send()
             .await
         {
@@ -86,8 +129,8 @@ async fn resolve_via_doh(host: &str) -> Result<Vec<IpAddr>, String> {
     Err(last_err)
 }
 
-/// Resolve host preferring IPv4 via system DNS, falling back transparently to strict-TLS DoH
-/// (1.1.1.1 / 9.9.9.9) if system resolver fails (e.g. broken ISP/stub resolver).
+/// Resolve host respecting `network.dohProvider` (DoH-first when provider > 0, system-first
+/// with strict-TLS DoH fallback when -1).
 pub async fn resolve_host_ips(host: &str) -> Result<(Vec<IpAddr>, bool), String> {
     let key = host.trim().to_ascii_lowercase();
     if let Ok(ip) = key.parse::<IpAddr>() {
@@ -101,7 +144,17 @@ pub async fn resolve_host_ips(host: &str) -> Result<(Vec<IpAddr>, bool), String>
         }
     }
 
-    // 1. System DNS (IPv4 sorted first)
+    let prov = get_doh_provider();
+    if prov > 0 {
+        if let Ok(doh_ips) = resolve_via_doh(&key).await {
+            if let Ok(mut guard) = cache().lock() {
+                guard.insert(key.clone(), CacheEntry { ips: doh_ips.clone(), expires_at: Instant::now() + CACHE_TTL });
+            }
+            return Ok((doh_ips, true));
+        }
+    }
+
+    // System DNS (IPv4 sorted first)
     if let Ok(iter) = tokio::net::lookup_host((key.as_str(), 443)).await {
         let ips = sort_ipv4_first(iter.map(|s| s.ip()).collect());
         if !ips.is_empty() {
@@ -118,7 +171,7 @@ pub async fn resolve_host_ips(host: &str) -> Result<(Vec<IpAddr>, bool), String>
         }
     }
 
-    // 2. Fallback: DoH over strict TLS (1.1.1.1 / 9.9.9.9)
+    // Fallback: DoH over strict TLS
     let doh_ips = resolve_via_doh(&key).await?;
     if let Ok(mut guard) = cache().lock() {
         guard.insert(
@@ -148,5 +201,26 @@ impl Resolve for NoxDnsResolver {
             let iter: Addrs = Box::new(addrs.into_iter());
             Ok(iter)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doh_provider_and_user_agent_mapping_work() {
+        set_doh_provider(2);
+        assert_eq!(get_doh_provider(), 2);
+        assert!(doh_endpoints_for(2, "example.com")[0].contains("8.8.8.8"));
+        assert!(doh_endpoints_for(3, "example.com")[0].contains("94.140.14.14"));
+        assert!(doh_endpoints_for(4, "example.com")[0].contains("9.9.9.9"));
+        assert!(doh_endpoints_for(1, "example.com")[0].contains("1.1.1.1"));
+        set_doh_provider(-1);
+        assert_eq!(doh_endpoints_for(-1, "example.com").len(), 2);
+        set_default_user_agent("NoxTestUA/1.0".into());
+        assert_eq!(get_default_user_agent(), "NoxTestUA/1.0");
+        set_default_user_agent("   ".into());
+        assert_eq!(get_default_user_agent(), "ProjectNoxDesktop/0.4.1");
     }
 }

@@ -514,6 +514,18 @@ impl GlobalCacheManager {
         }
         freed
     }
+
+    /// Drops in-memory decoded blobs (RAM LRUs) without deleting on-disk cached covers/pages.
+    pub fn trim_ram_caches(&self) -> u64 {
+        let mut freed = 0u64;
+        for lru in [&self.covers_lru, &self.thumbs_lru, &self.pages_lru] {
+            if let Ok(mut g) = lru.lock() {
+                freed += g.total_bytes as u64;
+                g.clear();
+            }
+        }
+        freed
+    }
 }
 
 fn make_thumbnail(bytes: &[u8], fallback_mime: &str, max_width: u32) -> (String, Vec<u8>) {

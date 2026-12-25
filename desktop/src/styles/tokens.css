@@ -468,7 +468,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 6px clamp(16px, 2.2vw, 36px) clamp(88px, 11vh, 140px);
+  padding: 6px clamp(16px, 2.2vw, 36px) clamp(118px, 14vh, 168px);
+}
+input[type="range"] {
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.app.reduce-motion *,
+.app.reduce-motion *::before,
+.app.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
 }
 .history-clickable {
   transition: background-color 140ms ease, border-color 140ms ease;

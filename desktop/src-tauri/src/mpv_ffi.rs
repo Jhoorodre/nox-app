@@ -432,6 +432,28 @@ impl EmbeddedMpvController {
             if let Some(si) = get_bool("player.subItalic") {
                 set_str("sub-italic", if si { "yes" } else { "no" });
             }
+            if let Some(sd) = get_num("player.subDelay") {
+                set_str("sub-delay", &format!("{sd:.2}"));
+            }
+            if let Some(sb) = get_bool("player.subBlackBars") {
+                set_str("sub-use-margins", if sb { "yes" } else { "no" });
+            }
+            if let Some(spd) = get_num("player.speed") {
+                set_str("speed", &format!("{:.2}", spd.clamp(0.25, 4.0)));
+            }
+            if let Some(asp) = get_str("player.aspect") {
+                let mapped = match asp.as_str() {
+                    "16:9" | "4:3" => asp.as_str(),
+                    "auto" | "fit" | _ => "-1",
+                };
+                set_str("video-aspect-override", mapped);
+            }
+            if let Some(deb) = get_str("player.debanding") {
+                set_str("deband", if deb == "NONE" { "no" } else { "yes" });
+            }
+            if let Some(sec) = get_num("player.cacheSec") {
+                set_str("demuxer-readahead-secs", &format!("{}", sec.clamp(10.0, 600.0).round() as i64));
+            }
             if let Some(conf) = get_str("player.mpvConf") {
                 for line in conf.lines() {
                     let l = line.trim();

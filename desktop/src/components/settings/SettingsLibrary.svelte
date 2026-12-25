@@ -167,7 +167,7 @@
         onchange={(v) => save('library.autoUpdateInterval', Number(v))}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Somente em rede não tarifada (Wi-Fi/cabo)</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateWifiOnly']} onclick={() => save('library.autoUpdateWifiOnly', !prefs['library.autoUpdateWifiOnly'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pausar atualização automática se estiver offline</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateWifiOnly']} onclick={() => save('library.autoUpdateWifiOnly', !prefs['library.autoUpdateWifiOnly'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Atualizar metadados automaticamente</span></div><button class="nox-switch" class:on={prefs['library.autoUpdateMetadata']} onclick={() => save('library.autoUpdateMetadata', !prefs['library.autoUpdateMetadata'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar contador de atualizações</span></div><button class="nox-switch" class:on={prefs['library.showUpdatesCount']} onclick={() => save('library.showUpdatesCount', !prefs['library.showUpdatesCount'])}></button></div>
   </div>
