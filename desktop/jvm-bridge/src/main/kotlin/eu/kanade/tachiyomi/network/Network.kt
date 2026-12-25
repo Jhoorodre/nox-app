@@ -32,7 +32,7 @@ class CloudflareInterceptor : okhttp3.Interceptor {
 }
 
 open class NetworkHelper(
-    val defaultUserAgent: String = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    val defaultUserAgent: String = "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36",
 ) {
     open val client: OkHttpClient by lazy {
         OkHttpClient.Builder()

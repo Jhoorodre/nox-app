@@ -19,6 +19,7 @@ public class WebView extends ViewGroup {
     private WebSettings settings = new WebSettings();
     private volatile String currentUrl = "";
     private volatile boolean destroyed = false;
+    private final java.util.Map<String, Object> jsInterfaces = new java.util.concurrent.ConcurrentHashMap<>();
 
     public WebView(Context context) {
         if (!WebViewRpcBridge.isAvailable()) {
@@ -31,8 +32,43 @@ public class WebView extends ViewGroup {
     public void setWebViewClient(WebViewClient client) { this.client = client != null ? client : new WebViewClient(); }
     public void setWebChromeClient(WebChromeClient client) { this.chromeClient = client != null ? client : new WebChromeClient(); }
     public WebSettings getSettings() { return settings; }
-    public void addJavascriptInterface(Object object, String name) {}
-    public void removeJavascriptInterface(String name) {}
+    public void addJavascriptInterface(Object object, String name) {
+        if (object == null || name == null || name.trim().isEmpty()) return;
+        jsInterfaces.put(name, object);
+    }
+    public void removeJavascriptInterface(String name) {
+        if (name == null) return;
+        jsInterfaces.remove(name);
+    }
+    Map<String, Object> getJsInterfaces() {
+        return jsInterfaces;
+    }
+    org.json.JSONObject describeJsInterfaces() {
+        org.json.JSONObject out = new org.json.JSONObject();
+        for (Map.Entry<String, Object> entry : jsInterfaces.entrySet()) {
+            Object obj = entry.getValue();
+            if (obj == null) continue;
+            java.util.LinkedHashSet<String> annotated = new java.util.LinkedHashSet<>();
+            java.util.LinkedHashSet<String> allPublic = new java.util.LinkedHashSet<>();
+            for (java.lang.reflect.Method m : obj.getClass().getMethods()) {
+                if (m.getDeclaringClass() == Object.class) continue;
+                String mName = m.getName();
+                allPublic.add(mName);
+                for (java.lang.annotation.Annotation ann : m.getAnnotations()) {
+                    String annName = ann.annotationType().getName();
+                    if ("android.webkit.JavascriptInterface".equals(annName) || annName.endsWith(".JavascriptInterface")) {
+                        annotated.add(mName);
+                        break;
+                    }
+                }
+            }
+            java.util.Set<String> chosen = annotated.isEmpty() ? allPublic : annotated;
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (String mName : chosen) arr.put(mName);
+            out.put(entry.getKey(), arr);
+        }
+        return out;
+    }
     public void setLayerType(int layerType, Object paint) {}
     public void clearCache(boolean includeDiskFiles) {}
     public void clearHistory() {}
@@ -60,7 +96,7 @@ public class WebView extends ViewGroup {
             if (resultCallback != null) resultCallback.onReceiveValue("null");
             return;
         }
-        String res = WebViewRpcBridge.evalJs(instanceId, script);
+        String res = WebViewRpcBridge.evalJs(this, instanceId, script);
         if (resultCallback != null) resultCallback.onReceiveValue(res);
     }
 

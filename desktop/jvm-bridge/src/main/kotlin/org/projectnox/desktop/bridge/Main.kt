@@ -697,20 +697,24 @@ private fun resolveSourceByMedia(params: JsonObject): Any {
     return preferred ?: throw IllegalStateException("Source $sid ($mediaType) not loaded")
 }
 
-private fun fetchCover(params: JsonObject): JsonObject {
-    val rawId = params["sourceId"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing sourceId")
-    val sid = rawId.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId: $rawId")
+internal fun fetchCover(params: JsonObject): JsonObject {
+    val rawId = params["sourceId"]?.jsonPrimitive?.content?.trim().orEmpty()
     val mediaType = params["mediaType"]?.jsonPrimitive?.content?.lowercase().orEmpty()
+    val sid = rawId.toLongOrNull()
     val mangaSource: Source?
     val animeSource: AnimeSource?
-    if (mediaType == "anime") {
+    if (sid == null) {
+        mangaSource = null
+        animeSource = null
+    } else if (mediaType == "anime") {
         animeSource = loadedAnimeSources[sid]
         mangaSource = if (animeSource == null) loadedSources[sid] else null
     } else {
         mangaSource = loadedSources[sid]
         animeSource = if (mangaSource == null) loadedAnimeSources[sid] else null
     }
-    if (mangaSource == null && animeSource == null) {
+    if (mangaSource == null && animeSource == null && mediaType != "novel") {
+        if (sid == null) throw IllegalArgumentException("Invalid sourceId: $rawId")
         throw IllegalStateException("Source $sid ($mediaType) not loaded (manga or anime)")
     }
     val rawUrl = params["url"]?.jsonPrimitive?.content?.trim().orEmpty()
@@ -733,7 +737,12 @@ private fun fetchCover(params: JsonObject): JsonObject {
     val client = when {
         mangaSource is HttpSource -> mangaSource.client
         animeSource is AnimeHttpSource -> animeSource.client
-        else -> okhttp3.OkHttpClient()
+        else -> okhttp3.OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
     }
     val srcHeaders = when {
         mangaSource is HttpSource -> mangaSource.headers
@@ -741,16 +750,22 @@ private fun fetchCover(params: JsonObject): JsonObject {
         else -> null
     }
     val reqBuilder = okhttp3.Request.Builder().url(coverUrl)
+    val parsedCover = coverUrl.toHttpUrlOrNull()
+    val fallbackReferer = when {
+        baseUrl.isNotEmpty() -> baseUrl.trimEnd('/') + "/"
+        parsedCover != null -> "${parsedCover.scheme}://${parsedCover.host}/"
+        else -> ""
+    }
     if (srcHeaders != null) {
         reqBuilder.headers(srcHeaders)
-        if (srcHeaders["Referer"].isNullOrBlank() && baseUrl.isNotEmpty()) {
-            reqBuilder.header("Referer", baseUrl.trimEnd('/') + "/")
+        if (srcHeaders["Referer"].isNullOrBlank() && fallbackReferer.isNotEmpty()) {
+            reqBuilder.header("Referer", fallbackReferer)
         }
-    } else if (baseUrl.isNotEmpty()) {
-        reqBuilder.header("Referer", baseUrl.trimEnd('/') + "/")
+    } else if (fallbackReferer.isNotEmpty()) {
+        reqBuilder.header("Referer", fallbackReferer)
     }
     if (srcHeaders?.get("User-Agent").isNullOrBlank()) {
-        reqBuilder.header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        reqBuilder.header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36")
     }
     client.newCall(reqBuilder.build()).execute().use { resp ->
         if (resp.code == 401 || resp.code == 403 || resp.code == 503) {

@@ -64,6 +64,10 @@ public final class WebViewRpcBridge {
         if (headers != null && !headers.isEmpty()) {
             req.put("headers", new org.json.JSONObject(headers));
         }
+        if (view != null) {
+            org.json.JSONObject ifaces = view.describeJsInterfaces();
+            if (ifaces.length() > 0) req.put("jsInterfaces", ifaces);
+        }
         String ck = CookieManager.getInstance().getCookie(url);
         if (ck != null && !ck.isEmpty()) req.put("cookies", ck);
 
@@ -72,6 +76,9 @@ public final class WebViewRpcBridge {
         }
         org.json.JSONObject resp = post(req);
         if (resp == null) return;
+        if (view != null) {
+            dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
+        }
 
         // Sync cookies learned by real WebView back into OkHttp CookieManager
         String newCookies = resp.optString("cookies", "");
@@ -150,13 +157,77 @@ public final class WebViewRpcBridge {
         }
     }
 
+    public static void dispatchJsCalls(WebView view, org.json.JSONArray jsCalls) {
+        if (view == null || jsCalls == null || jsCalls.length() == 0) return;
+        Map<String, Object> ifaces = view.getJsInterfaces();
+        if (ifaces == null || ifaces.isEmpty()) return;
+        for (int i = 0; i < jsCalls.length(); i++) {
+            org.json.JSONObject call = jsCalls.optJSONObject(i);
+            if (call == null) continue;
+            String ifaceName = call.optString("iface", "");
+            String methodName = call.optString("method", "");
+            if (ifaceName.isEmpty() || methodName.isEmpty()) continue;
+            Object target = ifaces.get(ifaceName);
+            if (target == null) continue;
+            org.json.JSONArray rawArgs = call.optJSONArray("args");
+            int argc = rawArgs != null ? rawArgs.length() : 0;
+            for (java.lang.reflect.Method m : target.getClass().getMethods()) {
+                if (!m.getName().equals(methodName) || m.getParameterCount() != argc) continue;
+                try {
+                    Class<?>[] pts = m.getParameterTypes();
+                    Object[] coerced = new Object[argc];
+                    boolean ok = true;
+                    for (int j = 0; j < argc; j++) {
+                        Object v = rawArgs.isNull(j) ? null : rawArgs.opt(j);
+                        Class<?> pt = pts[j];
+                        if (v == null) {
+                            if (pt.isPrimitive()) { ok = false; break; }
+                            coerced[j] = null;
+                        } else if (pt == String.class) {
+                            coerced[j] = String.valueOf(v);
+                        } else if (pt == int.class || pt == Integer.class) {
+                            coerced[j] = (v instanceof Number) ? ((Number) v).intValue() : Integer.parseInt(String.valueOf(v));
+                        } else if (pt == long.class || pt == Long.class) {
+                            coerced[j] = (v instanceof Number) ? ((Number) v).longValue() : Long.parseLong(String.valueOf(v));
+                        } else if (pt == boolean.class || pt == Boolean.class) {
+                            coerced[j] = (v instanceof Boolean) ? v : Boolean.parseBoolean(String.valueOf(v));
+                        } else if (pt == double.class || pt == Double.class) {
+                            coerced[j] = (v instanceof Number) ? ((Number) v).doubleValue() : Double.parseDouble(String.valueOf(v));
+                        } else if (pt == float.class || pt == Float.class) {
+                            coerced[j] = (v instanceof Number) ? ((Number) v).floatValue() : Float.parseFloat(String.valueOf(v));
+                        } else if (pt.isAssignableFrom(v.getClass())) {
+                            coerced[j] = v;
+                        } else {
+                            coerced[j] = String.valueOf(v);
+                        }
+                    }
+                    if (!ok) continue;
+                    m.setAccessible(true);
+                    m.invoke(target, coerced);
+                    break;
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     public static String evalJs(String id, String script) {
+        return evalJs(null, id, script);
+    }
+
+    public static String evalJs(WebView view, String id, String script) {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "eval_js");
         req.put("id", id);
         req.put("script", script != null ? script : "");
+        if (view != null) {
+            org.json.JSONObject ifaces = view.describeJsInterfaces();
+            if (ifaces.length() > 0) req.put("jsInterfaces", ifaces);
+        }
         org.json.JSONObject resp = post(req);
         if (resp == null) return "null";
+        if (view != null) {
+            dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
+        }
         return resp.optString("value", "null");
     }
 

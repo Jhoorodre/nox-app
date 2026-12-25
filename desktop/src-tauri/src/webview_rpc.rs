@@ -79,6 +79,33 @@ fn capture_init_script() -> &'static str {
   window.__noxWvInstalled = true;
   window.__noxWvReqs = [];
   window.__noxWvConsole = [];
+  window.__noxJsCalls = [];
+  window.__noxRegisterJsInterfaces = function(spec) {
+    try {
+      if (!spec || typeof spec !== 'object') return;
+      for (const iface of Object.keys(spec)) {
+        if (!window[iface] || typeof window[iface] !== 'object') window[iface] = {};
+        const methods = spec[iface];
+        if (!Array.isArray(methods)) continue;
+        for (const m of methods) {
+          if (typeof m !== 'string' || !m) continue;
+          if (typeof window[iface][m] === 'function' && window[iface][m].__noxStub) continue;
+          const fn = function() {
+            const args = Array.prototype.slice.call(arguments).map(function(a) {
+              if (a === null || a === undefined) return null;
+              if (typeof a === 'string' || typeof a === 'number' || typeof a === 'boolean') return a;
+              try { return JSON.stringify(a); } catch (_) { return String(a); }
+            });
+            if (window.__noxJsCalls.length < 500) {
+              window.__noxJsCalls.push({ iface: iface, method: m, args: args });
+            }
+          };
+          fn.__noxStub = true;
+          window[iface][m] = fn;
+        }
+      }
+    } catch (_) {}
+  };
   const pushConsole = (level, args) => {
     try {
       if (window.__noxWvConsole.length >= 200) return;
@@ -301,6 +328,7 @@ impl WebViewRpcServer {
         id: &str,
         target: Url,
         user_agent: Option<String>,
+        js_interfaces: Option<Value>,
     ) -> Result<(), String> {
         let label = window_label_for(id);
         let safe_dir: String = id
@@ -322,6 +350,11 @@ impl WebViewRpcServer {
             }
             let _ = std::fs::create_dir_all(&profile_dir);
             let label_for_load = label.clone();
+            let mut init_js = capture_init_script().to_string();
+            if let Some(spec) = js_interfaces.filter(|v| v.is_object()) {
+                let spec_json = serde_json::to_string(&spec).unwrap_or_else(|_| "{}".into());
+                init_js.push_str(&format!("\ntry{{if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});}}catch(_){{}}"));
+            }
             let mut builder =
                 WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(target))
                     .title("nox-wv-worker")
@@ -329,7 +362,7 @@ impl WebViewRpcServer {
                     .visible(false)
                     .skip_taskbar(true)
                     .data_directory(profile_dir)
-                    .initialization_script(capture_init_script())
+                    .initialization_script(&init_js)
                     .on_document_title_changed(move |_win, title| {
                         if let Some(rest) = title.strip_prefix(TITLE_PREFIX) {
                             if let Some((nonce, json_val)) = rest.split_once(':') {
@@ -417,11 +450,12 @@ impl WebViewRpcServer {
                     _ => return json!({ "error": "invalid_url" }),
                 };
                 let ua = req.get("userAgent").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let js_ifaces = req.get("jsInterfaces").cloned().filter(|v| v.is_object());
                 let (ltx, lrx) = oneshot::channel::<String>();
                 if let Ok(mut pm) = self.pending.lock() {
                     pm.load_waiters.insert(label.clone(), ltx);
                 }
-                if let Err(e) = self.ensure_and_navigate(id, parsed.clone(), ua).await {
+                if let Err(e) = self.ensure_and_navigate(id, parsed.clone(), ua, js_ifaces).await {
                     if let Ok(mut pm) = self.pending.lock() {
                         pm.load_waiters.remove(&label);
                     }
@@ -463,18 +497,20 @@ impl WebViewRpcServer {
                 let reqs_raw = self
                     .eval_and_capture(
                         &label,
-                        "({ reqs: (window.__noxWvReqs || []).slice(0, 200), console: (window.__noxWvConsole || []).slice(0, 200) })",
+                        "((() => { const jc = (window.__noxJsCalls || []).splice(0, 500); return { reqs: (window.__noxWvReqs || []).slice(0, 200), console: (window.__noxWvConsole || []).slice(0, 200), jsCalls: jc }; })())",
                         Duration::from_secs(5),
                     )
                     .await;
                 let captured: Value = serde_json::from_str(&reqs_raw).unwrap_or_else(|_| json!({}));
                 let requests = captured.get("reqs").cloned().unwrap_or_else(|| json!([]));
                 let console = captured.get("console").cloned().unwrap_or_else(|| json!([]));
+                let js_calls = captured.get("jsCalls").cloned().unwrap_or_else(|| json!([]));
                 json!({
                     "finalUrl": final_url,
                     "cookies": cookies,
                     "requests": requests,
-                    "console": console
+                    "console": console,
+                    "jsCalls": js_calls
                 })
             }
             "load_data" => {
@@ -489,7 +525,7 @@ impl WebViewRpcServer {
                 if let Ok(mut pm) = self.pending.lock() {
                     pm.load_waiters.insert(label.clone(), ltx);
                 }
-                match self.ensure_and_navigate(id, parsed, None).await {
+                match self.ensure_and_navigate(id, parsed, None, None).await {
                     Ok(()) => {
                         let _ = tokio::time::timeout(Duration::from_secs(8), lrx).await;
                         json!({ "ok": true })
@@ -504,8 +540,22 @@ impl WebViewRpcServer {
             }
             "eval_js" => {
                 let script = req.get("script").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(spec) = req.get("jsInterfaces").filter(|v| v.is_object()) {
+                    let spec_json = serde_json::to_string(spec).unwrap_or_else(|_| "{}".into());
+                    let _ = self.eval_and_capture(
+                        &label,
+                        &format!("if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});true"),
+                        Duration::from_secs(3),
+                    ).await;
+                }
                 let val = self.eval_and_capture(&label, script, Duration::from_secs(12)).await;
-                json!({ "value": val })
+                let jc_raw = self.eval_and_capture(
+                    &label,
+                    "((window.__noxJsCalls || []).splice(0, 500))",
+                    Duration::from_secs(3),
+                ).await;
+                let js_calls: Value = serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!([]));
+                json!({ "value": val, "jsCalls": js_calls })
             }
             "stop" => {
                 let lbl = label.clone();

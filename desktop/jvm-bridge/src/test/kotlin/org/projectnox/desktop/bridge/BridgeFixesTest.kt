@@ -221,4 +221,68 @@ class BridgeFixesTest {
         Thread.sleep(600L)
         assertTrue(!fired.get(), "Cancelled postDelayed runnable must not fire")
     }
+
+    @Test
+    fun webSettingsUsesAndroid16Chrome145UserAgent() {
+        val ua = android.webkit.WebSettings().userAgentString
+        assertTrue(ua.contains("Android 16"), "Expected Android 16 in UA, got: $ua")
+        assertTrue(ua.contains("Chrome/145.0.0.0"), "Expected Chrome/145.0.0.0 in UA, got: $ua")
+    }
+
+    @Test
+    fun webViewRegistersAndRemovesJavascriptInterface() {
+        val prev = System.getProperty("nox.wv.rpc.url")
+        System.setProperty("nox.wv.rpc.url", "http://127.0.0.1:1/wv-rpc")
+        try {
+            val ctx = Context(File(System.getProperty("java.io.tmpdir")))
+            val wv = android.webkit.WebView(ctx)
+            val received = mutableListOf<String>()
+            val bridge = object {
+                fun postResult(payload: String, code: Int) {
+                    received.add("$code:$payload")
+                }
+            }
+            wv.addJavascriptInterface(bridge, "NoxBridge")
+            val calls = org.json.JSONArray()
+                .put(org.json.JSONObject()
+                    .put("iface", "NoxBridge")
+                    .put("method", "postResult")
+                    .put("args", org.json.JSONArray().put("ok").put(200)))
+            android.webkit.WebViewRpcBridge.dispatchJsCalls(wv, calls)
+            assertEquals(listOf("200:ok"), received)
+            wv.removeJavascriptInterface("NoxBridge")
+            android.webkit.WebViewRpcBridge.dispatchJsCalls(wv, calls)
+            assertEquals(1, received.size, "Removed interface must not receive further calls")
+        } finally {
+            if (prev == null) System.clearProperty("nox.wv.rpc.url") else System.setProperty("nox.wv.rpc.url", prev)
+        }
+    }
+
+    @Test
+    fun fetchCoverSupportsDirectNovelHttpFallback() {
+        val pngBytes = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        val srv = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        srv.createContext("/cover.png") { ex ->
+            ex.responseHeaders.add("Content-Type", "image/png")
+            ex.sendResponseHeaders(200, pngBytes.size.toLong())
+            ex.responseBody.use { it.write(pngBytes) }
+        }
+        srv.start()
+        try {
+            val port = srv.address.port
+            val res = fetchCover(buildJsonObject {
+                put("sourceId", "centralnovel")
+                put("mediaType", "novel")
+                put("url", "http://127.0.0.1:$port/cover.png")
+            })
+            assertEquals("image/png", res["mime"]?.toString()?.trim('"'))
+            val decoded = java.util.Base64.getDecoder().decode(res["dataBase64"]!!.toString().trim('"'))
+            assertEquals(pngBytes.size, decoded.size)
+            assertEquals(0x89.toByte(), decoded[0])
+        } finally {
+            srv.stop(0)
+        }
+    }
 }

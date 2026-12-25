@@ -35,7 +35,7 @@ object NovelRuntime {
     }
 
     private const val DEFAULT_UA =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36"
 
     private val pluginCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
 
