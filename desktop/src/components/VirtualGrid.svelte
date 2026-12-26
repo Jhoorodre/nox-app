@@ -211,6 +211,6 @@
     height: 100%;
     display: flex;
     flex-direction: column;
-    contain: layout style;
+    contain: layout style paint;
   }
 </style>

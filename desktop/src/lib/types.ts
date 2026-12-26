@@ -239,6 +239,7 @@ export interface PlayerStatus {
   width: number;
   height: number;
   frameSeq?: number;
+  cacheDurationSec?: number;
   audioTracks: { id: number; title: string; lang: string }[];
   subtitleTracks: { id: number; title: string; lang: string }[];
   activeAudio: number;

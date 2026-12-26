@@ -534,7 +534,7 @@ impl BridgeManager {
             let mut args = vec![
                 "-Dfile.encoding=UTF-8".into(),
                 "-Xmx256m".into(),
-                "-Xss8m".into(),
+                "-Xss32m".into(),
                 format!("-Duser.home={}", origin_data.display()),
             ];
             if let Some((url, token)) = wv_pair {

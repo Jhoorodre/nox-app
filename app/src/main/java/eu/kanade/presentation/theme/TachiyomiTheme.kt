@@ -7,8 +7,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
@@ -71,6 +73,42 @@ import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
+val NoxSecondaryAccent = Color(0xFFFBBF24)
+val NoxSecondaryAccentLight = Color(0xFFD97706)
+
+val LocalNoxSecondaryAccent = staticCompositionLocalOf { NoxSecondaryAccent }
+
+fun resolveNoxSecondaryAccent(
+    customSecondaryHex: String,
+    fallback: Color = NoxSecondaryAccent,
+): Color = parseAccentHex(customSecondaryHex) ?: fallback
+
+/**
+ * WCAG 2.1 relative contrast ratio between two sRGB colors (range 1f..21f).
+ */
+fun contrastRatio(foreground: Color, background: Color): Float {
+    val l1 = foreground.luminance()
+    val l2 = background.luminance()
+    val lighter = maxOf(l1, l2)
+    val darker = minOf(l1, l2)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+/**
+ * Returns whichever candidate foreground achieves the higher WCAG contrast ratio against [background].
+ */
+fun pickReadableForeground(
+    background: Color,
+    darkForeground: Color = Color(0xFF140F00),
+    lightForeground: Color = Color(0xFFFAF5FF),
+): Color {
+    return if (contrastRatio(darkForeground, background) >= contrastRatio(lightForeground, background)) {
+        darkForeground
+    } else {
+        lightForeground
+    }
+}
+
 @Composable
 fun TachiyomiTheme(
     appTheme: AppTheme? = null,
@@ -98,23 +136,31 @@ fun TachiyomiTheme(
     val uiPreferences = remember { Injekt.get<UiPreferences>() }
     val themeCoverBased = uiPreferences.themeCoverBased.get()
     val customAccentHex by uiPreferences.customAccentHex.collectAsState()
+    val customSecondaryAccentHex by uiPreferences.customSecondaryAccentHex.collectAsState()
     val isDark = isSystemInDarkTheme()
     val isAmoled = amoled ?: uiPreferences.themeDarkAmoled.get()
 
     if (seedColor != null && themeCoverBased) {
-        val colorScheme = remember(seedColor, isDark, isAmoled, customAccentHex) {
+        val secondaryAccentOverride = remember(customSecondaryAccentHex) {
+            parseAccentHex(customSecondaryAccentHex)
+        }
+        val resolvedSecondaryAccent = secondaryAccentOverride ?: NoxSecondaryAccent
+        val colorScheme = remember(seedColor, isDark, isAmoled, customAccentHex, secondaryAccentOverride) {
             val base = DynamicScheme(
                 seedColor = seedColor,
                 isDark = isDark,
                 specVersion = ColorSpec.SpecVersion.SPEC_2025,
                 style = PaletteStyle.Fidelity,
             ).toColorScheme(isAmoled = isAmoled)
-            parseAccentHex(customAccentHex)?.let { applyAccentOverride(base, it, isDark) } ?: base
+            val withPrimary = parseAccentHex(customAccentHex)?.let { applyAccentOverride(base, it, isDark) } ?: base
+            secondaryAccentOverride?.let { applySecondaryAccentOverride(withPrimary, it, isDark) } ?: withPrimary
         }
-        MaterialExpressiveTheme(
-            colorScheme = colorScheme,
-            content = content,
-        )
+        CompositionLocalProvider(LocalNoxSecondaryAccent provides resolvedSecondaryAccent) {
+            MaterialExpressiveTheme(
+                colorScheme = colorScheme,
+                content = content,
+            )
+        }
     } else {
         BaseTachiyomiTheme(
             appTheme = appTheme ?: uiPreferences.appTheme.get(),
@@ -143,27 +189,34 @@ private fun BaseTachiyomiTheme(
     val isDark = isSystemInDarkTheme()
     val uiPreferences = remember { Injekt.get<UiPreferences>() }
     val customAccentHex by uiPreferences.customAccentHex.collectAsState()
+    val customSecondaryAccentHex by uiPreferences.customSecondaryAccentHex.collectAsState()
     val accentOverride = if (applyCustomAccent) parseAccentHex(customAccentHex) else null
+    val secondaryAccentOverride = if (applyCustomAccent) parseAccentHex(customSecondaryAccentHex) else null
+    val resolvedSecondaryAccent = secondaryAccentOverride ?: NoxSecondaryAccent
 
-    val palette = remember(appTheme, isDark, isAmoled, accentOverride) {
+    val palette = remember(appTheme, isDark, isAmoled, accentOverride, secondaryAccentOverride) {
         val base = getThemeColorScheme(
             context = context,
             appTheme = appTheme,
             isDark = isDark,
             isAmoled = isAmoled,
         )
-        accentOverride?.let { applyAccentOverride(base, it, isDark) } ?: base
+        val withPrimary = accentOverride?.let { applyAccentOverride(base, it, isDark) } ?: base
+        secondaryAccentOverride?.let { applySecondaryAccentOverride(withPrimary, it, isDark) } ?: withPrimary
     }
     // Adapted from Yōmotsu v0.24.0 (Apache-2.0): smooth theme palette transitions.
-    MaterialExpressiveTheme(
-        colorScheme = palette.copy(
-            primary = animateColorAsState(palette.primary, tween(350), label = "themePrimary").value,
-            primaryContainer = animateColorAsState(palette.primaryContainer, tween(350), label = "themePrimaryContainer").value,
-            surface = animateColorAsState(palette.surface, tween(350), label = "themeSurface").value,
-            background = animateColorAsState(palette.background, tween(350), label = "themeBackground").value,
-        ),
-        content = content,
-    )
+    CompositionLocalProvider(LocalNoxSecondaryAccent provides resolvedSecondaryAccent) {
+        MaterialExpressiveTheme(
+            colorScheme = palette.copy(
+                primary = animateColorAsState(palette.primary, tween(350), label = "themePrimary").value,
+                primaryContainer = animateColorAsState(palette.primaryContainer, tween(350), label = "themePrimaryContainer").value,
+                tertiary = animateColorAsState(palette.tertiary, tween(350), label = "themeTertiary").value,
+                surface = animateColorAsState(palette.surface, tween(350), label = "themeSurface").value,
+                background = animateColorAsState(palette.background, tween(350), label = "themeBackground").value,
+            ),
+            content = content,
+        )
+    }
 }
 
 internal fun parseAccentHex(raw: String): Color? {
@@ -178,9 +231,11 @@ internal fun applyAccentOverride(
     accent: Color,
     isDark: Boolean,
 ): ColorScheme {
-    val onAccent = if (accent.luminance() > 0.42f) Color(0xFF11111B) else Color.White
+    val onAccent = pickReadableForeground(accent, darkForeground = Color(0xFF11111B), lightForeground = Color.White)
     val container = accent.copy(alpha = if (isDark) 0.24f else 0.16f).compositeOver(base.surfaceContainerHigh)
-    val onContainer = if (isDark) accent else {
+    val onContainer = if (isDark) {
+        accent
+    } else {
         if (accent.luminance() > 0.55f) base.onSurface else accent
     }
     return base.copy(
@@ -193,6 +248,27 @@ internal fun applyAccentOverride(
         onSecondaryContainer = onContainer,
         outline = accent.copy(alpha = 0.72f),
         inversePrimary = accent,
+    )
+}
+
+internal fun applySecondaryAccentOverride(
+    base: ColorScheme,
+    secondaryAccent: Color,
+    isDark: Boolean,
+): ColorScheme {
+    val onTertiary = pickReadableForeground(secondaryAccent)
+    val tertiaryContainer = secondaryAccent.copy(alpha = if (isDark) 0.22f else 0.16f)
+        .compositeOver(base.surfaceContainerHigh)
+    val onTertiaryContainer = if (isDark) {
+        secondaryAccent
+    } else {
+        if (secondaryAccent.luminance() > 0.55f) base.onSurface else secondaryAccent
+    }
+    return base.copy(
+        tertiary = secondaryAccent,
+        onTertiary = onTertiary,
+        tertiaryContainer = tertiaryContainer,
+        onTertiaryContainer = onTertiaryContainer,
     )
 }
 
@@ -214,51 +290,53 @@ private fun getThemeColorScheme(
     )
 }
 
-private val colorSchemes: Map<AppTheme, BaseColorScheme> = mapOf(
-    AppTheme.NOX_OBSIDIAN_PURPLE to NoxObsidianPurpleColorScheme,
-    AppTheme.DEFAULT to TachiyomiColorScheme,
-    AppTheme.CATPPUCCIN to CatppuccinColorScheme,
-    AppTheme.TOKYONIGHT to TokyoNightColorScheme,
-    AppTheme.GREEN_APPLE to GreenAppleColorScheme,
-    AppTheme.LAVENDER to LavenderColorScheme,
-    AppTheme.MIDNIGHT_DUSK to MidnightDuskColorScheme,
-    AppTheme.MONOCHROME to MonochromeColorScheme,
-    AppTheme.NORD to NordColorScheme,
-    AppTheme.STRAWBERRY_DAIQUIRI to StrawberryColorScheme,
-    AppTheme.TAKO to TakoColorScheme,
-    AppTheme.TEALTURQUOISE to TealTurqoiseColorScheme,
-    AppTheme.TIDAL_WAVE to TidalWaveColorScheme,
-    AppTheme.YINYANG to YinYangColorScheme,
-    AppTheme.YOTSUBA to YotsubaColorScheme,
-    AppTheme.ONYX to OnyxColorScheme,
-    AppTheme.NEON to NeonColorScheme,
-    AppTheme.TWILIGHT to TwilightColorScheme,
-    AppTheme.ORCHID to OrchidColorScheme,
-    AppTheme.AUTUMN to AutumnColorScheme,
-    AppTheme.CLOUDFLARE to CloudflareColorScheme,
-    AppTheme.COTTONCANDY to CottoncandyColorScheme,
-    AppTheme.DOOM to DoomColorScheme,
-    AppTheme.MATRIX to MatrixColorScheme,
-    AppTheme.MOCHA to MochaColorScheme,
-    AppTheme.SAPPHIRE to SapphireColorScheme,
-    AppTheme.AURORA to AuroraColorScheme,
-    AppTheme.AURORA_PRIME to AuroraPrimeColorScheme,
-    AppTheme.ONYX_GOLD to OnyxGoldColorScheme,
-    AppTheme.SAKURA_NOIR to SakuraNoirColorScheme,
-    AppTheme.NEBULA_TIDE to NebulaTideColorScheme,
-    AppTheme.EVENT_HORIZON to EventHorizonColorScheme,
-    AppTheme.VOID_RED to VoidRedColorScheme,
-    AppTheme.LATTICE_PROTOCOL to LatticeProtocolColorScheme,
-    AppTheme.CATPPUCCIN_LATTE to CatppuccinLatteColorScheme,
-    AppTheme.CATPPUCCIN_FRAPPE to CatppuccinFrappeColorScheme,
-    AppTheme.CATPPUCCIN_MACCHIATO to CatppuccinMacchiatoColorScheme,
-    AppTheme.CATPPUCCIN_MOCHA to CatppuccinMochaColorScheme,
-    AppTheme.DRACULA to DraculaColorScheme,
-    AppTheme.GRUVBOX_DARK to GruvboxDarkColorScheme,
-    AppTheme.GRUVBOX_LIGHT to GruvboxLightColorScheme,
-    AppTheme.ROSE_PINE to RosePineColorScheme,
-    AppTheme.EVERFOREST to EverforestColorScheme,
-    AppTheme.KANAGAWA to KanagawaColorScheme,
-    AppTheme.SOLARIZED_DARK to SolarizedDarkColorScheme,
-    AppTheme.SOLARIZED_LIGHT to SolarizedLightColorScheme,
-)
+private val colorSchemes: Map<AppTheme, BaseColorScheme> by lazy {
+    mapOf(
+        AppTheme.NOX_OBSIDIAN_PURPLE to NoxObsidianPurpleColorScheme,
+        AppTheme.DEFAULT to TachiyomiColorScheme,
+        AppTheme.CATPPUCCIN to CatppuccinColorScheme,
+        AppTheme.TOKYONIGHT to TokyoNightColorScheme,
+        AppTheme.GREEN_APPLE to GreenAppleColorScheme,
+        AppTheme.LAVENDER to LavenderColorScheme,
+        AppTheme.MIDNIGHT_DUSK to MidnightDuskColorScheme,
+        AppTheme.MONOCHROME to MonochromeColorScheme,
+        AppTheme.NORD to NordColorScheme,
+        AppTheme.STRAWBERRY_DAIQUIRI to StrawberryColorScheme,
+        AppTheme.TAKO to TakoColorScheme,
+        AppTheme.TEALTURQUOISE to TealTurqoiseColorScheme,
+        AppTheme.TIDAL_WAVE to TidalWaveColorScheme,
+        AppTheme.YINYANG to YinYangColorScheme,
+        AppTheme.YOTSUBA to YotsubaColorScheme,
+        AppTheme.ONYX to OnyxColorScheme,
+        AppTheme.NEON to NeonColorScheme,
+        AppTheme.TWILIGHT to TwilightColorScheme,
+        AppTheme.ORCHID to OrchidColorScheme,
+        AppTheme.AUTUMN to AutumnColorScheme,
+        AppTheme.CLOUDFLARE to CloudflareColorScheme,
+        AppTheme.COTTONCANDY to CottoncandyColorScheme,
+        AppTheme.DOOM to DoomColorScheme,
+        AppTheme.MATRIX to MatrixColorScheme,
+        AppTheme.MOCHA to MochaColorScheme,
+        AppTheme.SAPPHIRE to SapphireColorScheme,
+        AppTheme.AURORA to AuroraColorScheme,
+        AppTheme.AURORA_PRIME to AuroraPrimeColorScheme,
+        AppTheme.ONYX_GOLD to OnyxGoldColorScheme,
+        AppTheme.SAKURA_NOIR to SakuraNoirColorScheme,
+        AppTheme.NEBULA_TIDE to NebulaTideColorScheme,
+        AppTheme.EVENT_HORIZON to EventHorizonColorScheme,
+        AppTheme.VOID_RED to VoidRedColorScheme,
+        AppTheme.LATTICE_PROTOCOL to LatticeProtocolColorScheme,
+        AppTheme.CATPPUCCIN_LATTE to CatppuccinLatteColorScheme,
+        AppTheme.CATPPUCCIN_FRAPPE to CatppuccinFrappeColorScheme,
+        AppTheme.CATPPUCCIN_MACCHIATO to CatppuccinMacchiatoColorScheme,
+        AppTheme.CATPPUCCIN_MOCHA to CatppuccinMochaColorScheme,
+        AppTheme.DRACULA to DraculaColorScheme,
+        AppTheme.GRUVBOX_DARK to GruvboxDarkColorScheme,
+        AppTheme.GRUVBOX_LIGHT to GruvboxLightColorScheme,
+        AppTheme.ROSE_PINE to RosePineColorScheme,
+        AppTheme.EVERFOREST to EverforestColorScheme,
+        AppTheme.KANAGAWA to KanagawaColorScheme,
+        AppTheme.SOLARIZED_DARK to SolarizedDarkColorScheme,
+        AppTheme.SOLARIZED_LIGHT to SolarizedLightColorScheme,
+    )
+}

@@ -23,6 +23,161 @@
   let cacheLimitMb = $state(512);
   let bgWorkers = $state(true);
 
+  interface DiagSummary {
+    avgFps: number;
+    p50FrameMs: number;
+    p95FrameMs: number;
+    p99FrameMs: number;
+    minFrameMs: number;
+    maxFrameMs: number;
+    droppedFrames: number;
+    jankFrames: number;
+    totalFrames: number;
+    durationMs: number;
+  }
+
+  let diagRunning = $state(false);
+  let diagElapsedSec = $state(0);
+  let diagLiveFps = $state(0);
+  let diagFrameCount = $state(0);
+  let diagSavedPath = $state('');
+  let diagError = $state('');
+  let diagSummary = $state<DiagSummary | null>(null);
+  let diagRafId: number | null = null;
+  let diagRunToken = 0;
+
+  $effect(() => {
+    return () => {
+      diagRunToken += 1;
+      if (diagRafId !== null) {
+        cancelAnimationFrame(diagRafId);
+        diagRafId = null;
+      }
+    };
+  });
+
+  function cancelPerfDiagnostic() {
+    diagRunToken += 1;
+    if (diagRafId !== null) {
+      cancelAnimationFrame(diagRafId);
+      diagRafId = null;
+    }
+    diagRunning = false;
+    diagElapsedSec = 0;
+    diagLiveFps = 0;
+    diagFrameCount = 0;
+    onNotify('Diagnóstico de desempenho cancelado.', 'ok');
+  }
+
+  function runPerfDiagnostic() {
+    if (diagRunning) return;
+    const token = ++diagRunToken;
+    diagRunning = true;
+    diagElapsedSec = 0;
+    diagLiveFps = 0;
+    diagFrameCount = 0;
+    diagSavedPath = '';
+    diagError = '';
+    diagSummary = null;
+
+    const durationMs = 10_000;
+    const deltas: number[] = [];
+    const start = performance.now();
+    let last = start;
+    let windowStart = start;
+    let windowFrames = 0;
+
+    const finish = async (elapsedMs: number) => {
+      diagRafId = null;
+      const sorted = [...deltas].sort((a, b) => a - b);
+      const totalFrames = deltas.length;
+      const avgFrameMs = totalFrames > 0 ? deltas.reduce((acc, v) => acc + v, 0) / totalFrames : 0;
+      const avgFps = avgFrameMs > 0 ? Number((1000 / avgFrameMs).toFixed(1)) : 0;
+      const pct = (p: number) =>
+        sorted.length > 0 ? Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))].toFixed(2)) : 0;
+
+      const summary: DiagSummary = {
+        avgFps,
+        minFrameMs: sorted.length > 0 ? Number(sorted[0].toFixed(2)) : 0,
+        p50FrameMs: pct(0.5),
+        p95FrameMs: pct(0.95),
+        p99FrameMs: pct(0.99),
+        maxFrameMs: sorted.length > 0 ? Number(sorted[sorted.length - 1].toFixed(2)) : 0,
+        droppedFrames: deltas.filter((d) => d > 20).length,
+        jankFrames: deltas.filter((d) => d > 33.4).length,
+        totalFrames,
+        durationMs: Math.round(elapsedMs),
+      };
+
+      const report = {
+        ...summary,
+        avgFrameMs: Number(avgFrameMs.toFixed(2)),
+        viewport: {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          devicePixelRatio: window.devicePixelRatio || 1,
+        },
+        settings: {
+          profile,
+          bgAnimMode,
+          reducedImageCache,
+          lowConcurrency,
+          gpuAccel,
+          reduceMotion,
+          particleDensity,
+          pauseMinimized,
+          preloadPages,
+          cacheLimitMb,
+          bgWorkers,
+          uiScaleMode,
+          effectiveUiScale,
+        },
+        userAgent: navigator.userAgent,
+      };
+
+      try {
+        const savedPath = await invoke<string>('save_local_perf_diagnostic', { report });
+        if (token !== diagRunToken) return;
+        diagSummary = summary;
+        diagSavedPath = savedPath;
+        onNotify(`Diagnóstico salvo em: ${savedPath}`, 'ok');
+      } catch (e) {
+        if (token !== diagRunToken) return;
+        diagError = typeof e === 'string' ? e : 'Erro ao salvar diagnóstico local de desempenho.';
+        onNotify(diagError, 'err');
+      } finally {
+        if (token === diagRunToken) {
+          diagRunning = false;
+        }
+      }
+    };
+
+    const step = (now: number) => {
+      if (token !== diagRunToken) return;
+      const delta = now - last;
+      if (delta > 0 && delta < 5000) deltas.push(delta);
+      last = now;
+      windowFrames += 1;
+      const elapsedMs = now - start;
+      diagFrameCount = deltas.length;
+      diagElapsedSec = Math.min(10, elapsedMs / 1000);
+      const winMs = now - windowStart;
+      if (winMs >= 250) {
+        diagLiveFps = Math.round((windowFrames * 1000) / winMs);
+        windowStart = now;
+        windowFrames = 0;
+      }
+      if (elapsedMs < durationMs) {
+        diagRafId = requestAnimationFrame(step);
+      } else {
+        diagElapsedSec = 10;
+        void finish(elapsedMs);
+      }
+    };
+
+    diagRafId = requestAnimationFrame(step);
+  }
+
   async function save(k: string, v: any) {
     try { await invoke('set_app_setting', { key: k, valueJson: JSON.stringify(v) }); } catch {}
     window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: k, value: v } }));
@@ -149,9 +304,68 @@
       }}>Otimizar agora</button>
     </div>
   </div>
+
+  <div class="group-label">Diagnóstico local</div>
+  <div class="more-group-card">
+    <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+      <div class="pref-copy">
+        <span class="pref-title">Diagnóstico de fluidez (10 segundos)</span>
+        <span class="pref-sub">Mede quadros (rAF) localmente e salva relatório JSON em disco, sem enviar dados externos</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="btn btn-primary btn-sm" disabled={diagRunning} onclick={runPerfDiagnostic}>
+          {diagRunning ? 'Medindo desempenho...' : 'Executar diagnóstico local de desempenho (10s)'}
+        </button>
+        {#if diagRunning}
+          <button type="button" class="btn btn-ghost btn-sm" onclick={cancelPerfDiagnostic}>Cancelar</button>
+        {/if}
+      </div>
+    </div>
+    {#if diagRunning}
+      <div class="diag-box">
+        <div class="diag-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="10" aria-valuenow={Number(diagElapsedSec.toFixed(1))}>
+          <div class="diag-progress-fill" style={`width:${Math.min(100, (diagElapsedSec / 10) * 100)}%`}></div>
+        </div>
+        <div class="diag-stats-line">
+          <span>Progresso: <strong>{diagElapsedSec.toFixed(1)}s / 10.0s</strong></span>
+          <span>FPS atual: <strong>{diagLiveFps}</strong></span>
+          <span>Quadros medidos: <strong>{diagFrameCount}</strong></span>
+        </div>
+      </div>
+    {/if}
+    {#if diagSummary}
+      <div class="diag-box">
+        <div class="diag-stats-grid">
+          <div class="diag-metric"><span>FPS médio</span><strong>{diagSummary.avgFps}</strong></div>
+          <div class="diag-metric"><span>p95 frame</span><strong>{diagSummary.p95FrameMs} ms</strong></div>
+          <div class="diag-metric"><span>Máx frame</span><strong>{diagSummary.maxFrameMs} ms</strong></div>
+          <div class="diag-metric"><span>Quedas (&gt;20ms)</span><strong>{diagSummary.droppedFrames}</strong></div>
+          <div class="diag-metric"><span>Quadros</span><strong>{diagSummary.totalFrames}</strong></div>
+        </div>
+        {#if diagSavedPath}
+          <div class="diag-path">Relatório salvo em: <code>{diagSavedPath}</code></div>
+        {/if}
+      </div>
+    {/if}
+    {#if diagError}
+      <div class="diag-box diag-error" role="alert">{diagError}</div>
+    {/if}
+  </div>
 </div>
 
 <style>
   .set-col { display: flex; flex-direction: column; gap: 14px; }
   .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 6px; padding-left: 4px; }
+  .diag-box { margin: 0 16px 14px; padding: 12px 14px; border-radius: 12px; background: var(--surface-container); border: 1px solid var(--outline-variant); display: flex; flex-direction: column; gap: 10px; }
+  .diag-progress-track { width: 100%; height: 8px; border-radius: 999px; background: rgba(var(--primary-rgb, 147, 51, 234), 0.18); overflow: hidden; }
+  .diag-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--primary), var(--accent)); transition: width 120ms linear; }
+  .diag-stats-line { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.84rem; color: var(--text-muted); }
+  .diag-stats-line strong { color: var(--text); font-variant-numeric: tabular-nums; }
+  .diag-stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+  .diag-metric { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--surface-high); border: 1px solid var(--outline-variant); }
+  .diag-metric span { font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+  .diag-metric strong { font-size: 0.98rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .diag-path { font-size: 0.8rem; color: var(--text-muted); word-break: break-all; }
+  .diag-path code { font-family: var(--font-mono); font-size: 0.78rem; color: var(--text); background: var(--surface-high); padding: 2px 6px; border-radius: 6px; border: 1px solid var(--outline-variant); }
+  .diag-error { border-color: var(--error); color: var(--error); font-size: 0.84rem; }
 </style>

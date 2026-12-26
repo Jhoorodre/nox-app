@@ -266,6 +266,17 @@ data class ProfileSyncPayloadDto(
     @SerialName("wallpaper_rel_path") val wallpaperRelPath: String? = null,
     @SerialName("privacy_hide_nsfw") val privacyHideNsfw: Boolean = false,
     @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+    @SerialName("featured_achievements") val featuredAchievements: List<String> = emptyList(),
+    @SerialName("show_name") val showName: Boolean = true,
+    @SerialName("show_bio") val showBio: Boolean = true,
+    @SerialName("show_avatar") val showAvatar: Boolean = true,
+    @SerialName("show_stats") val showStats: Boolean = true,
+    @SerialName("show_level_xp") val showLevelXp: Boolean = true,
+    @SerialName("show_achievements") val showAchievements: Boolean = true,
+    @SerialName("gamification_enabled") val gamificationEnabled: Boolean = true,
+    @SerialName("longest_streak") val longestStreak: Long = 0L,
+    @SerialName("unlocked_at") val unlockedAt: Map<String, Long> = emptyMap(),
+    @SerialName("connected_services_hint") val connectedServicesHint: List<String> = emptyList(),
 )
 
 @Serializable

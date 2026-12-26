@@ -76,24 +76,25 @@ fun ChapterLiveTranslateButton(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 if (progress.total > 0) {
+                    val secondaryAccent = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
                     CircularProgressIndicator(
                         progress = { (progress.done.toFloat() / progress.total).coerceIn(0f, 1f) },
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = androidx.compose.ui.graphics.Color(0xFFFACC15),
+                        color = secondaryAccent,
                         trackColor = MaterialTheme.colorScheme.primaryContainer,
                     )
                     Text(
                         text = "${progress.done}/${progress.total}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = androidx.compose.ui.graphics.Color(0xFFFACC15),
+                        color = secondaryAccent,
                         modifier = Modifier.padding(start = 4.dp, end = 4.dp),
                     )
                 } else {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = androidx.compose.ui.graphics.Color(0xFFFACC15),
+                        color = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current,
                         trackColor = MaterialTheme.colorScheme.primaryContainer,
                     )
                 }

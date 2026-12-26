@@ -1173,7 +1173,10 @@ impl EmbeddedMpvController {
             set_opt("ytdl", "no");
             set_opt("cache", "yes");
             set_opt("demuxer-max-bytes", "64MiB");
-            set_opt("network-timeout", "20");
+            set_opt("network-timeout", "10");
+            set_opt("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2");
+            set_opt("cache-pause-initial", "yes");
+            set_opt("cache-pause-wait", "0.5");
 
             let rc = fn_init(ctx);
             if rc < 0 {

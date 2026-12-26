@@ -343,6 +343,7 @@ impl AppDb {
                 title TEXT NOT NULL,
                 author TEXT,
                 cover_url TEXT,
+                original_cover_url TEXT,
                 category TEXT NOT NULL DEFAULT 'Default',
                 favorite INTEGER NOT NULL DEFAULT 1,
                 chapters_read INTEGER NOT NULL DEFAULT 0,
@@ -430,11 +431,12 @@ impl AppDb {
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
         // Gate legacy ALTER TABLE / full-table UPDATE migrations behind PRAGMA user_version.
-        const DB_SCHEMA_VERSION: i64 = 2;
+        const DB_SCHEMA_VERSION: i64 = 3;
         let user_version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap_or(0);
         if user_version < DB_SCHEMA_VERSION {
+            let _ = conn.execute("ALTER TABLE library_items ADD COLUMN original_cover_url TEXT", []);
             let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
             let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0", []);
             let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_url TEXT NOT NULL DEFAULT ''", []);
@@ -1338,12 +1340,13 @@ impl AppDb {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         conn.execute(
             "INSERT INTO library_items (
-                stable_id, content_type, source_id, url, title, author, cover_url,
+                stable_id, content_type, source_id, url, title, author, cover_url, original_cover_url,
                 category, favorite, chapters_read, chapters_total, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             ON CONFLICT(stable_id) DO UPDATE SET
-                title=?5, author=?6, cover_url=?7, category=?8, favorite=?9,
-                chapters_read=?10, chapters_total=?11, updated_at=?12",
+                title=?5, author=?6, cover_url=?7,
+                original_cover_url=COALESCE(NULLIF(?8, ''), library_items.original_cover_url),
+                category=?9, favorite=?10, chapters_read=?11, chapters_total=?12, updated_at=?13",
             params![
                 item.stable_id,
                 item.content_type,
@@ -1352,6 +1355,7 @@ impl AppDb {
                 item.title,
                 item.author,
                 item.cover_url,
+                item.original_cover_url,
                 item.category,
                 item.favorite as i64,
                 item.chapters_read,
@@ -1367,11 +1371,11 @@ impl AppDb {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         let (sql, filter) = match content_type {
             Some(ct) => (
-                "SELECT stable_id, content_type, source_id, url, title, author, cover_url, category, favorite, chapters_read, chapters_total, updated_at FROM library_items WHERE content_type=?1 ORDER BY title ASC",
+                "SELECT stable_id, content_type, source_id, url, title, author, cover_url, category, favorite, chapters_read, chapters_total, updated_at, original_cover_url FROM library_items WHERE content_type=?1 ORDER BY title ASC",
                 Some(ct.to_string()),
             ),
             None => (
-                "SELECT stable_id, content_type, source_id, url, title, author, cover_url, category, favorite, chapters_read, chapters_total, updated_at FROM library_items ORDER BY title ASC",
+                "SELECT stable_id, content_type, source_id, url, title, author, cover_url, category, favorite, chapters_read, chapters_total, updated_at, original_cover_url FROM library_items ORDER BY title ASC",
                 None,
             ),
         };
@@ -1385,6 +1389,7 @@ impl AppDb {
                 title: r.get(4)?,
                 author: r.get(5)?,
                 cover_url: r.get(6)?,
+                original_cover_url: r.get(12)?,
                 category: r.get(7)?,
                 favorite: r.get::<_, i64>(8)? != 0,
                 chapters_read: r.get(9)?,
@@ -2628,6 +2633,7 @@ pub struct LibraryItemDto {
     pub title: String,
     pub author: Option<String>,
     pub cover_url: Option<String>,
+    pub original_cover_url: Option<String>,
     pub category: String,
     pub favorite: bool,
     pub chapters_read: i64,
@@ -2667,7 +2673,7 @@ impl Serialize for LibraryItemDto {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut st = serializer.serialize_struct("LibraryItemDto", 13)?;
+        let mut st = serializer.serialize_struct("LibraryItemDto", 14)?;
         st.serialize_field("stableId", &self.stable_id)?;
         st.serialize_field("contentType", &self.content_type)?;
         st.serialize_field("sourceId", &self.source_id)?;
@@ -2676,6 +2682,7 @@ impl Serialize for LibraryItemDto {
         st.serialize_field("title", &self.title)?;
         st.serialize_field("author", &self.author)?;
         st.serialize_field("coverUrl", &self.cover_url)?;
+        st.serialize_field("originalCoverUrl", &self.original_cover_url)?;
         st.serialize_field("category", &self.category)?;
         st.serialize_field("favorite", &self.favorite)?;
         st.serialize_field("chaptersRead", &self.chapters_read)?;
@@ -2705,6 +2712,8 @@ impl<'de> Deserialize<'de> for LibraryItemDto {
             author: Option<String>,
             #[serde(default)]
             cover_url: Option<String>,
+            #[serde(default)]
+            original_cover_url: Option<String>,
             #[serde(default = "default_library_category")]
             category: String,
             #[serde(default = "default_library_favorite")]
@@ -2732,6 +2741,7 @@ impl<'de> Deserialize<'de> for LibraryItemDto {
             title: wire.title,
             author: wire.author,
             cover_url: wire.cover_url,
+            original_cover_url: wire.original_cover_url,
             category: wire.category,
             favorite: wire.favorite,
             chapters_read: wire.chapters_read,
@@ -3023,6 +3033,7 @@ mod tests {
             title: "Solo Leveling!".into(),
             author: Some("Chugong".into()),
             cover_url: Some("https://old/cover.jpg".into()),
+            original_cover_url: Some("https://old/cover.jpg".into()),
             category: "Lendo".into(),
             favorite: true,
             chapters_read: 42,
@@ -3038,6 +3049,7 @@ mod tests {
             title: "solo leveling".into(),
             author: None,
             cover_url: None,
+            original_cover_url: None,
             category: "Default".into(),
             favorite: true,
             chapters_read: 0,
@@ -3091,6 +3103,7 @@ mod tests {
             title: "Solo Leveling".into(),
             author: Some("Chugong".into()),
             cover_url: Some("https://new/cover.jpg".into()),
+            original_cover_url: Some("https://new/cover.jpg".into()),
             category: "Default".into(),
             favorite: true,
             chapters_read: 0,
@@ -3391,6 +3404,7 @@ mod tests {
             title: "One Piece".into(),
             author: Some("Oda".into()),
             cover_url: Some("noxcover://abc".into()),
+            original_cover_url: None,
             category: "Lendo".into(),
             favorite: true,
             chapters_read: 5,
@@ -3640,6 +3654,7 @@ mod tests {
             title: "Frieren Anime".into(),
             author: None,
             cover_url: None,
+            original_cover_url: None,
             category: "Assistindo".into(),
             favorite: true,
             chapters_read: 4,
@@ -3714,7 +3729,7 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(uv, 2);
+        assert_eq!(uv, 3);
     }
 
     #[test]
@@ -3758,6 +3773,7 @@ mod tests {
             title: "Alpha".into(),
             author: None,
             cover_url: Some("noxcover://aaa".into()),
+            original_cover_url: None,
             category: "Default".into(),
             favorite: true,
             chapters_read: 0,

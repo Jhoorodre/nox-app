@@ -104,6 +104,52 @@ object NovelRuntime {
     fun base64Decode(s: String): String = String(Base64.getDecoder().decode(s), Charsets.UTF_8)
 
     @JvmStatic
+    fun aesEncrypt(plain: String, key: String, iv: String?, mode: String?): String = runCatching {
+        val m = (mode ?: "CBC").uppercase()
+        val transform = if (m.contains("ECB")) "AES/ECB/PKCS5Padding" else "AES/CBC/PKCS5Padding"
+        val cipher = javax.crypto.Cipher.getInstance(transform)
+        val keyBytes = key.toByteArray(Charsets.UTF_8).let { kb ->
+            when {
+                kb.size == 16 || kb.size == 24 || kb.size == 32 -> kb
+                kb.size < 16 -> kb.copyOf(16)
+                kb.size < 24 -> kb.copyOf(24)
+                else -> kb.copyOf(32)
+            }
+        }
+        val secret = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+        if (m.contains("ECB")) {
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secret)
+        } else {
+            val ivBytes = (iv ?: "").toByteArray(Charsets.UTF_8).copyOf(16)
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secret, javax.crypto.spec.IvParameterSpec(ivBytes))
+        }
+        Base64.getEncoder().encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)))
+    }.getOrDefault("")
+
+    @JvmStatic
+    fun aesDecrypt(cipherB64: String, key: String, iv: String?, mode: String?): String = runCatching {
+        val m = (mode ?: "CBC").uppercase()
+        val transform = if (m.contains("ECB")) "AES/ECB/PKCS5Padding" else "AES/CBC/PKCS5Padding"
+        val cipher = javax.crypto.Cipher.getInstance(transform)
+        val keyBytes = key.toByteArray(Charsets.UTF_8).let { kb ->
+            when {
+                kb.size == 16 || kb.size == 24 || kb.size == 32 -> kb
+                kb.size < 16 -> kb.copyOf(16)
+                kb.size < 24 -> kb.copyOf(24)
+                else -> kb.copyOf(32)
+            }
+        }
+        val secret = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+        if (m.contains("ECB")) {
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, secret)
+        } else {
+            val ivBytes = (iv ?: "").toByteArray(Charsets.UTF_8).copyOf(16)
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, secret, javax.crypto.spec.IvParameterSpec(ivBytes))
+        }
+        String(cipher.doFinal(Base64.getDecoder().decode(cipherB64)), Charsets.UTF_8)
+    }.getOrDefault("")
+
+    @JvmStatic
     fun encodeUriSafe(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
     @JvmStatic
@@ -320,6 +366,20 @@ object NovelRuntime {
 
         function atob(s) { return String(__noxJava.base64Decode(String(s || ''))); }
         function btoa(s) { return String(__noxJava.base64Encode(String(s || ''))); }
+        function TextEncoder() {}
+        TextEncoder.prototype.encode = function(str) {
+          var utf8 = unescape(encodeURIComponent(String(str == null ? '' : str)));
+          var arr = [];
+          for (var i = 0; i < utf8.length; i++) arr.push(utf8.charCodeAt(i));
+          return arr;
+        };
+        function TextDecoder() {}
+        TextDecoder.prototype.decode = function(arr) {
+          if (!arr) return '';
+          var s = '';
+          for (var i = 0; i < arr.length; i++) s += String.fromCharCode(arr[i] & 0xff);
+          try { return decodeURIComponent(escape(s)); } catch (_e) { return s; }
+        };
 
         function __noxFetch(url, init) {
           var method = (init && init.method) ? String(init.method) : 'GET';
@@ -807,6 +867,14 @@ object NovelRuntime {
           if (name === '@libs/isAbsoluteUrl') return { isUrlAbsolute: function(u){ return /^https?:\/\//i.test(String(u || '')); } };
           if (name === '@libs/storage') return { storage: __noxStorage, localStorage: localStorage, sessionStorage: sessionStorage };
           if (name === '@libs/defaultCover') return { defaultCover: '' };
+          if (name === '@libs/aes') return {
+            encrypt: function(plain, key, iv, mode) { return String(__noxJava.aesEncrypt(String(plain || ''), String(key || ''), iv || '', mode || 'CBC')); },
+            decrypt: function(cipherB64, key, iv, mode) { return String(__noxJava.aesDecrypt(String(cipherB64 || ''), String(key || ''), iv || '', mode || 'CBC')); },
+            AES: {
+              encrypt: function(plain, key, iv) { return String(__noxJava.aesEncrypt(String(plain || ''), String(key || ''), iv || '', 'CBC')); },
+              decrypt: function(cipherB64, key, iv) { return String(__noxJava.aesDecrypt(String(cipherB64 || ''), String(key || ''), iv || '', 'CBC')); }
+            }
+          };
           if (name === 'dayjs' || String(name).indexOf('dayjs/') === 0) return __makeDayjs;
           if (name === 'urlencode') return { encode: __noxJava.encodeUriSafe, decode: __noxJava.decodeUriSafe };
           if (name === 'htmlparser2') {

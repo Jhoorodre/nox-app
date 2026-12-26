@@ -36,14 +36,13 @@ import tachiyomi.i18n.novel_dl_retry
 import tachiyomi.i18n.novel_dl_running
 import tachiyomi.i18n.novel_dl_warnings
 
-private val NoxQueueAccentYellow = Color(0xFFFACC15)
-
 @Composable
 internal fun NovelQueueDialog(
     chapters: List<ChapterList.Item>,
     onRetry: (List<ChapterList.Item>) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val queueAccent = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
     val manager = NovelDownloadManager
     val failures by manager.failedDownloads.collectAsState()
     val warnings by manager.chapterWarnings.collectAsState()
@@ -73,7 +72,7 @@ internal fun NovelQueueDialog(
                     }
                     Text(
                         text = label,
-                        color = if (paused) NoxQueueAccentYellow else MaterialTheme.colorScheme.onSurface,
+                        color = if (paused) queueAccent else MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 if (failed.isNotEmpty()) {
@@ -85,7 +84,7 @@ internal fun NovelQueueDialog(
                                     onRetry(failed)
                                     onDismiss()
                                 },
-                                colors = ButtonDefaults.textButtonColors(contentColor = NoxQueueAccentYellow),
+                                colors = ButtonDefaults.textButtonColors(contentColor = queueAccent),
                             ) {
                                 Text(stringResource(MR.strings.novel_dl_retry, failed.size))
                             }
@@ -106,7 +105,7 @@ internal fun NovelQueueDialog(
         confirmButton = {
             TextButton(
                 onClick = { manager.setPaused(!paused) },
-                colors = ButtonDefaults.textButtonColors(contentColor = NoxQueueAccentYellow),
+                colors = ButtonDefaults.textButtonColors(contentColor = queueAccent),
             ) {
                 Text(stringResource(if (paused) MR.strings.novel_dl_resume else MR.strings.novel_dl_pause))
             }
@@ -125,7 +124,7 @@ private fun QueueHeading(title: String) {
         text = title,
         modifier = Modifier.semantics { heading() },
         style = MaterialTheme.typography.titleSmall,
-        color = NoxQueueAccentYellow,
+        color = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current,
     )
 }
 

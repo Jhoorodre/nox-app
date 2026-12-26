@@ -27,21 +27,113 @@
   let peerDiffPreview = $state<Record<string, any>>({});
 
   // Automatic First-Sync Modal (default: Priorizar o celular — Recomendado)
+  // 16 granular categories: 15 checked by default + Downloads unchecked!
   let showFirstSyncModal = $state(false);
+  let showFirstSyncSummary = $state(false);
   let firstSyncMode = $state<'remote' | 'local' | 'merge'>('remote');
   let syncCats = $state({
-    library: true,
-    progress: true,
-    profile: true,
-    appearance: true,
-    settings: true,
-    extensions: true,
+    libraryWorks: true,
+    libraryCategories: true,
+    readingProgress: true,
+    animeProgress: true,
+    novelProgress: true,
+    history: true,
+    profileShowcase: true,
+    achievementsXp: true,
+    appearanceTheme: true,
+    accentColors: true,
+    readerPrefs: true,
+    playerPrefs: true,
+    feedSavedSearches: true,
+    extensionsRepos: true,
     trackers: true,
     downloads: false,
   });
+  let connectedServicesHint = $state<string[]>([]);
   let firstSyncBusy = $state(false);
   let firstSyncStatus = $state('');
   let autoPromptedForPeer = $state('');
+  let estimatedSummary = $state<{ localWorks: number; localProgress: number; localRepos: number; hasBackup: boolean }>({
+    localWorks: 0,
+    localProgress: 0,
+    localRepos: 0,
+    hasBackup: false,
+  });
+
+  const SYNC_CATEGORY_ITEMS: Array<{ key: keyof typeof syncCats; label: string }> = [
+    { key: 'libraryWorks', label: 'Obras da biblioteca' },
+    { key: 'libraryCategories', label: 'Categorias e organização' },
+    { key: 'readingProgress', label: 'Progresso de mangás' },
+    { key: 'animeProgress', label: 'Progresso de animes' },
+    { key: 'novelProgress', label: 'Progresso de light novels' },
+    { key: 'history', label: 'Histórico de leitura e reprodução' },
+    { key: 'profileShowcase', label: 'Perfil, avatar, banner e vitrine' },
+    { key: 'achievementsXp', label: '116 conquistas, XP e ofensiva' },
+    { key: 'appearanceTheme', label: 'Aparência e fundo cósmico' },
+    { key: 'accentColors', label: 'Cor principal e secundária' },
+    { key: 'readerPrefs', label: 'Preferências do leitor' },
+    { key: 'playerPrefs', label: 'Preferências do player' },
+    { key: 'feedSavedSearches', label: 'Feed e pesquisas salvas' },
+    { key: 'extensionsRepos', label: 'Extensões e repositórios' },
+    { key: 'trackers', label: 'Rastreadores (sem tokens)' },
+    { key: 'downloads', label: 'Downloads (opcional)' },
+  ];
+
+  function selectAllSyncCategories() {
+    for (const item of SYNC_CATEGORY_ITEMS) {
+      syncCats[item.key] = true;
+    }
+  }
+
+  function resetRecommendedCategories() {
+    for (const item of SYNC_CATEGORY_ITEMS) {
+      syncCats[item.key] = item.key !== 'downloads';
+    }
+  }
+
+  function buildSelectionPayload() {
+    return {
+      library: syncCats.libraryWorks,
+      categories: syncCats.libraryCategories,
+      progress: syncCats.readingProgress || syncCats.animeProgress || syncCats.novelProgress,
+      history: syncCats.history,
+      profile_xp: syncCats.profileShowcase || syncCats.achievementsXp,
+      repos_extensions: syncCats.extensionsRepos,
+      preferences:
+        syncCats.appearanceTheme ||
+        syncCats.accentColors ||
+        syncCats.readerPrefs ||
+        syncCats.playerPrefs ||
+        syncCats.feedSavedSearches,
+      source_prefs: syncCats.readerPrefs || syncCats.playerPrefs || syncCats.extensionsRepos,
+      trackers: syncCats.trackers,
+      media_assets: syncCats.profileShowcase || syncCats.downloads,
+    };
+  }
+
+  async function openSummaryPreview() {
+    showFirstSyncSummary = !showFirstSyncSummary;
+    if (!showFirstSyncSummary) return;
+    const activePeer = syncInfo?.trustedPeers.find((p) => !p.revoked);
+    if (activePeer?.deviceId) {
+      try {
+        const pv = await invoke<any>('nox_sync_preview_diff', { peerId: activePeer.deviceId });
+        estimatedSummary = {
+          localWorks: Number(pv?.localCounts?.library ?? 0),
+          localProgress: Number(pv?.localCounts?.progress ?? 0),
+          localRepos: Number(pv?.localCounts?.repos ?? 0),
+          hasBackup: Boolean(pv?.hasPreSyncBackup),
+        };
+      } catch {}
+    }
+  }
+
+  function openOfficialReconnect(serviceName: string) {
+    const lower = serviceName.toLowerCase();
+    const target = lower.includes('telegram') ? 'telegram' : 'tracking';
+    window.dispatchEvent(new CustomEvent('nox-open-settings-section', { detail: { section: target, service: serviceName } }));
+    onNotify(`Abrindo reconexão oficial para ${serviceName} (nenhum token é transferido entre dispositivos).`, 'ok');
+  }
 
   // Sync preferences (non-secret endpoints & automation)
   let syncService = $state<number>(0);
@@ -86,6 +178,10 @@
         if (typeof g('sync.lastPushedHash') === 'string') lastPushedHash = g('sync.lastPushedHash');
         if (g('sync.lastSyncTimestamp') !== undefined) lastSyncTimestamp = Number(g('sync.lastSyncTimestamp')) || 0;
         if (typeof g('sync.deviceId') === 'string') localDeviceId = g('sync.deviceId');
+        const hints = g('sync.remote_connected_services_hint');
+        if (Array.isArray(hints)) {
+          connectedServicesHint = hints.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+        }
       })
       .catch(() => {});
   });
@@ -188,18 +284,7 @@
           try {
             const exec = await invoke<any>('nox_sync_execute_sync', {
               peerId: activePeer.deviceId,
-              selection: {
-                library: syncCats.library,
-                categories: syncCats.library,
-                progress: syncCats.progress,
-                history: syncCats.progress,
-                profile_xp: syncCats.profile,
-                repos_extensions: syncCats.extensions,
-                preferences: syncCats.settings || syncCats.appearance,
-                source_prefs: syncCats.settings,
-                trackers: syncCats.trackers,
-                media_assets: syncCats.profile || syncCats.downloads,
-              },
+              selection: buildSelectionPayload(),
             });
             extra = ` (${exec.sentWorks ?? 0} obras enviadas, ${exec.receivedApplied ?? 0} recebidas)`;
           } catch {}
@@ -283,6 +368,22 @@
       </button>
     </div>
 
+    {#if connectedServicesHint.length > 0}
+      <div class="card sync-list" data-testid="sync-reconnect-block">
+        <h4>Contas encontradas no outro dispositivo</h4>
+        <p class="sync-muted" style="margin:0">
+          Por segurança, tokens e senhas nunca são copiados. Reconecte suas contas pelos fluxos oficiais com 1 clique:
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          {#each connectedServicesHint as svc}
+            <button type="button" class="btn btn-tonal btn-sm" onclick={() => openOfficialReconnect(svc)}>
+              Reconectar {svc}
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
     {#if lanPeers.length > 0}
       <div class="card sync-list">
         <h4>Dispositivos encontrados na sua rede</h4>
@@ -340,18 +441,7 @@
                   try {
                     const exec = await invoke<any>('nox_sync_execute_sync', {
                       peerId: peer.deviceId,
-                      selection: {
-                        library: syncCats.library,
-                        categories: syncCats.library,
-                        progress: syncCats.progress,
-                        history: syncCats.progress,
-                        profile_xp: syncCats.profile,
-                        repos_extensions: syncCats.extensions,
-                        preferences: syncCats.settings || syncCats.appearance,
-                        source_prefs: syncCats.settings,
-                        trackers: syncCats.trackers,
-                        media_assets: syncCats.profile || syncCats.downloads,
-                      },
+                      selection: buildSelectionPayload(),
                     });
                     await onRefresh();
                     onNotify(`Sincronizado! ${exec.sentWorks ?? 0} enviadas, ${exec.receivedApplied ?? 0} recebidas, ${exec.mediaTransferred ?? 0} mídias.`, 'ok');
@@ -540,18 +630,51 @@
       </div>
 
       <div class="sync-cats">
-        <div class="sync-label">O que sincronizar</div>
-        <div class="sync-cat-grid">
-          <label><input type="checkbox" bind:checked={syncCats.library} /> Biblioteca e categorias</label>
-          <label><input type="checkbox" bind:checked={syncCats.progress} /> Progresso e histórico</label>
-          <label><input type="checkbox" bind:checked={syncCats.profile} /> Perfil e 116 conquistas</label>
-          <label><input type="checkbox" bind:checked={syncCats.appearance} /> Aparência e tema</label>
-          <label><input type="checkbox" bind:checked={syncCats.settings} /> Preferências compatíveis</label>
-          <label><input type="checkbox" bind:checked={syncCats.extensions} /> Extensões e repositórios</label>
-          <label><input type="checkbox" bind:checked={syncCats.trackers} /> Rastreadores</label>
-          <label><input type="checkbox" bind:checked={syncCats.downloads} /> Downloads (opcional)</label>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="sync-label">O que sincronizar ({Object.values(syncCats).filter(Boolean).length}/16)</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-ghost btn-sm" onclick={selectAllSyncCategories}>Selecionar tudo</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={resetRecommendedCategories}>Personalizar</button>
+            <button type="button" class="btn btn-tonal btn-sm" onclick={openSummaryPreview}>
+              {showFirstSyncSummary ? 'Ocultar resumo' : 'Ver resumo'}
+            </button>
+          </div>
+        </div>
+        <div class="sync-cat-grid" data-testid="sync-16-checkboxes">
+          {#each SYNC_CATEGORY_ITEMS as item (item.key)}
+            <label><input type="checkbox" bind:checked={syncCats[item.key]} /> {item.label}</label>
+          {/each}
         </div>
       </div>
+
+      {#if showFirstSyncSummary}
+        <div class="sync-summary-box" data-testid="sync-first-summary">
+          <strong>Resumo antes de sincronizar</strong>
+          <div class="sync-muted">
+            Origem principal: <strong>{firstSyncMode === 'remote' ? 'Celular' : firstSyncMode === 'local' ? 'Este computador' : 'Mesclar ambos'}</strong> ·
+            Categorias ativas: <strong>{Object.values(syncCats).filter(Boolean).length}/16</strong> ·
+            Obras locais: <strong>{estimatedSummary.localWorks}</strong> ·
+            Progressos: <strong>{estimatedSummary.localProgress}</strong> ·
+            Repositórios: <strong>{estimatedSummary.localRepos}</strong>
+          </div>
+          <div class="sync-muted">
+            Backup automático: uma cópia <code>.pre_sync.bak</code> é salva antes de qualquer alteração. Conquistas já desbloqueadas não duplicam XP nem reabrem pop-ups.
+          </div>
+        </div>
+      {/if}
+
+      {#if connectedServicesHint.length > 0}
+        <div class="sync-summary-box">
+          <strong>Contas encontradas no outro dispositivo</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
+            {#each connectedServicesHint as svc}
+              <button type="button" class="btn btn-tonal btn-sm" onclick={() => openOfficialReconnect(svc)}>
+                Reconectar {svc}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       {#if firstSyncStatus}
         <div class="sync-feedback">{firstSyncStatus}</div>
@@ -711,20 +834,23 @@
     align-items: center;
   }
   .sync-modal {
-    width: min(600px, 94vw);
+    width: min(760px, 95vw);
+    max-height: 92vh;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
+    padding: 18px 20px;
   }
   .sync-mode-grid {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
   }
   .sync-mode {
     text-align: left;
-    padding: 12px 14px;
-    border-radius: 12px;
+    padding: 9px 11px;
+    border-radius: 11px;
     background: var(--surface-highest);
     border: 1.5px solid var(--outline-variant);
     color: var(--text);
@@ -732,7 +858,8 @@
     display: flex;
     flex-direction: row;
     align-items: flex-start;
-    gap: 12px;
+    gap: 8px;
+    font-size: 12px;
   }
   .sync-radio-dot {
     font-size: 18px;
@@ -763,9 +890,9 @@
   }
   .sync-cat-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 8px;
-    font-size: 13px;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 5px 10px;
+    font-size: 12px;
   }
   .sync-cat-grid label {
     display: flex;
@@ -779,5 +906,15 @@
     padding: 8px 12px;
     border-radius: 10px;
     background: var(--surface-highest);
+  }
+  .sync-summary-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12.5px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.35);
+    background: rgba(var(--accent-rgb, 251, 191, 36), 0.08);
   }
 </style>

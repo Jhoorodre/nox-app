@@ -16,12 +16,18 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import eu.kanade.domain.gamification.GamificationState
 import eu.kanade.domain.gamification.NoxGamificationManager
 import eu.kanade.domain.gamification.ShowcaseProfile
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.presentation.theme.NoxSecondaryAccent
+import eu.kanade.presentation.theme.resolveNoxSecondaryAccent
 import eu.kanade.tachiyomi.BuildConfig
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import tachiyomi.core.common.i18n.stringResource
@@ -51,6 +57,9 @@ object NoxShowcasePngExporter {
     ): Bitmap = withContext(Dispatchers.IO) {
         val bitmap = createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
+        val secondaryAccentArgb = runCatching {
+            resolveNoxSecondaryAccent(Injekt.get<UiPreferences>().customSecondaryAccentHex.get())
+        }.getOrDefault(NoxSecondaryAccent).toArgb()
 
         // Background obsidian gradient
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -97,7 +106,7 @@ object NoxShowcasePngExporter {
             val cy = 350f
             val radius = 92f
             val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFFBBF24.toInt()
+                color = secondaryAccentArgb
                 style = Paint.Style.STROKE
                 strokeWidth = 6f
             }
@@ -189,7 +198,7 @@ object NoxShowcasePngExporter {
                 104f,
                 curY + 54f,
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFFFBBF24.toInt()
+                    color = secondaryAccentArgb
                     textSize = 32f
                     typeface = Typeface.DEFAULT_BOLD
                 },

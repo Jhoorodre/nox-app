@@ -751,8 +751,8 @@
   }
   .result-card.selected {
     background: var(--surface-high, #1b122c);
-    border-color: var(--accent, #fbbf24);
-    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.35);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(var(--accent-rgb, 251, 191, 36), 0.35);
   }
   .result-cover {
     width: 70px;
@@ -821,9 +821,9 @@
     border-color: var(--outline-variant, rgba(139, 116, 184, 0.22));
   }
   .meta-badge.score {
-    background: var(--accent-soft, rgba(251, 191, 36, 0.16));
-    color: var(--accent, #fbbf24);
-    border-color: rgba(251, 191, 36, 0.35);
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: rgba(var(--accent-rgb, 251, 191, 36), 0.35);
   }
   .result-synopsis {
     margin: 2px 0 0;

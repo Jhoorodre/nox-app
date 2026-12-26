@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.ui.more
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -171,8 +172,6 @@ import tachiyomi.i18n.nox_sync_use_device
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 
-private val SyncAccentYellow = Color(0xFFFACC15)
-
 private data class SyncRunSummary(
     val sentCount: Int,
     val sentAcked: Long,
@@ -186,6 +185,7 @@ class NoxSyncScreen : Screen() {
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
         val context = LocalContext.current
+        val accentYellow = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
         val scope = rememberCoroutineScope()
         val uiPreferences = remember { Injekt.get<UiPreferences>() }
         val parentBgActive = LocalNoxBackgroundActive.current
@@ -240,6 +240,7 @@ class NoxSyncScreen : Screen() {
         var isError by remember { mutableStateOf(false) }
         var showFirstSyncModal by remember { mutableStateOf(false) }
         var pendingPeer by remember { mutableStateOf<TrustedSyncPeer?>(null) }
+        var remoteConnectedHints by remember { mutableStateOf<List<String>>(emptyList()) }
 
         val codeTooShortMsg = stringResource(MR.strings.nox_sync_code_too_short)
         val pairFailedMsg = stringResource(MR.strings.nox_sync_pair_failed)
@@ -483,6 +484,7 @@ class NoxSyncScreen : Screen() {
                         "pref_custom_background_png_path" to JsonPrimitive(normalizeCrossPlatformPath(uiPreferences.customBackgroundPngPath.get())),
                         "pref_theme_dark_amoled_key" to JsonPrimitive(uiPreferences.themeDarkAmoled.get()),
                         "pref_custom_accent_hex" to JsonPrimitive(uiPreferences.customAccentHex.get()),
+                        "pref_custom_secondary_accent_hex" to JsonPrimitive(uiPreferences.customSecondaryAccentHex.get()),
                         "relative_time_v2" to JsonPrimitive(uiPreferences.relativeTime.get()),
                         "app_date_format" to JsonPrimitive(uiPreferences.dateFormat.get()),
                         "app_time_format" to JsonPrimitive(uiPreferences.timeFormat.get().name),
@@ -558,17 +560,32 @@ class NoxSyncScreen : Screen() {
                     val wallpaperAsset = pickAsset(wallpaperRaw, "wallpaper")
                     val mediaAssetsToSend = listOfNotNull(avatarAsset, bannerAsset, wallpaperAsset)
 
+                    val gamiState = gamificationManager.state.value
+                    val connectedHints = buildSet {
+                        runCatching {
+                            trackerManager.trackers.filter { it.isLoggedIn }.forEach { add(it.name) }
+                        }
+                    }.toList()
                     val profilePayload = ProfileSyncPayloadDto(
                         nickname = localProfile.displayName,
                         bio = localProfile.bio,
                         avatarRelPath = avatarAsset?.first,
                         bannerRelPath = bannerAsset?.first,
                         wallpaperRelPath = wallpaperAsset?.first,
-                        privacyHideNsfw = false,
+                        privacyHideNsfw = !localProfile.showStats,
                         updatedAtMs = nowMs,
+                        featuredAchievements = localProfile.featuredAchievements,
+                        showName = localProfile.showName,
+                        showBio = localProfile.showBio,
+                        showAvatar = localProfile.showAvatar,
+                        showStats = localProfile.showStats,
+                        showLevelXp = localProfile.showLevelXp,
+                        showAchievements = localProfile.showAchievements,
+                        gamificationEnabled = true,
+                        longestStreak = gamiState.longestStreak.toLong(),
+                        unlockedAt = gamiState.unlockedAt,
+                        connectedServicesHint = connectedHints,
                     )
-
-                    val gamiState = gamificationManager.state.value
                     val rewardById = NoxGamificationManager.ACHIEVEMENTS.associate { it.id to it.xpReward }
                     val xpEventRecords = gamiState.unlockedAt.map { (achId, unlockedMs) ->
                         XpEventDto(
@@ -755,17 +772,38 @@ class NoxSyncScreen : Screen() {
                                         }
                                     }
 
-                                    // 5. Profile metadata (non-empty updates only when changed).
+                                    // 5. Profile metadata + visibility (silent, zero dup XP/pop-up).
                                     incoming.profile?.let { incProfile ->
                                         val cur = gamificationManager.profile.value
                                         val nextName = incProfile.nickname.ifBlank { cur.displayName }
                                         val nextBio = incProfile.bio.ifBlank { cur.bio }
-                                        if (incProfile.updatedAtMs > 0L && (nextName != cur.displayName || nextBio != cur.bio)) {
-                                            gamificationManager.updateProfile {
-                                                it.copy(displayName = nextName, bio = nextBio)
-                                            }
-                                            applied += 1L
+                                        val nextFeatured = if (incProfile.featuredAchievements.isNotEmpty()) incProfile.featuredAchievements else cur.featuredAchievements
+                                        gamificationManager.updateProfile {
+                                            it.copy(
+                                                displayName = nextName,
+                                                bio = nextBio,
+                                                featuredAchievements = nextFeatured,
+                                                showName = incProfile.showName,
+                                                showBio = incProfile.showBio,
+                                                showAvatar = incProfile.showAvatar,
+                                                showStats = incProfile.showStats && !incProfile.privacyHideNsfw,
+                                                showLevelXp = incProfile.showLevelXp,
+                                                showAchievements = incProfile.showAchievements,
+                                            )
                                         }
+                                        val cleanHints = incProfile.connectedServicesHint
+                                            .map { it.trim() }
+                                            .filter {
+                                                it.isNotEmpty() && it.length <= 48 &&
+                                                    !it.contains('=') && !it.contains(':') &&
+                                                    !it.lowercase(Locale.ROOT).contains("token") &&
+                                                    !it.lowercase(Locale.ROOT).contains("secret")
+                                            }
+                                            .distinct()
+                                        if (cleanHints.isNotEmpty()) {
+                                            remoteConnectedHints = cleanHints
+                                        }
+                                        applied += 1L
                                     }
 
                                     // 6. Safe allowlisted non-secret preferences (defense-in-depth sanitized).
@@ -805,6 +843,13 @@ class NoxSyncScreen : Screen() {
                                         applyBool("pref_reduced_image_cache", uiPreferences.reducedImageCache::get, uiPreferences.reducedImageCache::set)
                                         applyBool("pref_low_concurrency_mode", uiPreferences.lowConcurrencyMode::get, uiPreferences.lowConcurrencyMode::set)
                                         applyString("pref_custom_accent_hex", uiPreferences.customAccentHex::get, uiPreferences.customAccentHex::set)
+                                        applyString("pref_custom_secondary_accent_hex", uiPreferences.customSecondaryAccentHex::get, uiPreferences.customSecondaryAccentHex::set)
+                                        if (!entries.containsKey("pref_custom_accent_hex")) {
+                                            applyString("ui.accentPrimaryHex", uiPreferences.customAccentHex::get, uiPreferences.customAccentHex::set)
+                                        }
+                                        if (!entries.containsKey("pref_custom_secondary_accent_hex")) {
+                                            applyString("ui.accentSecondaryHex", uiPreferences.customSecondaryAccentHex::get, uiPreferences.customSecondaryAccentHex::set)
+                                        }
                                         applyBool("relative_time_v2", uiPreferences.relativeTime::get, uiPreferences.relativeTime::set)
                                         applyBool("pref_panorama_cover", uiPreferences.panoramaCover::get, uiPreferences.panoramaCover::set)
                                         applyBool("pref_theme_cover_based", uiPreferences.themeCoverBased::get, uiPreferences.themeCoverBased::set)
@@ -940,7 +985,7 @@ class NoxSyncScreen : Screen() {
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Outlined.Sync, contentDescription = null, tint = SyncAccentYellow)
+                            Icon(Icons.Outlined.Sync, contentDescription = null, tint = accentYellow)
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -957,6 +1002,13 @@ class NoxSyncScreen : Screen() {
                             Switch(
                                 checked = state.enabled,
                                 onCheckedChange = { store.setEnabled(it) },
+                                colors = androidx.compose.material3.SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    uncheckedThumbColor = Color(0xFFB8B0C8),
+                                    uncheckedTrackColor = Color(0xFF2B2438),
+                                    uncheckedBorderColor = Color(0xFF5A4F70),
+                                ),
                             )
                         }
                     }
@@ -1036,7 +1088,7 @@ class NoxSyncScreen : Screen() {
                                 enabled = !isBusy && manualHost.isNotBlank() && pairingCode.length >= 6,
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = SyncAccentYellow,
+                                    containerColor = accentYellow,
                                     contentColor = Color.Black,
                                 ),
                             ) {
@@ -1050,7 +1102,7 @@ class NoxSyncScreen : Screen() {
                                 Text(
                                     text = msg,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (isError) MaterialTheme.colorScheme.error else SyncAccentYellow,
+                                    color = if (isError) MaterialTheme.colorScheme.error else accentYellow,
                                 )
                             }
                         }
@@ -1063,7 +1115,7 @@ class NoxSyncScreen : Screen() {
                         Text(
                             text = stringResource(MR.strings.nox_sync_lan_devices, lanPeers.size),
                             style = MaterialTheme.typography.labelLarge,
-                            color = SyncAccentYellow,
+                            color = accentYellow,
                         )
                     }
                     items(lanPeers, key = { it.deviceId }) { peer ->
@@ -1087,6 +1139,50 @@ class NoxSyncScreen : Screen() {
                                     manualPort = peer.port.toString()
                                 }) {
                                     Text(stringResource(MR.strings.nox_sync_use_device))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1-click official reconnect hints (service names only, zero secrets transferred)
+                if (remoteConnectedHints.isNotEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, accentYellow.copy(alpha = 0.4f)),
+                            color = accentYellow.copy(alpha = 0.08f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Contas encontradas no outro dispositivo",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Tokens e senhas nunca são copiados. Reconecte pelos fluxos oficiais:",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    remoteConnectedHints.forEach { svc ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                val target = if (svc.lowercase(Locale.ROOT).contains("telegram")) {
+                                                    eu.kanade.presentation.more.settings.screen.SettingsTelegramScreen
+                                                } else {
+                                                    eu.kanade.presentation.more.settings.screen.SettingsTrackingScreen
+                                                }
+                                                navigator.push(target)
+                                            },
+                                        ) {
+                                            Text("Reconectar $svc", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1174,43 +1270,145 @@ class NoxSyncScreen : Screen() {
 
         if (showFirstSyncModal && pendingPeer != null) {
             val peer = pendingPeer!!
-            val waitingPeerMsg = stringResource(MR.strings.nox_sync_decision_waiting_peer, peer.displayName)
+            var selectedMode by remember { mutableStateOf("remote") }
+            var showSummary by remember { mutableStateOf(false) }
+            val catLabels = remember {
+                listOf(
+                    "Obras da biblioteca",
+                    "Categorias e organização",
+                    "Progresso de mangás",
+                    "Progresso de animes",
+                    "Progresso de light novels",
+                    "Histórico de leitura e reprodução",
+                    "Perfil, avatar, banner e vitrine",
+                    "116 conquistas, XP e ofensiva",
+                    "Aparência e fundo cósmico",
+                    "Cor principal e secundária",
+                    "Preferências do leitor",
+                    "Preferências do player",
+                    "Feed e pesquisas salvas",
+                    "Extensões e repositórios",
+                    "Rastreadores (sem tokens)",
+                    "Downloads (opcional)",
+                )
+            }
+            val checkedCats = remember {
+                androidx.compose.runtime.mutableStateListOf<Boolean>().apply {
+                    repeat(15) { add(true) }
+                    add(false) // Downloads desmarcado por padrão
+                }
+            }
+            val activeCount = checkedCats.count { it }
+            val modeOptions = listOf(
+                Triple("remote", "Priorizar o celular — Recomendado", "Mantém os dados do celular como referência principal."),
+                Triple("local", "Priorizar este dispositivo", "Mantém os dados deste aparelho como referência principal."),
+                Triple("merge", "Mesclar tudo", "Combina obras e progresso mais recente dos dois lados."),
+            )
             AlertDialog(
                 onDismissRequest = { showFirstSyncModal = false },
-                title = { Text(stringResource(MR.strings.nox_sync_first_sync_title)) },
+                title = { Text("Como deseja fazer a primeira sincronização?") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            stringResource(MR.strings.nox_sync_first_sync_body, state.displayName, peer.displayName),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Button(
-                            onClick = {
-                                showFirstSyncModal = false
-                                scope.launch { syncPeerLive(peer, "pre_first_sync_unify") }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(stringResource(MR.strings.nox_sync_unify_recommended)) }
-                        OutlinedButton(
-                            onClick = {
-                                showFirstSyncModal = false
-                                scope.launch { syncPeerLive(peer, "pre_first_sync_prefer_a") }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(stringResource(MR.strings.nox_sync_prefer_this_device)) }
-                        OutlinedButton(
-                            onClick = {
-                                showFirstSyncModal = false
-                                scope.launch { syncPeerLive(peer, "pre_first_sync_prefer_b") }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(stringResource(MR.strings.nox_sync_prefer_peer, peer.displayName)) }
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(420.dp),
+                    ) {
+                        item {
+                            Text(
+                                "Antes de alterar qualquer dado, uma cópia de segurança é criada automaticamente.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        items(modeOptions) { (id, title, sub) ->
+                            val active = selectedMode == id
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    if (active) 1.5.dp else 1.dp,
+                                    if (active) accentYellow else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                color = if (active) accentYellow.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                                modifier = Modifier.fillMaxWidth().clickable { selectedMode = id },
+                            ) {
+                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    androidx.compose.material3.RadioButton(
+                                        selected = active,
+                                        onClick = { selectedMode = id },
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Categorias ($activeCount/16)", style = MaterialTheme.typography.labelLarge)
+                                Row {
+                                    TextButton(onClick = { for (i in checkedCats.indices) checkedCats[i] = true }) { Text("Tudo") }
+                                    TextButton(onClick = { for (i in checkedCats.indices) checkedCats[i] = i < 15 }) { Text("Personalizar") }
+                                }
+                            }
+                        }
+                        items(catLabels.size) { idx ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { checkedCats[idx] = !checkedCats[idx] },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                androidx.compose.material3.Checkbox(
+                                    checked = checkedCats[idx],
+                                    onCheckedChange = { checkedCats[idx] = it },
+                                )
+                                Text(catLabels[idx], style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (showSummary) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = accentYellow.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, accentYellow.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        "Resumo: Origem=${if (selectedMode == "remote") "Celular" else if (selectedMode == "local") state.displayName else "Mesclar"} • " +
+                                            "$activeCount/16 categorias • Backup automático pré-sync ativo • Zero tokens transferidos.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = { showSummary = !showSummary }) {
+                            Text(if (showSummary) "Ocultar resumo" else "Ver resumo")
+                        }
+                        TextButton(onClick = { showFirstSyncModal = false }) {
+                            Text(stringResource(MR.strings.action_cancel))
+                        }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { showFirstSyncModal = false }) {
-                        Text(stringResource(MR.strings.action_cancel))
-                    }
+                    Button(
+                        enabled = activeCount > 0,
+                        onClick = {
+                            showFirstSyncModal = false
+                            val reason = when (selectedMode) {
+                                "local" -> "pre_first_sync_prefer_a"
+                                "merge" -> "pre_first_sync_unify"
+                                else -> "pre_first_sync_prefer_b"
+                            }
+                            scope.launch { syncPeerLive(peer, reason) }
+                        },
+                    ) { Text("Confirmar") }
                 },
             )
         }

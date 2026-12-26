@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.kanade.domain.nox.NoxRewardFeedback
+import eu.kanade.presentation.theme.LocalNoxSecondaryAccent
 import eu.kanade.tachiyomi.R
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
@@ -58,7 +59,7 @@ fun NoxReaderXpToastOverlay(
     ) {
         if (reward != null) {
             val purple = Color(0xFF2563EB)
-            val gold = Color(0xFFFBBF24)
+            val gold = LocalNoxSecondaryAccent.current
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 shadowElevation = 8.dp,

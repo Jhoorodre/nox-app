@@ -778,7 +778,7 @@ private fun ColumnScope.MangaContentInfo(
                     contentDescription = null,
                     modifier = Modifier.size(13.dp),
                     tint = if (status == SManga.ONGOING.toLong() && isDark) {
-                        Color(0xFFFACC15)
+                        eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -1069,7 +1069,7 @@ private fun RowScope.MangaActionButton(
 ) {
     val glassEnabled = tachiyomi.presentation.core.components.material.LocalGlassEnabled.current
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val libraryYellow = Color(0xFFFACC15)
+    val libraryYellow = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
     val containerColor = when {
         isLibraryAction && isActive -> if (isDarkSurface) Color(0xFF4C1D95).copy(alpha = if (glassEnabled) 0.82f else 0.88f) else Color(0xFF4C1D95)
         isLibraryAction -> if (isDarkSurface) Color(0xFF2E1065).copy(alpha = if (glassEnabled) 0.80f else 0.88f) else Color(0xFF3B0764)

@@ -197,6 +197,9 @@ object SettingsAppearanceScreen : SearchableSettings {
         val customAccentPref = uiPreferences.customAccentHex
         val customAccentHex by customAccentPref.collectAsState()
 
+        val customSecondaryAccentPref = uiPreferences.customSecondaryAccentHex
+        val customSecondaryAccentHex by customSecondaryAccentPref.collectAsState()
+
         val layoutStylePref = uiPreferences.layoutStyle
         val layoutStyle by layoutStylePref.collectAsState()
 
@@ -502,7 +505,33 @@ object SettingsAppearanceScreen : SearchableSettings {
                                         .onThemeOrBackgroundChanged()
                                 }
                             },
+                            titleOverride = "Cor principal",
+                            defaultFallbackHex = "#9333EA",
                         )
+
+                        AccentColorPreferenceWidget(
+                            valueHex = customSecondaryAccentHex,
+                            onSelectHex = { hex ->
+                                customSecondaryAccentPref.set(hex)
+                                runCatching {
+                                    Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>()
+                                        .onThemeOrBackgroundChanged()
+                                }
+                            },
+                            titleOverride = "Cor secundária",
+                            defaultFallbackHex = "#FBBF24",
+                        )
+
+                        if (customAccentHex.isNotBlank() || customSecondaryAccentHex.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    customAccentPref.set("")
+                                    customSecondaryAccentPref.set("")
+                                },
+                            ) {
+                                Text("Restaurar cores padrão (Roxo + Amarelo)")
+                            }
+                        }
                     }
                 },
                 Preference.PreferenceItem.SwitchPreference(

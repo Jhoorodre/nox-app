@@ -17,7 +17,7 @@
 //! in `unappliedHeaders` without adding platform crate dependencies or unsafe code.
 
 use crate::webview::sanitize_profile_key;
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use base64::engine::general_purpose::STANDARD as B64;
 use rand::RngCore;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -138,6 +138,139 @@ fn ct_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Applies `Referer` (and extra safe HTTP navigation headers) natively via `with_webview`
+/// on Linux WebKitGTK (`URIRequest::http_headers`) and Windows WebView2 (`NavigateWithWebResourceRequest`),
+/// falling back cleanly to `win.navigate(target)`.
+fn navigate_with_native_headers(
+    win: &tauri::WebviewWindow,
+    target: &Url,
+    referer: Option<&str>,
+    extra_headers: &[(String, String)],
+) -> Result<(), String> {
+    if referer.is_none() && extra_headers.is_empty() {
+        return win.navigate(target.clone()).map_err(|e| e.to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let uri_str = target.to_string();
+        let ref_owned = referer.map(|s| s.to_string());
+        let hdrs_owned = extra_headers.to_vec();
+        let res = win.with_webview(move |webview| {
+            use webkit2gtk::{URIRequest, URIRequestExt, WebViewExt};
+            let wv = webview.inner();
+            let req = URIRequest::new(&uri_str);
+            if let Some(headers) = req.http_headers() {
+                if let Some(ref r) = ref_owned {
+                    headers.replace("Referer", r);
+                }
+                for (k, v) in &hdrs_owned {
+                    if !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("host") {
+                        headers.replace(k, v);
+                    }
+                }
+            }
+            wv.load_request(&req);
+        });
+        if res.is_ok() {
+            return Ok(());
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let uri_str = target.to_string();
+        let ref_owned = referer.map(|s| s.to_string());
+        let hdrs_owned = extra_headers.to_vec();
+        let res = win.with_webview(move |webview| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2Environment2, ICoreWebView2_2,
+            };
+            use webview2_com::windows::core::{Interface, HSTRING, PCWSTR};
+            unsafe {
+                if let Ok(core) = webview.controller().CoreWebView2() {
+                    if let (Ok(core2), Ok(env_raw)) = (
+                        core.cast::<ICoreWebView2_2>(),
+                        core.cast::<ICoreWebView2_2>().and_then(|c| c.Environment()),
+                    ) {
+                        if let Ok(env2) = env_raw.cast::<ICoreWebView2Environment2>() {
+                            let mut header_lines = String::new();
+                            if let Some(ref r) = ref_owned {
+                                header_lines.push_str(&format!("Referer: {r}\r\n"));
+                            }
+                            for (k, v) in &hdrs_owned {
+                                if !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("host") {
+                                    header_lines.push_str(&format!("{k}: {v}\r\n"));
+                                }
+                            }
+                            let u_h = HSTRING::from(&uri_str);
+                            let m_h = HSTRING::from("GET");
+                            let h_h = HSTRING::from(&header_lines);
+                            if let Ok(wreq) = env2.CreateWebResourceRequest(
+                                PCWSTR(u_h.as_ptr()),
+                                PCWSTR(m_h.as_ptr()),
+                                None,
+                                PCWSTR(h_h.as_ptr()),
+                            ) {
+                                let _ = core2.NavigateWithWebResourceRequest(&wreq);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        if res.is_ok() {
+            return Ok(());
+        }
+    }
+    win.navigate(target.clone()).map_err(|e| e.to_string())
+}
+
+/// Attaches bounded renderer crash recovery (`web_process_terminated` on Linux,
+/// `ProcessFailed` on Windows) so a crashed WebView worker reloads at most twice.
+fn attach_crash_recovery(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = win.with_webview(|webview| {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            use std::sync::Arc;
+            use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+            let wv = webview.inner();
+            let retries = Arc::new(AtomicU8::new(0));
+            wv.connect_web_process_terminated(move |view, reason| {
+                if matches!(reason, WebProcessTerminationReason::Crashed | WebProcessTerminationReason::ExceededMemoryLimit) {
+                    let prev = retries.fetch_add(1, Ordering::SeqCst);
+                    if prev < 2 {
+                        eprintln!("[WV-RPC] Renderer terminated ({reason:?}); reloading attempt {}", prev + 1);
+                        view.reload();
+                    }
+                }
+            });
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = win.with_webview(|webview| {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            use std::sync::Arc;
+            use webview2_com::ProcessFailedEventHandler;
+            unsafe {
+                if let Ok(core) = webview.controller().CoreWebView2() {
+                    let retries = Arc::new(AtomicU8::new(0));
+                    let mut token = 0i64;
+                    let core_clone = core.clone();
+                    let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, _args| {
+                        let prev = retries.fetch_add(1, Ordering::SeqCst);
+                        if prev < 2 {
+                            let _ = core_clone.Reload();
+                        }
+                        Ok(())
+                    }));
+                    let _ = core.add_ProcessFailed(&handler, &mut token);
+                }
+            }
+        });
+    }
 }
 
 fn window_label_for(id: &str) -> String {
@@ -959,6 +1092,7 @@ impl WebViewRpcServer {
             let win = builder
                 .build()
                 .map_err(|e| format!("Falha criando WebView oculta: {e}"))?;
+            attach_crash_recovery(&win);
 
             if let Ok(mut pm) = pending_meta.lock() {
                 pm.window_meta.insert(
@@ -967,7 +1101,7 @@ impl WebViewRpcServer {
                         user_agent: meta_ua,
                         profile_dir: meta_profile_dir,
                         js_iface_keys: req_iface_keys,
-                        referer_fallback: meta_referer,
+                        referer_fallback: meta_referer.clone(),
                     },
                 );
             }
@@ -983,7 +1117,8 @@ impl WebViewRpcServer {
                         pm.load_waiters.insert(lbl_meta.clone(), (ignore_blank, ltx));
                     }
                 }
-                if let Err(e) = win.navigate(target) {
+                let nav_res = navigate_with_native_headers(&win, &target, meta_referer.as_deref(), &[]);
+                if let Err(e) = nav_res {
                     if let Ok(mut pm) = pending_meta.lock() {
                         pm.load_waiters.remove(&lbl_meta);
                     }
@@ -1239,7 +1374,7 @@ impl WebViewRpcServer {
                 let reqs_raw = self
                     .eval_and_capture(
                         &label,
-                        "((() => { if (window.__noxScanMedia) window.__noxScanMedia(); const jc = (window.__noxJsCalls || []).splice(0, 500); return { reqs: (window.__noxWvReqs || []).splice(0, 200), console: (window.__noxWvConsole || []).splice(0, 200), jsCalls: jc }; })())",
+                        "((() => { if (window.__noxScanMedia) window.__noxScanMedia(); const jc = (window.__noxJsCalls || []).splice(0, 500); return { ua: navigator.userAgent || '', reqs: (window.__noxWvReqs || []).splice(0, 200), console: (window.__noxWvConsole || []).splice(0, 200), jsCalls: jc }; })())",
                         eval_budget,
                     )
                     .await;
@@ -1248,6 +1383,13 @@ impl WebViewRpcServer {
 
                 let captured: Value =
                     serde_json::from_str(&reqs_raw).unwrap_or_else(|_| json!({}));
+                let real_ua = captured
+                    .get("ua")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| hdrs.user_agent.clone())
+                    .unwrap_or_default();
                 let requests = captured.get("reqs").cloned().unwrap_or_else(|| json!([]));
                 let console = captured
                     .get("console")
@@ -1259,6 +1401,7 @@ impl WebViewRpcServer {
                     .unwrap_or_else(|| json!([]));
                 json!({
                     "finalUrl": final_url,
+                    "userAgent": real_ua,
                     "cookies": cookies,
                     "cookieList": cookie_list,
                     "cookiesInjected": cookies_injected,

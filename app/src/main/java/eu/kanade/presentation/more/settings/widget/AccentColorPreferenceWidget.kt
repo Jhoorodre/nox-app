@@ -38,8 +38,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
+import eu.kanade.presentation.theme.NoxSecondaryAccent
 import eu.kanade.presentation.theme.parseAccentHex
+import java.util.Locale
 import tachiyomi.i18n.selected
 import tachiyomi.i18n.pref_accent_color_reset
 import tachiyomi.i18n.pref_accent_color_invalid
@@ -61,7 +64,7 @@ private val PRESET_ACCENT_HEXES = listOf(
     "#A6E3A1", // Soft Mint
     "#40A02B", // Emerald Green
     "#FE8019", // Gruvbox Orange
-    "#F59E0B", // Amber Gold
+    "#%06X".format(Locale.US, NoxSecondaryAccent.toArgb() and 0xFFFFFF), // Amber Gold (Nox default secondary)
     "#F38BA8", // Coral Crimson
 )
 
@@ -69,12 +72,14 @@ private val PRESET_ACCENT_HEXES = listOf(
 internal fun AccentColorPreferenceWidget(
     valueHex: String,
     onSelectHex: (String) -> Unit,
+    titleOverride: String? = null,
+    defaultFallbackHex: String = "#9D4EDD",
 ) {
     var showCustomDialog by remember { mutableStateOf(false) }
     val normalizedSelected = valueHex.trim().uppercase()
 
     BasePreferenceWidget(
-        title = stringResource(MR.strings.pref_accent_color),
+        title = titleOverride ?: stringResource(MR.strings.pref_accent_color),
         subcomponent = {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = PrefsHorizontalPadding, vertical = 4.dp),
@@ -153,8 +158,8 @@ internal fun AccentColorPreferenceWidget(
     )
 
     if (showCustomDialog) {
-        var draftHex by remember(normalizedSelected) {
-            mutableStateOf(normalizedSelected.ifEmpty { "#9D4EDD" })
+        var draftHex by remember(normalizedSelected, defaultFallbackHex) {
+            mutableStateOf(normalizedSelected.ifEmpty { defaultFallbackHex })
         }
         val parsed = remember(draftHex) { parseAccentHex(draftHex) }
         AlertDialog(

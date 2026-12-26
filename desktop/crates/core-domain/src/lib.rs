@@ -382,6 +382,29 @@ pub struct ProfileSyncPayload {
     pub privacy_hide_nsfw: bool,
     #[serde(default)]
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub featured_achievements: Vec<String>,
+    #[serde(default = "default_true")]
+    pub show_name: bool,
+    #[serde(default = "default_true")]
+    pub show_bio: bool,
+    #[serde(default = "default_true")]
+    pub show_avatar: bool,
+    #[serde(default = "default_true")]
+    pub show_stats: bool,
+    #[serde(default = "default_true")]
+    pub show_level_xp: bool,
+    #[serde(default = "default_true")]
+    pub show_achievements: bool,
+    #[serde(default = "default_true")]
+    pub gamification_enabled: bool,
+    #[serde(default)]
+    pub longest_streak: i64,
+    #[serde(default)]
+    pub unlocked_at: BTreeMap<String, i64>,
+    /// Names only (e.g. ["anilist", "mal"]) so peers can offer 1-click official reconnect. NEVER secrets!
+    #[serde(default)]
+    pub connected_services_hint: Vec<String>,
 }
 
 /// Syncable non-secret per-source preference (strictly excluding cookies/tokens).

@@ -405,6 +405,7 @@ internal fun TadamiTrinityConstellationBackground(isDark: Boolean, animate: Bool
 @Composable
 internal fun TadamiDeepSpaceArchiveBackground(isDark: Boolean, animate: Boolean, reduced: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
+    val secondaryAccent = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
     val timeMs = rememberTadamiClockState(animate, reduced)
     val stars = remember {
         List(56) { i ->
@@ -439,7 +440,7 @@ internal fun TadamiDeepSpaceArchiveBackground(isDark: Boolean, animate: Boolean,
                         val col = when (idx % 4) {
                             0 -> Color(0xFF22D3EE)
                             1 -> scheme.primary
-                            2 -> Color(0xFFFBBF24)
+                            2 -> secondaryAccent
                             else -> if (isDark) Color(0xFFEAFDFF) else scheme.onBackground
                         }
                         val driftY = ((pos.y + t * 0.005f) % 1f)
@@ -536,10 +537,11 @@ internal fun TadamiShadowRealmBackground(isDark: Boolean, animate: Boolean, redu
 @Composable
 internal fun TadamiNeonOrbitBackground(isDark: Boolean, animate: Boolean, reduced: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
+    val secondaryAccent = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
     val timeMs = rememberTadamiClockState(animate, reduced)
     val cyan = Color(0xFF00E5FF)
     val pink = Color(0xFFFF3CAC)
-    val gold = Color(0xFFFBBF24)
+    val gold = secondaryAccent
 
     Spacer(
         modifier = Modifier

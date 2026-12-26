@@ -6,11 +6,11 @@
   --surface-elevated: #1e1730;
   --surface-hover: #271e3f;
   --border: rgba(168, 85, 247, 0.25);
-  --border-strong: rgba(250, 204, 21, 0.45);
+  --border-strong: rgba(var(--accent-rgb, 251, 191, 36), 0.45);
   --text-primary: #f5f3ff;
   --text-muted: #b3a7cf;
-  --accent-purple: #a855f7;
-  --accent-yellow: #facc15;
+  --accent-purple: var(--primary, #a855f7);
+  --accent-yellow: var(--accent, #fbbf24);
   --danger: #fb7185;
   --success: #4ade80;
   --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
@@ -67,14 +67,14 @@ button:disabled {
 }
 
 button.primary {
-  background: var(--accent-yellow);
-  color: #140f00;
-  border-color: var(--accent-yellow);
+  background: var(--accent);
+  color: var(--on-accent, #140f00);
+  border-color: var(--accent);
   font-weight: 700;
 }
 
 button.primary:hover:not(:disabled) {
-  background: #fde047;
+  background: color-mix(in srgb, var(--accent) 88%, #ffffff);
 }
 
 button.danger {

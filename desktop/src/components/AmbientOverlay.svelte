@@ -22,9 +22,32 @@
   const density = $derived(intensity <= 1 ? 0.5 : intensity >= 3 ? 1.55 : 1.0);
   const strength = $derived(intensity <= 1 ? 0.65 : intensity >= 3 ? 1.25 : 1.0);
 
+  function parseAccentRgb(el: HTMLElement): [number, number, number] {
+    const styles = getComputedStyle(el);
+    const raw = (styles.getPropertyValue('--accent') || styles.getPropertyValue('--primary')).trim();
+    if (raw.startsWith('#')) {
+      const hex = raw.slice(1);
+      if (hex.length === 3 || hex.length === 4) {
+        return [parseInt(hex[0] + hex[0], 16), parseInt(hex[1] + hex[1], 16), parseInt(hex[2] + hex[2], 16)];
+      }
+      if (hex.length === 6 || hex.length === 8) {
+        return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+      }
+    }
+    const m = raw.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+    if (m) {
+      return [
+        Math.max(0, Math.min(255, Math.round(Number(m[1])))),
+        Math.max(0, Math.min(255, Math.round(Number(m[2])))),
+        Math.max(0, Math.min(255, Math.round(Number(m[3])))),
+      ];
+    }
+    return [147, 51, 234];
+  }
+
   $effect(() => {
     const el = canvas;
-    if (!el || effectId <= 0) return;
+    if (!el || effectId === 0 || effectId < 0) return;
 
     const ctx = el.getContext('2d');
     if (!ctx) return;
@@ -35,6 +58,13 @@
     let width = 0;
     let height = 0;
     let hidden = typeof document !== 'undefined' && document.hidden;
+    let accentRgb = parseAccentRgb(el);
+
+    const refreshAccent = () => { accentRgb = parseAccentRgb(el); };
+    const observer = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(refreshAccent)
+      : null;
+    observer?.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
 
     const resize = () => {
       const rect = preview
@@ -182,7 +212,7 @@
           const fade = Math.min(1, py / Math.max(1, height * 0.45));
           ctx.fillStyle = p.hue === 0
             ? `rgba(251,146,60,${0.72 * fade * a})`
-            : `rgba(250,204,21,${0.58 * fade * a})`;
+            : `rgba(${accentRgb[0]},${accentRgb[1]},${accentRgb[2]},${0.58 * fade * a})`;
           ctx.beginPath();
           ctx.arc(px, py, (preview ? 1.3 : 2.2) * p.s, 0, Math.PI * 2);
           ctx.fill();
@@ -237,6 +267,7 @@
     window.addEventListener('resize', resize);
     document.addEventListener('visibilitychange', onVis);
     return () => {
+      observer?.disconnect();
       if (raf) cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
       document.removeEventListener('visibilitychange', onVis);

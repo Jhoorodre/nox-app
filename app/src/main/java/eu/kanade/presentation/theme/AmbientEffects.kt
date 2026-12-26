@@ -234,6 +234,7 @@ private fun Particles(effect: Int, level: Int, clock: State<Float>, preview: Boo
     val colors = MaterialTheme.colorScheme
     val ink = colors.onBackground
     val accent = colors.primary
+    val secondaryAccent = LocalNoxSecondaryAccent.current
     Canvas(Modifier.fillMaxSize()) {
         if (size.minDimension <= 0f) return@Canvas
         val t = clock.value
@@ -304,7 +305,7 @@ private fun Particles(effect: Int, level: Int, clock: State<Float>, preview: Boo
                             val origin = Offset(w * (0.15f + 0.7f * b), h * (0.12f + 0.65f * c + 0.13f * f * f))
                             val ray = Offset(cos(angle), sin(angle)) * radius
                             drawLine(
-                                if (i % 2 == 0) accent else Color(0xFFFFBB55),
+                                if (i % 2 == 0) accent else secondaryAccent,
                                 origin + ray * 0.78f,
                                 origin + ray,
                                 1.4f * unit,

@@ -62,11 +62,34 @@
   let trNovelTranslationFont = $state(3);
   let trGlossaryJson = $state('{}');
 
+  // Chapters kept on each side of the current chapter in memory.
+  const KEEP_AROUND = 2;
+
   let translating = $state(false);
   let translatedParagraphs = $state<string[] | null>(null);
   let showTranslated = $state(false);
   let trBanner = $state<{ msg: string; kind: 'ok' | 'info' | 'err'; allowForce?: boolean } | null>(null);
   let lastChapterKey = '';
+  let translateGen = 0;
+  let chapterOrder: string[] = [];
+  let chapterCache = new Map<string, { translatedParagraphs: string[] | null; showTranslated: boolean }>();
+
+  function trimChapterCache(currentKey: string) {
+    let at = chapterOrder.indexOf(currentKey);
+    if (at < 0) {
+      chapterOrder.push(currentKey);
+      at = chapterOrder.length - 1;
+    }
+    const from = Math.max(0, at - KEEP_AROUND);
+    const to = Math.min(chapterOrder.length, at + KEEP_AROUND + 1);
+    if (from === 0 && to === chapterOrder.length) return;
+    const kept = chapterOrder.slice(from, to);
+    const keptSet = new Set(kept);
+    for (const k of Array.from(chapterCache.keys())) {
+      if (!keptSet.has(k)) chapterCache.delete(k);
+    }
+    chapterOrder = kept;
+  }
 
   const sourceParagraphs = $derived(
     text
@@ -235,15 +258,23 @@
     return () => {
       window.removeEventListener('nox-reader-pref-changed', onReaderPref);
       window.removeEventListener('nox-translation-pref-changed', onTrPref);
+      chapterCache.clear();
+      chapterOrder = [];
     };
   });
 
   $effect(() => {
+    if (loading || !text) return;
     const key = `${chapterTitle}\u0000${text.length}\u0000${text.slice(0, 64)}`;
     if (key !== lastChapterKey) {
+      if (lastChapterKey && chapterOrder.includes(lastChapterKey)) {
+        chapterCache.set(lastChapterKey, { translatedParagraphs, showTranslated });
+      }
       lastChapterKey = key;
-      translatedParagraphs = null;
-      showTranslated = false;
+      trimChapterCache(key);
+      const cached = chapterCache.get(key);
+      translatedParagraphs = cached?.translatedParagraphs ?? null;
+      showTranslated = cached?.showTranslated ?? false;
       trBanner = null;
     }
   });
@@ -266,6 +297,8 @@
       return;
     }
 
+    const targetKey = lastChapterKey;
+    const myGen = ++translateGen;
     translating = true;
     trBanner = { kind: 'info', msg: `Preparando tradução para ${trNovelToLang}...` };
     try {
@@ -278,11 +311,13 @@
         forceTranslate: useForce,
       });
       if (verdict.decision === 'SKIPPED_SAME_LANGUAGE' && !useForce) {
-        trBanner = {
-          kind: 'info',
-          msg: `Capítulo já parece estar em ${verdict.detectedLang}. Tradução dispensada.`,
-          allowForce: true,
-        };
+        if (lastChapterKey === targetKey) {
+          trBanner = {
+            kind: 'info',
+            msg: `Capítulo já parece estar em ${verdict.detectedLang}. Tradução dispensada.`,
+            allowForce: true,
+          };
+        }
         return;
       }
 
@@ -300,10 +335,12 @@
 
       for (let i = 0; i < prepared.length; i += BATCH_SIZE) {
         const slice = prepared.slice(i, i + BATCH_SIZE);
-        trBanner = {
-          kind: 'info',
-          msg: `Traduzindo parágrafos ${i + 1}–${Math.min(i + BATCH_SIZE, prepared.length)} de ${prepared.length}...`,
-        };
+        if (lastChapterKey === targetKey) {
+          trBanner = {
+            kind: 'info',
+            msg: `Traduzindo parágrafos ${i + 1}–${Math.min(i + BATCH_SIZE, prepared.length)} de ${prepared.length}...`,
+          };
+        }
         const res = await invoke<{ providerUsed: string; translations: string[]; fallbackUsed?: boolean }>('ocr_translate_batch', {
           request: {
             texts: slice.map((item) => item.masked),
@@ -326,6 +363,10 @@
         });
       }
 
+      if (targetKey && chapterOrder.includes(targetKey)) {
+        chapterCache.set(targetKey, { translatedParagraphs: out, showTranslated: true });
+      }
+      if (lastChapterKey !== targetKey) return;
       translatedParagraphs = out;
       showTranslated = true;
       const provLabel = formatProviderLabel(usedProvider);
@@ -337,6 +378,7 @@
           : `Tradução concluída (${provLabel}) · ${out.length} ${unitLabel}.`,
       };
     } catch (e) {
+      if (lastChapterKey !== targetKey) return;
       const raw = typeof e === 'string' ? e : 'Falha ao traduzir capítulo.';
       const isAuth = /401|403|api[_ ]?key|auth|unauthoriz/i.test(raw);
       const isOffline = /erro de rede|dns|connect|timed out|offline|network/i.test(raw);
@@ -347,7 +389,7 @@
           : raw;
       trBanner = { kind: 'err', msg };
     } finally {
-      translating = false;
+      if (myGen === translateGen) translating = false;
     }
   }
 
@@ -461,7 +503,12 @@
       <button
         type="button"
         class="btn btn-tonal btn-sm"
-        onclick={() => (showTranslated = !showTranslated)}
+        onclick={() => {
+          showTranslated = !showTranslated;
+          if (lastChapterKey && chapterOrder.includes(lastChapterKey)) {
+            chapterCache.set(lastChapterKey, { translatedParagraphs, showTranslated });
+          }
+        }}
         title={showTranslated ? 'Exibir texto original' : 'Exibir tradução'}
       >
         {showTranslated ? 'Original' : 'Traduzido'}
@@ -673,7 +720,7 @@
   .nr-root.hud-hidden .nr-top { position: absolute; left: 0; right: 0; top: 0; transform: translateY(-100%); opacity: 0; pointer-events: none; }
   .nr-root.hud-hidden .nr-foot { position: absolute; left: 0; right: 0; bottom: 0; transform: translateY(100%); opacity: 0; pointer-events: none; }
   .nr-bar { flex: 1; height: 4px; border-radius: 99px; background: rgba(147, 51, 234, 0.22); overflow: hidden; }
-  .nr-bar-fill { height: 100%; background: var(--accent, #fbbf24); }
+  .nr-bar-fill { height: 100%; background: var(--accent); }
 
   .nr-tr-banner {
     position: relative;

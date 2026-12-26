@@ -98,8 +98,8 @@ private fun AppThemesList(
         ) { appTheme ->
             Column(
                 modifier = Modifier
-                    .width(114.dp)
-                    .padding(top = 8.dp),
+                    .width(124.dp)
+                    .padding(top = 8.dp, start = 2.dp, end = 2.dp),
             ) {
                 TachiyomiTheme(
                     appTheme = appTheme,
@@ -121,11 +121,13 @@ private fun AppThemesList(
                     text = stringResource(appTheme.titleRes!!),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 2.dp)
                         .secondaryItemAlpha(),
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     minLines = 2,
-                    style = MaterialTheme.typography.bodyMedium,
+                    softWrap = true,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }

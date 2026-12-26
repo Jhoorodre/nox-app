@@ -3,6 +3,8 @@ package eu.kanade.presentation.theme.colorscheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import eu.kanade.presentation.theme.NoxSecondaryAccent
+import eu.kanade.presentation.theme.NoxSecondaryAccentLight
 
 /**
  * Official Project Nox "Obsidian Purple" visual identity palette.
@@ -10,7 +12,7 @@ import androidx.compose.ui.graphics.Color
  * and `identidade-mestre.json` / `projectnox.org` design tokens.
  *
  * Obsidian purple (`#9333EA` / `#581C87`) and deep obsidian black (`#090610` / `#120A1F`)
- * dominate surfaces and components, while golden amber (`#FBBF24` with `#1F1402` text) acts as
+ * dominate surfaces and components, while golden amber ([NoxSecondaryAccent] with `#1F1402` text) acts as
  * the signature accent on tertiary highlights, active badges, and key CTAs.
  */
 internal object NoxObsidianPurpleColorScheme : BaseColorScheme() {
@@ -31,7 +33,7 @@ internal object NoxObsidianPurpleColorScheme : BaseColorScheme() {
         secondaryContainer = Color(0xFF2E1065),
         onSecondaryContainer = Color(0xFFE9D5FF),
 
-        tertiary = Color(0xFFFBBF24),
+        tertiary = NoxSecondaryAccent,
         onTertiary = Color(0xFF1F1402),
         tertiaryContainer = Color(0xFF3D2B0A),
         onTertiaryContainer = Color(0xFFFDE68A),
@@ -77,7 +79,7 @@ internal object NoxObsidianPurpleColorScheme : BaseColorScheme() {
         secondaryContainer = Color(0xFFEDE9FE),
         onSecondaryContainer = Color(0xFF1E1B4B),
 
-        tertiary = Color(0xFFD97706),
+        tertiary = NoxSecondaryAccentLight,
         onTertiary = Color(0xFFFFFFFF),
         tertiaryContainer = Color(0xFFFEF3C7),
         onTertiaryContainer = Color(0xFF451A03),

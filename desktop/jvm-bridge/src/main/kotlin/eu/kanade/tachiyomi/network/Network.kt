@@ -1,8 +1,97 @@
 package eu.kanade.tachiyomi.network
 
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.Handshake
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+private object NetTraceListener : EventListener() {
+    private val seq = AtomicLong(0)
+    private val starts = ConcurrentHashMap<Call, Long>()
+    private val dnsStart = ConcurrentHashMap<Call, Long>()
+    private val dnsMs = ConcurrentHashMap<Call, Long>()
+    private val connStart = ConcurrentHashMap<Call, Long>()
+    private val connMs = ConcurrentHashMap<Call, Long>()
+    private val tlsStart = ConcurrentHashMap<Call, Long>()
+    private val tlsMs = ConcurrentHashMap<Call, Long>()
+    private val reqEnd = ConcurrentHashMap<Call, Long>()
+    private val ttfbMs = ConcurrentHashMap<Call, Long>()
+    private val codes = ConcurrentHashMap<Call, Int>()
+    private val ids = ConcurrentHashMap<Call, Long>()
+
+    private fun msSince(t0: Long?): Long = if (t0 == null) -1L else (System.nanoTime() - t0) / 1_000_000L
+
+    override fun callStart(call: Call) {
+        val id = seq.incrementAndGet()
+        ids[call] = id
+        starts[call] = System.nanoTime()
+    }
+
+    override fun dnsStart(call: Call, domainName: String) {
+        dnsStart[call] = System.nanoTime()
+    }
+
+    override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) {
+        dnsMs[call] = msSince(dnsStart.remove(call))
+    }
+
+    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+        connStart[call] = System.nanoTime()
+    }
+
+    override fun secureConnectStart(call: Call) {
+        tlsStart[call] = System.nanoTime()
+    }
+
+    override fun secureConnectEnd(call: Call, handshake: Handshake?) {
+        tlsMs[call] = msSince(tlsStart.remove(call))
+    }
+
+    override fun connectEnd(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?) {
+        connMs[call] = msSince(connStart.remove(call))
+    }
+
+    override fun connectFailed(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?, ioe: IOException) {
+        connMs[call] = msSince(connStart.remove(call))
+        val url = call.request().url
+        System.err.println("[NET_TRACE] #${ids[call] ?: 0} FAIL_CONN host=${url.host} path=${url.encodedPath} connMs=${connMs[call]} err=${ioe.javaClass.simpleName}:${ioe.message}")
+    }
+
+    override fun requestHeadersEnd(call: Call, request: Request) {
+        reqEnd[call] = System.nanoTime()
+    }
+
+    override fun responseHeadersEnd(call: Call, response: Response) {
+        ttfbMs[call] = msSince(reqEnd[call] ?: starts[call])
+        codes[call] = response.code
+    }
+
+    private fun logDone(call: Call, status: String) {
+        val id = ids.remove(call) ?: 0L
+        val total = msSince(starts.remove(call))
+        val d = dnsMs.remove(call) ?: 0L
+        val c = connMs.remove(call) ?: 0L
+        val t = tlsMs.remove(call) ?: 0L
+        val tf = ttfbMs.remove(call) ?: -1L
+        val code = codes.remove(call) ?: 0
+        dnsStart.remove(call); connStart.remove(call); tlsStart.remove(call); reqEnd.remove(call)
+        val url = call.request().url
+        System.err.println("[NET_TRACE] #$id $status code=$code host=${url.host} path=${url.encodedPath} dnsMs=$d connMs=$c tlsMs=$t ttfbMs=$tf totalMs=$total")
+    }
+
+    override fun callEnd(call: Call) = logDone(call, "OK")
+    override fun callFailed(call: Call, ioe: IOException) = logDone(call, "ERR(${ioe.javaClass.simpleName})")
+}
 
 class HttpException(val code: Int) : IllegalStateException("HTTP error $code") {
     fun code(): Int = code
@@ -19,8 +108,13 @@ class UncaughtExceptionInterceptor : okhttp3.Interceptor {
 class UserAgentInterceptor(private val defaultUserAgentProvider: () -> String) : okhttp3.Interceptor {
     override fun intercept(chain: okhttp3.Interceptor.Chain): Response {
         val req = chain.request()
-        return if (req.header("User-Agent") == null) {
-            chain.proceed(req.newBuilder().header("User-Agent", defaultUserAgentProvider()).build())
+        val hostUa = DesktopCookieJar.getUserAgent(req.url.host)
+        val reqUa = req.header("User-Agent")
+        val defaultUa = defaultUserAgentProvider()
+        return if (!hostUa.isNullOrBlank() && (reqUa == null || reqUa == defaultUa)) {
+            chain.proceed(req.newBuilder().header("User-Agent", hostUa).build())
+        } else if (reqUa == null) {
+            chain.proceed(req.newBuilder().header("User-Agent", defaultUa).build())
         } else {
             chain.proceed(req)
         }
@@ -28,7 +122,119 @@ class UserAgentInterceptor(private val defaultUserAgentProvider: () -> String) :
 }
 
 class CloudflareInterceptor : okhttp3.Interceptor {
-    override fun intercept(chain: okhttp3.Interceptor.Chain): Response = chain.proceed(chain.request())
+    companion object {
+        private val CF_MARKERS = listOf(
+            "just a moment",
+            "cf-browser-verification",
+            "challenge-platform",
+            "cf_chl_opt",
+            "enable javascript and cookies to continue",
+        )
+        private val INTERACTIVE_MARKERS = listOf(
+            "challenges.cloudflare.com/turnstile",
+            "cf-turnstile",
+            "hcaptcha",
+            "g-recaptcha",
+            "verify you are human",
+        )
+        private val cfLockMap = ConcurrentHashMap<String, Any>()
+
+        fun looksLikeCloudflareChallenge(resp: Response): Boolean {
+            if (resp.code != 403 && resp.code != 503 && resp.code != 429) return false
+            val server = resp.header("Server").orEmpty().lowercase()
+            val hasCfServer = server.contains("cloudflare") || resp.header("cf-ray") != null
+            val hasMitigated = resp.header("cf-mitigated")?.equals("challenge", ignoreCase = true) == true
+            if (hasMitigated) return true
+            if (!hasCfServer && resp.code != 503) return false
+            val peeked = runCatching { resp.peekBody(16_384L).string().lowercase() }.getOrDefault("")
+            return CF_MARKERS.any { peeked.contains(it) }
+        }
+
+        private fun hasInteractiveChallenge(html: String): Boolean {
+            val lower = html.lowercase()
+            return INTERACTIVE_MARKERS.any { lower.contains(it) }
+        }
+    }
+
+    override fun intercept(chain: okhttp3.Interceptor.Chain): Response {
+        val originalReq = chain.request()
+        if (originalReq.header("X-Nox-Cf-Retry") == "1") {
+            return chain.proceed(originalReq)
+        }
+        val firstResp = chain.proceed(originalReq)
+        if (!looksLikeCloudflareChallenge(firstResp)) {
+            return firstResp
+        }
+        val firstBody = runCatching { firstResp.peekBody(32_768L).string() }.getOrDefault("")
+        firstResp.close()
+
+        // Passo 1: 1 retry leve com cabeçalhos de navegação Sec-Fetch-*
+        val navBuilder = originalReq.newBuilder()
+            .header("X-Nox-Cf-Retry", "1")
+        if (originalReq.header("Sec-Fetch-Dest") == null) navBuilder.header("Sec-Fetch-Dest", "document")
+        if (originalReq.header("Sec-Fetch-Mode") == null) navBuilder.header("Sec-Fetch-Mode", "navigate")
+        if (originalReq.header("Sec-Fetch-Site") == null) navBuilder.header("Sec-Fetch-Site", "none")
+        if (originalReq.header("Sec-Fetch-User") == null) navBuilder.header("Sec-Fetch-User", "?1")
+        if (originalReq.header("Upgrade-Insecure-Requests") == null) navBuilder.header("Upgrade-Insecure-Requests", "1")
+        val retryReq = navBuilder.build()
+        val retryResp = chain.proceed(retryReq)
+        if (!looksLikeCloudflareChallenge(retryResp)) {
+            return retryResp
+        }
+        val retryBody = runCatching { retryResp.peekBody(32_768L).string() }.getOrDefault(firstBody)
+        retryResp.close()
+
+        val urlStr = originalReq.url.toString()
+        val host = originalReq.url.host.lowercase()
+        // Passo 2: WebView headless real (se disponível) para coletar cookies + User-Agent pareados
+        if (android.webkit.WebViewRpcBridge.isAvailable()) {
+            val hostLock = cfLockMap.computeIfAbsent(host) { Any() }
+            val resolvedHtml = synchronized(hostLock) {
+                runCatching {
+                    val wv = android.webkit.WebView(null)
+                    try {
+                        val pk = android.webkit.WebViewRpcBridge.deriveProfileKey(urlStr)
+                        wv.setProfileKey(pk)
+                        val ua = DesktopCookieJar.getUserAgent(host) ?: originalReq.header("User-Agent") ?: ""
+                        val headersMap = mutableMapOf<String, String>()
+                        originalReq.header("Referer")?.let { headersMap["Referer"] = it }
+                        android.webkit.WebViewRpcBridge.loadUrl(wv, null, null, "cf-$host", pk, urlStr, ua, headersMap)
+                        android.webkit.WebViewRpcBridge.evalJs(wv, "cf-$host", "document.documentElement ? document.documentElement.outerHTML.slice(0,32768) : ''")
+                    } finally {
+                        wv.destroy()
+                    }
+                }.getOrNull().orEmpty()
+            }
+            val refreshedUa = DesktopCookieJar.getUserAgent(host)
+            val refreshedCookie = DesktopCookieJar.getCookieHeader(urlStr)
+            val finalBuilder = originalReq.newBuilder()
+                .header("X-Nox-Cf-Retry", "1")
+            if (!refreshedUa.isNullOrBlank()) finalBuilder.header("User-Agent", refreshedUa)
+            if (refreshedCookie.isNotBlank()) finalBuilder.header("Cookie", refreshedCookie)
+            val afterWvResp = chain.proceed(finalBuilder.build())
+            if (!looksLikeCloudflareChallenge(afterWvResp)) {
+                return afterWvResp
+            }
+            val afterBody = runCatching { afterWvResp.peekBody(32_768L).string() }.getOrDefault(resolvedHtml)
+            afterWvResp.close()
+            if (hasInteractiveChallenge(afterBody) || hasInteractiveChallenge(resolvedHtml) || hasInteractiveChallenge(retryBody)) {
+                throw org.projectnox.desktop.bridge.UnsupportedDesktopApiException(
+                    "SOURCE_CLOUDFLARE_INTERACTIVE",
+                    "Desafio interativo Cloudflare em $urlStr",
+                )
+            }
+            throw org.projectnox.desktop.bridge.UnsupportedDesktopApiException(
+                "SOURCE_CLOUDFLARE_INTERACTIVE",
+                "Bloqueio Cloudflare persistente em $urlStr",
+            )
+        }
+
+        // Passo 3: Sem WebView RPC ou desafio interativo visível (Turnstile/CAPTCHA nunca é burlado)
+        throw org.projectnox.desktop.bridge.UnsupportedDesktopApiException(
+            "SOURCE_CLOUDFLARE_INTERACTIVE",
+            "Desafio interativo Cloudflare em $urlStr",
+        )
+    }
 }
 
 open class NetworkHelper(
@@ -39,19 +245,22 @@ open class NetworkHelper(
             maxRequests = 64
             maxRequestsPerHost = 12
         }
-        OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .dns(NoxDns)
             .cookieJar(DesktopCookieJar)
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
             .addInterceptor(CloudflareInterceptor())
-            .build()
+        if (System.getenv("NOX_BRIDGE_NET_TRACE") == "1") {
+            builder.eventListener(NetTraceListener)
+        }
+        builder.build()
     }
 
     open val cloudflareClient: OkHttpClient

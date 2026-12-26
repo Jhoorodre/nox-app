@@ -133,6 +133,8 @@ fn map_incoming_pref_key(key: &str) -> String {
         "ambient_effect" => "ui.ambientEffect".to_string(),
         "ambient_intensity" => "ui.ambientIntensity".to_string(),
         "profile_effects" => "ui.profileEffects".to_string(),
+        "pref_custom_accent_hex" => "ui.accentPrimaryHex".to_string(),
+        "pref_custom_secondary_accent_hex" => "ui.accentSecondaryHex".to_string(),
         "downloads_dir" => "storage.downloadsDir".to_string(),
         "base_dir" | "storage_root" => "storage.rootDir".to_string(),
         "custom_background" => "appearance.customBackground".to_string(),
@@ -521,6 +523,50 @@ fn refresh_outbound_digest_if_initialized(
     let _ = db.set_setting("sync.last_outbound_digest", &digest);
 }
 
+fn collect_connected_services_hint(db: &AppDb) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    if let Ok(accounts) = db.list_tracker_accounts() {
+        for acc in accounts {
+            if acc.connected && !acc.service_name.trim().is_empty() {
+                names.insert(acc.service_name.trim().to_string());
+            }
+        }
+    }
+    // Telegram Cloud hint without ever reading api_hash/token/session
+    if let Ok(Some(raw)) = db.get_setting("telegram.cloudEnabled") {
+        if raw.trim() == "true" {
+            names.insert("Telegram".to_string());
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn sanitize_connected_services_hint(raw: &[String]) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() || trimmed.len() > 48 {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("token")
+            || lower.contains("secret")
+            || lower.contains("password")
+            || lower.contains("bearer")
+            || lower.contains("api_key")
+            || lower.contains("api_hash")
+            || lower.contains("session")
+            || lower.contains("cookie")
+            || trimmed.contains(':')
+            || trimmed.contains('=')
+        {
+            continue;
+        }
+        out.insert(trimmed.to_string());
+    }
+    out.into_iter().collect()
+}
+
 pub fn export_app_db_delta(
     db: &AppDb,
     data_root: &Path,
@@ -787,6 +833,14 @@ pub fn export_app_db_delta_with_store(
         let avatar_rel = find_profile_asset(data_root, "avatar");
         let banner_rel = find_profile_asset(data_root, "banner");
         let wallpaper_rel = find_profile_asset(data_root, "wallpaper");
+        let longest_streak = db
+            .get_setting("nox_gamification_longest_streak")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let unlocked_at = crate::profile::load_unlocked_at(db);
+        let connected_services_hint = collect_connected_services_hint(db);
         delta.profile = Some(ProfileSyncPayload {
             nickname: prof.display_name,
             bio: prof.bio,
@@ -795,6 +849,17 @@ pub fn export_app_db_delta_with_store(
             wallpaper_rel_path: wallpaper_rel,
             privacy_hide_nsfw: !prof.show_stats,
             updated_at_ms: 0,
+            featured_achievements: prof.featured_achievements,
+            show_name: prof.show_name,
+            show_bio: prof.show_bio,
+            show_avatar: prof.show_avatar,
+            show_stats: prof.show_stats,
+            show_level_xp: prof.show_level_xp,
+            show_achievements: prof.show_achievements,
+            gamification_enabled: prof.gamification_enabled,
+            longest_streak,
+            unlocked_at,
+            connected_services_hint,
         });
         if let Some(s) = store {
             if let Ok(events) = s.list_xp_events() {
@@ -899,6 +964,7 @@ pub fn apply_delta_to_app_db_with_context(
                 title: w.title.clone(),
                 author: w.author.clone(),
                 cover_url: w.cover_url.clone(),
+                original_cover_url: w.cover_url.clone().filter(|u| u.starts_with("http://") || u.starts_with("https://")),
                 category: cat,
                 favorite: w.favorite,
                 chapters_read: existing_counts.0,
@@ -1283,9 +1349,39 @@ pub fn apply_delta_to_app_db_with_context(
                 cur.bio = prof.bio.clone();
                 changed = true;
             }
-            let want_show_stats = !prof.privacy_hide_nsfw;
+            if !prof.featured_achievements.is_empty()
+                && cur.featured_achievements != prof.featured_achievements
+            {
+                cur.featured_achievements = prof.featured_achievements.clone();
+                changed = true;
+            }
+            if cur.show_name != prof.show_name {
+                cur.show_name = prof.show_name;
+                changed = true;
+            }
+            if cur.show_bio != prof.show_bio {
+                cur.show_bio = prof.show_bio;
+                changed = true;
+            }
+            if cur.show_avatar != prof.show_avatar {
+                cur.show_avatar = prof.show_avatar;
+                changed = true;
+            }
+            let want_show_stats = prof.show_stats && !prof.privacy_hide_nsfw;
             if cur.show_stats != want_show_stats {
                 cur.show_stats = want_show_stats;
+                changed = true;
+            }
+            if cur.show_level_xp != prof.show_level_xp {
+                cur.show_level_xp = prof.show_level_xp;
+                changed = true;
+            }
+            if cur.show_achievements != prof.show_achievements {
+                cur.show_achievements = prof.show_achievements;
+                changed = true;
+            }
+            if cur.gamification_enabled != prof.gamification_enabled {
+                cur.gamification_enabled = prof.gamification_enabled;
                 changed = true;
             }
             if let Some(dr) = data_root {
@@ -1303,6 +1399,45 @@ pub fn apply_delta_to_app_db_with_context(
             }
             if changed && crate::profile::save_profile(db, cur).is_ok() {
                 applied += 1;
+            }
+            // Keep max longest streak across devices
+            let stored_longest = db
+                .get_setting("nox_gamification_longest_streak")
+                .ok()
+                .flatten()
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            if prof.longest_streak > stored_longest {
+                if db
+                    .set_setting("nox_gamification_longest_streak", &prof.longest_streak.to_string())
+                    .is_ok()
+                {
+                    applied += 1;
+                }
+            }
+            // Merge achievement unlock timestamps silently (earliest timestamp wins, zero dup XP/pop-up)
+            if !prof.unlocked_at.is_empty() {
+                let before = crate::profile::load_unlocked_at(db);
+                if crate::profile::mark_synced_achievements_notified(db, &prof.unlocked_at).is_ok() {
+                    let after = crate::profile::load_unlocked_at(db);
+                    if after != before {
+                        applied += 1;
+                    }
+                }
+            }
+            // Store ONLY service names (never tokens/secrets) so UI can offer 1-click official reconnect
+            if !prof.connected_services_hint.is_empty() {
+                let clean_hints = sanitize_connected_services_hint(&prof.connected_services_hint);
+                if !clean_hints.is_empty() {
+                    if let Ok(raw) = serde_json::to_string(&clean_hints) {
+                        let prev = db.get_setting("sync.remote_connected_services_hint").ok().flatten();
+                        if prev.as_deref() != Some(raw.as_str()) {
+                            if db.set_setting("sync.remote_connected_services_hint", &raw).is_ok() {
+                                applied += 1;
+                            }
+                        }
+                    }
+                }
             }
         }
         if let Some(s) = store {
@@ -2131,6 +2266,7 @@ mod tests {
             title: "Frieren".into(),
             author: Some("Yamada".into()),
             cover_url: Some("noxcover://abc".into()),
+            original_cover_url: None,
             category: "Lendo".into(),
             favorite: true,
             chapters_read: 10,
@@ -2201,6 +2337,7 @@ mod tests {
             title: "Dandadan".into(),
             author: Some("Tatsu".into()),
             cover_url: Some("https://example.org/cover.png".into()),
+            original_cover_url: Some("https://example.org/cover.png".into()),
             category: "Assistindo".into(),
             favorite: true,
             chapters_read: 3,
@@ -2391,5 +2528,70 @@ mod tests {
         assert_eq!(preview["hasPreSyncBackup"], true);
         assert_eq!(preview["localCounts"]["library"], 1);
         assert!(svc_a.rollback_pre_sync_backup().is_ok());
+    }
+
+    #[test]
+    fn profile_sync_roundtrips_extended_fields_silences_popups_and_blocks_secrets() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_a = AppDb::open(&tmp.path().join("a.db")).unwrap();
+        let db_b = AppDb::open(&tmp.path().join("b.db")).unwrap();
+        let dr_a = tmp.path().join("dr_a");
+        let dr_b = tmp.path().join("dr_b");
+        std::fs::create_dir_all(&dr_a).unwrap();
+        std::fs::create_dir_all(&dr_b).unwrap();
+
+        let mut prof = crate::profile::load_profile(&db_a);
+        prof.display_name = "Awerkori".into();
+        prof.featured_achievements = vec!["first_chapter".into()];
+        prof.show_bio = false;
+        prof.show_achievements = true;
+        prof.gamification_enabled = true;
+        crate::profile::save_profile(&db_a, prof).unwrap();
+        db_a.set_setting("nox_gamification_longest_streak", "14").unwrap();
+        db_a.set_setting("ui.accentPrimaryHex", "\"#7c3aed\"").unwrap();
+        db_a.set_setting("ui.accentSecondaryHex", "\"#f472b6\"").unwrap();
+        db_a.set_setting("feed.enabledSources", "[\"src1\"]").unwrap();
+        db_a.set_setting("tracker.anilist.token", "\"SUPER_SECRET_DO_NOT_SYNC\"").unwrap();
+        db_a.upsert_tracker_account("anilist", "AniList", "awerkori", true).unwrap();
+
+        let mut ua = BTreeMap::new();
+        ua.insert("first_chapter".to_string(), 1_700_000_000_000i64);
+        crate::profile::save_unlocked_at(&db_a, &ua).unwrap();
+
+        let sel = SyncCategorySelection::default();
+        let delta = export_app_db_delta_with_store(&db_a, &dr_a, "dev_a", 1, &sel, None);
+        let p = delta.profile.as_ref().expect("profile payload");
+        assert_eq!(p.featured_achievements, vec!["first_chapter".to_string()]);
+        assert!(!p.show_bio);
+        assert_eq!(p.longest_streak, 14);
+        assert_eq!(p.unlocked_at.get("first_chapter"), Some(&1_700_000_000_000));
+        assert_eq!(p.connected_services_hint, vec!["AniList".to_string()]);
+        let prefs = &delta.prefs.as_ref().unwrap().entries;
+        assert!(prefs.contains_key("ui.accentPrimaryHex"));
+        assert!(prefs.contains_key("ui.accentSecondaryHex"));
+        assert!(prefs.contains_key("feed.enabledSources"));
+        assert!(!prefs.contains_key("tracker.anilist.token"));
+
+        let applied = apply_delta_to_app_db_with_context(&db_b, Some(&dr_b), None, &delta, &sel);
+        assert!(applied >= 5);
+        let prof_b = crate::profile::load_profile(&db_b);
+        assert_eq!(prof_b.display_name, "Awerkori");
+        assert_eq!(prof_b.featured_achievements, vec!["first_chapter".to_string()]);
+        assert!(!prof_b.show_bio);
+        assert_eq!(db_b.get_setting("nox_gamification_longest_streak").unwrap().as_deref(), Some("14"));
+        assert_eq!(db_b.get_setting("ui.accentSecondaryHex").unwrap().as_deref(), Some("\"#f472b6\""));
+        assert!(db_b.get_setting("tracker.anilist.token").unwrap().is_none());
+        let hints_b: Vec<String> = serde_json::from_str(
+            &db_b.get_setting("sync.remote_connected_services_hint").unwrap().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(hints_b, vec!["AniList".to_string()]);
+        assert_eq!(
+            crate::profile::load_unlocked_at(&db_b).get("first_chapter"),
+            Some(&1_700_000_000_000)
+        );
+        // Secret-looking hints must be stripped cleanly
+        assert!(sanitize_connected_services_hint(&["AniList".into(), "token=abc".into(), "foo:bar".into()])
+            == vec!["AniList".to_string()]);
     }
 }

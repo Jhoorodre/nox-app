@@ -32,6 +32,12 @@
   const isTadami = $derived(layoutStyle === 'Tadami');
   const isFloating = $derived(position === 'bottom_floating' && (layoutStyle === 'Nox' || layoutStyle === 'Tadami'));
   const alwaysShowLabel = $derived(layoutStyle === 'Tadami' || position === 'left' || position === 'right' || position === 'top' || true);
+
+  function handleNavKeydown(e: KeyboardEvent, tabId: NavTab) {
+    if ((e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter') && active === tabId) {
+      e.preventDefault();
+    }
+  }
 </script>
 
 {#if position === 'bottom_floating' && !hidden}
@@ -57,6 +63,7 @@
         aria-current={active === item.id ? 'page' : undefined}
         aria-label={item.label}
         onclick={() => onSelect(item.id)}
+        onkeydown={(e) => handleNavKeydown(e, item.id)}
       >
         <span class="nav-pill">
           <Icon name={item.icon} size={22} />
@@ -115,7 +122,7 @@
 
   .nox-nav.pos-bottom_floating.tadami {
     border-radius: 26px;
-    border: 1.5px solid rgba(251, 191, 36, 0.36);
+    border: 1.5px solid color-mix(in srgb, var(--accent) 36%, transparent);
     box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 24px rgba(147, 51, 234, 0.16);
   }
 
@@ -230,6 +237,11 @@
   .nav-item:active {
     transform: scale(0.95);
   }
+  .nav-item:focus,
+  .nav-item:focus-visible {
+    outline: none !important;
+    box-shadow: none;
+  }
 
   .nav-pill {
     position: relative;
@@ -250,6 +262,12 @@
     color: var(--active-color);
     box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12) inset;
     transform: scale(1.04);
+  }
+  .nav-item:focus-visible .nav-pill {
+    box-shadow: inset 0 0 0 1.5px rgba(var(--primary-rgb, 147, 51, 234), 0.72), 0 0 0 1px rgba(255, 255, 255, 0.12) inset;
+  }
+  .nav-item.active:focus-visible .nav-pill {
+    box-shadow: inset 0 0 0 1.5px rgba(var(--primary-rgb, 147, 51, 234), 0.72), 0 0 0 1px rgba(255, 255, 255, 0.18) inset;
   }
   .nav-item.active {
     color: var(--active-color);

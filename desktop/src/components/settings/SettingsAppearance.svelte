@@ -1,6 +1,15 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { LOCALE_LIST } from '../../lib/i18n';
+  import {
+    DEFAULT_PRIMARY_HEX,
+    DEFAULT_SECONDARY_HEX,
+    applyAccentColorsToDocument,
+    contrastRatio,
+    hexToRgbTuple,
+    normalizeHex,
+    pickReadableForeground,
+  } from '../../lib/colorContrast';
   import type { LayoutStyle, LocaleCode, NavPosition, ThemeMode, UiScaleMode } from '../../lib/types';
   import Icon from '../Icon.svelte';
   import AmbientOverlay from '../AmbientOverlay.svelte';
@@ -57,8 +66,14 @@
   }: Props = $props();
 
   let appTheme = $state('NOX_OBSIDIAN_PURPLE');
-  let customAccent = $state('');
-  let hexDraft = $state('#fbbf24');
+  let accentPrimaryHex = $state('');
+  let accentSecondaryHex = $state('');
+  let primaryHexDraft = $state(DEFAULT_PRIMARY_HEX);
+  let secondaryHexDraft = $state(DEFAULT_SECONDARY_HEX);
+  let primaryHexError = $state('');
+  let secondaryHexError = $state('');
+  let primarySaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let secondarySaveTimer: ReturnType<typeof setTimeout> | null = null;
   let bgStyle = $state('NOX_COSMIC');
   let bgAnimEnabled = $state(true);
   let customBgPath = $state('');
@@ -107,7 +122,7 @@
   ];
 
   const THEME_PALETTES = [
-    { id: 'NOX_OBSIDIAN_PURPLE', name: 'Obsidian Purple', bg: '#000000', card: '#1e0f34', pri: '#9333ea', acc: '#fbbf24' },
+    { id: 'NOX_OBSIDIAN_PURPLE', name: 'Obsidian Purple', bg: '#000000', card: '#1e0f34', pri: DEFAULT_PRIMARY_HEX, acc: DEFAULT_SECONDARY_HEX },
     { id: 'DEFAULT', name: 'Padrão', bg: '#101418', card: '#1d242c', pri: '#60a5fa', acc: '#93c5fd' },
     { id: 'CATPPUCCIN', name: 'Catppuccin', bg: '#1e1e2e', card: '#313244', pri: '#cba6f7', acc: '#f5c2e7' },
     { id: 'MIDNIGHT_DUSK', name: 'Midnight Dusk', bg: '#16151d', card: '#282436', pri: '#f02475', acc: '#ff89b0' },
@@ -117,7 +132,7 @@
     { id: 'GREEN_APPLE', name: 'Green Apple', bg: '#0f1410', card: '#1c261d', pri: '#4ade80', acc: '#facc15' },
     { id: 'LAVENDER', name: 'Lavanda', bg: '#14111d', card: '#251e35', pri: '#a78bfa', acc: '#f9a8d4' },
     { id: 'EVENT_HORIZON', name: 'Horizonte de Eventos', bg: '#050208', card: '#1a0a24', pri: '#a855f7', acc: '#fb923c' },
-    { id: 'VOID_RED', name: 'Void Red', bg: '#0a0406', card: '#1f0c11', pri: '#f43f5e', acc: '#fbbf24' },
+    { id: 'VOID_RED', name: 'Void Red', bg: '#0a0406', card: '#1f0c11', pri: '#f43f5e', acc: DEFAULT_SECONDARY_HEX },
     { id: 'GRUVBOX_DARK', name: 'Gruvbox', bg: '#282828', card: '#3c3836', pri: '#fe8019', acc: '#fabd2f' },
     { id: 'ROSE_PINE', name: 'Rosé Pine', bg: '#191724', card: '#26233a', pri: '#ebbcba', acc: '#f6c177' },
     { id: 'KANAGAWA', name: 'Kanagawa', bg: '#1f1f28', card: '#2a2a37', pri: '#7e9cd8', acc: '#e6c384' },
@@ -129,7 +144,64 @@
     { id: 'MONOCHROME', name: 'Monocromático', bg: '#000000', card: '#1f1f1f', pri: '#f8fafc', acc: '#94a3b8' },
   ];
 
-  const ACCENT_PRESETS = ['#9D4EDD', '#CBA6F7', '#FF79C6', '#89B4FA', '#5FE9FF', '#A6E3A1', '#40A02B', '#FE8019', '#F59E0B', '#F38BA8'];
+  const PRIMARY_COLOR_PRESETS = [
+    DEFAULT_PRIMARY_HEX,
+    '#7c3aed',
+    '#c084fc',
+    '#ec4899',
+    '#3b82f6',
+    '#06b6d4',
+    '#10b981',
+    '#f43f5e',
+    '#f97316',
+    '#6366f1',
+  ];
+
+  const SECONDARY_COLOR_PRESETS = [
+    DEFAULT_SECONDARY_HEX,
+    '#38bdf8',
+    '#f472b6',
+    '#4ade80',
+    '#c4b5fd',
+    '#fb923c',
+    '#2dd4bf',
+    '#fb7185',
+    '#a3e635',
+    '#93c5fd',
+  ];
+
+  function paletteEntry(id: string) {
+    return THEME_PALETTES.find((t) => t.id === id) || THEME_PALETTES[0];
+  }
+
+  function palettePrimaryDefault(id = appTheme, currentTheme = theme): string {
+    if (id === 'NOX_OBSIDIAN_PURPLE' && currentTheme === 'light') return '#6b21a8';
+    return paletteEntry(id).pri;
+  }
+
+  function paletteSecondaryDefault(id = appTheme, currentTheme = theme): string {
+    if (id === 'NOX_OBSIDIAN_PURPLE' && currentTheme === 'light') return '#92400e';
+    return paletteEntry(id).acc;
+  }
+
+  const previewBgHex = $derived(
+    theme === 'light' ? '#faf8ff' : theme === 'amoled' || pureAmoled ? '#000000' : '#090610'
+  );
+  const effectivePrimaryHex = $derived(normalizeHex(accentPrimaryHex) || palettePrimaryDefault(appTheme, theme));
+  const effectiveSecondaryHex = $derived(normalizeHex(accentSecondaryHex) || paletteSecondaryDefault(appTheme, theme));
+  const previewOnPrimary = $derived(
+    effectivePrimaryHex === DEFAULT_PRIMARY_HEX ? '#faf5ff' : pickReadableForeground(effectivePrimaryHex)
+  );
+  const previewOnSecondary = $derived(
+    effectiveSecondaryHex === DEFAULT_SECONDARY_HEX ? '#1f1402' : pickReadableForeground(effectiveSecondaryHex)
+  );
+  const previewPrimaryRgb = $derived(hexToRgbTuple(effectivePrimaryHex));
+  const previewSecondaryRgb = $derived(hexToRgbTuple(effectiveSecondaryHex));
+  const primaryBgContrast = $derived(contrastRatio(effectivePrimaryHex, previewBgHex));
+  const secondaryBgContrast = $derived(contrastRatio(effectiveSecondaryHex, previewBgHex));
+  const primaryBtnContrast = $derived(contrastRatio(previewOnPrimary, effectivePrimaryHex));
+  const secondaryBtnContrast = $derived(contrastRatio(previewOnSecondary, effectiveSecondaryHex));
+  const hasLowContrast = $derived(primaryBgContrast < 3.0 || secondaryBgContrast < 3.0);
 
   const BG_ANIMATED = [
     { id: 'NOX_COSMIC', name: 'Nox Cósmico', grad: 'radial-gradient(circle at 20% 25%, #3b0764, #000 72%)' },
@@ -227,9 +299,50 @@
     } catch {}
   }
 
+  async function readPrefValue(key: string): Promise<any> {
+    try {
+      const raw = await invoke<string | null>('get_app_setting', { key });
+      if (raw !== null && raw !== undefined) return JSON.parse(raw);
+    } catch {}
+    return undefined;
+  }
+
   $effect(() => {
-    loadPref('ui.appTheme', (v) => { appTheme = v; applyThemeVars(v); });
-    loadPref('ui.customAccentHex', (v) => { customAccent = v || ''; if (v) hexDraft = v; });
+    return () => {
+      if (primarySaveTimer) clearTimeout(primarySaveTimer);
+      if (secondarySaveTimer) clearTimeout(secondarySaveTimer);
+    };
+  });
+
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    if (theme === 'obsidian' && pureAmoled) {
+      document.documentElement.style.setProperty('--bg', '#000000');
+    } else {
+      document.documentElement.style.removeProperty('--bg');
+    }
+  });
+
+  $effect(() => {
+    Promise.all([
+      readPrefValue('ui.appTheme'),
+      readPrefValue('ui.accentPrimaryHex'),
+      readPrefValue('ui.accentSecondaryHex'),
+      readPrefValue('ui.customAccentHex'),
+    ]).then(([savedTheme, savedPrimary, savedSecondary, legacyAccent]) => {
+      if (savedTheme) appTheme = String(savedTheme);
+      const normP = savedPrimary ? normalizeHex(String(savedPrimary)) : null;
+      const normS = savedSecondary
+        ? normalizeHex(String(savedSecondary))
+        : legacyAccent
+          ? normalizeHex(String(legacyAccent))
+          : null;
+      accentPrimaryHex = normP || '';
+      accentSecondaryHex = normS || '';
+      primaryHexDraft = normP || palettePrimaryDefault(appTheme, theme);
+      secondaryHexDraft = normS || paletteSecondaryDefault(appTheme, theme);
+      applyThemeVars(appTheme);
+    });
     loadPref('ui.backgroundStyle', (v) => { bgStyle = v; });
     loadPref('ui.backgroundAnimationsEnabled', (v) => { bgAnimEnabled = Boolean(v); });
     loadPref('ui.customBgGifPath', (v) => { customBgGifPath = String(v || ''); });
@@ -266,14 +379,15 @@
   });
 
   function applyThemeVars(id: string) {
-    const p = THEME_PALETTES.find((t) => t.id === id) || THEME_PALETTES[0];
+    const p = paletteEntry(id);
+    const primaryTarget = normalizeHex(accentPrimaryHex) || (id === 'NOX_OBSIDIAN_PURPLE' ? null : p.pri);
+    const secondaryTarget = normalizeHex(accentSecondaryHex) || (id === 'NOX_OBSIDIAN_PURPLE' ? null : p.acc);
+    applyAccentColorsToDocument(primaryTarget, secondaryTarget);
     if (typeof document !== 'undefined') {
-      document.documentElement.style.setProperty('--primary', p.pri);
-      if (!customAccent) {
-        document.documentElement.style.setProperty('--accent', p.acc);
-      }
-      if (theme === 'amoled' || pureAmoled) {
+      if (theme === 'obsidian' && pureAmoled) {
         document.documentElement.style.setProperty('--bg', '#000000');
+      } else {
+        document.documentElement.style.removeProperty('--bg');
       }
     }
   }
@@ -281,18 +395,118 @@
   function selectPalette(id: string) {
     appTheme = id;
     save('ui.appTheme', id);
+    if (!accentPrimaryHex) primaryHexDraft = palettePrimaryDefault(id, theme);
+    if (!accentSecondaryHex) secondaryHexDraft = paletteSecondaryDefault(id, theme);
     applyThemeVars(id);
-    onNotify(`Tema ${THEME_PALETTES.find((t) => t.id === id)?.name || id} aplicado.`, 'ok');
+    onNotify(`Tema ${paletteEntry(id).name} aplicado.`, 'ok');
   }
 
-  function selectAccent(hex: string) {
-    customAccent = hex;
-    hexDraft = hex || '#fbbf24';
-    save('ui.customAccentHex', hex);
-    if (typeof document !== 'undefined') {
-      if (hex) document.documentElement.style.setProperty('--accent', hex);
-      else applyThemeVars(appTheme);
+  function setPrimaryAccent(hex: string, persist = true, debounce = false) {
+    if (!hex) {
+      accentPrimaryHex = '';
+      primaryHexDraft = palettePrimaryDefault(appTheme, theme);
+      primaryHexError = '';
+      if (primarySaveTimer) { clearTimeout(primarySaveTimer); primarySaveTimer = null; }
+      applyThemeVars(appTheme);
+      if (persist) save('ui.accentPrimaryHex', '');
+      return;
     }
+    const norm = normalizeHex(hex);
+    if (!norm) {
+      primaryHexError = 'Informe um código hexadecimal válido (#RRGGBB ou #RGB).';
+      return;
+    }
+    accentPrimaryHex = norm;
+    primaryHexDraft = norm;
+    primaryHexError = '';
+    applyThemeVars(appTheme);
+    if (persist) {
+      if (debounce) {
+        if (primarySaveTimer) clearTimeout(primarySaveTimer);
+        primarySaveTimer = setTimeout(() => { save('ui.accentPrimaryHex', norm); primarySaveTimer = null; }, 140);
+      } else {
+        if (primarySaveTimer) { clearTimeout(primarySaveTimer); primarySaveTimer = null; }
+        save('ui.accentPrimaryHex', norm);
+      }
+    }
+  }
+
+  function setSecondaryAccent(hex: string, persist = true, debounce = false) {
+    if (!hex) {
+      accentSecondaryHex = '';
+      secondaryHexDraft = paletteSecondaryDefault(appTheme, theme);
+      secondaryHexError = '';
+      if (secondarySaveTimer) { clearTimeout(secondarySaveTimer); secondarySaveTimer = null; }
+      applyThemeVars(appTheme);
+      if (persist) {
+        save('ui.accentSecondaryHex', '');
+        save('ui.customAccentHex', '');
+      }
+      return;
+    }
+    const norm = normalizeHex(hex);
+    if (!norm) {
+      secondaryHexError = 'Informe um código hexadecimal válido (#RRGGBB ou #RGB).';
+      return;
+    }
+    accentSecondaryHex = norm;
+    secondaryHexDraft = norm;
+    secondaryHexError = '';
+    applyThemeVars(appTheme);
+    if (persist) {
+      if (debounce) {
+        if (secondarySaveTimer) clearTimeout(secondarySaveTimer);
+        secondarySaveTimer = setTimeout(() => {
+          save('ui.accentSecondaryHex', norm);
+          save('ui.customAccentHex', norm);
+          secondarySaveTimer = null;
+        }, 140);
+      } else {
+        if (secondarySaveTimer) { clearTimeout(secondarySaveTimer); secondarySaveTimer = null; }
+        save('ui.accentSecondaryHex', norm);
+        save('ui.customAccentHex', norm);
+      }
+    }
+  }
+
+  function applyPrimaryDraft() {
+    const norm = normalizeHex(primaryHexDraft);
+    if (!norm) {
+      primaryHexError = 'Informe um código hexadecimal válido (#RRGGBB ou #RGB).';
+      onNotify(primaryHexError, 'err');
+      return;
+    }
+    setPrimaryAccent(norm, true, false);
+    onNotify(`Cor principal atualizada para ${norm.toUpperCase()}.`, 'ok');
+  }
+
+  function applySecondaryDraft() {
+    const norm = normalizeHex(secondaryHexDraft);
+    if (!norm) {
+      secondaryHexError = 'Informe um código hexadecimal válido (#RRGGBB ou #RGB).';
+      onNotify(secondaryHexError, 'err');
+      return;
+    }
+    setSecondaryAccent(norm, true, false);
+    onNotify(`Cor secundária atualizada para ${norm.toUpperCase()}.`, 'ok');
+  }
+
+  function restoreDefaultColors(notify = true) {
+    appTheme = 'NOX_OBSIDIAN_PURPLE';
+    accentPrimaryHex = '';
+    accentSecondaryHex = '';
+    primaryHexDraft = DEFAULT_PRIMARY_HEX;
+    secondaryHexDraft = DEFAULT_SECONDARY_HEX;
+    primaryHexError = '';
+    secondaryHexError = '';
+    if (primarySaveTimer) { clearTimeout(primarySaveTimer); primarySaveTimer = null; }
+    if (secondarySaveTimer) { clearTimeout(secondarySaveTimer); secondarySaveTimer = null; }
+    save('ui.appTheme', 'NOX_OBSIDIAN_PURPLE');
+    save('ui.accentPrimaryHex', '');
+    save('ui.accentSecondaryHex', '');
+    save('ui.customAccentHex', '');
+    applyAccentColorsToDocument(null, null);
+    if (notify) onNotify('Cores padrão restauradas.', 'ok');
   }
 
   function selectBg(id: string) {
@@ -372,8 +586,7 @@
   }
 
   async function restoreDefaults() {
-    selectPalette('NOX_OBSIDIAN_PURPLE');
-    selectAccent('');
+    restoreDefaultColors(false);
     onThemeChange('amoled');
     onLayoutChange('Nox');
     pureAmoled = true;
@@ -476,20 +689,159 @@
     {/each}
   </div>
 
-  <!-- 4. Accent Color Picker -->
-  <div class="group-label">Cor de destaque</div>
-  <div class="more-group-card">
-    <div class="pref-row" style="flex-wrap:wrap;gap:12px">
-      <div class="swatch-row">
-        {#each ACCENT_PRESETS as hex}
-          <button class="swatch" class:active={customAccent.toUpperCase() === hex.toUpperCase()} style={`background:${hex}`} aria-label={hex} onclick={() => selectAccent(hex)}></button>
-        {/each}
+  <!-- 4. Personalização de cores (Cor Principal e Cor Secundária independentes) -->
+  <div class="group-label">Personalização de cores</div>
+  <div class="more-group-card color-custom-card">
+    <div class="color-custom-intro">
+      <div class="pref-copy">
+        <span class="pref-title">Cores independentes da interface</span>
+        <span class="pref-sub">Escolha a cor principal e a cor secundária separadamente, com validação hexadecimal e contraste WCAG em tempo real.</span>
       </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <input class="nox-input" style="width:110px;height:34px" bind:value={hexDraft} placeholder="#FBBF24" />
-        <button class="btn btn-tonal btn-sm" onclick={() => /^#[0-9a-fA-F]{6}$/.test(hexDraft) ? selectAccent(hexDraft) : onNotify('Informe um código Hex válido (#RRGGBB).', 'err')}>Aplicar</button>
-        <button class="btn btn-ghost btn-sm" onclick={() => selectAccent('')}>Padrão</button>
+      <button type="button" class="btn btn-tonal btn-sm" onclick={() => restoreDefaultColors(true)}>
+        Restaurar cores padrão
+      </button>
+    </div>
+
+    <div class="color-columns">
+      <!-- COR PRINCIPAL -->
+      <section class="color-block" aria-label="Cor principal">
+        <div class="color-block-head">
+          <span class="color-block-title">COR PRINCIPAL</span>
+          <span class="color-hex-chip">
+            <span class="color-dot" style={`background:${effectivePrimaryHex}`}></span>
+            {effectivePrimaryHex.toUpperCase()}{accentPrimaryHex ? '' : ' · Padrão'}
+          </span>
+        </div>
+        <span class="pref-sub">Botões principais, seleções, switches ativos e contornos estruturais</span>
+        <div class="swatch-row">
+          {#each PRIMARY_COLOR_PRESETS as hex}
+            <button
+              type="button"
+              class="swatch"
+              class:active={effectivePrimaryHex.toUpperCase() === hex.toUpperCase()}
+              style={`background:${hex}`}
+              title={hex.toUpperCase()}
+              aria-label={`Cor principal ${hex.toUpperCase()}`}
+              onclick={() => setPrimaryAccent(hex, true, false)}
+            ></button>
+          {/each}
+        </div>
+        <div class="color-controls-row">
+          <label class="color-picker-wrap" title="Selecionar cor principal">
+            <input
+              type="color"
+              class="color-picker-input"
+              aria-label="Seletor visual da cor principal"
+              value={effectivePrimaryHex}
+              oninput={(e) => setPrimaryAccent((e.currentTarget as HTMLInputElement).value, true, true)}
+              onchange={(e) => setPrimaryAccent((e.currentTarget as HTMLInputElement).value, true, false)}
+            />
+          </label>
+          <input
+            class="nox-input hex-input"
+            bind:value={primaryHexDraft}
+            placeholder={DEFAULT_PRIMARY_HEX.toUpperCase()}
+            aria-label="Código hexadecimal da cor principal"
+            oninput={() => { primaryHexError = ''; }}
+            onkeydown={(e) => e.key === 'Enter' && applyPrimaryDraft()}
+          />
+          <button type="button" class="btn btn-tonal btn-sm" onclick={applyPrimaryDraft}>Aplicar</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => setPrimaryAccent('', true, false)}>Padrão do tema</button>
+        </div>
+        {#if primaryHexError}
+          <span class="color-field-error" role="alert">{primaryHexError}</span>
+        {/if}
+      </section>
+
+      <!-- COR SECUNDÁRIA -->
+      <section class="color-block" aria-label="Cor secundária">
+        <div class="color-block-head">
+          <span class="color-block-title">COR SECUNDÁRIA</span>
+          <span class="color-hex-chip">
+            <span class="color-dot" style={`background:${effectiveSecondaryHex}`}></span>
+            {effectiveSecondaryHex.toUpperCase()}{accentSecondaryHex ? '' : ' · Padrão'}
+          </span>
+        </div>
+        <span class="pref-sub">Badges, indicadores ativos, títulos de seção e realces de foco</span>
+        <div class="swatch-row">
+          {#each SECONDARY_COLOR_PRESETS as hex}
+            <button
+              type="button"
+              class="swatch"
+              class:active={effectiveSecondaryHex.toUpperCase() === hex.toUpperCase()}
+              style={`background:${hex}`}
+              title={hex.toUpperCase()}
+              aria-label={`Cor secundária ${hex.toUpperCase()}`}
+              onclick={() => setSecondaryAccent(hex, true, false)}
+            ></button>
+          {/each}
+        </div>
+        <div class="color-controls-row">
+          <label class="color-picker-wrap" title="Selecionar cor secundária">
+            <input
+              type="color"
+              class="color-picker-input"
+              aria-label="Seletor visual da cor secundária"
+              value={effectiveSecondaryHex}
+              oninput={(e) => setSecondaryAccent((e.currentTarget as HTMLInputElement).value, true, true)}
+              onchange={(e) => setSecondaryAccent((e.currentTarget as HTMLInputElement).value, true, false)}
+            />
+          </label>
+          <input
+            class="nox-input hex-input"
+            bind:value={secondaryHexDraft}
+            placeholder={DEFAULT_SECONDARY_HEX.toUpperCase()}
+            aria-label="Código hexadecimal da cor secundária"
+            oninput={() => { secondaryHexError = ''; }}
+            onkeydown={(e) => e.key === 'Enter' && applySecondaryDraft()}
+          />
+          <button type="button" class="btn btn-tonal btn-sm" onclick={applySecondaryDraft}>Aplicar</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => setSecondaryAccent('', true, false)}>Padrão do tema</button>
+        </div>
+        {#if secondaryHexError}
+          <span class="color-field-error" role="alert">{secondaryHexError}</span>
+        {/if}
+      </section>
+    </div>
+
+    <!-- PRÉ-VISUALIZAÇÃO -->
+    <div
+      class="color-preview-box"
+      style={`--pv-bg:${previewBgHex};--pv-pri:${effectivePrimaryHex};--pv-pri-rgb:${previewPrimaryRgb};--pv-on-pri:${previewOnPrimary};--pv-sec:${effectiveSecondaryHex};--pv-sec-rgb:${previewSecondaryRgb};--pv-on-sec:${previewOnSecondary};--pv-text:${theme === 'light' ? '#160d26' : '#f5f2ff'};--pv-dim:${theme === 'light' ? '#4b3b6b' : '#b3a7cf'};`}
+    >
+      <div class="color-preview-head">
+        <span class="color-block-title">PRÉ-VISUALIZAÇÃO</span>
+        <span class="color-preview-bg-tag">Fundo ativo: {theme === 'light' ? 'Claro' : theme === 'amoled' || pureAmoled ? 'AMOLED' : 'Escuro'} ({previewBgHex.toUpperCase()})</span>
       </div>
+      <div class="color-preview-stage">
+        <button type="button" class="pv-btn-primary">Botão principal</button>
+        <button type="button" class="pv-btn-secondary">Destaque secundário</button>
+        <span class="pv-chip">Aba ativa</span>
+        <span class="pv-badge">12</span>
+        <span class="pv-section-title">SEÇÃO EXEMPLO</span>
+      </div>
+      <div class="pv-progress-track">
+        <div class="pv-progress-fill"></div>
+      </div>
+      <div class="wcag-row">
+        <span class="wcag-pill" class:warn={primaryBgContrast < 3.0} class:ok={primaryBgContrast >= 4.5}>
+          Principal vs fundo: {primaryBgContrast.toFixed(2)}:1 {primaryBgContrast >= 4.5 ? '(AA)' : primaryBgContrast >= 3.0 ? '(OK)' : '(Baixo)'}
+        </span>
+        <span class="wcag-pill" class:warn={secondaryBgContrast < 3.0} class:ok={secondaryBgContrast >= 4.5}>
+          Secundária vs fundo: {secondaryBgContrast.toFixed(2)}:1 {secondaryBgContrast >= 4.5 ? '(AA)' : secondaryBgContrast >= 3.0 ? '(OK)' : '(Baixo)'}
+        </span>
+        <span class="wcag-pill" class:ok={primaryBtnContrast >= 4.5} class:warn={primaryBtnContrast < 3.0}>
+          Texto botão principal: {primaryBtnContrast.toFixed(2)}:1
+        </span>
+        <span class="wcag-pill" class:ok={secondaryBtnContrast >= 4.5} class:warn={secondaryBtnContrast < 3.0}>
+          Texto destaque: {secondaryBtnContrast.toFixed(2)}:1
+        </span>
+      </div>
+      {#if hasLowContrast}
+        <div class="contrast-alert" role="alert">
+          Atenção: uma ou mais cores escolhidas têm contraste abaixo de 3.0:1 em relação ao fundo atual ({previewBgHex.toUpperCase()}). Isso pode dificultar a leitura de títulos, ícones e bordas.
+        </div>
+      {/if}
     </div>
   </div>
 
@@ -751,43 +1103,43 @@
   .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 8px; padding-left: 4px; }
   .layout-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; width: 100%; }
   .layout-card { position: relative; text-align: left; padding: 12px; border-radius: 16px; border: 1px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
-  .layout-card.selected { border-color: var(--accent); background: rgba(46,16,101,0.55); box-shadow: 0 0 0 1px rgba(251,191,36,0.4); }
+  .layout-card.selected { border-color: var(--accent); background: rgba(var(--primary-rgb), 0.24); box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.4); }
   :global(.app.theme-light) .layout-card.selected {
-    background: #ede9fe;
-    border-color: #6b21a8;
+    background: color-mix(in srgb, var(--primary) 12%, #ffffff);
+    border-color: var(--primary);
     color: #160d26;
-    box-shadow: 0 0 0 1px rgba(107, 33, 168, 0.35);
+    box-shadow: 0 0 0 1px rgba(var(--primary-rgb), 0.35);
   }
   :global(.app.theme-light) .layout-card.selected .lc-desc {
     color: #4b3b6b;
   }
   :global(.app.theme-light) .selected-dot {
-    background: #6b21a8;
-    color: #ffffff;
+    background: var(--primary);
+    color: var(--on-primary);
   }
   .mini-screen { height: 92px; border-radius: 10px; background: #000; border: 1px solid rgba(255,255,255,0.12); padding: 6px; display: flex; flex-direction: column; gap: 5px; }
-  .mini-top { height: 8px; width: 55%; border-radius: 4px; background: rgba(147,51,234,0.55); margin: 0 auto; }
+  .mini-top { height: 8px; width: 55%; border-radius: 4px; background: rgba(var(--primary-rgb), 0.55); margin: 0 auto; }
   .mini-top.wide { width: 92%; }
   .mini-top.left { width: 42%; margin: 0; }
-  .mini-top.banner { width: 100%; height: 14px; background: linear-gradient(90deg, rgba(147,51,234,0.75), rgba(251,191,36,0.35)); }
+  .mini-top.banner { width: 100%; height: 14px; background: linear-gradient(90deg, rgba(var(--primary-rgb), 0.75), rgba(var(--accent-rgb), 0.35)); }
   .mini-body-row { flex: 1; display: flex; gap: 5px; min-height: 0; }
-  .mini-rail { width: 12px; border-radius: 5px; background: rgba(251,191,36,0.5); }
+  .mini-rail { width: 12px; border-radius: 5px; background: rgba(var(--accent-rgb), 0.5); }
   .mini-tadami { flex: 1; display: flex; gap: 6px; align-items: stretch; min-height: 0; }
-  .mini-hero-cover { width: 32%; min-height: 100%; border-radius: 4px; background: linear-gradient(145deg,#7e22ce,#3b136c); }
+  .mini-hero-cover { width: 32%; min-height: 100%; border-radius: 4px; background: linear-gradient(145deg, rgba(var(--primary-rgb), 0.85), rgba(var(--primary-rgb), 0.32)); }
   .mini-lines { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 5px; }
   .mini-lines span { height: 6px; border-radius: 3px; background: rgba(196,181,253,0.42); }
   .mini-lines span:last-child { width: 65%; }
   .mini-grid { flex: 1; display: grid; gap: 4px; }
-  .mini-cover { border-radius: 3px; background: linear-gradient(145deg,#4c1d95,#1e0f34); }
+  .mini-cover { border-radius: 3px; background: linear-gradient(145deg, rgba(var(--primary-rgb), 0.55), #1e0f34); }
   .mini-cover.badge { position: relative; }
-  .mini-cover.badge::after { content: ''; position: absolute; top: 2px; right: 2px; width: 6px; height: 4px; border-radius: 2px; background: rgba(251,191,36,0.8); }
-  .mini-dock { height: 9px; border-radius: 2px; background: rgba(251,191,36,0.55); }
+  .mini-cover.badge::after { content: ''; position: absolute; top: 2px; right: 2px; width: 6px; height: 4px; border-radius: 2px; background: rgba(var(--accent-rgb), 0.8); }
+  .mini-dock { height: 9px; border-radius: 2px; background: rgba(var(--accent-rgb), 0.55); }
   .mini-dock.pill { width: 72%; margin: 0 auto; border-radius: 999px; }
-  .mini-dock.flat { width: 100%; height: 7px; border-radius: 3px; background: rgba(147,51,234,0.65); }
+  .mini-dock.flat { width: 100%; height: 7px; border-radius: 3px; background: rgba(var(--primary-rgb), 0.65); }
   .mini-dock.m3 { width: 100%; height: 10px; border-radius: 4px; background: rgba(196,181,253,0.35); }
   .lc-name { font-weight: 700; font-size: 0.96rem; }
   .lc-desc { font-size: 0.76rem; color: var(--text-dim); line-height: 1.3; }
-  .selected-dot { position: absolute; top: 8px; right: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #000; font-size: 0.8rem; font-weight: 900; display: flex; align-items: center; justify-content: center; }
+  .selected-dot { position: absolute; top: 8px; right: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: 0.8rem; font-weight: 900; display: flex; align-items: center; justify-content: center; }
   .theme-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 10px; }
   .theme-card { padding: 8px; border-radius: 14px; border: 2px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 6px; align-items: center; transition: border-color 220ms cubic-bezier(0.2, 0, 0, 1), box-shadow 220ms ease, transform 140ms ease; }
   .theme-card:active { transform: scale(0.965); }
@@ -798,9 +1150,38 @@
   .tp-bars span { flex: 1; height: 8px; border-radius: 999px; }
   .tp-name { font-size: 0.76rem; font-weight: 600; text-align: center; }
   .ambient-preview { position: relative; overflow: hidden; background: radial-gradient(circle at 50% 45%, #1e1038, #07040e 85%); }
+  .color-custom-card { padding: 16px; gap: 14px; }
+  .color-custom-intro { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .color-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .color-block { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 14px; background: var(--surface-container); border: 1px solid var(--outline-variant); }
+  .color-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .color-block-title { font-size: 0.76rem; font-weight: 800; letter-spacing: 0.06em; color: var(--text-muted); }
+  .color-hex-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-family: var(--font-mono); font-size: 0.74rem; font-weight: 600; color: var(--text); background: var(--surface-high); border: 1px solid var(--outline-variant); }
+  .color-dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.28); flex-shrink: 0; }
+  .color-controls-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .color-picker-wrap { position: relative; display: inline-flex; width: 34px; height: 34px; border-radius: 10px; overflow: hidden; border: 1px solid var(--outline-variant); cursor: pointer; flex-shrink: 0; }
+  .color-picker-input { width: 46px; height: 46px; padding: 0; border: none; background: transparent; cursor: pointer; margin: -6px; }
+  .hex-input { width: 108px; height: 34px; padding: 4px 10px; font-family: var(--font-mono); font-size: 0.84rem; text-transform: uppercase; }
+  .color-field-error { font-size: 0.78rem; color: var(--error); }
+  .color-preview-box { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 14px; background: var(--pv-bg); border: 1px solid rgba(var(--pv-pri-rgb), 0.4); color: var(--pv-text); }
+  .color-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .color-preview-bg-tag { font-size: 0.74rem; color: var(--pv-dim); font-family: var(--font-mono); }
+  .color-preview-stage { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .pv-btn-primary { border: none; border-radius: 999px; padding: 7px 15px; font-size: 0.82rem; font-weight: 700; background: var(--pv-pri); color: var(--pv-on-pri); }
+  .pv-btn-secondary { border: none; border-radius: 999px; padding: 7px 15px; font-size: 0.82rem; font-weight: 700; background: var(--pv-sec); color: var(--pv-on-sec); }
+  .pv-chip { padding: 5px 11px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: rgba(var(--pv-pri-rgb), 0.28); border: 1px solid var(--pv-pri); color: var(--pv-sec); }
+  .pv-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 0.74rem; font-weight: 800; background: var(--pv-sec); color: var(--pv-on-sec); }
+  .pv-section-title { font-size: 0.76rem; font-weight: 800; letter-spacing: 0.05em; color: var(--pv-sec); }
+  .pv-progress-track { width: 100%; height: 6px; border-radius: 999px; background: rgba(var(--pv-pri-rgb), 0.2); overflow: hidden; }
+  .pv-progress-fill { width: 64%; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--pv-pri), var(--pv-sec)); }
+  .wcag-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .wcag-pill { font-size: 0.73rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--outline-variant); color: var(--pv-dim); background: rgba(255,255,255,0.04); font-variant-numeric: tabular-nums; }
+  .wcag-pill.ok { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); background: rgba(6, 78, 59, 0.22); }
+  .wcag-pill.warn { border-color: rgba(251, 113, 133, 0.6); color: var(--error); background: rgba(94, 17, 37, 0.3); }
+  .contrast-alert { font-size: 0.8rem; line-height: 1.45; padding: 9px 12px; border-radius: 10px; border: 1px solid rgba(251, 113, 133, 0.58); background: rgba(94, 17, 37, 0.35); color: var(--on-error-container); }
   .swatch-row { display: flex; gap: 8px; flex-wrap: wrap; }
   .swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
-  .swatch.active { border-color: #fff; transform: scale(1.12); }
+  .swatch.active { border-color: #fff; transform: scale(1.12); box-shadow: 0 0 0 2px var(--primary); }
   .bg-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
   .bg-card { padding: 6px; border-radius: 12px; border: 1px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); font-size: 0.78rem; font-weight: 600; cursor: pointer; display: flex; flex-direction: column; gap: 6px; align-items: center; }
   .bg-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }

@@ -97,6 +97,8 @@ import eu.kanade.domain.nox.NoxRankingResponseDto
 import eu.kanade.domain.nox.NoxRecoverResult
 import eu.kanade.domain.nox.NoxVaultSession
 import eu.kanade.domain.nox.ProjectNoxConstants
+import eu.kanade.presentation.theme.LocalNoxSecondaryAccent
+import eu.kanade.presentation.theme.NoxSecondaryAccent
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.launch
@@ -131,7 +133,6 @@ import tachiyomi.i18n.password
 private val NoxPurplePrimary = Color(0xFF60A5FA)
 private val NoxPurpleStrong = Color(0xFF2563EB)
 private val NoxPurpleSoft = Color(0xFF93C5FD)
-private val NoxGoldDark = Color(0xFFFBBF24)
 private val NoxGoldLight = Color(0xFFB45309)
 
 private fun noxCropAlignment(xPercent: Float, yPercent: Float): Alignment {
@@ -173,7 +174,8 @@ fun NoxSourceBrandHeader(
     val overlayEnd = if (isDark) Color(0xFF09111F).copy(alpha = 0.88f) else Color(0xFFEFF6FF).copy(alpha = 0.92f)
     val titleColor = if (isDark) Color.White else Color(0xFF0F172A)
     val subColor = if (isDark) Color(0xFFBFDBFE) else Color(0xFF1E3A8A)
-    val goldColor = if (isDark) NoxGoldDark else NoxGoldLight
+    val secondaryAccent = LocalNoxSecondaryAccent.current
+    val goldColor = if (isDark || secondaryAccent != NoxSecondaryAccent) secondaryAccent else NoxGoldLight
     val pillBg = if (isDark) Color.White.copy(alpha = 0.09f) else Color(0xFF2563EB).copy(alpha = 0.10f)
     val pillBorder = if (isDark) Color.White.copy(alpha = 0.18f) else Color(0xFF2563EB).copy(alpha = 0.28f)
 
@@ -1247,7 +1249,8 @@ fun NoxSeasonRankingDialog(
     onDismiss: () -> Unit,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val goldColor = if (isDark) NoxGoldDark else NoxGoldLight
+    val secondaryAccent = LocalNoxSecondaryAccent.current
+    val goldColor = if (isDark || secondaryAccent != NoxSecondaryAccent) secondaryAccent else NoxGoldLight
     val numberFmt = remember { NumberFormat.getIntegerInstance(Locale.forLanguageTag("pt-BR")) }
     LaunchedEffect(Unit) { onRefresh() }
 

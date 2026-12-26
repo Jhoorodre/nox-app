@@ -30,7 +30,6 @@
   import SettingsBrowse from './settings/SettingsBrowse.svelte';
   import SettingsData from './settings/SettingsData.svelte';
 
-  let showSyncHelp = $state(false);
   let diagExpanded = $state(false);
 
   interface Props {
@@ -260,7 +259,7 @@
     { id: 'services', label: 'Serviços' },
     { id: 'system', label: 'Sistema' },
   ];
-  const CATEGORIES: Array<{ id: SettingsCategory | 'profile'; group: 'personalization' | 'content' | 'services' | 'system'; icon: string; title: string; subtitle: string }> = [
+  const CATEGORIES: Array<{ id: SettingsCategory | 'profile' | 'sync'; group: 'personalization' | 'content' | 'services' | 'system'; icon: string; title: string; subtitle: string }> = [
     { id: 'appearance', group: 'personalization', icon: 'palette', title: 'Aparência', subtitle: 'Tema AMOLED, Liquid Glass, efeitos, layout e escala' },
     { id: 'performance', group: 'personalization', icon: 'speed', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
     { id: 'profile', group: 'personalization', icon: 'user', title: 'Perfil e Vitrine', subtitle: 'Nível, XP, sequência diária, estatísticas e 116 conquistas' },
@@ -274,6 +273,7 @@
     { id: 'tracking', group: 'services', icon: 'sync', title: 'Rastreamento', subtitle: 'AniList, MyAnimeList, Kitsu e mais 12 serviços' },
     { id: 'discord', group: 'services', icon: 'shield', title: 'Discord', subtitle: 'Rich Presence e escudo de privacidade +18' },
     { id: 'data', group: 'system', icon: 'storage', title: 'Dados e armazenamento', subtitle: 'Pastas, cache, migração e backups' },
+    { id: 'sync', group: 'system', icon: 'sync', title: 'Sincronização', subtitle: 'Sincronize biblioteca, histórico e progresso na rede local' },
     { id: 'security', group: 'system', icon: 'lock', title: 'Segurança e privacidade', subtitle: 'Cofre local, modo anônimo e isolamento' },
     { id: 'advanced', group: 'system', icon: 'settings', title: 'Avançado', subtitle: 'Atualizações do aplicativo e atalhos de teclado' },
     { id: 'about', group: 'system', icon: 'info', title: 'Sobre', subtitle: `Project Nox Desktop v${appInfo?.version ?? '0.4.1'}` },
@@ -324,7 +324,11 @@
         <div class="settings-group-heading" role="heading" aria-level="3">{grp.label}</div>
         <div class="more-group-card settings-list-card settings-grouped-card">
           {#each grp.items as item (item.id)}
-            <button class="pref-row" onclick={() => item.id === 'profile' ? onOpenProfile?.() : onCategoryChange(item.id)}>
+            <button class="pref-row" onclick={() => {
+              if (item.id === 'profile') onOpenProfile?.();
+              else if (item.id === 'sync') onOpenSync();
+              else onCategoryChange(item.id);
+            }}>
               <span class="pref-icon"><Icon name={item.icon as any} size={22} /></span>
               <span class="pref-copy">
                 <span class="pref-title">{item.title}</span>
@@ -335,36 +339,6 @@
           {/each}
         </div>
       {/each}
-    {/if}
-
-    <div class="more-group-card settings-list-card" style="margin-top:12px">
-      <div class="pref-row highlight" style="cursor:pointer" onclick={onOpenSync} role="button" tabindex="0" onkeydown={(e) => e.key === 'Enter' && onOpenSync()}>
-        <span class="pref-icon"><Icon name="sync" size={22} /></span>
-        <span class="pref-copy">
-          <span class="pref-title">Sincronização entre celular e computador</span>
-          <span class="pref-sub">Mantenha sua biblioteca, histórico e progresso sincronizados entre o Project Nox no Android, Windows e Linux.</span>
-        </span>
-        <button class="icon-btn" title="Como funciona a sincronização" aria-label="Ajuda da sincronização" onclick={(e) => { e.stopPropagation(); showSyncHelp = true; }}>?</button>
-        <Icon name="forward" size={18} />
-      </div>
-    </div>
-    {#if showSyncHelp}
-      <div class="modal-backdrop" role="dialog" aria-modal="true">
-        <div class="modal-card" style="width:min(520px,92vw);display:flex;flex-direction:column;gap:12px">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <h3 style="margin:0">Sincronização entre celular e computador</h3>
-            <button class="icon-btn" onclick={() => (showSyncHelp = false)}><Icon name="close" size={18} /></button>
-          </div>
-          <p style="margin:0;color:var(--text-dim);line-height:1.55;font-size:0.9rem">
-            <strong>Compatibilidade:</strong> Project Nox no Android, Windows e Linux na mesma rede Wi-Fi ou cabo.<br/>
-            <strong>Como conectar:</strong> Abra a sincronização nos dois dispositivos, escolha o dispositivo encontrado ou informe o código de pareamento.<br/>
-            <strong>O que é sincronizado:</strong> Biblioteca, categorias, histórico, progresso de leitura/episódios, XP e conquistas.<br/>
-            <strong>Conflitos:</strong> Na primeira sincronização você escolhe manter os dados do Celular, do Computador ou Unificar — com cópia de segurança automática antes.<br/>
-            <strong>Privacidade:</strong> Tudo acontece diretamente na sua rede local, sem depender de nuvem externa.
-          </p>
-          <button class="btn btn-primary" onclick={() => (showSyncHelp = false)}>Entendi</button>
-        </div>
-      </div>
     {/if}
   {:else}
     <div class="settings-sub-header">
@@ -610,10 +584,18 @@
     width: 100%;
     max-width: var(--page-reading-max-w);
     margin: 0 auto;
+    align-self: center;
+    padding-inline: 0;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 14px;
     padding-bottom: 36px;
+  }
+  :global(.page-shell),
+  :global(.nox-page-shell) {
+    width: 100%;
+    margin: 0 auto;
   }
   .settings-search-row {
     display: flex;
@@ -638,9 +620,10 @@
     border-color: var(--glass-border, var(--outline-variant));
     background: var(--glass-bg, var(--surface-glass));
   }
-  :global(.app[data-glass-enabled="false"]) .settings-grouped-card {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+  :global(.app[data-glass-enabled="false"]) .settings-grouped-card,
+  :global(.app[data-reduce-motion="true"]) .settings-grouped-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
     background: var(--surface-high);
   }
   .settings-sub-header {
@@ -688,9 +671,9 @@
     border: 1px solid var(--outline-variant);
   }
   .wizard-pill.active {
-    background: rgba(147, 51, 234, 0.28);
+    background: rgba(var(--primary-rgb), 0.28);
     color: var(--accent);
-    border-color: rgba(147, 51, 234, 0.6);
+    border-color: rgba(var(--primary-rgb), 0.6);
     font-weight: 600;
   }
 </style>

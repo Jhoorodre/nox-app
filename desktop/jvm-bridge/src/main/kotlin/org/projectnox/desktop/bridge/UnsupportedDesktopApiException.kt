@@ -1,4 +1,4 @@
 package org.projectnox.desktop.bridge
 
-class UnsupportedDesktopApiException(api: String, detail: String = "") :
-    UnsupportedOperationException("Unsupported desktop API: $api${if (detail.isNotBlank()) " ($detail)" else ""}")
+class UnsupportedDesktopApiException(val code: String, detail: String = "") :
+    UnsupportedOperationException("Unsupported desktop API: $code${if (detail.isNotBlank()) " ($detail)" else ""}")

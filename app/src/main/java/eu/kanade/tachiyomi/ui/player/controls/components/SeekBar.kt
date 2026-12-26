@@ -101,6 +101,7 @@ fun SeekbarWithTimers(
         ) {
             val primaryColor = MaterialTheme.colorScheme.primary
             val tertiaryColor = MaterialTheme.colorScheme.tertiary
+            val secondaryAccent = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -109,11 +110,30 @@ fun SeekbarWithTimers(
                 val trackY = size.height / 2f
                 val bufferEndFraction = (readAheadValue / safeDuration).coerceIn(0f, 1f)
                 val posFraction = (position / safeDuration).coerceIn(0f, 1f)
+                // Segmento 1: trilha não assistida translúcida
+                drawLine(
+                    color = Color.White.copy(alpha = 0.22f),
+                    start = Offset(0f, trackY),
+                    end = Offset(size.width, trackY),
+                    strokeWidth = 4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                // Segmento 2: buffer (readAheadValue)
                 if (bufferEndFraction > posFraction) {
                     drawLine(
-                        color = primaryColor.copy(alpha = 0.38f),
+                        color = primaryColor.copy(alpha = 0.45f),
                         start = Offset(size.width * posFraction, trackY),
                         end = Offset(size.width * bufferEndFraction, trackY),
+                        strokeWidth = 4.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+                // Segmento 3: trecho assistido sincronizado à cor secundária (88%)
+                if (posFraction > 0f) {
+                    drawLine(
+                        color = secondaryAccent.copy(alpha = 0.88f),
+                        start = Offset(0f, trackY),
+                        end = Offset(size.width * posFraction, trackY),
                         strokeWidth = 4.dp.toPx(),
                         cap = StrokeCap.Round,
                     )
@@ -146,6 +166,11 @@ fun SeekbarWithTimers(
                 valueRange = 0f..safeDuration,
                 onValueChange = onValueChange,
                 onValueChangeFinished = onValueChangeFinished,
+                colors = androidx.compose.material3.SliderDefaults.colors(
+                    thumbColor = secondaryAccent,
+                    activeTrackColor = Color.Transparent,
+                    inactiveTrackColor = Color.Transparent,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

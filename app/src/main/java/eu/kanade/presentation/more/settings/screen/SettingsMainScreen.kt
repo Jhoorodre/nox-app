@@ -73,6 +73,8 @@ import tachiyomi.i18n.browse
 import tachiyomi.i18n.label_data_storage
 import tachiyomi.i18n.label_settings
 import tachiyomi.i18n.label_showcase
+import tachiyomi.i18n.nox_sync_subtitle
+import tachiyomi.i18n.nox_sync_title
 import tachiyomi.i18n.pref_advanced_summary
 import tachiyomi.i18n.pref_appearance_summary
 import tachiyomi.i18n.pref_backup_summary
@@ -380,6 +382,13 @@ object SettingsMainScreen : Screen() {
             subtitleRes = MR.strings.pref_backup_summary,
             icon = Icons.Outlined.Storage,
             screen = SettingsDataScreen,
+        ),
+        Item(
+            section = Section.SYSTEM,
+            titleRes = MR.strings.nox_sync_title,
+            subtitleRes = MR.strings.nox_sync_subtitle,
+            icon = Icons.Outlined.Sync,
+            screen = eu.kanade.tachiyomi.ui.more.NoxSyncScreen(),
         ),
         Item(
             section = Section.SYSTEM,

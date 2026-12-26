@@ -102,7 +102,7 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
     }
     let built = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("ProjectNox-Desktop/0.4.1")
+        .user_agent("ProjectNox-Desktop/0.4.1 (https://github.com/ProjectNox-org/project-nox-app)")
         .build()
         .map_err(|e| e.to_string())?;
     Ok(HTTP_CLIENT.get_or_init(|| built))

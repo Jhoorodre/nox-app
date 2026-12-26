@@ -557,7 +557,7 @@
   .tg-hub-card:hover { border-color: rgba(147,51,234,0.65); background: var(--surface-high); transform: translateY(-1px); }
   .tg-hub-icon { width: 58px; height: 58px; border-radius: 16px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
   .tg-hub-icon.cloud { background: rgba(147,51,234,0.22); color: #c084fc; }
-  .tg-hub-icon.ext { background: rgba(251,191,36,0.18); color: #fbbf24; }
+  .tg-hub-icon.ext { background: rgba(var(--accent-rgb, 251, 191, 36), 0.18); color: var(--accent); }
   .tg-hub-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .tg-hub-title { font-size: 1.12rem; font-weight: 750; color: var(--text); }
   .tg-hub-desc { font-size: 0.9rem; color: var(--text-dim); line-height: 1.45; }

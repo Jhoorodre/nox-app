@@ -451,7 +451,7 @@ fun MangaScreen(
                                     androidx.compose.material3.CircularProgressIndicator(
                                         modifier = Modifier.size(14.dp),
                                         strokeWidth = 2.dp,
-                                        color = androidx.compose.ui.graphics.Color(0xFFFACC15),
+                                        color = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current,
                                         trackColor = MaterialTheme.colorScheme.primaryContainer,
                                     )
                                 } else {

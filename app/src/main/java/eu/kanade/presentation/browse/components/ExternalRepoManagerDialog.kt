@@ -46,6 +46,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import eu.kanade.presentation.theme.LocalNoxSecondaryAccent
+import eu.kanade.presentation.theme.pickReadableForeground
 import eu.kanade.tachiyomi.extension.external.ExternalEcosystemsBridge
 import eu.kanade.tachiyomi.extension.external.ExternalRepoAddResult
 import eu.kanade.tachiyomi.extension.external.ExternalRepoFormat
@@ -65,8 +67,6 @@ import tachiyomi.i18n.ext_external_title
 import tachiyomi.i18n.ext_external_url_hint
 import tachiyomi.presentation.core.i18n.stringResource
 
-private val ExternalAccentYellow = Color(0xFFFACC15)
-
 /**
  * Option C minimalist unified external repository & add-on manager dialog
  * (Aniyomi redirect, Stremio / Nuvio HTTP, Nuvio JS, CloudStream `.cs3`).
@@ -80,6 +80,8 @@ fun ExternalRepoManagerDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repos by ExternalEcosystemsBridge.repos.collectAsState()
+    val secondaryAccent = LocalNoxSecondaryAccent.current
+    val onSecondaryAccent = pickReadableForeground(secondaryAccent)
 
     var urlText by remember { mutableStateOf("") }
     var selectedFormat by remember { mutableStateOf<ExternalRepoFormat?>(null) }
@@ -181,15 +183,15 @@ fun ExternalRepoManagerDialog(
                     enabled = !isLoading && urlText.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = ExternalAccentYellow,
-                        contentColor = Color.Black,
+                        containerColor = secondaryAccent,
+                        contentColor = onSecondaryAccent,
                     ),
                 ) {
                     if (isLoading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = Color.Black,
+                            color = onSecondaryAccent,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
@@ -200,7 +202,7 @@ fun ExternalRepoManagerDialog(
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isError) MaterialTheme.colorScheme.error else ExternalAccentYellow,
+                        color = if (isError) MaterialTheme.colorScheme.error else secondaryAccent,
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -253,6 +255,7 @@ private fun ExternalRepoRow(
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
+    val secondaryAccent = LocalNoxSecondaryAccent.current
     Surface(
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
@@ -279,12 +282,12 @@ private fun ExternalRepoRow(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(4.dp),
-                        color = ExternalAccentYellow.copy(alpha = 0.16f),
+                        color = secondaryAccent.copy(alpha = 0.16f),
                     ) {
                         Text(
                             text = repo.format.badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = ExternalAccentYellow,
+                            color = secondaryAccent,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }

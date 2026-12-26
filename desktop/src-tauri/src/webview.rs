@@ -290,6 +290,43 @@ pub async fn open_isolated_webview_async(
     Ok(label)
 }
 
+pub fn collect_cookies_and_ua_for_url(
+    app: &AppHandle,
+    source_id: &str,
+    url_str: &str,
+) -> Result<(Vec<SyncedCookie>, Option<String>), String> {
+    let cookies = collect_cookies_for_url(app, source_id, url_str)?;
+    let label = source_window_label(source_id);
+    let ua = app.get_webview_window(&label).and_then(|win| {
+        #[cfg(target_os = "linux")]
+        {
+            use std::sync::{Arc, Mutex};
+            let slot = Arc::new(Mutex::new(None::<String>));
+            let s2 = slot.clone();
+            let _ = win.with_webview(move |wv| {
+                use webkit2gtk::{SettingsExt, WebViewExt};
+                if let Some(settings) = WebViewExt::settings(&wv.inner()) {
+                    if let Some(u) = settings.user_agent() {
+                        let s = u.to_string();
+                        if !s.trim().is_empty() {
+                            if let Ok(mut g) = s2.lock() {
+                                *g = Some(s);
+                            }
+                        }
+                    }
+                }
+            });
+            return slot.lock().ok().and_then(|g| g.clone());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = win;
+            None
+        }
+    });
+    Ok((cookies, ua))
+}
+
 pub fn collect_cookies_for_url(
     app: &AppHandle,
     source_id: &str,

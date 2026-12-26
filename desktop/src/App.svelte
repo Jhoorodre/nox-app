@@ -56,6 +56,9 @@
   import TrackerModal from './components/TrackerModal.svelte';
   import WorkDetail from './components/WorkDetail.svelte';
   import ProfileShowcaseView from './components/ProfileShowcaseView.svelte';
+  import FeedView from './components/FeedView.svelte';
+  import AchievementUnlockBanner from './components/AchievementUnlockBanner.svelte';
+  import { applyAccentColorsToDocument } from './lib/colorContrast';
   import VirtualGrid from './components/VirtualGrid.svelte';
   import LibrarySettingsSheet, {
     type LibraryDisplayMode,
@@ -90,9 +93,41 @@
   let autoCheckExtUpdates = $state(true);
   let extUpdatesList = $state<ExtensionUpdateDto[]>([]);
   let keiyoushiInfo = $state<any | null>(null);
-  let navHistory: Array<{ activeTab: NavTab; mediaTab: MediaTab; browseTab: BrowseSubTab; moreSection: MoreSection; settingsCategory: SettingsCategory; activeSourceId: string; activeExtPkg: string; activeSourceName: string; selectedWork: any | null; scrollTop: number }> = [];
-  let navForward: typeof navHistory = [];
+  interface NavSnapshot {
+    activeTab: NavTab;
+    mediaTab: MediaTab;
+    browseTab: BrowseSubTab;
+    moreSection: MoreSection;
+    settingsCategory: SettingsCategory;
+    activeSourceId: string;
+    activeExtPkg: string;
+    activeSourceName: string;
+    selectedWork: any | null;
+    showWorkDetail: boolean;
+    workOriginTab: NavTab;
+    selectedLibCat: string;
+    libSearch: string;
+    libFilters: LibraryFilterState;
+    browseQuery: string;
+    srcSearch: string;
+    extSearch: string;
+    historySearch: string;
+    sourceMode: 'popular' | 'latest' | 'search';
+    sourceFilters: any[];
+    showSourceFilters: boolean;
+    scrollTop: number;
+  }
+  let navHistory: NavSnapshot[] = [];
+  let navForward: NavSnapshot[] = [];
   let showShowcaseModal = $state(false);
+  let showWorkDetail = $state(false);
+  let accentPrimaryHex = $state('');
+  let accentSecondaryHex = $state('');
+  let sourceHealthBusy = $state(false);
+  let sourceHealthSummary = $state<{ ok: boolean; text: string; details?: string } | null>(null);
+  let lastMouseNavAt = 0;
+  const preResolvedAnimeVideos = new Map<string, { videos: any[]; ts: number }>();
+  let retriedAnimeForceRefreshKey = '';
   let profileAvatarInitial = $state('N');
   let profileLevel = $state(1);
   let workOriginTab = $state<NavTab>('browse');
@@ -553,7 +588,11 @@
 
   $effect(() => {
     document.documentElement.style.setProperty('--ui-scale', String(effectiveUiScale));
-    (document.documentElement.style as any).zoom = String(effectiveUiScale);
+    if (effectiveUiScale === 1) {
+      (document.documentElement.style as any).zoom = '';
+    } else {
+      (document.documentElement.style as any).zoom = String(effectiveUiScale);
+    }
   });
 
   $effect(() => {
@@ -722,6 +761,8 @@
     }
     return out;
   });
+
+  const libraryUrlsSet = $derived(new Set(libraryItems.map((it) => it.url)));
 
   async function refreshLibrary(silent = false) {
     if (libRefreshing) return;
@@ -1019,8 +1060,8 @@
     };
   });
 
-  // Keyboard shortcuts + Mouse4/Mouse5 navigation history (Adendo §6)
-  function snapshotNav() {
+  // Keyboard shortcuts + Mouse4/Mouse5 navigation history (Adendo 03 #1)
+  function snapshotNav(): NavSnapshot {
     return {
       activeTab,
       mediaTab,
@@ -1031,11 +1072,47 @@
       activeExtPkg,
       activeSourceName,
       selectedWork,
+      showWorkDetail,
+      workOriginTab,
+      selectedLibCat,
+      libSearch,
+      libFilters: { ...libFilters },
+      browseQuery,
+      srcSearch,
+      extSearch,
+      historySearch,
+      sourceMode,
+      sourceFilters: sourceFilters.length > 0 ? JSON.parse(JSON.stringify(sourceFilters)) : [],
+      showSourceFilters,
       scrollTop: scrollEl?.scrollTop ?? 0,
     };
   }
 
-  function applyNavSnap(s: (typeof navHistory)[number]) {
+  function navSnapshotsEqual(a: NavSnapshot, b: NavSnapshot): boolean {
+    return (
+      a.activeTab === b.activeTab &&
+      a.mediaTab === b.mediaTab &&
+      a.browseTab === b.browseTab &&
+      a.moreSection === b.moreSection &&
+      a.settingsCategory === b.settingsCategory &&
+      a.activeSourceId === b.activeSourceId &&
+      a.activeExtPkg === b.activeExtPkg &&
+      (a.selectedWork?.url ?? '') === (b.selectedWork?.url ?? '') &&
+      a.showWorkDetail === b.showWorkDetail &&
+      a.selectedLibCat === b.selectedLibCat &&
+      a.libSearch === b.libSearch &&
+      a.browseQuery === b.browseQuery &&
+      a.sourceMode === b.sourceMode &&
+      a.libFilters.downloaded === b.libFilters.downloaded &&
+      a.libFilters.unread === b.libFilters.unread &&
+      a.libFilters.started === b.libFilters.started &&
+      a.libFilters.bookmarked === b.libFilters.bookmarked &&
+      a.libFilters.completed === b.libFilters.completed &&
+      a.libFilters.tracked === b.libFilters.tracked
+    );
+  }
+
+  function applyNavSnap(s: NavSnapshot) {
     activeTab = s.activeTab;
     mediaTab = s.mediaTab;
     browseTab = s.browseTab;
@@ -1045,11 +1122,29 @@
     activeExtPkg = s.activeExtPkg;
     activeSourceName = s.activeSourceName;
     selectedWork = s.selectedWork;
-    requestAnimationFrame(() => { if (scrollEl) scrollEl.scrollTop = s.scrollTop; });
+    showWorkDetail = s.showWorkDetail;
+    workOriginTab = s.workOriginTab;
+    selectedLibCat = s.selectedLibCat;
+    libSearch = s.libSearch;
+    libFilters = { ...s.libFilters };
+    browseQuery = s.browseQuery;
+    srcSearch = s.srcSearch;
+    extSearch = s.extSearch;
+    historySearch = s.historySearch;
+    sourceMode = s.sourceMode;
+    sourceFilters = s.sourceFilters.length > 0 ? JSON.parse(JSON.stringify(s.sourceFilters)) : [];
+    showSourceFilters = s.showSourceFilters;
+    tick().then(() => requestAnimationFrame(() => { if (scrollEl) scrollEl.scrollTop = s.scrollTop; }));
   }
 
   function pushNavHistory() {
-    navHistory.push(snapshotNav());
+    const snap = snapshotNav();
+    const top = navHistory[navHistory.length - 1];
+    if (top && navSnapshotsEqual(top, snap)) {
+      top.scrollTop = snap.scrollTop;
+      return;
+    }
+    navHistory.push(snap);
     if (navHistory.length > 50) navHistory.shift();
     navForward = [];
   }
@@ -1084,6 +1179,7 @@
     }
     if (playerModalOpen || playerOpenUrl) {
       cancelActiveChapterOpen('anime_videos');
+      retriedAnimeForceRefreshKey = '';
       playerModalOpen = false;
       playerResolving = false;
       playerOpenUrl = '';
@@ -1093,8 +1189,27 @@
       syncDiscordPresence('nav');
       return;
     }
-    if (selectedWork) { navForward.push(snapshotNav()); selectedWork = null; return; }
-    if (activeSourceId) { navForward.push(snapshotNav()); activeSourceId = ''; return; }
+    if (showWorkDetail || selectedWork) {
+      navForward.push(snapshotNav());
+      const prev = navHistory.pop();
+      if (prev && !(prev.showWorkDetail && (prev.selectedWork?.url ?? '') === (selectedWork?.url ?? ''))) {
+        applyNavSnap(prev);
+      } else {
+        selectedWork = null;
+        showWorkDetail = false;
+      }
+      return;
+    }
+    if (activeSourceId) {
+      navForward.push(snapshotNav());
+      const prev = navHistory.pop();
+      if (prev && prev.activeSourceId !== activeSourceId) {
+        applyNavSnap(prev);
+      } else {
+        activeSourceId = '';
+      }
+      return;
+    }
     if (activeTab === 'more' && moreSection === 'settings' && settingsCategory !== 'main') {
       settingsCategory = 'main';
       return;
@@ -1156,7 +1271,7 @@
         return;
       }
       if ((e.ctrlKey && e.key.toLowerCase() === 'r') || e.key === 'F5') {
-        if (selectedWork) { e.preventDefault(); openWorkDetails(selectedWork, true); }
+        if (showWorkDetail && selectedWork) { e.preventDefault(); openWorkDetails(selectedWork, true); }
         return;
       }
       if (e.ctrlKey && (e.key === '+' || e.key === '=')) {
@@ -1192,17 +1307,32 @@
       }
     };
     const onMouseBtn = (e: MouseEvent) => {
-      if (e.button === 3) { e.preventDefault(); e.stopPropagation(); navigateBackContextual(); }
-      else if (e.button === 4) { e.preventDefault(); e.stopPropagation(); navigateForwardContextual(); }
+      if (e.button !== 3 && e.button !== 4) return;
+      const now = performance.now();
+      if (now - lastMouseNavAt < 120) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      lastMouseNavAt = now;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.button === 3) navigateBackContextual();
+      else navigateForwardContextual();
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('mousedown', onMouseBtn, true);
-    window.addEventListener('auxclick', onMouseBtn, true);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('mousedown', onMouseBtn, true);
-      window.removeEventListener('auxclick', onMouseBtn, true);
     };
+  });
+
+  $effect(() => {
+    void theme;
+    if (accentPrimaryHex || accentSecondaryHex) {
+      applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+    }
   });
 
   // Minimal lazy startup (ONE batched bootstrap_app_state IPC with fallback; onMount avoids re-run when autoCheckExtUpdates resolves!)
@@ -1308,6 +1438,17 @@
       if (typeof vAmbInt === 'number') ambientIntensity = Math.max(1, Math.min(3, Math.round(vAmbInt)));
       const vProfFx = get('ui.profileEffects');
       if (typeof vProfFx === 'boolean') profileEffects = vProfFx;
+      const vAccentPri = get('ui.accentPrimaryHex');
+      if (typeof vAccentPri === 'string') accentPrimaryHex = vAccentPri;
+      const vAccentSec = get('ui.accentSecondaryHex');
+      if (typeof vAccentSec === 'string') accentSecondaryHex = vAccentSec;
+      else {
+        const vCustomAcc = get('ui.customAccentHex');
+        if (typeof vCustomAcc === 'string') accentSecondaryHex = vCustomAcc;
+      }
+      if (accentPrimaryHex || accentSecondaryHex) {
+        applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+      }
       const vPauseMin = get('perf.pauseMinimized');
       if (typeof vPauseMin === 'boolean') perfPauseMinimized = vPauseMin;
       const vPreload = get('perf.preloadPages');
@@ -1519,6 +1660,12 @@
         ambientIntensity = Math.max(1, Math.min(3, Math.round(Number(value) || 2)));
       } else if (key === 'ui.profileEffects') {
         profileEffects = Boolean(value);
+      } else if (key === 'ui.accentPrimaryHex') {
+        accentPrimaryHex = String(value || '');
+        applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+      } else if (key === 'ui.accentSecondaryHex' || key === 'ui.customAccentHex') {
+        accentSecondaryHex = String(value || '');
+        applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
       }
     };
     window.addEventListener('nox-library-pref-changed', onLibPref);
@@ -2221,6 +2368,7 @@
     activeSourceId = sourceId;
     activeSourceName = name;
     selectedWork = null;
+    showWorkDetail = false;
     workChapters = [];
     searchResults = [];
     browseQuery = '';
@@ -2257,12 +2405,20 @@
     return url.startsWith('noxthumb://localhost/') || url.includes('noxthumb.localhost/');
   }
 
-  async function fetchCoverLazy(url: string | undefined, pkgOverride?: string, srcOverride?: string, thumb = true) {
+  async function fetchCoverLazy(
+    url: string | undefined,
+    pkgOverride?: string,
+    srcOverride?: string,
+    thumb = true,
+    upgradeIfBetter = false
+  ) {
     const pkg = pkgOverride || activeExtPkg;
     const sid = srcOverride || activeSourceId;
     if (!url) return;
     const cacheId = thumb ? `t:${url}` : `f:${url}`;
-    if (coverCache.has(cacheId) || coverInFlight.has(cacheId) || coverFailed.get(cacheId)) return;
+    const flightKey = upgradeIfBetter ? `u:${cacheId}` : cacheId;
+    if (!upgradeIfBetter && (coverCache.has(cacheId) || coverFailed.get(cacheId))) return;
+    if (coverInFlight.has(flightKey)) return;
     // Issue 6.2: STRICT namespacing — NEVER store a noxthumb:// URL under f: or bare url!
     if (isPlatformCoverUrl(url)) {
       coverCache.set(`f:${url}`, url);
@@ -2277,13 +2433,14 @@
       return;
     }
     if (!sid && !url.startsWith('noxcover://') && !url.startsWith('http')) return;
-    coverInFlight.add(cacheId);
+    coverInFlight.add(flightKey);
     try {
       const protoUrl = await invoke<string>('resolve_cover_url', {
         pkgName: pkg || '',
         sourceId: sid || 'local',
         url,
         thumb,
+        upgradeIfBetter,
       });
       if (protoUrl) {
         if (!thumb && isPlatformThumbUrl(protoUrl)) {
@@ -2291,13 +2448,13 @@
         } else {
           coverCache.set(cacheId, protoUrl);
         }
-      } else {
+      } else if (!upgradeIfBetter) {
         coverFailed.set(cacheId, true);
       }
     } catch {
-      coverFailed.set(cacheId, true);
+      if (!upgradeIfBetter) coverFailed.set(cacheId, true);
     } finally {
-      coverInFlight.delete(cacheId);
+      coverInFlight.delete(flightKey);
     }
   }
 
@@ -2373,16 +2530,25 @@
       if (gen !== searchGen) return; // drop stale response!
       searchResults = nextResults;
       if (nextRt) novelRuntimeLabel = nextRt;
-      // Fetch cover thumbnails in gentle parallel batches via binary noxthumb:// protocol
+      // Prioritized sliding worker pool (concurrency 10, first 18 covers first, canceled on gen change)
       const pkgSnap = activeExtPkg;
       const sidSnap = activeSourceId;
-      const urls = searchResults.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache.has(`t:${u}`));
-      (async () => {
-        for (let i = 0; i < urls.length; i += 6) {
-          if (gen !== searchGen) return;
-          await Promise.all(urls.slice(i, i + 6).map((u) => fetchCoverLazy(u, pkgSnap, sidSnap, true)));
-        }
-      })();
+      const rawUrls = searchResults.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache.has(`t:${u}`));
+      const uniqueUrls = Array.from(new Set<string>(rawUrls));
+      const prioritized = uniqueUrls.slice(0, 18).concat(uniqueUrls.slice(18));
+      if (prioritized.length > 0) {
+        const CONCURRENCY = Math.min(10, prioritized.length);
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < prioritized.length) {
+            if (gen !== searchGen) return;
+            const nextUrl = prioritized[cursor++];
+            if (!nextUrl) continue;
+            await fetchCoverLazy(nextUrl, pkgSnap, sidSnap, true);
+          }
+        };
+        void Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+      }
     } catch (e) {
       if (gen === searchGen) searchError = toFriendlyError(e);
     } finally {
@@ -2461,6 +2627,7 @@
           activeSourceId = String(src.id);
           activeSourceName = src.name || ss.sourceName || extMatch.name;
           selectedWork = null;
+          showWorkDetail = false;
         }
       }
     }
@@ -2475,11 +2642,105 @@
     }
   }
 
-  async function openWorkDetails(work: any, forceRefresh = false) {
+  function openLibraryWork(item: LibraryItem) {
+    pushNavHistory();
+    const itemMedia = (item.contentType || mediaTab || 'manga') as MediaTab;
+    const matchExt = installed.find(
+      (ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId))
+    );
+    workOriginTab = 'library';
+    if (matchExt) {
+      activeExtPkg = matchExt.pkgName;
+      activeSourceId = String(item.sourceId);
+      activeSourceName = matchExt.sources.find((s) => String(s.id) === String(item.sourceId))?.name || matchExt.name;
+      openWorkDetails(item, false, true);
+    } else {
+      activeExtPkg = '';
+      activeSourceId = String(item.sourceId || 'local');
+      activeSourceName = resolveSourceName(item.sourceId, itemMedia);
+      selectedWork = item;
+      showWorkDetail = true;
+      workChapters = [];
+      chaptersError = null;
+      detailsLoading = false;
+    }
+  }
+
+  async function checkSourcesHealth() {
+    if (sourceHealthBusy) return;
+    sourceHealthBusy = true;
+    sourceHealthSummary = null;
+    try {
+      const [bridgeRes, diagRes, updRes, extRes] = await Promise.allSettled([
+        invoke<any>('get_bridge_status'),
+        invoke<string[]>('get_bridge_diagnostics'),
+        invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }),
+        invoke<InstalledExt[]>('list_installed_extensions'),
+      ]);
+      const bridge = bridgeRes.status === 'fulfilled' ? bridgeRes.value : null;
+      if (bridge) bridgeInfo = bridge;
+      const diags = diagRes.status === 'fulfilled' && Array.isArray(diagRes.value) ? diagRes.value : [];
+      const upds = updRes.status === 'fulfilled' && Array.isArray(updRes.value) ? updRes.value : [];
+      if (updRes.status === 'fulfilled') extUpdatesList = upds;
+      const exts = extRes.status === 'fulfilled' && Array.isArray(extRes.value) ? extRes.value : installed;
+      if (extRes.status === 'fulfilled') installed = exts;
+
+      const sandboxOk = Boolean(bridge?.sandboxAvailable ?? bridge?.sandbox_available ?? false);
+      const workers = Number(bridge?.activeWorkers ?? bridge?.active_workers ?? 0);
+      const errLines = diags.filter((d) => /err|fail|timeout|denied|refused|exception/i.test(d)).length;
+      const ok = sandboxOk && errLines === 0;
+      const text = `Bridge: ${sandboxOk ? 'OK' : 'indisponível'} · Workers: ${workers} · Extensões: ${exts.length} · Atualizações: ${upds.length}${errLines > 0 ? ` · Alertas: ${errLines}` : ''}`;
+      sourceHealthSummary = {
+        ok,
+        text,
+        details: diags.slice(-3).join(' | ') || (bridge?.sandboxDetail || bridge?.sandbox_detail || ''),
+      };
+      notify(
+        ok ? 'Saúde das fontes verificada: operacional.' : `Saúde das fontes verificada com alertas (${errLines}).`,
+        ok ? 'ok' : 'err'
+      );
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : 'Falha ao verificar saúde das fontes.';
+      sourceHealthSummary = { ok: false, text: msg };
+      notify(msg, 'err');
+    } finally {
+      sourceHealthBusy = false;
+    }
+  }
+
+  function preResolveNextAnimeEpisode() {
+    if (!playerEpisodeUrl || playerEpisodes.length < 2) return;
+    const idx = playerEpisodes.findIndex((e) => e.url === playerEpisodeUrl);
+    if (idx <= 0) return;
+    const nextEp = playerEpisodes[idx - 1];
+    if (!nextEp?.url) return;
+    const pkgSnap = playerSourcePkg || activeExtPkg;
+    const sidSnap = playerSourceId || activeSourceId;
+    const key = `${pkgSnap}::${sidSnap}::${nextEp.url}`;
+    const existing = preResolvedAnimeVideos.get(key);
+    if (existing && Date.now() - existing.ts < 60_000) return;
+    invoke<any>('anime_videos', {
+      pkgName: pkgSnap,
+      sourceId: sidSnap,
+      url: nextEp.url,
+      allHosters: false,
+      forceRefresh: false,
+    })
+      .then((res) => {
+        const vids = (res?.videos ?? []).filter((v: any) => v?.url);
+        if (vids.length > 0) {
+          preResolvedAnimeVideos.set(key, { videos: vids, ts: Date.now() });
+        }
+      })
+      .catch(() => {});
+  }
+
+  async function openWorkDetails(work: any, forceRefresh = false, skipPushNav = false) {
     const gen = ++detailsGen;
-    const sameWork = Boolean(selectedWork && selectedWork.url === work.url);
-    if (!sameWork) pushNavHistory();
+    const sameWork = Boolean(showWorkDetail && selectedWork && selectedWork.url === work.url);
+    if (!skipPushNav && !sameWork) pushNavHistory();
     selectedWork = sameWork ? { ...selectedWork, ...work } : work;
+    showWorkDetail = true;
     workSynopsisExpanded = false;
     if (!forceRefresh || !sameWork) {
       workChapters = [];
@@ -2487,11 +2748,21 @@
     chaptersError = null;
     detailsLoading = true;
     busy = true;
+    const pkgSnap = activeExtPkg;
+    const sidSnap = activeSourceId;
+    const extObj = installed.find((e) => e.pkgName === pkgSnap);
+    const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
+    const isAnime = !isNovel && (work.contentType || mediaTab) === 'anime';
+    if (isAnime) {
+      invoke('mpv_prewarm').catch(() => {});
+    }
     const coverCandidate = work.thumbnailUrl || work.coverUrl;
-    if (coverCandidate) fetchCoverLazy(coverCandidate, activeExtPkg, activeSourceId, false);
+    if (coverCandidate) {
+      void fetchCoverLazy(coverCandidate, pkgSnap, sidSnap, false, false).finally(() => {
+        void fetchCoverLazy(coverCandidate, pkgSnap, sidSnap, false, true);
+      });
+    }
     try {
-      const extObj = installed.find((e) => e.pkgName === activeExtPkg);
-      const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
       if (isNovel) {
         const det: any = await invoke('novel_details', {
           pluginUrl: extObj?.repoUrl || '',
@@ -2505,29 +2776,45 @@
           workChapters = Array.isArray(det.chapters) ? det.chapters : workChapters;
           novelRuntimeLabel = det.runtime || '';
           const detCover = selectedWork.thumbnailUrl || selectedWork.coverUrl;
-          if (detCover) fetchCoverLazy(detCover, activeExtPkg, activeSourceId, false);
+          if (detCover) void fetchCoverLazy(detCover, pkgSnap, sidSnap, false, true);
         }
         return;
       }
-      const details: any = mediaTab === 'anime'
-        ? await invoke('anime_details', {
-            pkgName: activeExtPkg,
-            sourceId: activeSourceId,
+      const detailsPromise = isAnime
+        ? invoke<any>('anime_details', {
+            pkgName: pkgSnap,
+            sourceId: sidSnap,
             url: work.url,
             forceRefresh: Boolean(forceRefresh),
-          }).catch(() => null)
-        : await invoke('get_manga_details', {
-            pkgName: activeExtPkg,
-            sourceId: activeSourceId,
+          })
+        : invoke<any>('get_manga_details', {
+            pkgName: pkgSnap,
+            sourceId: sidSnap,
             mangaUrl: work.url,
             title: work.title || '',
             memoJson: work.memoJson || null,
             forceRefresh: Boolean(forceRefresh),
-          }).catch(() => null);
+          });
+      const chaptersPromise = isAnime
+        ? invoke<any>('anime_episodes', {
+            pkgName: pkgSnap,
+            sourceId: sidSnap,
+            url: work.url,
+            forceRefresh: Boolean(forceRefresh),
+          })
+        : invoke<any>('get_chapter_list', {
+            pkgName: pkgSnap,
+            sourceId: sidSnap,
+            mangaUrl: work.url,
+            title: work.title || '',
+            memoJson: work.memoJson || (selectedWork?.memoJson ?? null),
+            forceRefresh: Boolean(forceRefresh),
+          });
+      const [detSettled, chSettled] = await Promise.allSettled([detailsPromise, chaptersPromise]);
       if (gen !== detailsGen) return;
-      if (details) {
+      if (detSettled.status === 'fulfilled' && detSettled.value) {
         const merged: any = { ...selectedWork };
-        for (const [k, v] of Object.entries(details)) {
+        for (const [k, v] of Object.entries(detSettled.value)) {
           if (v !== '' && v !== null && v !== undefined && !(k === 'status' && v === 0 && work.status)) {
             merged[k] = v;
           }
@@ -2535,34 +2822,24 @@
         selectedWork = merged;
         const detCover = merged.thumbnailUrl || merged.coverUrl;
         if (detCover && detCover !== coverCandidate) {
-          fetchCoverLazy(detCover, activeExtPkg, activeSourceId, false);
+          void fetchCoverLazy(detCover, pkgSnap, sidSnap, false, true);
         }
       }
-      if (mediaTab === 'anime') {
-        const eps: any = await invoke('anime_episodes', {
-          pkgName: activeExtPkg,
-          sourceId: activeSourceId,
-          url: work.url,
-          forceRefresh: Boolean(forceRefresh),
-        });
-        if (gen !== detailsGen) return;
-        workChapters = Array.isArray(eps?.episodes) ? eps.episodes : workChapters;
-      } else {
-        const chs: any = await invoke('get_chapter_list', {
-          pkgName: activeExtPkg,
-          sourceId: activeSourceId,
-          mangaUrl: work.url,
-          title: work.title || '',
-          memoJson: work.memoJson || (selectedWork?.memoJson ?? null),
-          forceRefresh: Boolean(forceRefresh),
-        });
-        if (gen !== detailsGen) return;
-        const nextChs = Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : null;
+      if (chSettled.status === 'fulfilled') {
+        const chs = chSettled.value;
+        const nextChs = isAnime
+          ? (Array.isArray(chs?.episodes) ? chs.episodes : null)
+          : (Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : null);
         if (nextChs) workChapters = nextChs;
+      } else {
+        if (!forceRefresh || workChapters.length === 0) {
+          chaptersError = toFriendlyError(chSettled.reason);
+        } else {
+          notify('Falha ao atualizar; mantendo dados em cache.', 'err');
+        }
       }
     } catch (e) {
       if (gen === detailsGen) {
-        // Keep cached chapters visible when a refresh fails!
         if (!forceRefresh || workChapters.length === 0) {
           chaptersError = toFriendlyError(e);
         } else {
@@ -2736,16 +3013,20 @@
     }
 
     if (mediaTab === 'anime') {
-      // Issue 6.4: open player shell IMMEDIATELY (<100ms) with spinner + Cancel button
+      // Adendo 05 #3: open player shell immediately + parallel prewarm/progress/fast anime_videos
+      const pkgSnap = activeExtPkg;
+      const sidSnap = activeSourceId;
+      const workUrlSnap = selectedWork?.url || '';
+      const cacheKey = `${pkgSnap}::${sidSnap}::${ch.url}`;
       playerModalOpen = true;
       playerResolving = true;
       playerOpenUrl = '';
       playerOpenTitle = selectedWork?.title || activeSourceName || 'Anime';
       playerEpisodeName = ch.name || '';
       playerEpisodeUrl = ch.url;
-      playerWorkUrl = selectedWork?.url || '';
-      playerSourcePkg = activeExtPkg;
-      playerSourceId = activeSourceId;
+      playerWorkUrl = workUrlSnap;
+      playerSourcePkg = pkgSnap;
+      playerSourceId = sidSnap;
       playerCoverUrl = coverRefForDb(selectedWork?.thumbnailUrl || selectedWork?.coverUrl) || '';
       playerStartSec = resumePosSec;
       playerHeaders = {};
@@ -2753,13 +3034,44 @@
       playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
       busy = true;
       try {
-        const res: any = await invoke('anime_videos', {
-          pkgName: activeExtPkg,
-          sourceId: activeSourceId,
-          url: ch.url,
-        });
+        const preCached = preResolvedAnimeVideos.get(cacheKey);
+        const usePreCached = preCached && Date.now() - preCached.ts < 60_000 && preCached.videos.length > 0;
+        const videosPromise = usePreCached
+          ? Promise.resolve({ videos: preCached.videos })
+          : invoke<any>('anime_videos', {
+              pkgName: pkgSnap,
+              sourceId: sidSnap,
+              url: ch.url,
+              allHosters: false,
+              forceRefresh: false,
+            });
+        const progressPromise = !resumePosSec && workUrlSnap
+          ? invoke<any>('get_chapter_progress', {
+              contentType: 'anime',
+              sourcePkg: pkgSnap,
+              mangaUrl: workUrlSnap,
+              chapterUrl: ch.url,
+            }).catch(() => null)
+          : Promise.resolve(null);
+        const [, saved, res] = await Promise.all([
+          invoke('mpv_prewarm').catch(() => {}),
+          progressPromise,
+          videosPromise,
+        ]);
         if (myGen !== openSessionGen) return;
-        const vids: any[] = (res?.videos ?? []).filter((v: any) => v?.url);
+        let vids: any[] = ((res as any)?.videos ?? []).filter((v: any) => v?.url);
+        if (vids.length === 0 && retriedAnimeForceRefreshKey !== cacheKey) {
+          retriedAnimeForceRefreshKey = cacheKey;
+          const retryRes: any = await invoke('anime_videos', {
+            pkgName: pkgSnap,
+            sourceId: sidSnap,
+            url: ch.url,
+            allHosters: false,
+            forceRefresh: true,
+          }).catch(() => null);
+          if (myGen !== openSessionGen) return;
+          vids = (retryRes?.videos ?? []).filter((v: any) => v?.url);
+        }
         const playable = vids[0];
         if (!playable) {
           playerModalOpen = false;
@@ -2767,19 +3079,9 @@
           notify('Nenhum servidor de vídeo disponível para este episódio.', 'err');
           return;
         }
-        // Check saved episode progress if caller didn't supply explicit start
         let startSec = resumePosSec;
-        if (!startSec && selectedWork?.url) {
-          const saved = await invoke<any>('get_chapter_progress', {
-            contentType: 'anime',
-            sourcePkg: activeExtPkg,
-            mangaUrl: selectedWork.url,
-            chapterUrl: ch.url,
-          }).catch(() => null);
-          if (myGen !== openSessionGen) return;
-          if (saved?.positionSec && saved.positionSec > 5 && (!saved.durationSec || saved.positionSec / saved.durationSec < 0.92)) {
-            startSec = saved.positionSec;
-          }
+        if (!startSec && saved?.positionSec && saved.positionSec > 5 && (!saved.durationSec || saved.positionSec / saved.durationSec < 0.92)) {
+          startSec = saved.positionSec;
         }
         playerStartSec = startSec;
         playerHeaders = playable.headers || {};
@@ -2787,8 +3089,58 @@
         playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
         playerResolving = false;
         playerOpenUrl = playable.url;
+        // Expand full hoster list in background after playback opens
+        void invoke<any>('anime_videos', {
+          pkgName: pkgSnap,
+          sourceId: sidSnap,
+          url: ch.url,
+          allHosters: true,
+          forceRefresh: false,
+        })
+          .then((allRes) => {
+            if (myGen !== openSessionGen || !playerModalOpen || playerEpisodeUrl !== ch.url) return;
+            const allVids: any[] = (allRes?.videos ?? []).filter((v: any) => v?.url);
+            if (allVids.length === 0) return;
+            const seen = new Set(playerVideoOptions.map((v) => v.url));
+            const merged = [...playerVideoOptions];
+            for (const v of allVids) {
+              if (!seen.has(v.url)) {
+                seen.add(v.url);
+                merged.push({ url: v.url, quality: v.quality, headers: v.headers || {} });
+              }
+            }
+            if (merged.length !== playerVideoOptions.length) {
+              playerVideoOptions = merged;
+            }
+          })
+          .catch(() => {});
       } catch (e) {
         if (myGen !== openSessionGen) return;
+        if (retriedAnimeForceRefreshKey !== cacheKey) {
+          retriedAnimeForceRefreshKey = cacheKey;
+          try {
+            const retryRes: any = await invoke('anime_videos', {
+              pkgName: pkgSnap,
+              sourceId: sidSnap,
+              url: ch.url,
+              allHosters: false,
+              forceRefresh: true,
+            });
+            if (myGen !== openSessionGen) return;
+            const vids: any[] = (retryRes?.videos ?? []).filter((v: any) => v?.url);
+            const playable = vids[0];
+            if (playable) {
+              playerHeaders = playable.headers || {};
+              playerVideoOptions = vids.map((v: any) => ({ url: v.url, quality: v.quality, headers: v.headers || {} }));
+              playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
+              playerResolving = false;
+              playerOpenUrl = playable.url;
+              return;
+            }
+          } catch {
+            if (myGen !== openSessionGen) return;
+          }
+        }
         playerModalOpen = false;
         playerResolving = false;
         notify(typeof e === 'string' ? e : 'Falha ao extrair vídeo do episódio.', 'err');
@@ -2880,9 +3232,9 @@
       coverUrl: h.coverUrl || '',
     };
     if (openDetailsOnly) {
+      pushNavHistory();
       workOriginTab = 'history';
-      activeTab = 'browse';
-      await openWorkDetails(selectedWork, false);
+      await openWorkDetails(selectedWork, false, true);
       return;
     }
     const isLocalPath =
@@ -3037,7 +3389,7 @@
   }
 
   const pageTitle = $derived.by(() => {
-    if (activeTab === 'browse' && activeSourceId && selectedWork) {
+    if (showWorkDetail && selectedWork) {
       return workOriginTab === 'library' ? t.library : workOriginTab === 'history' ? t.history : (activeSourceName || t.browse);
     }
     if (activeTab === 'library') return t.library;
@@ -3069,7 +3421,7 @@
         ...v,
         badge: v.id === 'browse' ? updatesExtensionsFiltered.length : 0,
       }))}
-      active={activeTab === 'browse' && selectedWork ? workOriginTab : activeTab}
+      active={showWorkDetail && selectedWork ? workOriginTab : activeTab}
       position={navPosition}
       layoutStyle={layout}
       hidden={navHidden}
@@ -3078,6 +3430,7 @@
         if (detailsLoading) { ++detailsGen; detailsLoading = false; }
         if (searchLoading) { ++searchGen; searchLoading = false; }
         selectedWork = null;
+        showWorkDetail = false;
         activeSourceId = '';
         if (id === 'browse') {
           browseTab = 'sources';
@@ -3105,18 +3458,13 @@
     <header class="topbar">
       <div class="topbar-inner">
       <div class="topbar-left">
-        {#if activeTab === 'more' && moreSection !== 'root'}
+        {#if (showWorkDetail && selectedWork) || (activeTab === 'more' && moreSection !== 'root') || (activeTab === 'browse' && activeSourceId)}
           <button
             class="icon-btn"
             style="margin-inline-start:-10px"
-            onclick={() => {
-              if (moreSection === 'settings' && settingsCategory !== 'main') {
-                settingsCategory = 'main';
-              } else {
-                moreSection = 'root';
-              }
-            }}
+            onclick={navigateBackContextual}
             title="Voltar"
+            aria-label="Voltar"
           >
             <Icon name="back" size={20} />
           </button>
@@ -3137,14 +3485,14 @@
               <Icon name="layers" size={16} /> <span>Todos</span>
             </button>
           {/if}
-          <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : mediaTab === 'manga'} onclick={() => { mediaTab = 'manga'; if (activeTab === 'updates') updatesMediaFilter = 'manga'; selectedWork = null; activeSourceId = ''; }}>
+          <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : mediaTab === 'manga'} onclick={() => { mediaTab = 'manga'; if (activeTab === 'updates') updatesMediaFilter = 'manga'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
             <Icon name="manga" size={16} /> <span>{t.manga}</span>
           </button>
-          <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; if (activeTab === 'updates') updatesMediaFilter = 'anime'; selectedWork = null; activeSourceId = ''; }}>
+          <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; if (activeTab === 'updates') updatesMediaFilter = 'anime'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
             <Icon name="anime" size={16} /> <span>{t.anime}</span>
           </button>
           {#if !hideNovels}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; if (activeTab === 'updates') updatesMediaFilter = 'novel'; selectedWork = null; activeSourceId = ''; }}>
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; if (activeTab === 'updates') updatesMediaFilter = 'novel'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
               <Icon name="novel" size={16} /> <span>{t.novel}</span>
             </button>
           {/if}
@@ -3207,7 +3555,7 @@
           title="Perfil e Vitrine (Nível {profileLevel})"
           aria-label="Perfil e Vitrine"
           onclick={() => (showShowcaseModal = true)}
-          style="width:36px;height:36px;border-radius:999px;background:linear-gradient(145deg,#7e22ce,#581c87);border:1px solid rgba(251,191,36,0.75);color:#fff;font-weight:800;font-size:0.86rem"
+          style="width:36px;height:36px;flex-shrink:0;border-radius:999px;background:linear-gradient(145deg,#7e22ce,#581c87);border:1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.75);color:#fff;font-weight:800;font-size:0.86rem"
         >{profileAvatarInitial}</button>
       </div>
       </div>
@@ -3215,8 +3563,93 @@
 
     <div class="content-scroll" bind:this={scrollEl} onscroll={handleContentScroll}>
       <div class="nox-page-shell" class:narrow={activeTab === 'history' || activeTab === 'more' || Boolean(selectedWork)}>
+      <!-- === CONTEXTUAL WORK DETAIL (preserves origin tab, category, filters & scroll) === -->
+      {#if showWorkDetail && selectedWork && activeTab !== 'more'}
+        {#if mediaTab === 'manga' && workChapters.length > 0}
+          <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+            <button
+              type="button"
+              class="btn btn-tonal btn-sm"
+              disabled={bulkDownloadBusy}
+              onclick={() => downloadChaptersBulk(nextChaptersToDownload(5))}
+            >
+              <Icon name="download" size={14} /> <span>Baixar próximos 5</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              disabled={bulkDownloadBusy}
+              onclick={() => downloadChaptersBulk([...workChapters].reverse())}
+            >
+              <Icon name="download" size={14} /> <span>Baixar todos ({workChapters.length})</span>
+            </button>
+          </div>
+        {/if}
+        <WorkDetail
+          work={selectedWork}
+          {mediaTab}
+          sourceId={activeSourceId}
+          sourcePkg={activeExtPkg}
+          sourceName={activeSourceName}
+          sourceBaseUrl={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.baseUrl || ''}
+          sourceLang={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.lang || ''}
+          coverSrc={coverDisplaySrc(selectedWork.thumbnailUrl || selectedWork.coverUrl, false)}
+          inLibrary={isInLibrary(selectedWork)}
+          chapters={workChapters}
+          {detailsLoading}
+          {chaptersError}
+          {chapterFilter}
+          {chapterSortAsc}
+          lastReadChapterUrl={historyItems.find((h) => h.mangaUrl === selectedWork.url)?.chapterUrl || ''}
+          onBack={navigateBackContextual}
+          onToggleLibrary={() => toggleFavorite(selectedWork)}
+          onOpenTracker={() => (showTrackerModal = true)}
+          onOpenWebView={() => {
+            const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+            let targetUrl = selectedWork.url || '';
+            if (targetUrl && !/^https?:\/\//i.test(targetUrl) && s?.baseUrl) {
+              targetUrl = s.baseUrl.replace(/\/$/, '') + (targetUrl.startsWith('/') ? targetUrl : '/' + targetUrl);
+            }
+            invoke('open_source_webview', {
+              sourceId: activeSourceId,
+              url: targetUrl || s?.baseUrl || '',
+              title: selectedWork.title || activeSourceName,
+              userAgent: null,
+            }).then(() => notify('WebView da obra aberta.')).catch((e) => notify(typeof e === 'string' ? e : 'URL indisponível.', 'err'));
+          }}
+          onOpenWebViewExternal={() => {
+            const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
+            let targetUrl = selectedWork.url || '';
+            if (targetUrl && !/^https?:\/\//i.test(targetUrl) && s?.baseUrl) {
+              targetUrl = s.baseUrl.replace(/\/$/, '') + (targetUrl.startsWith('/') ? targetUrl : '/' + targetUrl);
+            }
+            invoke('open_external_url', { url: targetUrl || s?.baseUrl || '' }).catch(() => {});
+          }}
+          onOpenChapter={(ch) => openChapter(ch)}
+          onDownloadChapter={(ch) => downloadChapterNow(ch)}
+          onUploadTelegramCloud={(ch) => {
+            const lp = ch?.localPath;
+            if (!lp) { notify('Baixe este item antes de enviar para o Telegram Cloud.', 'err'); return; }
+            invoke('telegram_cloud_enqueue_upload', {
+              mediaType: mediaTab.toUpperCase(),
+              workTitle: selectedWork?.title || 'Obra',
+              itemName: ch?.name || 'Capítulo',
+              variant: 'ORIGINAL',
+              localPath: lp,
+              deleteLocalAfterVerify: false,
+              translationPending: false,
+            })
+              .then(() => notify('Enviado para o Telegram Cloud!', 'ok'))
+              .catch((err) => notify(`Telegram Cloud: ${String(err)}`, 'err'));
+          }}
+          onRefresh={() => openWorkDetails(selectedWork, true)}
+          onFilterChange={(v) => (chapterFilter = v)}
+          onToggleSort={() => (chapterSortAsc = !chapterSortAsc)}
+          onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
+        />
+
       <!-- === LIBRARY === -->
-      {#if activeTab === 'library'}
+      {:else if activeTab === 'library'}
         {#if libPullPx > 12 || libRefreshing}
           <div style="display:flex;justify-content:center;padding:4px 0 8px">
             <span class="chip" style="display:inline-flex;align-items:center;gap:8px;pointer-events:none;border-color:rgba(147,51,234,0.45)">
@@ -3278,22 +3711,7 @@
           <div class="chapter-list">
             {#each filteredLibrary.slice(0, visibleLibCount) as item (item.stableId)}
               {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
-              <button class="chapter-row history-clickable" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => {
-                pushNavHistory();
-                const itemMedia = item.contentType || mediaTab || 'manga';
-                const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
-                if (matchExt) {
-                  activeExtPkg = matchExt.pkgName;
-                  activeSourceId = String(item.sourceId);
-                  activeSourceName = matchExt.sources.find((s) => String(s.id) === String(item.sourceId))?.name || matchExt.name;
-                } else {
-                  activeSourceId = String(item.sourceId || 'local');
-                }
-                workOriginTab = 'library';
-                selectedWork = item;
-                activeTab = 'browse';
-                if (matchExt) openWorkDetails(item);
-              }}>
+              <button class="chapter-row history-clickable" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => openLibraryWork(item)}>
                 <div style="width:42px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
                   {#if libSrc}<img src={libSrc} alt={item.title} style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />{:else}{item.title.slice(0, 1).toUpperCase()}{/if}
                 </div>
@@ -3321,22 +3739,7 @@
           >
             {#snippet children(item)}
               {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
-              <button class="media-card" style="width:100%;height:100%" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => {
-                pushNavHistory();
-                const itemMedia = item.contentType || mediaTab || 'manga';
-                const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
-                if (matchExt) {
-                  activeExtPkg = matchExt.pkgName;
-                  activeSourceId = String(item.sourceId);
-                  activeSourceName = matchExt.sources.find((s) => String(s.id) === String(item.sourceId))?.name || matchExt.name;
-                } else {
-                  activeSourceId = String(item.sourceId || 'local');
-                }
-                workOriginTab = 'library';
-                selectedWork = item;
-                activeTab = 'browse';
-                if (matchExt) openWorkDetails(item);
-              }}>
+              <button class="media-card" style="width:100%;height:100%" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => openLibraryWork(item)}>
                 <div class="cover-wrap">
                   {#if libSrc}
                     <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />
@@ -3509,94 +3912,10 @@
           </div>
         {/if}
 
-        {#if activeSourceId && selectedWork}
-          {#if mediaTab === 'manga' && workChapters.length > 0}
-            <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;margin-bottom:8px">
-              <button
-                type="button"
-                class="btn btn-tonal btn-sm"
-                disabled={bulkDownloadBusy}
-                onclick={() => downloadChaptersBulk(nextChaptersToDownload(5))}
-              >
-                <Icon name="download" size={14} /> <span>Baixar próximos 5</span>
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost btn-sm"
-                disabled={bulkDownloadBusy}
-                onclick={() => downloadChaptersBulk([...workChapters].reverse())}
-              >
-                <Icon name="download" size={14} /> <span>Baixar todos ({workChapters.length})</span>
-              </button>
-            </div>
-          {/if}
-          <WorkDetail
-            work={selectedWork}
-            {mediaTab}
-            sourceId={activeSourceId}
-            sourcePkg={activeExtPkg}
-            sourceName={activeSourceName}
-            sourceBaseUrl={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.baseUrl || ''}
-            sourceLang={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.lang || ''}
-            coverSrc={coverDisplaySrc(selectedWork.thumbnailUrl || selectedWork.coverUrl, false)}
-            inLibrary={isInLibrary(selectedWork)}
-            chapters={workChapters}
-            {detailsLoading}
-            {chaptersError}
-            {chapterFilter}
-            {chapterSortAsc}
-            lastReadChapterUrl={historyItems.find((h) => h.mangaUrl === selectedWork.url)?.chapterUrl || ''}
-            onBack={() => (selectedWork = null)}
-            onToggleLibrary={() => toggleFavorite(selectedWork)}
-            onOpenTracker={() => (showTrackerModal = true)}
-            onOpenWebView={() => {
-              const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
-              let targetUrl = selectedWork.url || '';
-              if (targetUrl && !/^https?:\/\//i.test(targetUrl) && s?.baseUrl) {
-                targetUrl = s.baseUrl.replace(/\/$/, '') + (targetUrl.startsWith('/') ? targetUrl : '/' + targetUrl);
-              }
-              invoke('open_source_webview', {
-                sourceId: activeSourceId,
-                url: targetUrl || s?.baseUrl || '',
-                title: selectedWork.title || activeSourceName,
-                userAgent: null,
-              }).then(() => notify('WebView da obra aberta.')).catch((e) => notify(typeof e === 'string' ? e : 'URL indisponível.', 'err'));
-            }}
-            onOpenWebViewExternal={() => {
-              const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
-              let targetUrl = selectedWork.url || '';
-              if (targetUrl && !/^https?:\/\//i.test(targetUrl) && s?.baseUrl) {
-                targetUrl = s.baseUrl.replace(/\/$/, '') + (targetUrl.startsWith('/') ? targetUrl : '/' + targetUrl);
-              }
-              invoke('open_external_url', { url: targetUrl || s?.baseUrl || '' }).catch(() => {});
-            }}
-            onOpenChapter={(ch) => openChapter(ch)}
-            onDownloadChapter={(ch) => downloadChapterNow(ch)}
-            onUploadTelegramCloud={(ch) => {
-              const lp = ch?.localPath;
-              if (!lp) { notify('Baixe este item antes de enviar para o Telegram Cloud.', 'err'); return; }
-              invoke('telegram_cloud_enqueue_upload', {
-                mediaType: mediaTab.toUpperCase(),
-                workTitle: selectedWork?.title || 'Obra',
-                itemName: ch?.name || 'Capítulo',
-                variant: 'ORIGINAL',
-                localPath: lp,
-                deleteLocalAfterVerify: false,
-                translationPending: false,
-              })
-                .then(() => notify('Enviado para o Telegram Cloud!', 'ok'))
-                .catch((err) => notify(`Telegram Cloud: ${String(err)}`, 'err'));
-            }}
-            onRefresh={() => openWorkDetails(selectedWork, true)}
-            onFilterChange={(v) => (chapterFilter = v)}
-            onToggleSort={() => (chapterSortAsc = !chapterSortAsc)}
-            onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
-          />
-
-        {:else if activeSourceId}
+        {#if activeSourceId}
           <!-- Source search results -->
           <div class="toolbar-row">
-            <button class="btn btn-ghost btn-sm" onclick={() => (activeSourceId = '')}>
+            <button class="btn btn-ghost btn-sm" onclick={navigateBackContextual}>
               <Icon name="back" size={18} /> <span>{activeSourceName}</span>
             </button>
             <div class="search-box">
@@ -3740,7 +4059,24 @@
               <Icon name="search" size={18} />
               <input type="text" placeholder={t.searchSources} bind:value={srcSearch} />
             </div>
+            <button type="button" class="btn btn-tonal toolbar-compact-btn" disabled={sourceHealthBusy} onclick={checkSourcesHealth} title="Verificar saúde das fontes" aria-label="Verificar saúde das fontes">
+              <Icon name={sourceHealthBusy ? 'refresh' : 'shield'} size={16} />
+              <span class="toolbar-label">{sourceHealthBusy ? 'Verificando...' : 'Verificar saúde das fontes'}</span>
+            </button>
           </div>
+          {#if sourceHealthSummary}
+            <div class="surface-card source-health-bar" class:ok={sourceHealthSummary.ok} class:warn={!sourceHealthSummary.ok}>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:0.86rem;font-weight:650">{sourceHealthSummary.text}</div>
+                {#if sourceHealthSummary.details}
+                  <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px;word-break:break-word">{sourceHealthSummary.details}</div>
+                {/if}
+              </div>
+              <button type="button" class="icon-btn" aria-label="Fechar resumo" onclick={() => (sourceHealthSummary = null)}>
+                <Icon name="close" size={15} />
+              </button>
+            </div>
+          {/if}
 
           {#if installedSourcesList.length === 0 && !srcSearch.trim()}
             <div class="ext-grid" style="margin-bottom:14px">
@@ -3806,9 +4142,13 @@
                 </button>
               {/if}
             </div>
-            <button class="btn btn-tonal" onclick={() => (showLangFilterModal = true)}>
+            <button class="btn btn-tonal toolbar-compact-btn" onclick={() => (showLangFilterModal = true)} title={t.selectedLanguages} aria-label={t.selectedLanguages}>
               <Icon name="globe" size={16} />
-              <span>{enabledExtLangs.map(langBadge).join(' · ')}</span>
+              <span class="toolbar-label">{enabledExtLangs.map(langBadge).join(' · ')}</span>
+            </button>
+            <button type="button" class="btn btn-tonal toolbar-compact-btn" disabled={sourceHealthBusy} onclick={checkSourcesHealth} title="Verificar saúde das fontes" aria-label="Verificar saúde das fontes">
+              <Icon name={sourceHealthBusy ? 'refresh' : 'shield'} size={16} />
+              <span class="toolbar-label">{sourceHealthBusy ? 'Verificando...' : 'Verificar saúde das fontes'}</span>
             </button>
             {#if allExtensionsForMedia.length > 0 || installed.length > 0}
               <button class="btn btn-primary" onclick={() => (showRepoModal = true)}>
@@ -3816,6 +4156,19 @@
               </button>
             {/if}
           </div>
+          {#if sourceHealthSummary}
+            <div class="surface-card source-health-bar" class:ok={sourceHealthSummary.ok} class:warn={!sourceHealthSummary.ok}>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:0.86rem;font-weight:650">{sourceHealthSummary.text}</div>
+                {#if sourceHealthSummary.details}
+                  <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px;word-break:break-word">{sourceHealthSummary.details}</div>
+                {/if}
+              </div>
+              <button type="button" class="icon-btn" aria-label="Fechar resumo" onclick={() => (sourceHealthSummary = null)}>
+                <Icon name="close" size={15} />
+              </button>
+            </div>
+          {/if}
 
           <!-- External audiovisual ecosystems (strictly inside Anime -> Extensions, clean & discreet!) -->
           {#if mediaTab === 'anime' && externalRepos.length > 0}
@@ -4029,22 +4382,26 @@
           {/if}
 
         {:else if browseTab === 'feed'}
-          <div class="empty-state" style="min-height:260px">
-            <div class="empty-icon-ring"><Icon name="rss" size={32} /></div>
-            <h3>{t.feed}</h3>
-            {#if showSavedSearches && savedSearches.length > 0}
-              <p>Suas pesquisas salvas aparecerão aqui.</p>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
-                {#each savedSearches as ss (ss.id)}
-                  <button type="button" class="chip" onclick={() => applySavedSearchEntry(ss)}>{ss.name || ss.query} ({ss.sourceName})</button>
-                {/each}
-              </div>
-            {:else if !showSavedSearches}
-              <p>Pesquisas anteriores ocultadas (seus dados continuam preservados).</p>
-            {:else}
-              <p>Nenhuma pesquisa salva ainda. Adicione fontes para acompanhar novidades no Feed.</p>
-            {/if}
-          </div>
+          <FeedView
+            activeMedia={mediaTab}
+            installedExtensions={installedForMedia}
+            libraryUrls={libraryUrlsSet}
+            onOpenWork={(item) => {
+              pushNavHistory();
+              workOriginTab = 'browse';
+              mediaTab = item.mediaType;
+              activeExtPkg = item.pkgName;
+              activeSourceId = String(item.sourceId);
+              activeSourceName = resolveSourceName(item.sourceId, item.mediaType);
+              openWorkDetails({
+                url: item.url,
+                title: item.title,
+                thumbnailUrl: item.thumbnailUrl || '',
+                coverUrl: item.thumbnailUrl || '',
+              }, false, true);
+            }}
+            onOpenBrowseSources={() => (browseTab = 'sources')}
+          />
         {/if}
 
       <!-- === MORE === -->
@@ -4056,6 +4413,20 @@
               <div style="font-size:1.35rem;font-weight:800;letter-spacing:-0.01em">Project Nox</div>
               <span class="more-ver-pill">v{appInfo.version}</span>
             </div>
+
+            <!-- Direct access to Profile Showcase (08_perfil_vitrine) -->
+            <div class="more-group-card">
+              <button class="pref-row highlight" onclick={() => (showShowcaseModal = true)}>
+                <span class="pref-icon"><Icon name="user" size={24} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">Perfil e Vitrine</span>
+                  <span class="pref-sub">Nível {profileLevel} · Conquistas, estatísticas e personalização</span>
+                </span>
+                <Icon name="forward" size={18} />
+              </button>
+            </div>
+
+            <div class="pref-divider"></div>
 
             <!-- Group 1: Quick Modes (exact Android v0.4.0 switches) -->
             <div class="more-group-card">
@@ -4648,8 +5019,10 @@
       episodes={playerEpisodes}
       currentEpisodeUrl={playerEpisodeUrl}
       onSelectEpisode={(ep) => openChapter(ep, 0, 0)}
+      onPreResolveNext={preResolveNextAnimeEpisode}
       onCancelLoad={() => {
         cancelActiveChapterOpen('anime_videos');
+        retriedAnimeForceRefreshKey = '';
         playerModalOpen = false;
         playerResolving = false;
         playerOpenUrl = '';
@@ -4700,6 +5073,7 @@
       }}
       onClose={() => {
         cancelActiveChapterOpen('anime_videos');
+        retriedAnimeForceRefreshKey = '';
         playerModalOpen = false;
         playerResolving = false;
         playerOpenUrl = '';
@@ -4837,9 +5211,7 @@
         <button type="button" class="btn btn-primary" onclick={() => {
           const item = libCtxItem!;
           libCtxItem = null;
-          const matchExt = installed.find((ex) => (ex.mediaType || 'manga') === (item.contentType || 'manga') && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
-          if (matchExt) { activeExtPkg = matchExt.pkgName; activeSourceId = String(item.sourceId); activeSourceName = resolveSourceName(item.sourceId, item.contentType); }
-          selectedWork = item; activeTab = 'browse'; if (matchExt) openWorkDetails(item);
+          openLibraryWork(item);
         }}>Abrir detalhes</button>
         <button type="button" class="btn btn-tonal" onclick={() => { const it = libCtxItem!; libCtxItem = null; startMigrateForWork(it); }}>Migrar de fonte</button>
         <button type="button" class="btn btn-tonal" onclick={() => { libCtxItem = null; openDuplicatesScan(); }}>Buscar duplicados</button>
@@ -5259,4 +5631,74 @@
       <button class="icon-btn" style="width:24px;height:24px" onclick={() => (toastMsg = '')}><Icon name="close" size={14} /></button>
     </div>
   {/if}
+
+  <AchievementUnlockBanner />
 </div>
+
+<style>
+  /* R8: Dock clearance in Explorar (04_explorar) & safe layout at 1120x760@175% (~640x434 logical px) */
+  :global(.app.navpos-bottom_floating .content-scroll) {
+    padding-bottom: clamp(164px, 18vh, 212px);
+  }
+  .source-health-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    border-color: var(--outline-variant);
+  }
+  .source-health-bar.ok {
+    border-color: rgba(52, 211, 153, 0.45);
+  }
+  .source-health-bar.warn {
+    border-color: rgba(var(--accent-rgb, 251, 191, 36), 0.55);
+  }
+  :global(.main-col.compact-ui .nox-page-shell) {
+    min-width: 0;
+    overflow-x: hidden;
+  }
+  :global(.main-col.compact-ui .topbar) {
+    padding: 10px 14px 6px;
+  }
+  :global(.main-col.compact-ui .topbar-inner) {
+    min-width: 0;
+    gap: 8px;
+  }
+  :global(.main-col.compact-ui .topbar-inner .media-switch) {
+    width: fit-content;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  :global(.main-col.compact-ui .subtabs-bar) {
+    max-width: 100%;
+    justify-content: center;
+  }
+  :global(.main-col.compact-ui .toolbar-row) {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  :global(.main-col.compact-ui .ext-grid) {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  }
+  :global(.main-col.compact-ui .media-grid) {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 124px), 1fr));
+  }
+  @media (max-width: 820px) {
+    :global(.topbar) {
+      padding: 10px 14px 6px;
+    }
+    :global(.ext-grid) {
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+    }
+    :global(.media-grid) {
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 124px), 1fr));
+    }
+  }
+  @media (max-height: 520px) {
+    :global(.app.navpos-bottom_floating .content-scroll) {
+      padding-bottom: 120px;
+    }
+  }
+</style>

@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import eu.kanade.presentation.theme.LocalNoxSecondaryAccent
+import eu.kanade.presentation.theme.pickReadableForeground
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_ok
@@ -56,8 +58,6 @@ import tachiyomi.i18n.ext_install_all_done_title
 import tachiyomi.i18n.ext_install_all_progress
 import tachiyomi.i18n.ext_install_all_summary
 import tachiyomi.presentation.core.i18n.stringResource
-
-private val NoxAccentYellow = Color(0xFFFACC15)
 
 data class BatchInstallProgress(
     val total: Int,
@@ -114,6 +114,8 @@ fun BatchInstallLanguageSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val secondaryAccent = LocalNoxSecondaryAccent.current
+    val onSecondaryAccent = pickReadableForeground(secondaryAccent)
     var selectedLanguages by remember(languageGroups) {
         mutableStateOf(
             if (languageGroups.size == 1) {
@@ -190,7 +192,7 @@ fun BatchInstallLanguageSheet(
                         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
                     },
                     border = if (allSelected) {
-                        BorderStroke(1.dp, NoxAccentYellow.copy(alpha = 0.6f))
+                        BorderStroke(1.dp, secondaryAccent.copy(alpha = 0.6f))
                     } else {
                         null
                     },
@@ -205,8 +207,8 @@ fun BatchInstallLanguageSheet(
                             checked = allSelected,
                             onCheckedChange = null,
                             colors = CheckboxDefaults.colors(
-                                checkedColor = NoxAccentYellow,
-                                checkmarkColor = Color(0xFF140F00),
+                                checkedColor = secondaryAccent,
+                                checkmarkColor = onSecondaryAccent,
                             ),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -255,8 +257,8 @@ fun BatchInstallLanguageSheet(
                                 checked = checked,
                                 onCheckedChange = null,
                                 colors = CheckboxDefaults.colors(
-                                    checkedColor = NoxAccentYellow,
-                                    checkmarkColor = Color(0xFF140F00),
+                                    checkedColor = secondaryAccent,
+                                    checkmarkColor = onSecondaryAccent,
                                 ),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -271,7 +273,7 @@ fun BatchInstallLanguageSheet(
                             Text(
                                 text = stringResource(MR.strings.ext_batch_install_lang_count, group.count),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (checked) NoxAccentYellow else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (checked) secondaryAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -296,8 +298,8 @@ fun BatchInstallLanguageSheet(
                         },
                         enabled = selectedCount > 0,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = NoxAccentYellow,
-                            contentColor = Color(0xFF140F00),
+                            containerColor = secondaryAccent,
+                            contentColor = onSecondaryAccent,
                         ),
                         shape = RoundedCornerShape(12.dp),
                     ) {
@@ -318,6 +320,7 @@ fun BatchInstallProgressBanner(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val secondaryAccent = LocalNoxSecondaryAccent.current
     val fraction = (progress.completed + progress.failed).toFloat() / progress.total.coerceAtLeast(1)
     Surface(
         modifier = modifier
@@ -325,7 +328,7 @@ fun BatchInstallProgressBanner(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, NoxAccentYellow.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, secondaryAccent.copy(alpha = 0.55f)),
     ) {
         Column(
             modifier = Modifier
@@ -347,7 +350,7 @@ fun BatchInstallProgressBanner(
                         ),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = NoxAccentYellow,
+                        color = secondaryAccent,
                     )
                     if (progress.currentName.isNotBlank()) {
                         Text(
@@ -361,7 +364,7 @@ fun BatchInstallProgressBanner(
                 }
                 TextButton(
                     onClick = onCancel,
-                    colors = ButtonDefaults.textButtonColors(contentColor = NoxAccentYellow),
+                    colors = ButtonDefaults.textButtonColors(contentColor = secondaryAccent),
                 ) {
                     Text(text = stringResource(MR.strings.action_cancel))
                 }
@@ -369,7 +372,7 @@ fun BatchInstallProgressBanner(
             LinearProgressIndicator(
                 progress = { fraction.coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth(),
-                color = NoxAccentYellow,
+                color = secondaryAccent,
                 trackColor = MaterialTheme.colorScheme.primaryContainer,
             )
         }
@@ -382,6 +385,7 @@ fun BatchInstallSummaryDialog(
     onRetryFailed: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val secondaryAccent = LocalNoxSecondaryAccent.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = stringResource(MR.strings.ext_install_all_done_title)) },
@@ -397,7 +401,7 @@ fun BatchInstallSummaryDialog(
         confirmButton = {
             TextButton(
                 onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = NoxAccentYellow),
+                colors = ButtonDefaults.textButtonColors(contentColor = secondaryAccent),
             ) {
                 Text(text = stringResource(MR.strings.action_ok))
             }
@@ -409,7 +413,7 @@ fun BatchInstallSummaryDialog(
                         onRetryFailed()
                         onDismiss()
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = NoxAccentYellow),
+                    colors = ButtonDefaults.textButtonColors(contentColor = secondaryAccent),
                 ) {
                     Text(text = stringResource(MR.strings.ext_batch_install_retry))
                 }

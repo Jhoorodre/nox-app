@@ -20,9 +20,12 @@ const MAX_COVER_RAM_BYTES: usize = 64 * 1024 * 1024;
 const MAX_THUMB_RAM_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PAGE_RAM_BYTES: usize = 128 * 1024 * 1024;
 const MAX_ITEM_BYTES: usize = 20 * 1024 * 1024;
-const MAX_CONCURRENT_FETCHES: usize = 6;
-const THUMB_MAX_WIDTH: u32 = 640;
-const THUMB_JPEG_QUALITY: u8 = 92;
+const MAX_CONCURRENT_FETCHES: usize = 12;
+const THUMB_MAX_WIDTH: u32 = 720;
+const THUMB_JPEG_QUALITY: u8 = 94;
+const THUMB_SKIP_REENCODE_MAX_WIDTH: u32 = 960;
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+const NEG_CACHE_TTL_SECS: u64 = 300;
 const THUMBS_DIR_NAME: &str = "thumbs_v2";
 
 pub const SWR_CATEGORIES: [&str; 17] = [
@@ -159,6 +162,7 @@ pub struct GlobalCacheManager {
     pages_lru: Mutex<RamLru>,
     metrics: Mutex<CacheMetrics>,
     in_flight: Mutex<HashMap<String, Arc<Notify>>>,
+    negative_cache: Mutex<HashMap<String, std::time::Instant>>,
     fetch_sem: Arc<Semaphore>,
 }
 
@@ -182,8 +186,70 @@ impl GlobalCacheManager {
                 ..Default::default()
             }),
             in_flight: Mutex::new(HashMap::new()),
+            negative_cache: Mutex::new(HashMap::new()),
             fetch_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
         }
+    }
+
+    pub fn is_negatively_cached(&self, bucket: &str, key: &str) -> bool {
+        let fk = format!("{bucket}:{key}");
+        if let Ok(mut neg) = self.negative_cache.lock() {
+            if let Some(exp) = neg.get(&fk).copied() {
+                if std::time::Instant::now() < exp {
+                    return true;
+                }
+                neg.remove(&fk);
+            }
+        }
+        false
+    }
+
+    pub fn mark_negative(&self, bucket: &str, key: &str) {
+        let fk = format!("{bucket}:{key}");
+        if let Ok(mut neg) = self.negative_cache.lock() {
+            neg.insert(fk, std::time::Instant::now() + std::time::Duration::from_secs(NEG_CACHE_TTL_SECS));
+        }
+    }
+
+    pub fn clear_negative(&self, bucket: &str, key: &str) {
+        let fk = format!("{bucket}:{key}");
+        if let Ok(mut neg) = self.negative_cache.lock() {
+            neg.remove(&fk);
+        }
+    }
+
+    pub fn image_dimensions_header(bytes: &[u8]) -> Option<(u32, u32)> {
+        image::ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
+    }
+
+    pub fn cover_dimensions(&self, key: &str) -> Option<(u32, u32)> {
+        let blob = self.get_sync("covers", key)?;
+        Self::image_dimensions_header(&blob.bytes)
+    }
+
+    /// Saves `bytes` as the original cover ONLY if no higher-resolution cover already exists.
+    /// Returns `true` if stored/upgraded, `false` if an equal or higher-resolution cover was preserved.
+    pub fn put_cover_if_higher_res(&self, key: &str, mime: &str, bytes: &[u8]) -> Result<bool, String> {
+        let new_dims = Self::image_dimensions_header(bytes);
+        if let Some((nw, nh)) = new_dims {
+            if (nw as u64) * (nh as u64) > MAX_IMAGE_PIXELS {
+                return Err(format!("Imagem excede limite seguro de 40 MP ({nw}x{nh})"));
+            }
+        }
+        if let Some((ow, oh)) = self.cover_dimensions(key) {
+            let old_area = (ow as u64) * (oh as u64);
+            let new_area = new_dims.map(|(w, h)| (w as u64) * (h as u64)).unwrap_or(0);
+            if new_area <= old_area {
+                return Ok(false);
+            }
+        }
+        self.clear_negative("covers", key);
+        self.put_cover_with_thumb(key, mime, bytes)?;
+        Ok(true)
     }
 
     pub fn hash_key(namespace: &str, raw: &str) -> String {
@@ -407,6 +473,9 @@ impl GlobalCacheManager {
         if let Some(hit) = self.get_sync(bucket, key) {
             return Ok(hit);
         }
+        if self.is_negatively_cached(bucket, key) {
+            return Err("Recurso temporariamente indisponível (cache negativo 5m)".into());
+        }
         let flight_key = format!("{bucket}:{key}");
         let (notify, is_leader) = {
             let mut map = self.in_flight.lock().map_err(|_| "Cache lock poisoned")?;
@@ -445,13 +514,44 @@ impl GlobalCacheManager {
             if let Some(hit) = self.get_sync(bucket, key) {
                 return Ok(hit);
             }
-            let blob = fetcher().await?;
+            let blob = match fetcher().await {
+                Ok(b) => {
+                    self.clear_negative(bucket, key);
+                    b
+                }
+                Err(e) => {
+                    if e.contains("HTTP 404") || e.contains("HTTP 410") {
+                        self.mark_negative(bucket, key);
+                    }
+                    return Err(e);
+                }
+            };
             if bucket == "covers" {
                 if blob.bytes.is_empty() || blob.bytes.len() > MAX_ITEM_BYTES {
                     return Err("Imagem de capa vazia ou excede limite de tamanho".into());
                 }
-                self.put_cover_with_thumb(key, &blob.mime, &blob.bytes)
+                self.put_sync("covers", key, &blob.mime, &blob.bytes)
                     .map_err(|e| format!("Falha persistindo capa: {e}"))?;
+                let root = self.root.clone();
+                let key_bg = key.to_string();
+                let mime_bg = blob.mime.clone();
+                let bytes_bg = blob.bytes.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (thumb_mime, thumb_bytes) = make_thumbnail(&bytes_bg, &mime_bg, THUMB_MAX_WIDTH);
+                    let dir = root.join(THUMBS_DIR_NAME);
+                    if std::fs::create_dir_all(&dir).is_ok() {
+                        let data_path = dir.join(format!("{key_bg}.bin"));
+                        let mime_path = dir.join(format!("{key_bg}.mime"));
+                        let tmp_path = dir.join(format!("{key_bg}.{}.thumb.tmp", std::process::id()));
+                        if std::fs::write(&tmp_path, &thumb_bytes).is_ok() {
+                            if std::fs::rename(&tmp_path, &data_path).is_ok() {
+                                let _ = std::fs::write(&mime_path, thumb_mime.as_bytes());
+                            } else {
+                                let _ = std::fs::remove_file(&tmp_path);
+                            }
+                        }
+                    }
+                });
             } else {
                 let _ = self.put_sync(bucket, key, &blob.mime, &blob.bytes);
             }
@@ -575,6 +675,15 @@ fn make_thumbnail(bytes: &[u8], fallback_mime: &str, max_width: u32) -> (String,
     } else {
         fallback_mime.to_string()
     };
+    let Ok(dims) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .and_then(|r| r.into_dimensions().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+    else {
+        return (resolved_fallback, bytes.to_vec());
+    };
+    if (dims.0 as u64) * (dims.1 as u64) > MAX_IMAGE_PIXELS || dims.0 <= THUMB_SKIP_REENCODE_MAX_WIDTH.max(max_width) {
+        return (resolved_fallback, bytes.to_vec());
+    }
     let Ok(img) = image::load_from_memory(bytes) else {
         return (resolved_fallback, bytes.to_vec());
     };
@@ -689,11 +798,11 @@ mod tests {
     }
 
     #[test]
-    fn put_cover_with_thumb_downscales_to_640px_in_thumbs_v2_and_tracks_swr_categories() {
+    fn put_cover_with_thumb_downscales_to_720px_in_thumbs_v2_and_tracks_swr_categories() {
         let tmp = TempDir::new().unwrap();
         let cache = GlobalCacheManager::new(tmp.path());
         let mut buf = Cursor::new(Vec::new());
-        let img = RgbImage::from_fn(800, 1200, |x, y| Rgb([(x % 255) as u8, (y % 255) as u8, 120]));
+        let img = RgbImage::from_fn(1200, 1800, |x, y| Rgb([(x % 255) as u8, (y % 255) as u8, 120]));
         img.write_to(&mut buf, ImageFormat::Png).unwrap();
         let raw = buf.into_inner();
         let key = GlobalCacheManager::hash_key("src", "big_cover");
@@ -701,8 +810,15 @@ mod tests {
         let thumb = cache.get_sync("thumbs", &key).unwrap();
         assert_eq!(thumb.mime, "image/jpeg");
         let decoded = image::load_from_memory(&thumb.bytes).unwrap();
-        assert_eq!(decoded.width(), 640, "expected 640px thumb, got {}", decoded.width());
-        assert_eq!(decoded.height(), 960);
+        assert_eq!(decoded.width(), THUMB_MAX_WIDTH, "expected {}px thumb, got {}", THUMB_MAX_WIDTH, decoded.width());
+        assert_eq!(decoded.height(), 1080);
+        // Never downgrade a high-res cover with a lower-res one
+        let mut low_buf = Cursor::new(Vec::new());
+        RgbImage::from_fn(400, 600, |x, y| Rgb([(x % 255) as u8, (y % 255) as u8, 40]))
+            .write_to(&mut low_buf, ImageFormat::Png)
+            .unwrap();
+        assert!(!cache.put_cover_if_higher_res(&key, "image/png", &low_buf.into_inner()).unwrap());
+        assert_eq!(cache.cover_dimensions(&key), Some((1200, 1800)));
         assert!(tmp.path().join("cache").join("thumbs_v2").join(format!("{key}.bin")).is_file());
         assert!(!tmp.path().join("cache").join("thumbs").exists());
         cache.record_category_event("work_details", true, false, 1024);
@@ -720,11 +836,11 @@ mod tests {
     fn make_thumbnail_lanczos3_q92_preserves_png_alpha_and_color_fidelity() {
         use image::{Rgba, RgbaImage};
 
-        // 1. Alpha PNG stays PNG with transparency preserved and <= 640px width.
-        let alpha_src = RgbaImage::from_fn(900, 900, |x, y| {
-            if x < 120 && y < 120 {
+        // 1. Alpha PNG stays PNG with transparency preserved and <= THUMB_MAX_WIDTH width.
+        let alpha_src = RgbaImage::from_fn(1200, 1200, |x, y| {
+            if x < 160 && y < 160 {
                 Rgba([0, 0, 0, 0])
-            } else if x < 450 {
+            } else if x < 600 {
                 Rgba([210, 65, 90, 128])
             } else {
                 Rgba([45, 130, 195, 255])
@@ -736,13 +852,13 @@ mod tests {
         assert_eq!(alpha_mime, "image/png");
         let alpha_decoded = image::load_from_memory(&alpha_bytes).unwrap();
         assert!(alpha_decoded.color().has_alpha(), "alpha channel must be preserved");
-        assert_eq!(alpha_decoded.width(), 640);
-        assert_eq!(alpha_decoded.height(), 640);
+        assert_eq!(alpha_decoded.width(), THUMB_MAX_WIDTH);
+        assert_eq!(alpha_decoded.height(), THUMB_MAX_WIDTH);
         let alpha_rgba = alpha_decoded.to_rgba8();
         assert!(alpha_rgba.get_pixel(10, 10)[3] < 10, "transparent corner must stay transparent");
-        assert!(alpha_rgba.get_pixel(600, 600)[3] > 245, "opaque area must stay opaque");
+        assert!(alpha_rgba.get_pixel(700, 700)[3] > 245, "opaque area must stay opaque");
 
-        // 2. Opaque sRGB image uses Lanczos3 JPEG Q92 with negligible RGB & saturation drift.
+        // 2. Opaque sRGB image uses Lanczos3 JPEG Q94 with negligible RGB & saturation drift.
         let palette = [
             [218u8, 178, 152],
             [32, 54, 102],
@@ -753,11 +869,11 @@ mod tests {
             [28, 28, 34],
             [205, 155, 62],
         ];
-        let rgb_src = RgbImage::from_fn(960, 1280, |x, y| {
-            let col = (x / 240).min(3);
-            let row = (y / 640).min(1);
+        let rgb_src = RgbImage::from_fn(1200, 1600, |x, y| {
+            let col = (x / 300).min(3);
+            let row = (y / 800).min(1);
             let base = palette[(row * 4 + col) as usize];
-            let grad = ((x % 240) as f32 / 240.0 * 16.0 - 8.0) as i16;
+            let grad = ((x % 300) as f32 / 300.0 * 16.0 - 8.0) as i16;
             Rgb([
                 (base[0] as i16 + grad).clamp(0, 255) as u8,
                 (base[1] as i16 + grad).clamp(0, 255) as u8,
@@ -770,8 +886,8 @@ mod tests {
         assert_eq!(jpg_mime, "image/jpeg");
         assert_eq!(&jpg_bytes[0..3], &[0xFF, 0xD8, 0xFF]);
         let jpg_decoded = image::load_from_memory(&jpg_bytes).unwrap().to_rgb8();
-        assert_eq!(jpg_decoded.width(), 640);
-        assert!(jpg_decoded.height() <= 1280);
+        assert_eq!(jpg_decoded.width(), THUMB_MAX_WIDTH);
+        assert!(jpg_decoded.height() <= 1600);
 
         let reference = image::DynamicImage::ImageRgb8(rgb_src)
             .resize(THUMB_MAX_WIDTH, (THUMB_MAX_WIDTH * 2).max(1), FilterType::Lanczos3)
@@ -816,7 +932,7 @@ mod tests {
     fn get_or_make_thumb_sync_generates_and_caches_lazily() {
         let tmp = tempfile::TempDir::new().unwrap();
         let mgr = GlobalCacheManager::new(tmp.path());
-        let img = image::RgbImage::from_fn(900, 1200, |x, y| {
+        let img = image::RgbImage::from_fn(1200, 1800, |x, y| {
             image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
         });
         let mut buf = Vec::new();

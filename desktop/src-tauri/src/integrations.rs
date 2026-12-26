@@ -590,7 +590,34 @@ pub fn send_discord_ipc_if_available(
     #[cfg(unix)]
     {
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-        return send_discord_ipc_in_dir(Path::new(&runtime), app_id, payload);
+        let rt_path = Path::new(&runtime);
+        let search_dirs = [
+            rt_path.to_path_buf(),
+            rt_path.join("app/com.discordapp.Discord"),
+            rt_path.join("app/com.discordapp.DiscordPTB"),
+            rt_path.join("app/com.discordapp.DiscordCanary"),
+            rt_path.join("snap.discord"),
+            rt_path.join("snap.discord-ptb"),
+            rt_path.join("snap.discord-canary"),
+            Path::new("/tmp").to_path_buf(),
+        ];
+        let mut fallback: Option<SanitizedDiscordActivity> = None;
+        for dir in &search_dirs {
+            if !dir.is_dir() {
+                continue;
+            }
+            let res = send_discord_ipc_in_dir(dir, app_id, payload)?;
+            if res.ipc_available {
+                return Ok(res);
+            }
+            fallback = Some(res);
+        }
+        return Ok(fallback.unwrap_or_else(|| {
+            let mut safe = sanitize_discord_activity(payload);
+            safe.ipc_available = false;
+            safe.ipc_status = "IPC_UNAVAILABLE".to_string();
+            safe
+        }));
     }
     #[cfg(windows)]
     {

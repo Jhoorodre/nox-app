@@ -677,5 +677,5 @@
   .sub-nav { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
   .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 6px; padding-left: 4px; }
   .comp-bar { flex: 1; max-width: 240px; height: 6px; border-radius: 99px; background: rgba(147, 51, 234, 0.22); overflow: hidden; }
-  .comp-bar-fill { height: 100%; background: var(--accent, #fbbf24); transition: width 120ms ease; }
+  .comp-bar-fill { height: 100%; background: var(--accent); transition: width 120ms ease; }
 </style>

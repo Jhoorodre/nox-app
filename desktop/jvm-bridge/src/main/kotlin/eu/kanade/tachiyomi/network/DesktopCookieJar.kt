@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.network
 
 import com.google.gson.Gson
+import com.google.gson.JsonElement
+import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -8,6 +10,10 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 data class StoredCookie(
@@ -21,9 +27,15 @@ data class StoredCookie(
     val httpOnly: Boolean = false,
 )
 
+data class CookieStoreEnvelope(
+    val cookies: List<StoredCookie> = emptyList(),
+    val agents: Map<String, String> = emptyMap(),
+)
+
 object DesktopCookieJar : CookieJar {
     private val gson = Gson()
     private val cookies = CopyOnWriteArrayList<StoredCookie>()
+    private val agents = ConcurrentHashMap<String, String>()
     @Volatile
     private var storeFile: File? = null
 
@@ -32,18 +44,51 @@ object DesktopCookieJar : CookieJar {
             storeFile = file
             file.parentFile?.mkdirs()
             cookies.clear()
+            agents.clear()
             if (file.isFile) {
-                runCatching {
-                    val text = file.readText(StandardCharsets.UTF_8)
-                    val type = object : TypeToken<List<StoredCookie>>() {}.type
-                    val loaded: List<StoredCookie>? = gson.fromJson(text, type)
-                    val now = System.currentTimeMillis()
-                    if (loaded != null) {
-                        cookies.addAll(loaded.filter { it.expiresAt > now })
+                try {
+                    val text = file.readText(StandardCharsets.UTF_8).trim()
+                    if (text.isNotEmpty()) {
+                        val root: JsonElement = JsonParser.parseString(text)
+                        val now = System.currentTimeMillis()
+                        if (root.isJsonArray) {
+                            val type = object : TypeToken<List<StoredCookie>>() {}.type
+                            val loaded: List<StoredCookie>? = gson.fromJson(root, type)
+                            if (loaded != null) {
+                                cookies.addAll(loaded.filter { it.expiresAt > now })
+                            }
+                        } else if (root.isJsonObject) {
+                            val env = gson.fromJson(root, CookieStoreEnvelope::class.java)
+                            if (env?.cookies != null) {
+                                cookies.addAll(env.cookies.filter { it.expiresAt > now })
+                            }
+                            if (env?.agents != null) {
+                                for ((k, v) in env.agents) {
+                                    val host = normalizeHostKey(k)
+                                    val ua = v.trim()
+                                    if (host.isNotEmpty() && ua.isNotEmpty()) {
+                                        agents[host] = ua
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    System.err.println("[COOKIE-JAR] Arquivo corrompido movido para quarentena: ${e.javaClass.simpleName}")
+                    runCatching {
+                        val quarantine = File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")
+                        Files.move(file.toPath(), quarantine.toPath(), StandardCopyOption.REPLACE_EXISTING)
                     }
                 }
             }
         }
+    }
+
+    private fun normalizeHostKey(raw: String?): String {
+        val t = raw?.trim().orEmpty()
+        if (t.isEmpty()) return ""
+        val parsed = if (t.contains("://")) t.toHttpUrlOrNull()?.host else t
+        return parsed?.trim()?.removePrefix(".")?.lowercase().orEmpty()
     }
 
     private fun persistLocked() {
@@ -53,9 +98,57 @@ object DesktopCookieJar : CookieJar {
             val tmp = File(file.parentFile, file.name + ".tmp")
             val now = System.currentTimeMillis()
             val active = cookies.filter { it.expiresAt > now }
-            tmp.writeText(gson.toJson(active), StandardCharsets.UTF_8)
-            if (file.exists()) file.delete()
-            tmp.renameTo(file)
+            val env = CookieStoreEnvelope(cookies = active, agents = agents.toMap())
+            tmp.writeText(gson.toJson(env), StandardCharsets.UTF_8)
+            runCatching {
+                Files.setPosixFilePermissions(tmp.toPath(), PosixFilePermissions.fromString("rw-------"))
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Throwable) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            runCatching {
+                Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------"))
+            }
+        }
+    }
+
+    @JvmStatic
+    fun getUserAgent(host: String?): String? {
+        val key = normalizeHostKey(host)
+        if (key.isEmpty()) return null
+        agents[key]?.let { return it }
+        val parts = key.split('.')
+        for (i in 1 until parts.size - 1) {
+            val parent = parts.subList(i, parts.size).joinToString(".")
+            agents[parent]?.let { return it }
+        }
+        return null
+    }
+
+    @JvmStatic
+    fun setUserAgent(host: String?, ua: String?) {
+        val key = normalizeHostKey(host)
+        val cleanUa = ua?.trim().orEmpty()
+        if (key.isEmpty() || cleanUa.isEmpty()) return
+        synchronized(this) {
+            agents[key] = cleanUa
+            persistLocked()
+        }
+    }
+
+    @JvmStatic
+    fun clearUserAgent(host: String?) {
+        val key = normalizeHostKey(host)
+        if (key.isEmpty()) return
+        synchronized(this) {
+            if (agents.remove(key) != null) persistLocked()
         }
     }
 

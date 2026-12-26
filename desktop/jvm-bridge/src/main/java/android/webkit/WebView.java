@@ -30,6 +30,7 @@ public class WebView extends ViewGroup {
 
     public String getInstanceId() { return instanceId; }
     public String getProfileKey() { return profileKey; }
+    public void setProfileKey(String pk) { if (pk != null && !pk.trim().isEmpty()) this.profileKey = pk.trim(); }
     public String getUrl() { return currentUrl; }
     public void setWebViewClient(WebViewClient client) { this.client = client != null ? client : new WebViewClient(); }
     WebViewClient getClient() { return this.client; }

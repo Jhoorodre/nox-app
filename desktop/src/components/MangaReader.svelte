@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { SvelteMap } from 'svelte/reactivity';
   import type { ReaderFitMode, ReaderMode } from '../lib/types';
@@ -303,11 +304,16 @@
     }
   }
 
+  // Chapters/pages kept behind the current page in memory to bound RAM & DOM usage.
+  const KEEP_BEHIND = 2;
+
   // Fine-grained reactive SvelteMap caches so loading 1 page never re-renders all sibling pages!
   let imgCache = new SvelteMap<number, string>();
   let imgErrors = new SvelteMap<number, FriendlyError>();
   let loadingSet = new SvelteMap<number, boolean>();
   let naturalRatios = new SvelteMap<number, number>();
+  let pageHeights = new Map<number, number>();
+  let ownedBlobUrls = new Set<string>();
   let inFlight = new Set<number>();
   let scrollEl: HTMLElement | undefined = $state();
   let dragging = false;
@@ -334,6 +340,11 @@
       if (longTapTimer) clearTimeout(longTapTimer);
       if (navOverlayTimer) clearTimeout(navOverlayTimer);
       if (autoScrollRaf) cancelAnimationFrame(autoScrollRaf);
+      for (const k of Array.from(imgCache.keys())) {
+        releaseCachedPage(k);
+      }
+      pageHeights.clear();
+      ownedBlobUrls.clear();
     };
   });
 
@@ -433,13 +444,32 @@
     return parts.join(' ');
   });
 
+  function releaseCachedPage(idx: number) {
+    const url = imgCache.get(idx);
+    if (url && (ownedBlobUrls.has(url) || (url.startsWith('blob:') && !pages.some((p) => p.dataUrl === url)))) {
+      ownedBlobUrls.delete(url);
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    imgCache.delete(idx);
+    imgErrors.delete(idx);
+  }
+
   function trimImageCache() {
+    const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 4 : 3)));
+    const keepAhead = reducedImageCache ? Math.min(baseAhead, 4) : Math.max(baseAhead, 8);
+    const minKeep = Math.max(0, currentIndex - KEEP_BEHIND);
+    const maxKeep = currentIndex + keepAhead;
+    for (const k of Array.from(imgCache.keys())) {
+      if (k < minKeep || k > maxKeep) {
+        releaseCachedPage(k);
+      }
+    }
     const maxSize = reducedImageCache ? 12 : 42;
     const keepSize = reducedImageCache ? 8 : 36;
     if (imgCache.size > maxSize) {
       const keys = Array.from(imgCache.keys()).sort((a, b) => Math.abs(b - currentIndex) - Math.abs(a - currentIndex));
       for (const k of keys.slice(0, keys.length - keepSize)) {
-        imgCache.delete(k);
+        releaseCachedPage(k);
       }
     }
   }
@@ -686,6 +716,9 @@
           page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
         });
       }
+      if (src && !p.dataUrl && src.startsWith('blob:')) {
+        ownedBlobUrls.add(src);
+      }
       imgCache.set(idx, src);
       trimImageCache();
     } catch (e) {
@@ -696,15 +729,20 @@
     }
   }
 
-  // Prefetch window around currentIndex honoring `perf.preloadPages` and `perf.lowConcurrency`
+  // Prefetch window around currentIndex honoring `perf.preloadPages`, `perf.lowConcurrency` and `KEEP_BEHIND`
   $effect(() => {
     const idx = currentIndex;
+    const isDouble = mode === 'double_page';
+    const lowConc = lowConcurrency;
     const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 4 : 3)));
-    const ahead = lowConcurrency ? 1 : baseAhead;
-    loadPage(idx);
-    for (let i = 1; i <= ahead; i++) loadPage(idx + i);
-    if (mode === 'double_page') loadPage(idx + 1);
-    if (idx > 0 && !lowConcurrency) loadPage(idx - 1);
+    const ahead = lowConc ? 1 : baseAhead;
+    untrack(() => {
+      trimImageCache();
+      loadPage(idx);
+      for (let i = 1; i <= ahead; i++) loadPage(idx + i);
+      if (isDouble) loadPage(idx + 1);
+      if (idx > 0 && !lowConc) loadPage(idx - 1);
+    });
     onPageChange?.(idx);
   });
 
@@ -817,14 +855,16 @@
     if (longTapTriggered) { longTapTriggered = false; return; }
     if (navOverlayVisible) { navOverlayVisible = false; }
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, select, textarea, a, .reader-hud, .reader-settings, .reader-panel, .page-placeholder, .vertical-nav-rail')) {
+    if (target?.closest('button, [role="button"], input, select, textarea, a, .reader-hud, .reader-settings, .reader-panel, .page-placeholder, .vertical-nav-rail, .status-state')) {
       return;
     }
     const sel = window.getSelection?.()?.toString().trim();
     if (sel) return;
-    const dx = Math.abs(e.clientX - clickStartX);
-    const dy = Math.abs(e.clientY - clickStartY);
-    const dt = Date.now() - clickStartTime;
+    const hasPointerStart = clickStartTime > 0;
+    const dx = hasPointerStart ? Math.abs(e.clientX - clickStartX) : 0;
+    const dy = hasPointerStart ? Math.abs(e.clientY - clickStartY) : 0;
+    const dt = hasPointerStart ? Date.now() - clickStartTime : 0;
+    clickStartTime = 0;
     if (dx > 8 || dy > 8 || dt > 450) return;
 
     // Ignore double-click zoom sequence cleanly without flickering HUD
@@ -846,9 +886,7 @@
         )
       : 'menu';
 
-    if (clickToggleTimer) clearTimeout(clickToggleTimer);
-    clickToggleTimer = setTimeout(() => {
-      clickToggleTimer = null;
+    const runAction = () => {
       if (action === 'menu') {
         if (hideTimer) clearTimeout(hideTimer);
         if (settingsOpen || ocrOpen) {
@@ -865,7 +903,17 @@
         const dir = action === 'next' ? 1 : -1;
         stepPage(mode === 'rtl' ? -dir : dir);
       }
-    }, isContinuous ? 0 : 180);
+    };
+
+    if (clickToggleTimer) { clearTimeout(clickToggleTimer); clickToggleTimer = null; }
+    if (isContinuous) {
+      runAction();
+    } else {
+      clickToggleTimer = setTimeout(() => {
+        clickToggleTimer = null;
+        runAction();
+      }, 180);
+    }
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -952,6 +1000,9 @@
         naturalRatios.set(idx, ratio);
       }
     }
+    if (img.offsetHeight > 0) {
+      pageHeights.set(idx, Math.round(img.offsetHeight));
+    }
   }
 
   const hasTransform = $derived(zoom !== 1 || panX !== 0 || panY !== 0);
@@ -965,7 +1016,7 @@
     (hasTransform ? `transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px);` : '')
       + (activeFilter ? ` filter: ${activeFilter};` : '')
   );
-  const winStart = $derived(Math.max(0, currentIndex - 6));
+  const winStart = $derived(Math.max(0, currentIndex - KEEP_BEHIND));
   const winEnd = $derived(Math.min(pages.length - 1, currentIndex + 8));
 </script>
 
@@ -1063,12 +1114,12 @@
           />
         </div>
         {#if !showTranslationsPref && Object.keys(translatedPages).length > 0}
-          <div style="font-size:11.5px;color:#fbbf24;margin-top:2px">
+          <div style="font-size:11.5px;color:var(--accent);margin-top:2px">
             Sobreposição de traduções oculta nas configurações do leitor (<code>reader.showTranslations</code>).
           </div>
         {/if}
         {#if ocrStrictOfflineMode}
-          <div style="font-size:11.5px;color:#fbbf24;margin-top:2px">
+          <div style="font-size:11.5px;color:var(--accent);margin-top:2px">
             Modo estritamente offline ativo (tradução externa bloqueada).
           </div>
         {/if}
@@ -1258,7 +1309,10 @@
           {@const pageSrc = showTranslationsPref ? (translatedPages[idx] || imgCache.get(idx)) : imgCache.get(idx)}
           <div class="webtoon-slot" data-page-idx={idx}>
             {#if idx < winStart || idx > winEnd}
-              <div style="min-height:900px;width:100%" aria-hidden="true"></div>
+              <div
+                style={`min-height:${pageHeights.get(idx) ?? 900}px;width:100%${mode !== 'webtoon' ? ';margin-bottom:18px' : ''}`}
+                aria-hidden="true"
+              ></div>
             {:else if pageSrc}
               <img
                 src={pageSrc}
@@ -1569,7 +1623,7 @@
     align-items: center;
     justify-content: center;
     border-radius: 14px;
-    border: 2px dashed rgba(251, 191, 36, 0.55);
+    border: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent);
     font-weight: 700;
     font-size: 0.92rem;
     letter-spacing: 0.03em;
@@ -1577,7 +1631,7 @@
     text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
   }
   .ng-prev { background: rgba(147, 51, 234, 0.16); }
-  .ng-menu { background: rgba(251, 191, 36, 0.14); }
+  .ng-menu { background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .ng-next { background: rgba(56, 189, 248, 0.16); }
   .vertical-nav-rail {
     position: fixed;

@@ -331,7 +331,7 @@
     font-size: 0.7rem; font-weight: 700; padding: 2px 7px; border-radius: 999px;
     background: rgba(147, 51, 234, 0.24); color: #e9d5ff;
   }
-  .tgc-badge.tr { background: rgba(245, 158, 11, 0.24); color: #fde68a; }
+  .tgc-badge.tr { background: rgba(var(--accent-rgb, 251, 191, 36), 0.24); color: var(--accent); }
   .tgc-bar { height: 5px; border-radius: 999px; background: rgba(168, 85, 247, 0.2); overflow: hidden; margin-top: 5px; }
   .tgc-bar-fill { height: 100%; background: var(--primary); }
   .tgc-empty { font-size: 0.85rem; color: var(--text-dim); padding: 14px; text-align: center; }

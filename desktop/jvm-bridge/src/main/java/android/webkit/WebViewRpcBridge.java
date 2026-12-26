@@ -75,6 +75,13 @@ public final class WebViewRpcBridge {
 
     private static void syncResponseCookies(String initialUrl, String finalUrl, org.json.JSONObject resp) {
         String target = (finalUrl != null && !finalUrl.isEmpty()) ? finalUrl : initialUrl;
+        String respUa = resp.optString("userAgent", "").trim();
+        if (!respUa.isEmpty()) {
+            DesktopCookieJar.setUserAgent(target, respUa);
+            if (initialUrl != null && !initialUrl.isEmpty() && !initialUrl.equals(target)) {
+                DesktopCookieJar.setUserAgent(initialUrl, respUa);
+            }
+        }
         org.json.JSONArray cookieList = resp.optJSONArray("cookieList");
         boolean syncedStructured = false;
         if (cookieList != null && cookieList.length() > 0) {

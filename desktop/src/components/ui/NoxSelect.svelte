@@ -159,7 +159,7 @@
   }
   .nox-dd-trigger:hover:not(:disabled),
   .nox-dd.open .nox-dd-trigger {
-    border-color: var(--accent, #fbbf24);
+    border-color: var(--accent);
     background: var(--surface-highest, #1f1435);
   }
   .nox-dd-trigger:disabled {
@@ -179,7 +179,7 @@
   }
   .nox-dd.open .nox-dd-chev {
     transform: rotate(180deg);
-    color: var(--accent, #fbbf24);
+    color: var(--accent);
   }
   .nox-dd-menu {
     position: absolute;
@@ -225,12 +225,12 @@
   }
   .nox-dd-opt.selected {
     background: rgba(147, 51, 234, 0.34);
-    color: var(--accent, #fbbf24);
+    color: var(--accent);
     font-weight: 650;
   }
   .nox-dd-check {
     font-size: 0.55rem;
-    color: var(--accent, #fbbf24);
+    color: var(--accent);
     flex-shrink: 0;
   }
 </style>

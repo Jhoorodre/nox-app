@@ -83,6 +83,8 @@ struct AppState {
     http_client: reqwest::Client,
     component_cancels: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
     in_flight_downloads: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
+    bridge_only_cover_sources: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    meta_in_flight: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>>,
     update_cancel: Arc<AtomicBool>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
@@ -668,11 +670,21 @@ async fn fetch_extension_icon(state: State<'_, AppState>, url: String) -> Result
     fetch_icon_data_url_cached(&url, Some(&cache_dir), 15).await
 }
 
+fn emit_new_achievements(app: &tauri::AppHandle, db: &AppDb) {
+    if let Ok(new_unlocks) = profile::evaluate_and_collect_new_unlocks(db, false) {
+        if !new_unlocks.is_empty() {
+            let _ = app.emit("nox-achievement-unlocked", &new_unlocks);
+        }
+    }
+}
+
 #[tauri::command]
-fn record_reading_history(state: State<'_, AppState>, item: HistoryEntryDto) -> Result<(), String> {
+fn record_reading_history(app: tauri::AppHandle, state: State<'_, AppState>, item: HistoryEntryDto) -> Result<(), String> {
     let mut clean = item;
     clean.cover_url = normalize_cover_for_db(clean.cover_url, &state.cache);
-    state.db.record_history(&clean)
+    state.db.record_history(&clean)?;
+    emit_new_achievements(&app, &state.db);
+    Ok(())
 }
 
 #[tauri::command]
@@ -705,7 +717,8 @@ fn list_reading_history(
         }
     }
     for it in &mut items {
-        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), true);
+        // Adendo 03 #2 & Adendo 04 #2: serve ORIGINAL high-res cover (`noxcover://`) for Library grid cards!
+        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), false);
     }
     Ok(items)
 }
@@ -737,8 +750,10 @@ fn get_chapter_progress(
 }
 
 #[tauri::command]
-fn upsert_chapter_progress(state: State<'_, AppState>, progress: ChapterProgressDto) -> Result<(), String> {
-    state.db.upsert_chapter_progress(&progress)
+fn upsert_chapter_progress(app: tauri::AppHandle, state: State<'_, AppState>, progress: ChapterProgressDto) -> Result<(), String> {
+    state.db.upsert_chapter_progress(&progress)?;
+    emit_new_achievements(&app, &state.db);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1313,26 +1328,60 @@ async fn search_manga(
 
 #[tauri::command]
 async fn manga_popular(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pkg_name: String,
     source_id: String,
     page: i32,
+    force_refresh: Option<bool>,
 ) -> Result<Value, String> {
-    let res = call_ext(&state, &pkg_name, "manga_popular", json!({ "sourceId": source_id, "page": page })).await?;
-    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
-    Ok(res)
+    let cache_key = GlobalCacheManager::hash_key(
+        "manga_popular",
+        &format!("{pkg_name}\n{source_id}\n{page}"),
+    );
+    let params = json!({ "sourceId": source_id, "page": page });
+    call_with_metadata_cache_swr(
+        &app,
+        &state,
+        &cache_key,
+        "manga_popular",
+        "catalog_lists",
+        META_TTL_CATALOG_SEC,
+        force_refresh.unwrap_or(false),
+        pkg_name,
+        "manga_popular",
+        params,
+    )
+    .await
 }
 
 #[tauri::command]
 async fn manga_latest(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pkg_name: String,
     source_id: String,
     page: i32,
+    force_refresh: Option<bool>,
 ) -> Result<Value, String> {
-    let res = call_ext(&state, &pkg_name, "manga_latest", json!({ "sourceId": source_id, "page": page })).await?;
-    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
-    Ok(res)
+    let cache_key = GlobalCacheManager::hash_key(
+        "manga_latest",
+        &format!("{pkg_name}\n{source_id}\n{page}"),
+    );
+    let params = json!({ "sourceId": source_id, "page": page });
+    call_with_metadata_cache_swr(
+        &app,
+        &state,
+        &cache_key,
+        "manga_latest",
+        "catalog_lists",
+        META_TTL_CATALOG_SEC,
+        force_refresh.unwrap_or(false),
+        pkg_name,
+        "manga_latest",
+        params,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1347,8 +1396,116 @@ async fn get_source_filters(
 
 const META_TTL_DETAILS_SEC: i64 = 21600;
 const META_TTL_CHAPTERS_SEC: i64 = 3600;
-#[allow(dead_code)]
 const META_TTL_CATALOG_SEC: i64 = 1800;
+
+async fn call_with_metadata_cache_swr(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    cache_key: &str,
+    kind: &str,
+    metric_cat: &str,
+    ttl_sec: i64,
+    force_refresh: bool,
+    pkg_name: String,
+    method: &'static str,
+    params: Value,
+) -> Result<Value, String> {
+    let cached = state.db.get_metadata_cache(cache_key).ok().flatten();
+    if !force_refresh {
+        if let Some((payload, fetched_at_ms, stored_ttl)) = &cached {
+            let age_sec = (chrono::Utc::now().timestamp_millis() - *fetched_at_ms).max(0) / 1000;
+            let effective_ttl = if *stored_ttl > 0 { *stored_ttl } else { ttl_sec };
+            if let Ok(parsed) = serde_json::from_str::<Value>(payload) {
+                if !parsed.is_null() {
+                    state.cache.record_category_event(metric_cat, true, false, payload.len() as u64);
+                    if age_sec > effective_ttl {
+                        // True SWR: return stale payload immediately and revalidate in background via singleflight.
+                        let should_spawn = {
+                            let mut flights = state.meta_in_flight.lock().await;
+                            if flights.contains_key(cache_key) {
+                                false
+                            } else {
+                                flights.insert(cache_key.to_string(), Arc::new(tokio::sync::Notify::new()));
+                                true
+                            }
+                        };
+                        if should_spawn {
+                            let app_bg = app.clone();
+                            let ck_bg = cache_key.to_string();
+                            let kind_bg = kind.to_string();
+                            let mc_bg = metric_cat.to_string();
+                            tauri::async_runtime::spawn(async move {
+                                let st_bg = tauri::Manager::state::<AppState>(&app_bg);
+                                if let Ok(res) = call_ext(&st_bg, &pkg_name, method, params).await {
+                                    if let Ok(payload_str) = serde_json::to_string(&res) {
+                                        let _ = st_bg.db.set_metadata_cache(&ck_bg, &kind_bg, &payload_str, ttl_sec);
+                                        st_bg.cache.record_category_event(&mc_bg, false, true, payload_str.len() as u64);
+                                    }
+                                }
+                                let mut flights = st_bg.meta_in_flight.lock().await;
+                                if let Some(n) = flights.remove(&ck_bg) {
+                                    n.notify_waiters();
+                                }
+                            });
+                        }
+                    }
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+
+    // Cache miss or forced refresh: deduplicate concurrent cold fetches via singleflight.
+    let (notify, is_leader) = {
+        let mut flights = state.meta_in_flight.lock().await;
+        if let Some(existing) = flights.get(cache_key) {
+            (existing.clone(), false)
+        } else {
+            let n = Arc::new(tokio::sync::Notify::new());
+            flights.insert(cache_key.to_string(), n.clone());
+            (n, true)
+        }
+    };
+    if !is_leader {
+        notify.notified().await;
+        if let Ok(Some((payload, _, _))) = state.db.get_metadata_cache(cache_key) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
+                if !parsed.is_null() {
+                    state.cache.record_category_event(metric_cat, true, false, payload.len() as u64);
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+
+    let res = call_ext(state, &pkg_name, method, params).await;
+    if is_leader {
+        let mut flights = state.meta_in_flight.lock().await;
+        if let Some(n) = flights.remove(cache_key) {
+            n.notify_waiters();
+        }
+    }
+    match res {
+        Ok(val) => {
+            if let Ok(payload_str) = serde_json::to_string(&val) {
+                let _ = state.db.set_metadata_cache(cache_key, kind, &payload_str, ttl_sec);
+                state.cache.record_category_event(metric_cat, false, true, payload_str.len() as u64);
+            }
+            Ok(val)
+        }
+        Err(err) => {
+            if let Some((payload, _, _)) = cached {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
+                    if !parsed.is_null() {
+                        state.cache.record_category_event(metric_cat, true, true, payload.len() as u64);
+                        return Ok(parsed);
+                    }
+                }
+            }
+            Err(err)
+        }
+    }
+}
 
 async fn call_with_metadata_cache<F, Fut>(
     state: &AppState,
@@ -1378,13 +1535,44 @@ where
             }
         }
     }
-    match fetcher().await {
-        Ok(res) => {
-            if let Ok(payload_str) = serde_json::to_string(&res) {
+
+    // Cache miss, expired entry, or forced refresh: deduplicate concurrent fetches via singleflight.
+    let (notify, is_leader) = {
+        let mut flights = state.meta_in_flight.lock().await;
+        if let Some(existing) = flights.get(cache_key) {
+            (existing.clone(), false)
+        } else {
+            let n = Arc::new(tokio::sync::Notify::new());
+            flights.insert(cache_key.to_string(), n.clone());
+            (n, true)
+        }
+    };
+    if !is_leader {
+        notify.notified().await;
+        if let Ok(Some((payload, _, _))) = state.db.get_metadata_cache(cache_key) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
+                if !parsed.is_null() {
+                    state.cache.record_category_event(metric_cat, true, false, payload.len() as u64);
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+
+    let res = fetcher().await;
+    if is_leader {
+        let mut flights = state.meta_in_flight.lock().await;
+        if let Some(n) = flights.remove(cache_key) {
+            n.notify_waiters();
+        }
+    }
+    match res {
+        Ok(val) => {
+            if let Ok(payload_str) = serde_json::to_string(&val) {
                 let _ = state.db.set_metadata_cache(cache_key, kind, &payload_str, ttl_sec);
                 state.cache.record_category_event(metric_cat, false, true, payload_str.len() as u64);
             }
-            Ok(res)
+            Ok(val)
         }
         Err(err) => {
             if let Some((payload, _, _)) = cached {
@@ -1402,6 +1590,7 @@ where
 
 #[tauri::command]
 async fn get_manga_details(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pkg_name: String,
     source_id: String,
@@ -1418,20 +1607,24 @@ async fn get_manga_details(
     if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
         params["memoJson"] = json!(m);
     }
-    call_with_metadata_cache(
+    call_with_metadata_cache_swr(
+        &app,
         &state,
         &cache_key,
         "manga_details",
         "work_details",
         META_TTL_DETAILS_SEC,
         force_refresh.unwrap_or(false),
-        || call_ext(&state, &pkg_name, "manga_details", params),
+        pkg_name,
+        "manga_details",
+        params,
     )
     .await
 }
 
 #[tauri::command]
 async fn get_chapter_list(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pkg_name: String,
     source_id: String,
@@ -1448,14 +1641,17 @@ async fn get_chapter_list(
     if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
         params["memoJson"] = json!(m);
     }
-    call_with_metadata_cache(
+    call_with_metadata_cache_swr(
+        &app,
         &state,
         &cache_key,
         "chapter_list",
         "chapters_episodes",
         META_TTL_CHAPTERS_SEC,
         force_refresh.unwrap_or(false),
-        || call_ext(&state, &pkg_name, "chapter_list", params),
+        pkg_name,
+        "chapter_list",
+        params,
     )
     .await
 }
@@ -1625,6 +1821,25 @@ async fn fetch_cover_image(
     })
 }
 
+pub fn unwrap_disguised_segment(bytes: &[u8]) -> &[u8] {
+    if bytes.len() < 188 * 3 {
+        return bytes;
+    }
+    let looks_disguised = (bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a"))
+        || (bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF);
+    if !looks_disguised {
+        return bytes;
+    }
+    let max_scan = bytes.len().saturating_sub(188 * 2 + 1).min(128 * 1024);
+    for i in 0..=max_scan {
+        if bytes[i] == 0x47 && bytes[i + 188] == 0x47 && bytes[i + 376] == 0x47 {
+            return &bytes[i..];
+        }
+    }
+    bytes
+}
+
 #[tauri::command]
 async fn resolve_cover_url(
     state: State<'_, AppState>,
@@ -1632,6 +1847,7 @@ async fn resolve_cover_url(
     source_id: String,
     url: String,
     thumb: Option<bool>,
+    upgrade_if_better: Option<bool>,
 ) -> Result<String, String> {
     use base64::Engine;
     let use_thumb = thumb.unwrap_or(false);
@@ -1652,12 +1868,141 @@ async fn resolve_cover_url(
         }
     }
     let cache_key = GlobalCacheManager::hash_key(&source_id, clean_url);
-    if state.cache.has_key("covers", &cache_key) {
+    let force_upgrade = upgrade_if_better.unwrap_or(false);
+    if !force_upgrade && state.cache.has_key("covers", &cache_key) {
         state.cache.record_category_event("covers", true, false, 0);
+        return Ok(media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, &cache_key));
+    }
+    let (ext_mt, source_base_url) = if pkg_name.is_empty() || pkg_name.starts_with("novel:") || source_id == "novel" {
+        ("novel".to_string(), String::new())
+    } else {
+        state
+            .db
+            .get_extension(&pkg_name)
+            .ok()
+            .map(|e| {
+                let b = e
+                    .sources
+                    .iter()
+                    .find(|s| s.id == source_id)
+                    .or_else(|| e.sources.first())
+                    .map(|s| s.base_url.clone())
+                    .unwrap_or_default();
+                (e.media_type, b)
+            })
+            .unwrap_or_else(|| ("manga".into(), String::new()))
+    };
+    let bridge_only_key = format!("{pkg_name}:{source_id}");
+    let is_bridge_only = state
+        .bridge_only_cover_sources
+        .lock()
+        .map(|g| g.contains(&bridge_only_key))
+        .unwrap_or(false);
+    let is_direct_http_blocked = |err: &str| {
+        err.contains("HTTP 401")
+            || err.contains("HTTP 403")
+            || err.contains("não-imagem")
+            || err.contains("HTML")
+    };
+    let try_direct_http_cover = |cli: reqwest::Client, raw_target: String, src_base: String| async move {
+        let target = if raw_target.starts_with("//") {
+            format!("https:{raw_target}")
+        } else {
+            raw_target
+        };
+        let referer = if !src_base.trim().is_empty() {
+            let trimmed = src_base.trim().trim_end_matches('/');
+            format!("{trimmed}/")
+        } else {
+            url::Url::parse(&target)
+                .ok()
+                .and_then(|pu| pu.host_str().map(|h| format!("{}://{h}/", pu.scheme())))
+                .unwrap_or_default()
+        };
+        let mut req = cli
+            .get(&target)
+            .timeout(std::time::Duration::from_secs(5))
+            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("Accept", "image/avif,image/webp,image/png,image/*,*/*;q=0.8");
+        if !referer.is_empty() {
+            req = req.header("Referer", referer);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let raw_mime = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if raw_mime.contains("text/html") || raw_mime.contains("application/json") || raw_mime.contains("text/plain") {
+            return Err(format!("Conteúdo não-imagem para capa ({raw_mime})"));
+        }
+        if let Some(cl) = resp.content_length() {
+            if cl > 20 * 1024 * 1024 {
+                return Err("Capa excede limite de 20 MB".into());
+            }
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        if bytes.len() < 32 || bytes.len() > 20 * 1024 * 1024 {
+            return Err(format!("Tamanho inválido para capa ({} bytes)", bytes.len()));
+        }
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(96)]).to_ascii_lowercase();
+        if head.contains("<!doctype") || head.contains("<html") {
+            return Err("Servidor retornou HTML em vez de imagem".into());
+        }
+        let detected = crate::cache::detect_image_mime(&bytes);
+        let mime = if detected != "application/octet-stream" {
+            detected.to_string()
+        } else if !raw_mime.is_empty() {
+            raw_mime
+        } else {
+            "image/jpeg".to_string()
+        };
+        Ok::<CachedBlob, String>(CachedBlob { mime, bytes })
+    };
+
+    if force_upgrade && state.cache.has_key("covers", &cache_key) {
+        // Progressive upgrade: HTTP direct keep-alive first, fallback to JVM bridge, only replace when strictly higher res.
+        let direct_opt = if !is_bridge_only {
+            try_direct_http_cover(state.http_client.clone(), clean_url.to_string(), source_base_url.clone()).await
+        } else {
+            Err("bridge_only".into())
+        };
+        let fetched = match direct_opt {
+            Ok(blob) => Some((blob.mime, blob.bytes)),
+            Err(http_err) => {
+                if is_direct_http_blocked(&http_err) {
+                    if let Ok(mut g) = state.bridge_only_cover_sources.lock() {
+                        g.insert(bridge_only_key.clone());
+                    }
+                }
+                if pkg_name.is_empty() || pkg_name.starts_with("novel:") || source_id == "novel" {
+                    None
+                } else {
+                    call_ext(&state, &pkg_name, "fetch_cover", json!({ "sourceId": source_id, "url": clean_url, "mediaType": ext_mt })).await.ok().and_then(|val| {
+                        let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+                        let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+                        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+                        if bytes.len() >= 32 { Some((mime, bytes)) } else { None }
+                    })
+                }
+            }
+        };
+        if let Some((mime, bytes)) = fetched {
+            let _ = state.cache.put_cover_if_higher_res(&cache_key, &mime, &bytes);
+        }
         return Ok(media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, &cache_key));
     }
     let url_owned = clean_url.to_string();
     let shared_http = state.http_client.clone();
+    let bridge_only_set = state.bridge_only_cover_sources.clone();
     let _ = state
         .cache
         .get_or_fetch("covers", &cache_key, || {
@@ -1666,88 +2011,48 @@ async fn resolve_cover_url(
             let sid = source_id.clone();
             let u = url_owned.clone();
             let cli = shared_http.clone();
+            let src_base = source_base_url.clone();
+            let mt = ext_mt.clone();
+            let bo_key = bridge_only_key.clone();
+            let bo_set = bridge_only_set.clone();
             async move {
-                let try_direct_http = |raw_target: String| {
-                    let cli = cli.clone();
-                    async move {
-                        let target = if raw_target.starts_with("//") {
-                            format!("https:{raw_target}")
-                        } else {
-                            raw_target
-                        };
-                        let origin = url::Url::parse(&target)
-                            .ok()
-                            .and_then(|pu| pu.host_str().map(|h| format!("{}://{h}/", pu.scheme())))
-                            .unwrap_or_default();
-                        let mut req = cli
-                            .get(&target)
-                            .timeout(std::time::Duration::from_secs(12))
-                            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                            .header("Accept", "image/avif,image/webp,image/png,image/*,*/*;q=0.8");
-                        if !origin.is_empty() {
-                            req = req.header("Referer", origin);
-                        }
-                        let resp = req.send().await.map_err(|e| e.to_string())?;
-                        if !resp.status().is_success() {
-                            return Err(format!("HTTP {}", resp.status()));
-                        }
-                        let raw_mime = resp
-                            .headers()
-                            .get("content-type")
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("")
-                            .split(';')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_lowercase();
-                        if raw_mime.contains("text/html") || raw_mime.contains("application/json") || raw_mime.contains("text/plain") {
-                            return Err(format!("Conteúdo não-imagem para capa ({raw_mime})"));
-                        }
-                        if let Some(cl) = resp.content_length() {
-                            if cl > 20 * 1024 * 1024 {
-                                return Err("Capa excede limite de 20 MB".into());
-                            }
-                        }
-                        let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-                        if bytes.len() < 32 || bytes.len() > 20 * 1024 * 1024 {
-                            return Err(format!("Tamanho inválido para capa ({} bytes)", bytes.len()));
-                        }
-                        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(96)]).to_ascii_lowercase();
-                        if head.contains("<!doctype") || head.contains("<html") {
-                            return Err("Servidor retornou HTML em vez de imagem".into());
-                        }
-                        let detected = crate::cache::detect_image_mime(&bytes);
-                        let mime = if detected != "application/octet-stream" {
-                            detected.to_string()
-                        } else if !raw_mime.is_empty() {
-                            raw_mime
-                        } else {
-                            "image/jpeg".to_string()
-                        };
-                        Ok(CachedBlob { mime, bytes })
+                let try_bridge_cover = || async {
+                    let val = call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u, "mediaType": mt })).await?;
+                    let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+                    let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(b64)
+                        .map_err(|e| format!("Capa inválida: {e}"))?;
+                    if bytes.is_empty() {
+                        return Err("Capa retornada vazia pelo bridge".into());
                     }
+                    Ok::<CachedBlob, String>(CachedBlob { mime, bytes })
                 };
 
                 if pkg.is_empty() || pkg.starts_with("novel:") || sid == "novel" {
-                    return try_direct_http(u).await;
+                    return try_direct_http_cover(cli, u, src_base).await;
                 }
-                let mt = st.db.get_extension(&pkg).ok().map(|e| e.media_type).unwrap_or_else(|| "manga".into());
-                match call_ext(st, &pkg, "fetch_cover", json!({ "sourceId": sid, "url": u, "mediaType": mt })).await {
-                    Ok(val) => {
-                        let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
-                        let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(b64)
-                            .map_err(|e| format!("Capa inválida: {e}"))?;
-                        if !bytes.is_empty() {
-                            return Ok(CachedBlob { mime, bytes });
+                if is_bridge_only {
+                    return match try_bridge_cover().await {
+                        Ok(blob) => Ok(blob),
+                        Err(_) => try_direct_http_cover(cli, u, src_base).await,
+                    };
+                }
+                // Fast path: direct HTTP keep-alive with source Referer (zero JVM bridge hop / zero Base64 IPC).
+                match try_direct_http_cover(cli, u.clone(), src_base).await {
+                    Ok(blob) => Ok(blob),
+                    Err(http_err) => {
+                        if is_direct_http_blocked(&http_err) {
+                            if let Ok(mut g) = bo_set.lock() {
+                                g.insert(bo_key);
+                            }
+                        }
+                        match try_bridge_cover().await {
+                            Ok(blob) => Ok(blob),
+                            Err(_) => Err(http_err),
                         }
                     }
-                    Err(_) => {}
                 }
-                // Fallback direct HTTP with browser UA + Origin Referer so hotlinked covers still render
-                try_direct_http(u).await
             }
         })
         .await?;
@@ -1863,7 +2168,35 @@ async fn open_source_webview(
 }
 
 #[tauri::command]
-fn showcase_get_snapshot(state: State<'_, AppState>) -> Result<profile::ShowcaseSnapshot, String> {
+fn save_local_perf_diagnostic(state: State<'_, AppState>, report: Value) -> Result<String, String> {
+    let dir = state.data_root.join("diagnostics");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
+    let path = dir.join(format!("perf-diag-{ts}.json"));
+    let enriched = json!({
+        "schema": "nox-local-perf-diag-v1",
+        "timestampUtc": chrono::Utc::now().to_rfc3339(),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "envFlags": {
+            "waylandDisplaySet": std::env::var("WAYLAND_DISPLAY").map(|v| !v.is_empty()).unwrap_or(false),
+            "displaySet": std::env::var("DISPLAY").map(|v| !v.is_empty()).unwrap_or(false),
+            "gdkBackend": std::env::var("GDK_BACKEND").unwrap_or_default(),
+            "webkitDisableDmabuf": std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").unwrap_or_default(),
+            "webkitUseSkia": std::env::var("WEBKIT_USE_SKIA_FOR_COMPOSITION").unwrap_or_default(),
+            "webkitForceSandbox": std::env::var("WEBKIT_FORCE_SANDBOX").unwrap_or_default(),
+            "appImage": std::env::var("APPIMAGE").is_ok(),
+        },
+        "metrics": report,
+    });
+    let text = serde_json::to_string_pretty(&enriched).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn showcase_get_snapshot(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<profile::ShowcaseSnapshot, String> {
+    emit_new_achievements(&app, &state.db);
     let snap = profile::build_showcase_snapshot(&state.db)?;
     state.cache.record_category_event("showcase_assets", true, false, 0);
     Ok(snap)
@@ -1878,8 +2211,10 @@ fn showcase_save_profile(
 }
 
 #[tauri::command]
-fn showcase_record_event(state: State<'_, AppState>, event_id: String) -> Result<(), String> {
-    profile::record_event(&state.db, &event_id)
+fn showcase_record_event(app: tauri::AppHandle, state: State<'_, AppState>, event_id: String) -> Result<(), String> {
+    profile::record_event(&state.db, &event_id)?;
+    emit_new_achievements(&app, &state.db);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2010,10 +2345,31 @@ fn remove_local_image(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn anime_popular(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32) -> Result<Value, String> {
-    let res = call_ext(&state, &pkg_name, "anime_popular", json!({ "sourceId": source_id, "page": page })).await?;
-    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
-    Ok(res)
+async fn anime_popular(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    page: i32,
+    force_refresh: Option<bool>,
+) -> Result<Value, String> {
+    let cache_key = GlobalCacheManager::hash_key(
+        "anime_popular",
+        &format!("{pkg_name}\n{source_id}\n{page}"),
+    );
+    call_with_metadata_cache_swr(
+        &app,
+        &state,
+        &cache_key,
+        "anime_popular",
+        "catalog_lists",
+        META_TTL_CATALOG_SEC,
+        force_refresh.unwrap_or(false),
+        pkg_name,
+        "anime_popular",
+        json!({ "sourceId": source_id, "page": page }),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2028,14 +2384,36 @@ async fn anime_search(state: State<'_, AppState>, pkg_name: String, source_id: S
 }
 
 #[tauri::command]
-async fn anime_latest(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32) -> Result<Value, String> {
-    let res = call_ext(&state, &pkg_name, "anime_latest", json!({ "sourceId": source_id, "page": page })).await?;
-    state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
-    Ok(res)
+async fn anime_latest(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    page: i32,
+    force_refresh: Option<bool>,
+) -> Result<Value, String> {
+    let cache_key = GlobalCacheManager::hash_key(
+        "anime_latest",
+        &format!("{pkg_name}\n{source_id}\n{page}"),
+    );
+    call_with_metadata_cache_swr(
+        &app,
+        &state,
+        &cache_key,
+        "anime_latest",
+        "catalog_lists",
+        META_TTL_CATALOG_SEC,
+        force_refresh.unwrap_or(false),
+        pkg_name,
+        "anime_latest",
+        json!({ "sourceId": source_id, "page": page }),
+    )
+    .await
 }
 
 #[tauri::command]
 async fn anime_details(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pkg_name: String,
     source_id: String,
@@ -2046,20 +2424,24 @@ async fn anime_details(
         "anime_details",
         &format!("{pkg_name}\n{source_id}\n{url}"),
     );
-    call_with_metadata_cache(
+    call_with_metadata_cache_swr(
+        &app,
         &state,
         &cache_key,
         "anime_details",
         "work_details",
         META_TTL_DETAILS_SEC,
         force_refresh.unwrap_or(false),
-        || call_ext(&state, &pkg_name, "anime_details", json!({ "sourceId": source_id, "url": url })),
+        pkg_name,
+        "anime_details",
+        json!({ "sourceId": source_id, "url": url }),
     )
     .await
 }
 
 #[tauri::command]
 async fn anime_episodes(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pkg_name: String,
     source_id: String,
@@ -2070,22 +2452,43 @@ async fn anime_episodes(
         "anime_episodes",
         &format!("{pkg_name}\n{source_id}\n{url}"),
     );
-    call_with_metadata_cache(
+    call_with_metadata_cache_swr(
+        &app,
         &state,
         &cache_key,
         "anime_episodes",
         "chapters_episodes",
         META_TTL_CHAPTERS_SEC,
         force_refresh.unwrap_or(false),
-        || call_ext(&state, &pkg_name, "anime_episodes", json!({ "sourceId": source_id, "url": url })),
+        pkg_name,
+        "anime_episodes",
+        json!({ "sourceId": source_id, "url": url }),
     )
     .await
 }
 
 #[tauri::command]
-async fn anime_videos(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
-    // Never cache anime_videos: signed stream URLs expire quickly.
-    let res = call_ext(&state, &pkg_name, "anime_videos", json!({ "sourceId": source_id, "url": url })).await?;
+async fn anime_videos(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    url: String,
+    all_hosters: Option<bool>,
+    force_refresh: Option<bool>,
+) -> Result<Value, String> {
+    // Bridge keeps a short 60s TTL singleflight cache; force_refresh bypasses on error retry.
+    let res = call_ext(
+        &state,
+        &pkg_name,
+        "anime_videos",
+        json!({
+            "sourceId": source_id,
+            "url": url,
+            "allHosters": all_hosters.unwrap_or(false),
+            "forceRefresh": force_refresh.unwrap_or(false),
+        }),
+    )
+    .await?;
     state.cache.record_category_event("video_links", false, true, res.to_string().len() as u64);
     Ok(res)
 }
@@ -2388,16 +2791,19 @@ async fn sync_webview_cookies(
     source_id: String,
     url: String,
 ) -> Result<Value, String> {
-    let cookies = webview::collect_cookies_for_url(&app, &source_id, &url)?;
+    let (cookies, ua_opt) = webview::collect_cookies_and_ua_for_url(&app, &source_id, &url)?;
     let count = cookies.len();
-    let res = call_ext(
-        &state,
-        &pkg_name,
-        "set_cookies",
-        json!({ "url": url, "cookies": cookies }),
-    )
-    .await?;
-    Ok(json!({ "ok": true, "collected": count, "stored": res.get("stored").and_then(|v| v.as_u64()).unwrap_or(0) }))
+    let mut payload = json!({ "url": url, "cookies": cookies });
+    if let Some(ref ua) = ua_opt {
+        payload["userAgent"] = json!(ua);
+    }
+    let res = call_ext(&state, &pkg_name, "set_cookies", payload).await?;
+    Ok(json!({
+        "ok": true,
+        "collected": count,
+        "stored": res.get("stored").and_then(|v| v.as_u64()).unwrap_or(0),
+        "userAgentSynced": ua_opt.is_some()
+    }))
 }
 
 #[tauri::command]
@@ -2455,7 +2861,8 @@ fn list_library_inner(state: &AppState, content_type: Option<&str>) -> Result<Ve
         }
     }
     for it in &mut items {
-        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), true);
+        // Adendo 03 #2 & Adendo 04 #2: serve ORIGINAL high-res cover (`noxcover://`) for Library grid cards!
+        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), false);
     }
     Ok(items)
 }
@@ -2494,10 +2901,19 @@ async fn cancel_bridge_request(
 }
 
 #[tauri::command]
-fn upsert_library_item(state: State<'_, AppState>, item: LibraryItemDto) -> Result<(), String> {
+fn upsert_library_item(app: tauri::AppHandle, state: State<'_, AppState>, item: LibraryItemDto) -> Result<(), String> {
     let mut clean = item;
+    if clean.original_cover_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        if let Some(ref c) = clean.cover_url {
+            if c.starts_with("http://") || c.starts_with("https://") {
+                clean.original_cover_url = Some(c.clone());
+            }
+        }
+    }
     clean.cover_url = normalize_cover_for_db(clean.cover_url, &state.cache);
-    state.db.upsert_library_item(&clean)
+    state.db.upsert_library_item(&clean)?;
+    emit_new_achievements(&app, &state.db);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2814,6 +3230,15 @@ async fn torrent_cleanup_cache(state: State<'_, AppState>) -> Result<u64, String
 #[tauri::command]
 fn mpv_set_render_size(state: State<'_, AppState>, width: usize, height: usize) {
     state.mpv.set_render_size(width, height);
+}
+
+#[tauri::command]
+async fn mpv_prewarm(state: State<'_, AppState>) -> Result<bool, String> {
+    let mpv = state.mpv.clone();
+    tokio::task::spawn_blocking(move || mpv.ensure_initialized())
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -3256,7 +3681,7 @@ async fn telegram_cloud_enqueue_upload(
 
     let now = chrono::Utc::now().to_rfc3339();
     let job_id = format!("tgjob-{}-{}", media.as_str().to_lowercase(), &sha256[..12.min(sha256.len())]);
-    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("arquivo").to_string();
+    let _fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("arquivo").to_string();
     let mut job = CloudQueueJobDto {
         id: job_id.clone(),
         direction: "UPLOAD".into(),
@@ -3332,7 +3757,7 @@ async fn telegram_cloud_enqueue_upload(
     // are reused cleanly and real homonymous collisions never mix media.
     let existing_items = state.db.list_tg_cloud_items(None).unwrap_or_default();
     let dest_raw = state.db.get_setting("tg.cloudWorkDestinationsJson").ok().flatten().unwrap_or_default();
-    let mut work_dests: Vec<Value> = serde_json::from_str::<String>(&dest_raw)
+    let work_dests: Vec<Value> = serde_json::from_str::<String>(&dest_raw)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .or_else(|| serde_json::from_str(&dest_raw).ok())
@@ -5295,6 +5720,8 @@ pub fn run() {
         .unwrap_or_else(|_| reqwest::Client::new());
     let component_cancels = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let in_flight_downloads = Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new()));
+    let bridge_only_cover_sources = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let meta_in_flight = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
     let update_cancel = Arc::new(AtomicBool::new(false));
     let mpv_for_proto = mpv.clone();
     let mpv_for_exit = mpv.clone();
@@ -5331,6 +5758,15 @@ pub fn run() {
                         );
                     }
                 }
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
+                let _ = win.with_webview(|wv| {
+                    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+                    if let Some(settings) = WebViewExt::settings(&wv.inner()) {
+                        settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Always);
+                    }
+                });
             }
             // Clamp initial window size/position safely within primary monitor work area (fixes Win11 1280x800 taskbar clip!)
             // Window starts visible=false in tauri.conf.json so DWM dark mode & bounds apply BEFORE first paint!
@@ -5435,6 +5871,8 @@ pub fn run() {
             http_client,
             component_cancels,
             in_flight_downloads,
+            bridge_only_cover_sources,
+            meta_in_flight,
             update_cancel,
             data_root,
             _instance_guard: instance_guard,
@@ -5521,6 +5959,7 @@ pub fn run() {
             torrent_list_sessions,
             torrent_cleanup_cache,
             mpv_set_render_size,
+            mpv_prewarm,
             scan_local_folder,
             list_local_archive,
             sanitize_novel_markup,
@@ -5614,6 +6053,7 @@ pub fn run() {
             showcase_get_snapshot,
             showcase_save_profile,
             showcase_record_event,
+            save_local_perf_diagnostic,
             pick_image_as_data_url,
             load_local_image_data_url,
             remove_local_image,
@@ -5813,5 +6253,101 @@ mod download_tests {
         assert!(is_novel_js_extension(&mk("lnreader.illusia", "https://example.com/bundle", "manga")));
         assert!(!is_novel_js_extension(&mk("eu.kanade.tachiyomi.extension.pt.mangadex", "https://example.com/m.apk", "manga")));
         assert!(!is_novel_js_extension(&mk("eu.kanade.tachiyomi.animeextension.pt.animesfhd", "https://example.com/a.apk", "anime")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    fn make_test_png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let img = RgbImage::from_fn(width, height, |_, _| Rgb(rgb));
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, ImageFormat::Png).unwrap();
+        buf.into_inner()
+    }
+
+    #[test]
+    fn unwrap_disguised_segment_strips_fake_image_headers_and_preserves_non_ts_buffers() {
+        let mut ts = vec![0x11u8; 188 * 3];
+        ts[0] = 0x47;
+        ts[188] = 0x47;
+        ts[376] = 0x47;
+        ts[1] = 0x22;
+
+        // PNG falso antes de pacotes MPEG-TS (0x47 a cada 188 bytes).
+        // O byte 'G' do cabeçalho PNG também é 0x47, mas os offsets +188/+376 caem em 0x11.
+        let mut disguised_png = vec![0x00u8; 64];
+        disguised_png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        disguised_png.extend_from_slice(&ts);
+        assert_eq!(unwrap_disguised_segment(&disguised_png), &ts[..]);
+
+        // JPEG falso antes de MPEG-TS também deve ser desembrulhado.
+        let mut disguised_jpg = vec![0x00u8; 40];
+        disguised_jpg[..3].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+        disguised_jpg.extend_from_slice(&ts);
+        assert_eq!(unwrap_disguised_segment(&disguised_jpg), &ts[..]);
+
+        // PNG falso sem assinatura MPEG-TS preserva o buffer integral.
+        let mut png_without_ts = vec![0x00u8; 64];
+        png_without_ts[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png_without_ts.resize(64 + 188 * 3, 0x55u8);
+        assert_eq!(unwrap_disguised_segment(&png_without_ts), &png_without_ts[..]);
+
+        // Buffer sem cabeçalho de imagem disfarçada não sofre corte mesmo com bytes 0x47.
+        let mut plain_buffer = vec![0x00u8; 64];
+        plain_buffer.extend_from_slice(&ts);
+        assert_eq!(unwrap_disguised_segment(&plain_buffer), &plain_buffer[..]);
+
+        // Buffer menor que 3 pacotes TS retorna intacto.
+        let mut short_png = vec![0x00u8; 188 * 3 - 1];
+        short_png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        assert_eq!(unwrap_disguised_segment(&short_png), &short_png[..]);
+    }
+
+    #[test]
+    fn extract_cover_hash_parses_known_schemes_and_rejects_invalid_inputs() {
+        let hash = "0123456789abcdef0123456789ABCDEF";
+        assert_eq!(extract_cover_hash(&format!("noxcover://localhost/{hash}")), Some(hash));
+        assert_eq!(extract_cover_hash(&format!("noxthumb://localhost/{hash}")), Some(hash));
+        assert_eq!(extract_cover_hash(&format!("http://noxcover.localhost/{hash}")), Some(hash));
+        assert_eq!(extract_cover_hash(&format!("http://noxthumb.localhost/{hash}")), Some(hash));
+        assert_eq!(extract_cover_hash(&format!("  noxcover://{hash}/extra  ")), Some(hash));
+        assert_eq!(extract_cover_hash(&format!("noxthumb://{hash}")), Some(hash));
+
+        assert_eq!(extract_cover_hash("noxcover://localhost/"), None);
+        assert_eq!(extract_cover_hash("noxcover://not-hex"), None);
+        assert_eq!(extract_cover_hash("https://example.com/cover.jpg"), None);
+        assert_eq!(extract_cover_hash("data:image/png;base64,AAAA"), None);
+        assert_eq!(extract_cover_hash(""), None);
+    }
+
+    #[test]
+    fn put_cover_if_higher_res_blocks_downgrade_and_accepts_upgrade() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = GlobalCacheManager::new(tmp.path());
+        let key = GlobalCacheManager::hash_key("cover", "progressive-upgrade-test");
+
+        let png_200x300 = make_test_png(200, 300, [147, 51, 234]);
+        let png_100x150 = make_test_png(100, 150, [251, 191, 36]);
+        let png_200x300_alt = make_test_png(200, 300, [20, 20, 28]);
+        let png_400x600 = make_test_png(400, 600, [120, 80, 220]);
+
+        assert!(cache.put_cover_if_higher_res(&key, "image/png", &png_200x300).unwrap());
+        assert_eq!(cache.cover_dimensions(&key), Some((200, 300)));
+        assert_eq!(cache.get_sync("covers", &key).unwrap().bytes, png_200x300);
+
+        // Downgrade e mesma resolução devem ser rejeitados preservando a capa original 200x300.
+        assert!(!cache.put_cover_if_higher_res(&key, "image/png", &png_100x150).unwrap());
+        assert!(!cache.put_cover_if_higher_res(&key, "image/png", &png_200x300_alt).unwrap());
+        assert_eq!(cache.cover_dimensions(&key), Some((200, 300)));
+        assert_eq!(cache.get_sync("covers", &key).unwrap().bytes, png_200x300);
+
+        // Upgrade para 400x600 deve substituir a capa e atualizar as dimensões.
+        assert!(cache.put_cover_if_higher_res(&key, "image/png", &png_400x600).unwrap());
+        assert_eq!(cache.cover_dimensions(&key), Some((400, 600)));
+        assert_eq!(cache.get_sync("covers", &key).unwrap().bytes, png_400x600);
     }
 }

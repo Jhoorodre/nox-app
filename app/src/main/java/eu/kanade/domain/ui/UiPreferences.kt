@@ -79,6 +79,8 @@ class UiPreferences(
 
     val customAccentHex: Preference<String> = preferenceStore.getString("pref_custom_accent_hex", "")
 
+    val customSecondaryAccentHex: Preference<String> = preferenceStore.getString("pref_custom_secondary_accent_hex", "")
+
     // Adapted selectively from upstream Yomotsu v0.24.0 (Apache-2.0)
     // Default false so clean installs faithfully match v0.4.0; Liquid Glass stays opt-in in Appearance.
     val glassEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_glass_enabled", false)
@@ -98,6 +100,7 @@ class UiPreferences(
         lowConcurrencyMode.set(false)
         themeDarkAmoled.set(true)
         customAccentHex.set("")
+        customSecondaryAccentHex.set("")
         glassEnabled.set(false)
         profileEffects.set(true)
         ambientEffect.set(0)

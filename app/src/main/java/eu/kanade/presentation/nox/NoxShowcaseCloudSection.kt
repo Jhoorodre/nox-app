@@ -60,6 +60,8 @@ import eu.kanade.domain.nox.NoxSiteAccountManager
 import eu.kanade.domain.nox.ProjectNoxConstants
 import eu.kanade.presentation.browse.components.NoxDeviceAuthDialog
 import eu.kanade.presentation.browse.components.NoxSeasonRankingDialog
+import eu.kanade.presentation.theme.LocalNoxSecondaryAccent
+import eu.kanade.presentation.theme.NoxSecondaryAccent
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.launch
@@ -94,7 +96,6 @@ import tachiyomi.i18n.showcase_level_xp_line
 import tachiyomi.i18n.showcase_ranking_active
 
 private val CloudPurple = Color(0xFF2563EB)
-private val CloudGoldDark = Color(0xFFFBBF24)
 private val CloudGoldLight = Color(0xFFB45309)
 
 @Composable
@@ -115,7 +116,8 @@ fun NoxShowcaseCloudSection(
     var showDevicesDialog by remember { mutableStateOf(false) }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val goldColor = if (isDark) CloudGoldDark else CloudGoldLight
+    val secondaryAccent = LocalNoxSecondaryAccent.current
+    val goldColor = if (isDark || secondaryAccent != NoxSecondaryAccent) secondaryAccent else CloudGoldLight
     val cardColor = if (isDark) Color(0xFF0B1528) else Color(0xFFEFF6FF)
     val inkPrimary = if (isDark) Color.White else Color(0xFF0F172A)
     val inkSecondary = if (isDark) Color(0xFFBFDBFE) else Color(0xFF1D4ED8)

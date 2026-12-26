@@ -33,7 +33,13 @@
     onSelectEpisode?: (ep: EpisodeOption) => void;
     onPlaybackStarted?: (durSec: number) => void;
     onProgress?: (posSec: number, durSec: number) => void;
+    onPreResolveNext?: () => void;
   }
+
+  type ExtendedPlayerStatus = PlayerStatus & {
+    cacheDurationSec?: number;
+    bufferedSec?: number;
+  };
 
   let {
     sourceUrl = '',
@@ -51,11 +57,12 @@
     onSelectEpisode,
     onPlaybackStarted,
     onProgress,
+    onPreResolveNext,
   }: Props = $props();
 
   let activeUrl = $state('');
   let activeHeaders = $state<Record<string, string>>({});
-  let status = $state<PlayerStatus>({
+  let status = $state<ExtendedPlayerStatus>({
     embeddedAvailable: false,
     backendName: 'libmpv',
     playing: false,
@@ -63,6 +70,7 @@
     title: '',
     positionSec: 0,
     durationSec: 0,
+    cacheDurationSec: 0,
     volume: 100,
     muted: false,
     speed: 1,
@@ -167,6 +175,12 @@
   let autoAdvancedForUrl = $state('');
   let autoIntroSkippedForUrl = $state('');
   let thresholdMarkedForUrl = $state('');
+  let preResolvedForUrl = $state('');
+  let seekTrackEl: HTMLDivElement | undefined = $state();
+  let isSeeking = $state(false);
+  let dragSeekSec = $state(0);
+  let hoverSeekSec = $state<number | null>(null);
+  let hoverSeekPct = $state(0);
   let aspectMode = $state('auto');
   let debandOn = $state(false);
   let subDelaySec = $state(0);
@@ -175,6 +189,22 @@
   let prefsReady = $state(false);
 
   const hudBgAlpha = $derived(Math.max(0.28, Math.min(0.96, prefPanelOpacity / 100 + 0.25)));
+  const safeDurationSec = $derived(Math.max(0, Number.isFinite(status.durationSec) ? status.durationSec : 0));
+  const safePositionSec = $derived(
+    safeDurationSec > 0 && Number.isFinite(status.positionSec)
+      ? Math.min(safeDurationSec, Math.max(0, status.positionSec))
+      : 0
+  );
+  const bufferedAheadSec = $derived(Math.max(0, Number(status.cacheDurationSec ?? status.bufferedSec ?? 0) || 0));
+  const displayPositionSec = $derived(isSeeking ? dragSeekSec : safePositionSec);
+  const playedPct = $derived(
+    safeDurationSec > 0 ? Math.min(100, Math.max(0, (displayPositionSec / safeDurationSec) * 100)) : 0
+  );
+  const bufferedPct = $derived(
+    safeDurationSec > 0
+      ? Math.min(100, Math.max(playedPct, ((safePositionSec + bufferedAheadSec) / safeDurationSec) * 100))
+      : 0
+  );
 
   $effect(() => {
     invoke<Record<string, string>>('get_all_app_settings')
@@ -357,10 +387,120 @@
   function isViewportTarget(target: EventTarget | null): boolean {
     const el = target as HTMLElement | null;
     if (!el) return false;
-    if (el.closest('button, input, select, textarea, a, .hud-top, .hud-bottom, .ep-drawer, .extra-popover, .player-err')) {
+    if (el.closest('button, input, select, textarea, a, .hud-top, .hud-bottom, .seek-bar, .ep-drawer, .extra-popover, .player-err')) {
       return false;
     }
     return true;
+  }
+
+  function getHtml5BufferedAheadSec(el: HTMLVideoElement): number {
+    try {
+      const t = el.currentTime || 0;
+      for (let i = 0; i < el.buffered.length; i++) {
+        const start = el.buffered.start(i);
+        const end = el.buffered.end(i);
+        if (start <= t + 0.5 && end >= t) {
+          return Math.max(0, end - t);
+        }
+      }
+    } catch {}
+    return 0;
+  }
+
+  function maybeTriggerPreResolve(posSec: number, durSec: number) {
+    const epKey = currentEpisodeUrl || activeUrl;
+    if (!epKey || !onPreResolveNext) return;
+    if (preResolvedForUrl === epKey) return;
+    if (durSec > 0 && posSec / durSec >= 0.7) {
+      preResolvedForUrl = epKey;
+      onPreResolveNext();
+    }
+  }
+
+  function calcSeekFromClientX(clientX: number): { sec: number; pct: number } | null {
+    if (!seekTrackEl || safeDurationSec <= 0) return null;
+    const rect = seekTrackEl.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    return { sec: ratio * safeDurationSec, pct: ratio * 100 };
+  }
+
+  function onSeekPointerDown(e: PointerEvent) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.stopPropagation();
+    const pos = calcSeekFromClientX(e.clientX);
+    if (!pos) return;
+    e.preventDefault();
+    seekTrackEl?.focus?.({ preventScroll: true });
+    isSeeking = true;
+    dragSeekSec = pos.sec;
+    hoverSeekSec = pos.sec;
+    hoverSeekPct = pos.pct;
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {}
+  }
+
+  function onSeekPointerMove(e: PointerEvent) {
+    const pos = calcSeekFromClientX(e.clientX);
+    if (!pos) {
+      hoverSeekSec = null;
+      return;
+    }
+    hoverSeekSec = pos.sec;
+    hoverSeekPct = pos.pct;
+    if (isSeeking) {
+      dragSeekSec = pos.sec;
+    }
+  }
+
+  function onSeekPointerUp(e: PointerEvent) {
+    if (!isSeeking) return;
+    e.stopPropagation();
+    const pos = calcSeekFromClientX(e.clientX);
+    const targetSec = pos ? pos.sec : dragSeekSec;
+    isSeeking = false;
+    dragSeekSec = targetSec;
+    try {
+      const target = e.currentTarget as HTMLElement;
+      if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+    } catch {}
+    if (e.pointerType !== 'mouse') hoverSeekSec = null;
+    if (safeDurationSec > 0) void seekTo(targetSec);
+  }
+
+  function onSeekPointerCancel(e: PointerEvent) {
+    if (!isSeeking) return;
+    isSeeking = false;
+    hoverSeekSec = null;
+    try {
+      const target = e.currentTarget as HTMLElement;
+      if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+    } catch {}
+  }
+
+  function onSeekPointerLeave() {
+    if (!isSeeking) hoverSeekSec = null;
+  }
+
+  function onSeekKeyDown(e: KeyboardEvent) {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (safeDurationSec > 0) void seekTo(Math.max(0, safePositionSec - prefSkipLength));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (safeDurationSec > 0) void seekTo(Math.min(safeDurationSec, safePositionSec + prefSkipLength));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (safeDurationSec > 0) void seekTo(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (safeDurationSec > 0) void seekTo(safeDurationSec);
+    }
   }
 
   function onViewportClick(e: MouseEvent) {
@@ -543,6 +683,7 @@
                 thresholdMarkedForUrl = activeUrl;
                 onProgress?.(next.durationSec, next.durationSec);
               }
+              maybeTriggerPreResolve(next.positionSec, next.durationSec);
               if (
                 prefAutoPlayNext &&
                 hasNextEp &&
@@ -605,12 +746,15 @@
   }
 
   async function seekTo(sec: number) {
+    const clamped = safeDurationSec > 0 ? Math.min(safeDurationSec, Math.max(0, sec)) : Math.max(0, sec);
     forceFrameOnce = true;
     if (useHtml5Fallback && videoEl) {
-      videoEl.currentTime = sec;
+      videoEl.currentTime = clamped;
+      status = { ...status, positionSec: clamped, cacheDurationSec: getHtml5BufferedAheadSec(videoEl) };
       return;
     }
-    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'seek_absolute', value: String(sec) });
+    status = { ...status, positionSec: clamped };
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'seek_absolute', value: String(clamped) });
   }
 
   async function setSpeed(spd: number) {
@@ -730,14 +874,27 @@
           loading = false;
           if (videoEl && initialPositionSec > 1) videoEl.currentTime = initialPositionSec;
         }}
+        onprogress={() => {
+          if (!videoEl) return;
+          status = { ...status, cacheDurationSec: getHtml5BufferedAheadSec(videoEl) };
+        }}
         ontimeupdate={() => {
           if (!videoEl) return;
-          status = { ...status, positionSec: videoEl.currentTime, durationSec: videoEl.duration || 0, paused: videoEl.paused, playing: !videoEl.paused };
-          if (!startedNotified && videoEl.duration > 0) {
+          const dur = videoEl.duration || 0;
+          status = {
+            ...status,
+            positionSec: videoEl.currentTime,
+            durationSec: dur,
+            cacheDurationSec: getHtml5BufferedAheadSec(videoEl),
+            paused: videoEl.paused,
+            playing: !videoEl.paused,
+          };
+          if (!startedNotified && dur > 0) {
             startedNotified = true;
-            onPlaybackStarted?.(videoEl.duration);
+            onPlaybackStarted?.(dur);
           }
-          onProgress?.(videoEl.currentTime, videoEl.duration || 0);
+          onProgress?.(videoEl.currentTime, dur);
+          maybeTriggerPreResolve(videoEl.currentTime, dur);
         }}
         onerror={() => {
           loading = false;
@@ -898,15 +1055,38 @@
             </div>
           </div>
         {/if}
-        <input
-          type="range"
-          min="0"
-          max={Math.max(1, status.durationSec)}
-          step="0.5"
-          value={status.positionSec}
-          class="seek-slider"
-          oninput={(e) => seekTo(Number((e.target as HTMLInputElement).value))}
-        />
+        <div
+          bind:this={seekTrackEl}
+          class="seek-bar"
+          class:dragging={isSeeking}
+          data-testid="player-seekbar"
+          role="slider"
+          tabindex="0"
+          aria-label="Posição da reprodução"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(0, Math.round(safeDurationSec))}
+          aria-valuenow={Math.round(displayPositionSec)}
+          aria-valuetext="{fmtTime(displayPositionSec)} de {fmtTime(safeDurationSec)}"
+          aria-disabled={safeDurationSec <= 0}
+          onpointerdown={onSeekPointerDown}
+          onpointermove={onSeekPointerMove}
+          onpointerup={onSeekPointerUp}
+          onpointercancel={onSeekPointerCancel}
+          onpointerleave={onSeekPointerLeave}
+          onkeydown={onSeekKeyDown}
+        >
+          {#if hoverSeekSec !== null && safeDurationSec > 0}
+            <div class="seek-tooltip" style:left="clamp(32px, {hoverSeekPct}%, calc(100% - 32px))">
+              {fmtTime(hoverSeekSec)}
+            </div>
+          {/if}
+          <div class="seek-rail">
+            <div class="seek-seg-unplayed"></div>
+            <div class="seek-seg-buffer" style:width="{bufferedPct}%"></div>
+            <div class="seek-seg-played" style:width="{playedPct}%"></div>
+          </div>
+          <div class="seek-thumb" style:left="{playedPct}%"></div>
+        </div>
         <div class="hud-controls">
           {#if hasPrevEp}
             <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx + 1])} title="Episódio anterior">
@@ -1028,9 +1208,10 @@
       </div>
     </div>
 
-    {#if !showHud && prefShowSeekBar && status.durationSec > 0}
-      <div class="mini-seekbar" data-testid="player-mini-seekbar">
-        <div class="mini-seekbar-fill" style:width="{Math.min(100, Math.max(0, (status.positionSec / status.durationSec) * 100))}%"></div>
+    {#if !showHud && prefShowSeekBar && safeDurationSec > 0}
+      <div class="mini-seekbar" data-testid="player-mini-seekbar" aria-hidden="true">
+        <div class="mini-seekbar-buffer" style:width="{bufferedPct}%"></div>
+        <div class="mini-seekbar-fill" style:width="{playedPct}%"></div>
       </div>
     {/if}
   </div>
@@ -1084,7 +1265,7 @@
     height: 34px;
     border-radius: 50%;
     border: 3px solid rgba(147, 51, 234, 0.3);
-    border-top-color: var(--accent, #fbbf24);
+    border-top-color: var(--accent);
     animation: spin 0.8s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -1210,18 +1391,108 @@
     height: 42px;
     border-radius: 50%;
     border: none;
-    background: var(--accent, #fbbf24);
-    color: #1f1402;
+    background: var(--accent);
+    color: var(--on-accent);
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
-  .seek-slider, .vol-slider {
-    accent-color: var(--accent, #fbbf24);
+  .seek-bar {
+    position: relative;
+    width: 100%;
+    height: 22px;
+    display: flex;
+    align-items: center;
     cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    outline: none;
   }
-  .seek-slider { width: 100%; }
-  .vol-slider { width: 80px; }
+  .seek-bar[aria-disabled="true"] {
+    cursor: default;
+    opacity: 0.55;
+  }
+  .seek-rail {
+    position: relative;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    overflow: hidden;
+    transition: height 120ms ease, box-shadow 120ms ease;
+  }
+  .seek-bar:hover .seek-rail,
+  .seek-bar.dragging .seek-rail,
+  .seek-bar:focus-visible .seek-rail {
+    height: 6px;
+  }
+  .seek-bar:focus-visible .seek-rail {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
+  }
+  .seek-seg-unplayed {
+    position: absolute;
+    inset: 0;
+    background: rgba(255, 255, 255, 0.22);
+  }
+  .seek-seg-buffer {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    background: rgba(255, 255, 255, 0.42);
+    transition: width 180ms linear;
+  }
+  .seek-seg-played {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    background: color-mix(in srgb, var(--accent) 88%, transparent);
+  }
+  .seek-thumb {
+    position: absolute;
+    top: 50%;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid rgba(10, 6, 18, 0.85);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+    transform: translate(-50%, -50%) scale(0.92);
+    pointer-events: none;
+    transition: transform 120ms ease, box-shadow 120ms ease;
+  }
+  .seek-bar:hover .seek-thumb,
+  .seek-bar.dragging .seek-thumb,
+  .seek-bar:focus-visible .seek-thumb {
+    transform: translate(-50%, -50%) scale(1.22);
+    box-shadow:
+      0 0 0 5px color-mix(in srgb, var(--accent) 28%, transparent),
+      0 2px 6px rgba(0, 0, 0, 0.65);
+  }
+  .seek-bar[aria-disabled="true"] .seek-thumb {
+    opacity: 0;
+  }
+  .seek-tooltip {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    transform: translateX(-50%);
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(10, 6, 18, 0.94);
+    border: 1px solid rgba(147, 51, 234, 0.45);
+    color: #fff;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+    z-index: 5;
+  }
+  .vol-slider {
+    accent-color: var(--accent);
+    cursor: pointer;
+    width: 80px;
+  }
   .time-label {
     font-size: 12.5px;
     font-variant-numeric: tabular-nums;
@@ -1260,13 +1531,22 @@
     inset-inline: 0;
     bottom: 0;
     height: 3px;
-    background: rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.22);
     z-index: 8;
     pointer-events: none;
   }
+  .mini-seekbar-buffer {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    background: rgba(255, 255, 255, 0.42);
+    transition: width 180ms linear;
+  }
   .mini-seekbar-fill {
-    height: 100%;
-    background: var(--accent, #fbbf24);
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    background: color-mix(in srgb, var(--accent) 88%, transparent);
   }
   .hud-spacer { flex: 1; }
 
@@ -1307,5 +1587,5 @@
     font-size: 0.88rem;
   }
   .ep-drawer-item:hover { background: rgba(147, 51, 234, 0.2); }
-  .ep-drawer-item.active { background: rgba(147, 51, 234, 0.35); color: var(--accent, #fbbf24); font-weight: 700; }
+  .ep-drawer-item.active { background: rgba(147, 51, 234, 0.35); color: var(--accent); font-weight: 700; }
 </style>

@@ -580,6 +580,108 @@ pub fn build_showcase_snapshot(db: &AppDb) -> Result<ShowcaseSnapshot, String> {
     })
 }
 
+pub fn load_unlocked_at(db: &AppDb) -> std::collections::BTreeMap<String, i64> {
+    db.get_setting("nox_gamification_unlocked_at_v1")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_unlocked_at(db: &AppDb, map: &std::collections::BTreeMap<String, i64>) -> Result<(), String> {
+    let json = serde_json::to_string(map).map_err(|e| e.to_string())?;
+    db.set_setting("nox_gamification_unlocked_at_v1", &json)
+}
+
+pub fn evaluate_and_collect_new_unlocks(
+    db: &AppDb,
+    suppress_popup: bool,
+) -> Result<Vec<AchievementView>, String> {
+    let snap = build_showcase_snapshot(db)?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut unlocked_at = load_unlocked_at(db);
+    let mut notified: HashSet<String> = db
+        .get_setting("nox_gamification_notified_ids_v1")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut newly_unlocked = Vec::new();
+    let mut unlocked_dirty = false;
+    let mut notified_dirty = false;
+    for a in snap.achievements {
+        if !a.unlocked {
+            continue;
+        }
+        if !unlocked_at.contains_key(&a.id) {
+            unlocked_at.insert(a.id.clone(), now_ms);
+            unlocked_dirty = true;
+        }
+        if !notified.contains(&a.id) {
+            notified.insert(a.id.clone());
+            notified_dirty = true;
+            if !suppress_popup {
+                newly_unlocked.push(a);
+            }
+        }
+    }
+    if unlocked_dirty {
+        save_unlocked_at(db, &unlocked_at)?;
+    }
+    if notified_dirty {
+        let mut list: Vec<String> = notified.into_iter().collect();
+        list.sort();
+        let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+        db.set_setting("nox_gamification_notified_ids_v1", &json)?;
+    }
+    Ok(newly_unlocked)
+}
+
+/// Merges achievement unlock timestamps received from Nox Sync (keeping the earliest timestamp)
+/// and suppresses replay pop-ups so importing a peer profile never spams dozens of notifications.
+pub fn mark_synced_achievements_notified(
+    db: &AppDb,
+    remote_unlocked_at: &std::collections::BTreeMap<String, i64>,
+) -> Result<(), String> {
+    if remote_unlocked_at.is_empty() {
+        return Ok(());
+    }
+    let mut unlocked_at = load_unlocked_at(db);
+    let mut notified: HashSet<String> = db
+        .get_setting("nox_gamification_notified_ids_v1")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut events: Vec<String> = db
+        .get_setting("nox_gamification_events_v1")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let mut ev_set: HashSet<String> = events.iter().cloned().collect();
+    for (ach_id, ts) in remote_unlocked_at {
+        unlocked_at
+            .entry(ach_id.clone())
+            .and_modify(|cur| *cur = (*cur).min(*ts))
+            .or_insert(*ts);
+        notified.insert(ach_id.clone());
+        if ev_set.insert(ach_id.clone()) {
+            events.push(ach_id.clone());
+        }
+    }
+    save_unlocked_at(db, &unlocked_at)?;
+    let mut list: Vec<String> = notified.into_iter().collect();
+    list.sort();
+    db.set_setting("nox_gamification_notified_ids_v1", &serde_json::to_string(&list).map_err(|e| e.to_string())?)?;
+    db.set_setting("nox_gamification_events_v1", &serde_json::to_string(&events).map_err(|e| e.to_string())?)?;
+    Ok(())
+}
+
 pub fn record_event(db: &AppDb, event_id: &str) -> Result<(), String> {
     let mut events: Vec<String> = db
         .get_setting("nox_gamification_events_v1")
@@ -593,4 +695,123 @@ pub fn record_event(db: &AppDb, event_id: &str) -> Result<(), String> {
         db.set_setting("nox_gamification_events_v1", &json)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::LibraryItemDto;
+    use std::collections::BTreeMap;
+    use tempfile::TempDir;
+
+    fn sample_manga_item(chapters_read: i64, chapters_total: i64) -> LibraryItemDto {
+        LibraryItemDto {
+            stable_id: "manga:src1:work1".into(),
+            content_type: "manga".into(),
+            source_id: 1,
+            url: "https://example.com/manga/work1".into(),
+            title: "Obra Teste".into(),
+            author: None,
+            cover_url: None,
+            original_cover_url: None,
+            category: "Default".into(),
+            favorite: true,
+            chapters_read,
+            chapters_total,
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn evaluate_and_collect_new_unlocks_emits_once_without_duplicate_xp_or_popup() {
+        let tmp = TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("profile_eval.db")).unwrap();
+        db.upsert_library_item(&sample_manga_item(1, 10)).unwrap();
+
+        let snap_before = build_showcase_snapshot(&db).unwrap();
+        assert_eq!(snap_before.stats.unlocked_count, 1);
+        assert_eq!(snap_before.total_xp, XP_PER_CHAPTER + 10);
+
+        let first = evaluate_and_collect_new_unlocks(&db, false).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, "first_chapter");
+        assert_eq!(first[0].xp_reward, 10);
+
+        let unlocked_at_1 = load_unlocked_at(&db);
+        let first_ts = *unlocked_at_1
+            .get("first_chapter")
+            .expect("first_chapter timestamp must be persisted");
+        let snap_after_first = build_showcase_snapshot(&db).unwrap();
+        assert_eq!(snap_after_first.stats.unlocked_count, 1);
+        assert_eq!(snap_after_first.total_xp, snap_before.total_xp);
+
+        let notified_after_first: Vec<String> = serde_json::from_str(
+            &db.get_setting("nox_gamification_notified_ids_v1")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(notified_after_first, vec!["first_chapter".to_string()]);
+
+        // Segunda avaliação imediata não pode duplicar XP, alterar timestamp nem re-emitir pop-up.
+        let second = evaluate_and_collect_new_unlocks(&db, false).unwrap();
+        assert!(second.is_empty());
+        let unlocked_at_2 = load_unlocked_at(&db);
+        assert_eq!(unlocked_at_2.get("first_chapter"), Some(&first_ts));
+        let snap_after_second = build_showcase_snapshot(&db).unwrap();
+        assert_eq!(snap_after_second.stats.unlocked_count, 1);
+        assert_eq!(snap_after_second.total_xp, snap_after_first.total_xp);
+    }
+
+    #[test]
+    fn mark_synced_achievements_notified_preserves_min_timestamp_and_silences_popups() {
+        let tmp = TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("profile_sync.db")).unwrap();
+        db.upsert_library_item(&sample_manga_item(1, 10)).unwrap();
+
+        let mut local = BTreeMap::new();
+        local.insert("first_chapter".to_string(), 2_000_000_000_000i64);
+        local.insert("stats_viewer".to_string(), 1_500_000_000_000i64);
+        save_unlocked_at(&db, &local).unwrap();
+
+        // Chamada vazia deve ser no-op.
+        mark_synced_achievements_notified(&db, &BTreeMap::new()).unwrap();
+        assert_eq!(load_unlocked_at(&db), local);
+
+        // Total de XP com first_chapter (10 base + 10) + stats_viewer (25) + settings_explorer (25) = 70 (< 100),
+        // evitando cascata de rank_up_* e garantindo ausência total de pop-ups após o sync.
+        let mut remote = BTreeMap::new();
+        remote.insert("first_chapter".to_string(), 1_700_000_000_000i64);
+        remote.insert("stats_viewer".to_string(), 1_800_000_000_000i64);
+        remote.insert("settings_explorer".to_string(), 1_600_000_000_000i64);
+        mark_synced_achievements_notified(&db, &remote).unwrap();
+
+        let merged = load_unlocked_at(&db);
+        assert_eq!(merged.get("first_chapter"), Some(&1_700_000_000_000));
+        assert_eq!(merged.get("stats_viewer"), Some(&1_500_000_000_000));
+        assert_eq!(merged.get("settings_explorer"), Some(&1_600_000_000_000));
+
+        let snap = build_showcase_snapshot(&db).unwrap();
+        assert_eq!(snap.stats.unlocked_count, 3);
+        assert_eq!(snap.total_xp, 70);
+
+        let notified: Vec<String> = serde_json::from_str(
+            &db.get_setting("nox_gamification_notified_ids_v1")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            notified,
+            vec![
+                "first_chapter".to_string(),
+                "settings_explorer".to_string(),
+                "stats_viewer".to_string(),
+            ]
+        );
+
+        let popups = evaluate_and_collect_new_unlocks(&db, false).unwrap();
+        assert!(popups.is_empty());
+        assert_eq!(load_unlocked_at(&db), merged);
+    }
 }
