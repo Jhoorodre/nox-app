@@ -3098,7 +3098,7 @@
   <main class="main-col">
     <!-- Transparent cosmic top bar (aligned with centered content shell!) -->
     <header class="topbar">
-      <div class="topbar-inner" class:narrow={activeTab === 'history' || activeTab === 'more' || Boolean(selectedWork)}>
+      <div class="topbar-inner">
       <div class="topbar-left">
         {#if activeTab === 'more' && moreSection !== 'root'}
           <button
@@ -3237,11 +3237,11 @@
             <Icon name="refresh" size={20} />
           </button>
           {#if filteredLibrary.length > 0}
-            <button type="button" class="btn btn-tonal" onclick={openDuplicatesScan} title="Buscar obras duplicadas na biblioteca">
-              <Icon name="search" size={16} /> <span>Duplicados</span>
+            <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={openDuplicatesScan} title="Buscar obras duplicadas na biblioteca" aria-label="Buscar obras duplicadas na biblioteca">
+              <Icon name="search" size={16} /> <span class="toolbar-label">Duplicados</span>
             </button>
-            <button class="btn btn-tonal" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
-              <Icon name="folder" size={16} /> <span>{t.localFolder}</span>
+            <button class="btn btn-tonal toolbar-compact-btn" onclick={() => { activeTab = 'more'; openMoreSection('local'); }} title={t.localFolder} aria-label={t.localFolder}>
+              <Icon name="folder" size={16} /> <span class="toolbar-label">{t.localFolder}</span>
             </button>
           {/if}
         </div>
