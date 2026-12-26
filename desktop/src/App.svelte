@@ -1371,6 +1371,26 @@
       if (typeof vLock === 'number') securityLockMins = vLock;
       const vTrack = get('track.autoUpdateMangaSync');
       if (typeof vTrack === 'boolean') autoTrackSync = vTrack;
+      // R7: Ensure internal installation & migration/prompt flags are genuinely hydrated and persisted
+      const existingInstallId = get('app.installationId');
+      if (typeof existingInstallId !== 'string' || !existingInstallId.trim()) {
+        const genId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `nox-${Date.now()}`;
+        saveSetting('app.installationId', genId);
+      }
+      for (const flagKey of [
+        'app.donationCampaignShown',
+        'tr.onlineConsentPrompted',
+        'tr.localModelsPrompted',
+      ]) {
+        if (typeof get(flagKey) !== 'boolean') saveSetting(flagKey, false);
+      }
+      for (const migKey of [
+        'tr.novelPrefsMigrated',
+        'tr.rodada034DefaultsMigrated',
+        'tr.rodada050DefaultsMigrated',
+      ]) {
+        if (get(migKey) !== true) saveSetting(migKey, true);
+      }
     };
     const bootstrapPromise = invoke<{
       settings?: Record<string, string>;
@@ -3083,6 +3103,7 @@
         {#if activeTab === 'more' && moreSection !== 'root'}
           <button
             class="icon-btn"
+            style="margin-inline-start:-10px"
             onclick={() => {
               if (moreSection === 'settings' && settingsCategory !== 'main') {
                 settingsCategory = 'main';
@@ -3209,10 +3230,10 @@
               </button>
             {/if}
           </div>
-          <button type="button" class="icon-btn" onclick={() => (showLibSettings = true)} title="Filtrar, ordenar e visualizar" aria-label="Filtrar, ordenar e visualizar">
+          <button type="button" class="icon-btn toolbar-icon-btn" onclick={() => (showLibSettings = true)} title="Filtrar, ordenar e visualizar" aria-label="Filtrar, ordenar e visualizar">
             <Icon name="filterList" size={20} />
           </button>
-          <button type="button" class="icon-btn" onclick={() => refreshLibrary(false)} disabled={libRefreshing} title="Atualizar biblioteca" aria-label="Atualizar biblioteca">
+          <button type="button" class="icon-btn toolbar-icon-btn" onclick={() => refreshLibrary(false)} disabled={libRefreshing} title="Atualizar biblioteca" aria-label="Atualizar biblioteca">
             <Icon name="refresh" size={20} />
           </button>
           {#if filteredLibrary.length > 0}

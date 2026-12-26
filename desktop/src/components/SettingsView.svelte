@@ -613,6 +613,7 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
+    padding-bottom: 36px;
   }
   .settings-search-row {
     display: flex;

@@ -12,7 +12,7 @@ export interface PrefRegistryEntry {
   r6TargetStatus: string;
 }
 
-export const PREFS_REGISTRY_520: PrefRegistryEntry[
+export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
   {
     "id": "PREF-001",
     "categoria": "BasePreferences",

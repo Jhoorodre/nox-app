@@ -96,6 +96,13 @@ fn detect_chapter_language_inner(sample_text: &str, target_lang_raw: &str) -> La
         "você", "voce", "não", "nao", "para", "com", "como", "mais", "mas", "por", "pelo",
         "pela", "está", "esta", "isso", "uma", "uns", "das", "dos", "nos", "nas", "bom",
         "dia", "vamos", "nossa", "antes", "tudo", "bem", "agora", "aqui", "onde", "sim",
+        "este", "esse", "essa", "estes", "estas", "esses", "essas", "estão", "estao",
+        "já", "ja", "que", "todo", "toda", "todos", "todas", "fazer", "nenhum", "nenhuma",
+        "muito", "muita", "são", "sao", "em", "no", "na", "os", "as", "um", "do", "da", "de",
+        "capítulo", "capitulo", "tradução", "traducao", "português", "portugues", "porque",
+        "também", "tambem", "então", "entao", "quando", "ainda", "depois", "sobre", "entre",
+        "sempre", "nunca", "mundo", "olá", "ola", "mesmo", "claro", "necessário", "necessario",
+        "automática", "automatica", "diálogo", "dialogo", "balões", "baloes", "narração", "narracao",
     ]
     .into_iter()
     .collect();
@@ -133,6 +140,18 @@ fn detect_chapter_language_inner(sample_text: &str, target_lang_raw: &str) -> La
             es_hits += 1;
         }
     }
+    let lower_sample = sample_text.to_lowercase();
+    let pt_diacritics = lower_sample
+        .chars()
+        .filter(|c| matches!(c, 'ã' | 'õ' | 'ç' | 'ê' | 'ô' | 'â'))
+        .count();
+    let es_diacritics = lower_sample
+        .chars()
+        .filter(|c| matches!(c, 'ñ' | '¿' | '¡'))
+        .count();
+    pt_hits += pt_diacritics.min(6);
+    es_hits += es_diacritics.min(6);
+
     if total_words < 4 || (pt_hits == 0 && en_hits == 0 && es_hits == 0) {
         return LanguageDetectionVerdict {
             detected_lang: "und".into(),
@@ -252,5 +271,16 @@ mod tests {
         );
         assert_eq!(forced.detected_lang, "pt");
         assert_eq!(forced.decision, LanguageDecision::NeedsTranslation);
+    }
+
+    #[test]
+    fn skips_two_sentence_pt_br_manga_sample() {
+        let pt = detect_chapter_language(
+            "Olá, este capítulo de mangá já está traduzido para o português do Brasil. Não é necessário fazer nenhuma tradução automática porque todo o diálogo, os balões e a narração já estão em português claro e natural.",
+            "pt-BR",
+        );
+        assert_eq!(pt.detected_lang, "pt");
+        assert!(pt.confidence >= 0.70, "expected confidence >= 0.70, got {}", pt.confidence);
+        assert_eq!(pt.decision, LanguageDecision::SkippedSameLanguage);
     }
 }

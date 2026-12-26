@@ -390,9 +390,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* Transparent cosmic topbar — aligned with centered .nox-page-shell across 720p..4K! */
 .topbar {
   width: 100%;
-  padding: 16px clamp(16px, 2.2vw, 36px);
+  padding: 16px calc(clamp(16px, 2.2vw, 36px) + 8px);
   flex-shrink: 0;
   background: transparent;
+  overflow: visible;
 }
 .topbar-inner {
   width: 100%;
@@ -514,13 +515,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--accent);
 }
 
-/* Scrollable body with adaptive nav clearance (no forced empty-screen scrollbar!) */
+/* Scrollable body with adaptive nav clearance (symmetric gutter prevents scrollbar center drift!) */
 .content-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 6px clamp(16px, 2.2vw, 36px) clamp(132px, 15vh, 176px);
+  scrollbar-gutter: stable both-edges;
+  padding: 6px clamp(16px, 2.2vw, 36px) clamp(148px, 16vh, 192px);
 }
 input[type="range"] {
   -webkit-appearance: none;
@@ -643,14 +645,14 @@ input[type="radio"]:checked::before {
   padding-bottom: 112px;
 }
 .app.navpos-left .topbar {
-  padding-left: 128px;
+  padding-left: 136px;
 }
 .app.navpos-right .content-scroll {
   padding-right: 128px;
   padding-bottom: 112px;
 }
 .app.navpos-right .topbar {
-  padding-right: 128px;
+  padding-right: 136px;
 }
 
 /* === Sub-tabs inside Browse (strictly centered, generous sizing!) === */
@@ -702,6 +704,19 @@ input[type="radio"]:checked::before {
   flex-wrap: wrap;
   max-width: 1120px;
   margin: 0 auto 20px;
+}
+
+.toolbar-icon-btn {
+  width: 46px;
+  height: 46px;
+  background: var(--surface-glass);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+.toolbar-icon-btn:hover {
+  background: var(--surface-high);
+  border-color: var(--primary);
 }
 
 .search-box {
