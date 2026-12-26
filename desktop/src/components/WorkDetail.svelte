@@ -605,15 +605,15 @@
   {/if}
 
   <!-- Chapter / Episode List -->
-  <div class="section-heading">
+  <div class="section-heading" style="justify-content:flex-start;gap:14px;flex-wrap:wrap">
     <span>{mediaTab === 'anime' ? 'Episódios' : 'Capítulos'} {!detailsLoading && !chaptersError ? `(${chapters.length})` : ''}</span>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto">
       {#if nextToRead}
         <button class="btn btn-accent btn-sm" onclick={() => onOpenChapter(nextToRead)}>
           <Icon name="play" size={14} /> <span>{lastReadChapterUrl ? 'Continuar' : 'Iniciar'}</span>
         </button>
       {/if}
-      <input class="nox-input" style="max-width:200px;height:34px;font-size:0.86rem" placeholder="Filtrar..." value={chapterFilter} oninput={(e) => onFilterChange((e.currentTarget as HTMLInputElement).value)} />
+      <input class="nox-input" style="max-width:190px;height:34px;font-size:0.86rem" placeholder="Filtrar..." value={chapterFilter} oninput={(e) => onFilterChange((e.currentTarget as HTMLInputElement).value)} />
       <button class="btn btn-ghost btn-sm" onclick={() => { localSortOverride = !effectiveSortAsc; onToggleSort(); }}>
         {effectiveSortAsc ? '↑ Crescente' : '↓ Recentes'}
       </button>
@@ -720,12 +720,13 @@
 {/if}
 
 <style>
-  .wd-shell { max-width: min(1680px, 100%); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; padding-bottom: 110px; }
+  .wd-shell { max-width: min(1680px, 100%); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 144px; }
   .wd-topbar { display: flex; justify-content: space-between; align-items: center; }
-  .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--outline-variant); background: rgba(12, 8, 22, 0.72); }
-  .wd-ambient { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(42px) saturate(1.4) brightness(0.32); opacity: 0.65; pointer-events: none; }
-  .wd-hero-inner { position: relative; z-index: 1; display: flex; gap: 26px; padding: 26px; align-items: flex-start; flex-wrap: wrap; }
-  .wd-cover-frame { width: 205px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; box-shadow: 0 18px 40px rgba(0,0,0,0.65); background: #1e0f34; }
+  .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--glass-border, var(--outline-variant)); background: rgba(20, 12, 34, 0.88); background-image: var(--glass-sheen, none); backdrop-filter: blur(var(--glass-blur, 16px)); -webkit-backdrop-filter: blur(var(--glass-blur, 16px)); }
+  .wd-ambient { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(42px) saturate(1.4) brightness(0.32); opacity: 0.65; pointer-events: none; transition: transform 240ms cubic-bezier(0.2, 0, 0, 1); }
+  .wd-hero:hover .wd-ambient { transform: scale(1.035); }
+  .wd-hero-inner { position: relative; z-index: 1; display: flex; gap: 20px; padding: 18px 22px; align-items: flex-start; flex-wrap: wrap; }
+  .wd-cover-frame { width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; box-shadow: 0 18px 40px rgba(0,0,0,0.65); background: #1e0f34; }
   .wd-cover-frame img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }
   .ptr-pill { display: inline-flex; align-items: center; gap: 8px; align-self: center; padding: 6px 14px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: var(--accent); background: rgba(147, 51, 234, 0.16); border: 1px solid rgba(147, 51, 234, 0.35); pointer-events: none; }
   .ptr-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(147, 51, 234, 0.35); border-top-color: var(--accent); animation: wd-spin 0.7s linear infinite; }
@@ -739,11 +740,17 @@
   .wd-pill { padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: rgba(147,51,234,0.22); border: 1px solid rgba(147,51,234,0.4); color: var(--text); }
   .wd-pill.warn { background: rgba(245,158,11,0.2); border-color: rgba(245,158,11,0.5); color: #fbbf24; }
   .wd-action-row { display: grid; grid-template-columns: repeat(4, minmax(100px, 1fr)); gap: 10px; max-width: 620px; }
-  .wd-action-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px 8px; border-radius: 14px; border: 1px solid var(--outline-variant); background: rgba(255,255,255,0.04); color: var(--text); font-size: 0.8rem; font-weight: 600; cursor: pointer; transition: all 150ms ease; }
-  .wd-action-btn:hover { border-color: rgba(147,51,234,0.6); background: rgba(147,51,234,0.16); }
-  .wd-action-btn.active { background: #2e1065; border-color: #facc15; color: #facc15; }
-  .wd-synopsis { margin: 0; font-size: 0.95rem; line-height: 1.55; color: rgba(245,243,255,0.92); max-width: 78ch; }
+  .wd-action-btn { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px 8px; border-radius: 14px; border: 1px solid var(--glass-border, var(--outline-variant)); background: rgba(255,255,255,0.05); background-image: var(--glass-sheen, none); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: var(--text); font-size: 0.8rem; font-weight: 600; cursor: pointer; transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease; }
+  .wd-action-btn:hover { border-color: rgba(147,51,234,0.6); background-color: rgba(147,51,234,0.18); }
+  .wd-action-btn:active { transform: scale(0.96); }
+  .wd-action-btn.active { background: rgba(46,16,101,0.88); border-color: #facc15; color: #facc15; box-shadow: 0 0 0 1px rgba(250,204,21,0.22) inset; animation: wd-fav-pulse 260ms cubic-bezier(0.2, 0, 0, 1); }
+  @keyframes wd-fav-pulse { 0% { transform: scale(1); } 45% { transform: scale(1.06); } 100% { transform: scale(1); } }
+  .wd-synopsis { margin: 0; font-size: 0.95rem; line-height: 1.55; color: rgba(245,243,255,0.92); max-width: 78ch; transition: max-height 240ms cubic-bezier(0.2, 0, 0, 1); }
   .wd-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .wd-tags :global(.chip) { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-color: var(--glass-border, var(--outline-variant)); }
+  :global(.app[data-glass-enabled="false"]) .wd-hero,
+  :global(.app[data-glass-enabled="false"]) .wd-action-btn { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface-high); }
+  :global(.app[data-glass-enabled="false"]) .wd-action-btn.active { background: #2e1065; }
   .wd-recs-row { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; }
   .wd-rec-card { all: unset; cursor: pointer; width: 112px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; }
   .wd-rec-cover { width: 112px; height: 158px; border-radius: 12px; background: linear-gradient(145deg,#2e1065,#120720); display: flex; align-items: center; justify-content: center; font-size: 1.6rem; font-weight: 800; color: var(--accent); border: 1px solid var(--outline-variant); }

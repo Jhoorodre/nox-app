@@ -165,10 +165,40 @@ fn score_latin_language(text: &str) -> (&'static str, f32) {
     let mut pt_s = count(PT) as f32;
     let en_s = count(EN) as f32;
     let mut es_s = count(ES) as f32;
-    let fr_s = count(FR) as f32;
+    let mut fr_s = count(FR) as f32;
 
     if lower.contains('ç') || lower.contains('ã') || lower.contains('õ') || lower.contains('ê') { pt_s += 2.5; }
     if lower.contains('ñ') || lower.contains('¿') || lower.contains('¡') { es_s += 2.5; }
+
+    // PP-OCRv6 comic balloons often concatenate words without spaces (e.g. "BOMDIA!VOCEESTAPRONTO").
+    // Fall back to distinctive substring markers only when tokens are unusually glued together.
+    let total_token_chars: usize = tokens.iter().map(|t| t.len()).sum();
+    let avg_token_len = total_token_chars as f32 / tokens.len() as f32;
+    let has_glued_run = tokens.iter().any(|t| t.len() >= 14) || (total_token_chars >= 18 && avg_token_len >= 8.5);
+    if has_glued_run {
+        const PT_SUB: &[&str] = &["voce", "você", "nao", "não", "bomdia", "nossa", "nosso", "deixar", "pronto", "pronta", "hoje", "amanha", "amanhã", "obrigad", "entao", "então", "tambem", "também", "capitul", "esperando", "podemos", "aventura", "tudo", "bemvindo", "comigo", "amigos"];
+        const EN_SUB: &[&str] = &["areyou", "forthe", "cannot", "battle", "fight", "today", "ready", "morning", "thankyou", "please", "should", "would", "chapter", "friend", "believe", "nothing", "tonight", "thisis"];
+        const ES_SUB: &[&str] = &["usted", "gracias", "ahora", "buenos", "manana", "mañana", "tambien", "también", "nosotros", "siempre", "puede", "todavia"];
+        const FR_SUB: &[&str] = &["bonjour", "merci", "pourquoi", "beaucoup", "toujours", "avec", "nous", "vous", "maintenant"];
+        let count_sub = |subs: &[&str]| subs.iter().filter(|s| lower.contains(*s)).count() as f32 * 0.9;
+        pt_s += count_sub(PT_SUB);
+        let en_bonus = count_sub(EN_SUB);
+        es_s += count_sub(ES_SUB);
+        fr_s += count_sub(FR_SUB);
+        let en_s = en_s + en_bonus;
+        let candidates = [("pt", pt_s), ("en", en_s), ("es", es_s), ("fr", fr_s)];
+        let (best_lang, best_score) = candidates
+            .into_iter()
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .unwrap_or(("en", 0.0));
+        let total = (pt_s + en_s + es_s + fr_s).max(1.0);
+        let conf = (0.45 + 0.50 * (best_score / total)).min(0.97);
+        return if best_score < 0.9 {
+            (best_lang, 0.35)
+        } else {
+            (best_lang, conf)
+        };
+    }
 
     let candidates = [("pt", pt_s), ("en", en_s), ("es", es_s), ("fr", fr_s)];
     let (best_lang, best_score) = candidates
@@ -206,5 +236,26 @@ mod tests {
         );
         assert_eq!(forced.decision, LanguageDecision::Translate);
         assert!(forced.reason.contains("forçada"));
+    }
+
+    #[test]
+    fn glued_ocr_balloons_detect_pt_and_en() {
+        let pt = detect_language_progressive_with_force(
+            "BOMDIA!VOCEESTAPRONTO PARAANOSSAAVENTURAHOJE? NAOPODEMOSDEIXAROS NOSSOSAMIGOSESPERANDO!",
+            "pt-BR",
+            None,
+            false,
+        );
+        assert_eq!(pt.detected_lang, "pt");
+        assert_eq!(pt.decision, LanguageDecision::SkippedSameLanguage);
+
+        let en = detect_language_progressive_with_force(
+            "HEY!AREYOUREADY FORTHEBATTLETODAY? WECANNOTLOSE THISFIGHTTODAY!",
+            "pt-BR",
+            None,
+            false,
+        );
+        assert_eq!(en.detected_lang, "en");
+        assert_eq!(en.decision, LanguageDecision::Translate);
     }
 }

@@ -94,6 +94,53 @@
     }
   }
 
+  function formatProviderLabel(id: string): string {
+    switch (id) {
+      case 'google_free': return 'Google Free (Ultra)';
+      case 'mymemory': return 'MyMemory';
+      case 'mymemory_rescue':
+      case 'ultra_mymemory_rescue': return 'MyMemory (fallback gratuito)';
+      case 'offline': return 'Offline';
+      default: return id;
+    }
+  }
+
+  const SAFE_NOVEL_TAGS = new Set([
+    'b', 'i', 'em', 'strong', 'u', 's', 'br', 'span', 'small', 'sup', 'sub', 'blockquote',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p',
+  ]);
+
+  function escapeHtmlText(str: string): string {
+    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function hasInlineNovelHtml(raw: string): boolean {
+    return /<\/?(p|b|i|em|strong|u|s|br|span|blockquote|h[1-6])\b/i.test(raw);
+  }
+
+  function sanitizeNovelParagraphHtml(raw: string): string {
+    const trimmed = raw.trim();
+    const unwrapped = trimmed.replace(/^<p\b[^>]*>([\s\S]*)<\/p>$/i, '$1');
+    if (typeof DOMParser === 'undefined') {
+      return escapeHtmlText(unwrapped.replace(/<[^>]+>/g, ''));
+    }
+    const doc = new DOMParser().parseFromString(`<div>${unwrapped}</div>`, 'text/html');
+    const container = doc.body.firstElementChild;
+    if (!container) return escapeHtmlText(unwrapped);
+    const serialize = (node: Node): string => {
+      if (node.nodeType === Node.TEXT_NODE) return escapeHtmlText(node.textContent || '');
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as Element;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object') return '';
+      const inner = Array.from(el.childNodes).map(serialize).join('');
+      if (tag === 'br') return '<br>';
+      if (!SAFE_NOVEL_TAGS.has(tag)) return inner;
+      return `<${tag}>${inner}</${tag}>`;
+    };
+    return Array.from(container.childNodes).map(serialize).join('');
+  }
+
   function parseGlossaryJson(raw: string): Record<string, string> {
     if (!raw || !raw.trim()) return {};
     try {
@@ -262,6 +309,11 @@
             providerId,
             glossary,
           },
+          prefs: {
+            strictOfflineMode: trNovelStrictOffline,
+            preserveHtml: trNovelPreserveHtml,
+            glossary,
+          },
         });
         usedProvider = res.providerUsed || usedProvider;
         if (res.fallbackUsed) usedFallback = true;
@@ -273,11 +325,13 @@
 
       translatedParagraphs = out;
       showTranslated = true;
+      const provLabel = formatProviderLabel(usedProvider);
+      const unitLabel = out.length === 1 ? 'parágrafo' : 'parágrafos';
       trBanner = {
         kind: 'ok',
         msg: usedFallback
-          ? `Tradução concluída via fallback (${usedProvider}) · ${out.length} parágrafo(s).`
-          : `Tradução concluída (${usedProvider}) · ${out.length} parágrafo(s).`,
+          ? `Tradução concluída via ${provLabel} · ${out.length} ${unitLabel}.`
+          : `Tradução concluída (${provLabel}) · ${out.length} ${unitLabel}.`,
       };
     } catch (e) {
       const raw = typeof e === 'string' ? e : 'Falha ao traduzir capítulo.';
@@ -500,7 +554,11 @@
       {:else}
         <h1 class="nr-h1">{chapterTitle}</h1>
         {#each paragraphs as p, i (i)}
-          <p class="nr-p">{p}</p>
+          {#if hasInlineNovelHtml(p)}
+            <p class="nr-p">{@html sanitizeNovelParagraphHtml(p)}</p>
+          {:else}
+            <p class="nr-p">{p}</p>
+          {/if}
         {/each}
         <div class="nr-end-nav">
           <button type="button" class="btn btn-tonal" disabled={!hasPrev} onclick={onPrev}>
@@ -534,10 +592,7 @@
   .nr-light { background: #ffffff; color: #1b1625; }
 
   .nr-top {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
+    position: relative;
     z-index: 20;
     display: flex;
     align-items: center;
@@ -553,20 +608,18 @@
   .nr-ch { font-size: 0.98rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .nr-settings {
-    position: fixed;
-    top: 58px;
-    left: 0;
-    right: 0;
+    position: relative;
     z-index: 25;
     display: flex;
     flex-wrap: wrap;
     gap: 14px;
     padding: 12px 20px;
     border-bottom: 1px solid rgba(147, 51, 234, 0.25);
-    background: rgba(18, 11, 32, 0.96);
+    background: rgba(18, 11, 32, 0.98);
     color: #fff;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
   }
   .nr-ctl {
     display: flex;
@@ -579,8 +632,9 @@
 
   .nr-scroll {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding: 76px 28px 80px;
+    padding: 28px 28px 72px;
     -webkit-overflow-scrolling: touch;
   }
   .nr-article { margin: 0 auto; }
@@ -600,10 +654,7 @@
     border-top: 1px solid rgba(147, 51, 234, 0.25);
   }
   .nr-foot {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
+    position: relative;
     z-index: 20;
     display: flex;
     align-items: center;
@@ -613,18 +664,16 @@
     opacity: 0.85;
     background: inherit;
     border-top: 1px solid rgba(147, 51, 234, 0.2);
+    flex-shrink: 0;
     transition: transform 200ms ease, opacity 200ms ease;
   }
-  .nr-root.hud-hidden .nr-top { transform: translateY(-100%); opacity: 0; pointer-events: none; }
-  .nr-root.hud-hidden .nr-foot { transform: translateY(100%); opacity: 0; pointer-events: none; }
+  .nr-root.hud-hidden .nr-top { position: absolute; left: 0; right: 0; top: 0; transform: translateY(-100%); opacity: 0; pointer-events: none; }
+  .nr-root.hud-hidden .nr-foot { position: absolute; left: 0; right: 0; bottom: 0; transform: translateY(100%); opacity: 0; pointer-events: none; }
   .nr-bar { flex: 1; height: 4px; border-radius: 99px; background: rgba(147, 51, 234, 0.22); overflow: hidden; }
   .nr-bar-fill { height: 100%; background: var(--accent, #fbbf24); }
 
   .nr-tr-banner {
-    position: fixed;
-    top: 58px;
-    left: 0;
-    right: 0;
+    position: relative;
     z-index: 22;
     display: flex;
     align-items: center;
@@ -632,12 +681,15 @@
     gap: 10px;
     padding: 8px 18px;
     font-size: 0.82rem;
-    border-bottom: 1px solid rgba(147, 51, 234, 0.25);
+    border-bottom: 1px solid rgba(147, 51, 234, 0.28);
     flex-shrink: 0;
   }
-  .nr-tr-info { background: rgba(147, 51, 234, 0.16); color: inherit; }
-  .nr-tr-ok { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
-  .nr-tr-err { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+  .nr-tr-info { background: #1e1333; color: #f1ecff; }
+  .nr-tr-ok { background: #0f291c; color: #4ade80; }
+  .nr-tr-err { background: #301219; color: #fca5a5; }
+  .nr-sepia .nr-tr-info, .nr-light .nr-tr-info { background: #ede3ff; color: #2b1847; }
+  .nr-sepia .nr-tr-ok, .nr-light .nr-tr-ok { background: #e3f7eb; color: #166534; }
+  .nr-sepia .nr-tr-err, .nr-light .nr-tr-err { background: #fee2e2; color: #991b1b; }
   .nr-tr-msg { flex: 1; min-width: 0; }
   .nr-tr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 </style>

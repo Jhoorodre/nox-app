@@ -2701,11 +2701,27 @@ fn mpv_set_render_size(state: State<'_, AppState>, width: usize, height: usize) 
 
 #[tauri::command]
 fn scan_local_folder(state: State<'_, AppState>, custom_path: Option<String>) -> Result<Vec<LocalItem>, String> {
-    let root = custom_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(&crate::storage::load_config(&state.data_root).base_dir).join("local"));
-    std::fs::create_dir_all(&root).ok();
-    scan_unified_local_folder(&root)
+    if let Some(p) = custom_path {
+        let root = PathBuf::from(p);
+        std::fs::create_dir_all(&root).ok();
+        return scan_unified_local_folder(&root);
+    }
+    let base = PathBuf::from(&crate::storage::load_config(&state.data_root).base_dir);
+    let mut seen = std::collections::HashSet::new();
+    let mut all = Vec::new();
+    for sub in ["local", "localanime", "localnovel"] {
+        let dir = base.join(sub);
+        std::fs::create_dir_all(&dir).ok();
+        if let Ok(items) = scan_unified_local_folder(&dir) {
+            for item in items {
+                if seen.insert(item.path.clone()) {
+                    all.push(item);
+                }
+            }
+        }
+    }
+    all.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    Ok(all)
 }
 
 #[tauri::command]
@@ -2979,16 +2995,84 @@ fn ocr_probe(state: State<'_, AppState>) -> OcrProbeDto {
     state.ocr.probe()
 }
 
+fn resolve_ocr_image_bytes(cache: &GlobalCacheManager, raw: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Imagem vazia para OCR/tradução.".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("noxpage://")
+        || lower.starts_with("http://noxpage.localhost/")
+        || lower.starts_with("https://noxpage.localhost/")
+    {
+        let uri: tauri::http::Uri = trimmed
+            .parse()
+            .map_err(|e| format!("URI noxpage inválida: {e}"))?;
+        let key = extract_proto_key(&uri);
+        return cache
+            .get_sync("pages", &key)
+            .map(|b| b.bytes)
+            .ok_or_else(|| format!("Página não encontrada no cache local ({key})."));
+    }
+    if lower.starts_with("noxcover://")
+        || lower.starts_with("http://noxcover.localhost/")
+        || lower.starts_with("https://noxcover.localhost/")
+    {
+        let uri: tauri::http::Uri = trimmed
+            .parse()
+            .map_err(|e| format!("URI noxcover inválida: {e}"))?;
+        let key = extract_proto_key(&uri);
+        return cache
+            .get_sync("covers", &key)
+            .map(|b| b.bytes)
+            .ok_or_else(|| format!("Capa não encontrada no cache local ({key})."));
+    }
+    let b64 = if let Some(rest) = trimmed.strip_prefix("data:") {
+        rest.split_once(',')
+            .map(|(_, data)| data)
+            .ok_or_else(|| "Data URL inválida para OCR/tradução.".to_string())?
+    } else {
+        trimmed
+    };
+    base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("Base64 de imagem inválido: {e}"))
+}
+
+fn resolve_ocr_image_base64(cache: &GlobalCacheManager, raw: &str) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = resolve_ocr_image_bytes(cache, raw)?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 #[tauri::command]
 async fn ocr_recognize_page(
     state: State<'_, AppState>,
     image_base64: String,
     is_rtl: bool,
 ) -> Result<Vec<nox_core_ocr::TextRegion>, String> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let img_bytes = resolve_ocr_image_bytes(&state.cache, &image_base64)?;
+    let img_sha = hex::encode(Sha256::digest(&img_bytes));
+    let cache_key = GlobalCacheManager::hash_key("ocr_rec", &format!("{img_sha}:{is_rtl}"));
+    if let Some(blob) = state.cache.get_sync("translations", &cache_key) {
+        if let Ok(regions) = serde_json::from_slice::<Vec<nox_core_ocr::TextRegion>>(&blob.bytes) {
+            return Ok(regions);
+        }
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&img_bytes);
     let ocr = state.ocr.clone();
-    tokio::task::spawn_blocking(move || ocr.recognize_base64(&image_base64, is_rtl))
+    let cache = state.cache.clone();
+    let regions = tokio::task::spawn_blocking(move || ocr.recognize_base64(&b64, is_rtl))
         .await
-        .map_err(|e| format!("Falha worker OCR: {e}"))?
+        .map_err(|e| format!("Falha worker OCR: {e}"))??;
+    if let Ok(raw_json) = serde_json::to_vec(&regions) {
+        cache.record_category_event("translations", false, true, raw_json.len() as u64);
+        let _ = cache.put_sync("translations", &cache_key, "application/json", &raw_json);
+    }
+    Ok(regions)
 }
 
 #[tauri::command]
@@ -3012,12 +3096,32 @@ async fn ocr_render_page(
     use_arabic_font: bool,
     options: Option<nox_core_ocr::renderer::RenderOptions>,
 ) -> Result<String, String> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let img_bytes = resolve_ocr_image_bytes(&state.cache, &image_base64)?;
+    let img_sha = hex::encode(Sha256::digest(&img_bytes));
+    let opts_json = serde_json::to_string(&options).unwrap_or_default();
+    let regs_json = serde_json::to_string(&regions).unwrap_or_default();
+    let cache_key = GlobalCacheManager::hash_key(
+        "ocr_rnd",
+        &format!("{img_sha}:{use_arabic_font}:{opts_json}:{regs_json}"),
+    );
+    if let Some(blob) = state.cache.get_sync("translations", &cache_key) {
+        return Ok(base64::engine::general_purpose::STANDARD.encode(&blob.bytes));
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&img_bytes);
     let ocr = state.ocr.clone();
-    tokio::task::spawn_blocking(move || {
-        ocr.render_base64_with_options(&image_base64, &regions, use_arabic_font, options)
+    let cache = state.cache.clone();
+    let rendered_b64 = tokio::task::spawn_blocking(move || {
+        ocr.render_base64_with_options(&b64, &regions, use_arabic_font, options)
     })
     .await
-    .map_err(|e| format!("Falha worker render: {e}"))?
+    .map_err(|e| format!("Falha worker render: {e}"))??;
+    if let Ok(png_bytes) = base64::engine::general_purpose::STANDARD.decode(rendered_b64.trim()) {
+        cache.record_category_event("translations", false, true, png_bytes.len() as u64);
+        let _ = cache.put_sync("translations", &cache_key, "image/png", &png_bytes);
+    }
+    Ok(rendered_b64)
 }
 
 #[tauri::command]
@@ -3027,7 +3131,11 @@ fn ocr_export_cbz(
     dest_path: String,
 ) -> Result<u64, String> {
     let resolved = resolve_managed_cbz_path(&state.data_root, &dest_path)?;
-    state.ocr.export_cbz_base64(pages, &resolved.to_string_lossy())
+    let mut normalized = Vec::with_capacity(pages.len());
+    for (name, raw) in pages {
+        normalized.push((name, resolve_ocr_image_base64(&state.cache, &raw)?));
+    }
+    state.ocr.export_cbz_base64(normalized, &resolved.to_string_lossy())
 }
 
 #[tauri::command]
@@ -3037,7 +3145,11 @@ fn ocr_export_cbz_managed(
     file_name: String,
 ) -> Result<Value, String> {
     let resolved = resolve_managed_cbz_path(&state.data_root, &file_name)?;
-    let bytes = state.ocr.export_cbz_base64(pages, &resolved.to_string_lossy())?;
+    let mut normalized = Vec::with_capacity(pages.len());
+    for (name, raw) in pages {
+        normalized.push((name, resolve_ocr_image_base64(&state.cache, &raw)?));
+    }
+    let bytes = state.ocr.export_cbz_base64(normalized, &resolved.to_string_lossy())?;
     Ok(json!({ "bytes": bytes, "path": resolved.to_string_lossy() }))
 }
 
@@ -4680,5 +4792,46 @@ mod download_tests {
         .unwrap_err();
         assert!(err403.contains("403"));
         assert_eq!(perm403_hits.load(Ordering::SeqCst), 1, "must not retry permanent 403");
+    }
+
+    #[test]
+    fn ocr_image_resolver_supports_noxpage_noxcover_data_url_and_translations_cache() {
+        use base64::Engine;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = GlobalCacheManager::new(tmp.path());
+        let page_bytes = b"\x89PNG\r\n\x1a\nfake-page-bytes";
+        let cover_bytes = b"\x89PNG\r\n\x1a\nfake-cover-bytes";
+        let p_key = GlobalCacheManager::hash_key("page", "src:1:p0");
+        let c_key = GlobalCacheManager::hash_key("cover", "src:1:c0");
+        cache.put_sync("pages", &p_key, "image/png", page_bytes).unwrap();
+        cache.put_sync("covers", &c_key, "image/png", cover_bytes).unwrap();
+
+        assert_eq!(
+            resolve_ocr_image_bytes(&cache, &format!("noxpage://localhost/{p_key}")).unwrap(),
+            page_bytes
+        );
+        assert_eq!(
+            resolve_ocr_image_bytes(&cache, &format!("http://noxpage.localhost/{p_key}")).unwrap(),
+            page_bytes
+        );
+        assert_eq!(
+            resolve_ocr_image_bytes(&cache, &format!("noxcover://localhost/{c_key}")).unwrap(),
+            cover_bytes
+        );
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(page_bytes)
+        );
+        assert_eq!(resolve_ocr_image_bytes(&cache, &data_url).unwrap(), page_bytes);
+        let raw_b64 = base64::engine::general_purpose::STANDARD.encode(cover_bytes);
+        assert_eq!(resolve_ocr_image_bytes(&cache, &raw_b64).unwrap(), cover_bytes);
+
+        let tr_key = GlobalCacheManager::hash_key("ocr_rec", "sample:false");
+        cache.put_sync("translations", &tr_key, "application/json", b"[]").unwrap();
+        assert_eq!(cache.stats(0).translations_count, 1);
+        assert!(cache.get_sync("translations", &tr_key).is_some());
+        assert!(cache.clear_category("translations") > 0);
+        assert_eq!(cache.stats(0).translations_count, 0);
+        assert_eq!(cache.stats(0).pages_count, 1, "clearing translations must preserve pages");
     }
 }

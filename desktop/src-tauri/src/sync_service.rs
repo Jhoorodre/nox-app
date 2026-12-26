@@ -129,6 +129,10 @@ fn is_sync_internal_key(key: &str) -> bool {
 fn map_incoming_pref_key(key: &str) -> String {
     match key {
         "theme_mode" | "app_theme" => "ui.theme".to_string(),
+        "glass_enabled" => "ui.glassEnabled".to_string(),
+        "ambient_effect" => "ui.ambientEffect".to_string(),
+        "ambient_intensity" => "ui.ambientIntensity".to_string(),
+        "profile_effects" => "ui.profileEffects".to_string(),
         "downloads_dir" => "storage.downloadsDir".to_string(),
         "base_dir" | "storage_root" => "storage.rootDir".to_string(),
         "custom_background" => "appearance.customBackground".to_string(),

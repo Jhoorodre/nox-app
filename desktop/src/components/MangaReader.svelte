@@ -184,9 +184,8 @@
     ocrBusy = true;
     ocrMsg = 'Executando PP-OCRv6 local...';
     try {
-      const b64 = src.split(',')[1] || '';
       const regions = await invoke<typeof ocrRegions>('ocr_recognize_page', {
-        imageBase64: b64,
+        imageBase64: src,
         isRtl: mode === 'rtl',
       });
       ocrRegions = regions;
@@ -208,10 +207,10 @@
       }
       if (ocrStrictOfflineMode || ocrProvider === 'offline') {
         ocrRegions = regions.map((r) => ({ ...r, translatedText: r.sourceText }));
-        ocrMsg = `${ocrRegions.length} balão(ões) detectados localmente. Tradução online bloqueada (modo offline).`;
+        ocrMsg = `${ocrRegions.length} ${ocrRegions.length === 1 ? 'balão detectado' : 'balões detectados'} localmente. Tradução online bloqueada (modo offline).`;
         return;
       }
-      ocrMsg = `Traduzindo ${regions.length} trecho(s)...`;
+      ocrMsg = `Traduzindo ${regions.length} ${regions.length === 1 ? 'trecho' : 'trechos'}...`;
       const tr = await invoke<{ providerUsed: string; translations: string[] }>('ocr_translate_batch', {
         request: {
           texts: regions.map((r) => r.sourceText),
@@ -220,12 +219,28 @@
           providerId: ocrProvider,
           glossary: parseGlossaryJson(ocrGlossaryJson),
         },
+        prefs: {
+          temperature: Number(ocrTemperature) || 0.3,
+          maxOutputTokens: Number(ocrMaxOutputTokens) || 8192,
+          fallbackEngine: mapEngineOrdinalToProvider(ocrFallbackEngine),
+          strictOfflineMode: ocrStrictOfflineMode,
+          allowPaidKeyFallback: ocrAllowPaidKeyFallback,
+          glossary: parseGlossaryJson(ocrGlossaryJson),
+        },
       });
       ocrRegions = regions.map((r, i) => ({
         ...r,
         translatedText: tr.translations[i] ?? r.sourceText,
       }));
-      ocrMsg = `${ocrRegions.length} trecho(s) traduzidos (${tr.providerUsed}). Revise ou aplique na página.`;
+      const provLabel =
+        tr.providerUsed === 'mymemory_rescue' || tr.providerUsed === 'ultra_mymemory_rescue'
+          ? 'MyMemory (fallback gratuito)'
+          : tr.providerUsed === 'google_free'
+            ? 'Google Free (Ultra)'
+            : tr.providerUsed === 'mymemory'
+              ? 'MyMemory'
+              : tr.providerUsed;
+      ocrMsg = `${ocrRegions.length} ${ocrRegions.length === 1 ? 'trecho traduzido' : 'trechos traduzidos'} via ${provLabel}. Revise ou aplique na página.`;
     } catch (e) {
       ocrMsg = typeof e === 'string' ? e : 'Erro no OCR/tradução local.';
     } finally {
@@ -238,11 +253,18 @@
     if (!src || ocrRegions.length === 0) return;
     ocrBusy = true;
     try {
-      const b64 = src.split(',')[1] || '';
       const renderedB64 = await invoke<string>('ocr_render_page', {
-        imageBase64: b64,
+        imageBase64: src,
         regions: ocrRegions,
         useArabicFont: ocrTargetLang.startsWith('ar'),
+        options: {
+          keepStylizedOriginal: ocrKeepStylizedOriginal,
+          fontPerBalloonType: ocrFontPerBalloonType,
+          blendLetteringIntoArt: ocrBlendLetteringIntoArt,
+          balloonContourFitting: ocrBalloonContourFitting,
+          hybridInpainting: ocrHybridInpainting,
+          fontPreset: ocrTranslationFont,
+        },
       });
       translatedPages = { ...translatedPages, [currentIndex]: `data:image/png;base64,${renderedB64}` };
       ocrMsg = 'Página traduzida aplicada! Você pode reverter a qualquer momento.';
@@ -979,7 +1001,7 @@
       </button>
       <div class="hud-titles">
         <div class="hud-title">{title}</div>
-        <div class="hud-sub">{chapterName}{#if showPageNumberPref} · {currentIndex + 1}/{pages.length}{/if}</div>
+        <div class="hud-sub">{chapterName}{#if showPageNumberPref}{' '}· {currentIndex + 1}/{pages.length}{/if}</div>
       </div>
     </div>
     <div class="hud-right">

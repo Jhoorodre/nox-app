@@ -6252,6 +6252,54 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "runtimeRef": "N/A",
     "r5Status": "MISSING_IN_R5",
     "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+  },
+  {
+    "id": "PREF-521",
+    "categoria": "UiPreferences",
+    "androidKey": "glass_enabled",
+    "androidFn": "glassEnabled",
+    "defaultValue": "true",
+    "desktopKey": "ui.glassEnabled",
+    "uiRef": "ui.glassEnabled@src/components/settings/SettingsAppearance.svelte",
+    "runtimeRef": "ui.glassEnabled@src/App.svelte; ui.glassEnabled@src-tauri/src/sync_service.rs",
+    "r5Status": "NEW_YOMOTSU_V024",
+    "r6TargetStatus": "PASS_REAL"
+  },
+  {
+    "id": "PREF-522",
+    "categoria": "UiPreferences",
+    "androidKey": "ambient_effect",
+    "androidFn": "ambientEffect",
+    "defaultValue": "0",
+    "desktopKey": "ui.ambientEffect",
+    "uiRef": "ui.ambientEffect@src/components/settings/SettingsAppearance.svelte",
+    "runtimeRef": "ui.ambientEffect@src/App.svelte; ui.ambientEffect@src/components/AmbientOverlay.svelte; ui.ambientEffect@src-tauri/src/sync_service.rs",
+    "r5Status": "NEW_YOMOTSU_V024",
+    "r6TargetStatus": "PASS_REAL"
+  },
+  {
+    "id": "PREF-523",
+    "categoria": "UiPreferences",
+    "androidKey": "ambient_intensity",
+    "androidFn": "ambientIntensity",
+    "defaultValue": "2",
+    "desktopKey": "ui.ambientIntensity",
+    "uiRef": "ui.ambientIntensity@src/components/settings/SettingsAppearance.svelte",
+    "runtimeRef": "ui.ambientIntensity@src/App.svelte; ui.ambientIntensity@src/components/AmbientOverlay.svelte; ui.ambientIntensity@src-tauri/src/sync_service.rs",
+    "r5Status": "NEW_YOMOTSU_V024",
+    "r6TargetStatus": "PASS_REAL"
+  },
+  {
+    "id": "PREF-524",
+    "categoria": "UiPreferences",
+    "androidKey": "profile_effects",
+    "androidFn": "profileEffects",
+    "defaultValue": "true",
+    "desktopKey": "ui.profileEffects",
+    "uiRef": "ui.profileEffects@src/components/settings/SettingsAppearance.svelte",
+    "runtimeRef": "ui.profileEffects@src/App.svelte; ui.profileEffects@src/components/ProfileShowcaseView.svelte; ui.profileEffects@src-tauri/src/sync_service.rs",
+    "r5Status": "NEW_YOMOTSU_V024",
+    "r6TargetStatus": "PASS_REAL"
   }
 ];
 

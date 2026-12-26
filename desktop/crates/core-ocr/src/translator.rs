@@ -1268,10 +1268,14 @@ pub async fn translate_batch_with_options(
                     )
                     .await
                     .map_err(|fb_err| format!("{primary_err} | fallback '{fb}' falhou: {fb_err}"))?
-                } else if primary == "ultra" {
-                    // Ultra consensus only rescues using free MyMemory, never a paid provider.
+                } else if primary == "ultra" || primary == "google_free" {
+                    // Ultra / Google Free only rescues using free MyMemory, never a paid provider.
                     fallback_used = true;
-                    provider_used = "ultra_mymemory_rescue".into();
+                    provider_used = if primary == "ultra" {
+                        "ultra_mymemory_rescue".into()
+                    } else {
+                        "mymemory_rescue".into()
+                    };
                     translate_mymemory_with_email(
                         &client,
                         &masked,

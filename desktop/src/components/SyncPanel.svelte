@@ -110,7 +110,7 @@
       lanPeers = await invoke<any[]>('nox_sync_scan_lan').catch(() => []);
       onNotify(
         lanPeers.length > 0
-          ? `${lanPeers.length} dispositivo(s) encontrado(s) na rede local.`
+          ? `${lanPeers.length} ${lanPeers.length === 1 ? 'dispositivo encontrado' : 'dispositivos encontrados'} na rede local.`
           : 'Nenhum dispositivo encontrado no momento. Verifique se ambos estão na mesma rede.',
         'ok'
       );
@@ -260,11 +260,11 @@
       <div class="sync-stat card">
         <span class="sync-label">Status</span>
         <div class="sync-status-main">
-          {syncInfo.trustedPeers.filter((p) => !p.revoked).length} dispositivo(s) conectado(s)
+          {syncInfo.trustedPeers.filter((p) => !p.revoked).length} {syncInfo.trustedPeers.filter((p) => !p.revoked).length === 1 ? 'dispositivo conectado' : 'dispositivos conectados'}
         </div>
         <span class="sync-muted">
           {syncInfo.pendingOutbox > 0
-            ? `${syncInfo.pendingOutbox} alteração(ões) aguardando envio`
+            ? `${syncInfo.pendingOutbox} ${syncInfo.pendingOutbox === 1 ? 'alteração aguardando envio' : 'alterações aguardando envio'}`
             : 'Tudo atualizado'}
         </span>
       </div>
@@ -590,6 +590,7 @@
     width: 100%;
     max-width: 820px;
     margin: 0 auto;
+    padding-bottom: 132px;
     display: flex;
     flex-direction: column;
     gap: 14px;

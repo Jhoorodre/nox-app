@@ -42,6 +42,7 @@
   import { toFriendlyError, type FriendlyError } from './lib/errors';
   import Icon from './components/Icon.svelte';
   import CosmicBackground from './components/CosmicBackground.svelte';
+  import AmbientOverlay from './components/AmbientOverlay.svelte';
   import ExtensionCard from './components/ExtensionCard.svelte';
   import VideoPlayer from './components/VideoPlayer.svelte';
   import NavigationBar from './components/NavigationBar.svelte';
@@ -133,6 +134,10 @@
   let perfReduceMotion = $state(false);
   let perfPauseMinimized = $state(true);
   let perfPreloadPages = $state(4);
+  let glassEnabled = $state(true);
+  let ambientEffect = $state(0);
+  let ambientIntensity = $state(2);
+  let profileEffects = $state(true);
   let downloadsAutoRemove = $state(true);
   let downloadsRecover = $state(true);
   let autoTrackSync = $state(true);
@@ -148,6 +153,13 @@
   let discordStatus = $state(1);
   let discordUseChapterTitles = $state(false);
   let discordShowTitle = $state(true);
+  let discordNsfwMode = $state('HIDE_COMPLETELY');
+  let discordPresenceStyle = $state('NOX_SIGNATURE');
+  let discordCoverBackdropStyle = $state('AMBIENT_BLUR');
+  let discordCustomMessage = $state('');
+  let discordShowProgress = $state(true);
+  let discordShowCover = $state(true);
+  let discordShowTimestamp = $state(true);
   let displayProfile = $state('default');
   let feedRawSections = $state('[]');
   let updatesErrorsRaw = $state('');
@@ -1260,6 +1272,14 @@
       if (typeof vShowUnread === 'boolean') libShowUnreadBadge = vShowUnread;
       const vRedMot = get('perf.reduceMotion');
       if (typeof vRedMot === 'boolean') perfReduceMotion = vRedMot;
+      const vGlass = get('ui.glassEnabled');
+      if (typeof vGlass === 'boolean') glassEnabled = vGlass;
+      const vAmbEff = get('ui.ambientEffect');
+      if (typeof vAmbEff === 'number') ambientEffect = Math.max(0, Math.min(8, Math.round(vAmbEff)));
+      const vAmbInt = get('ui.ambientIntensity');
+      if (typeof vAmbInt === 'number') ambientIntensity = Math.max(1, Math.min(3, Math.round(vAmbInt)));
+      const vProfFx = get('ui.profileEffects');
+      if (typeof vProfFx === 'boolean') profileEffects = vProfFx;
       const vPauseMin = get('perf.pauseMinimized');
       if (typeof vPauseMin === 'boolean') perfPauseMinimized = vPauseMin;
       const vPreload = get('perf.preloadPages');
@@ -1298,6 +1318,20 @@
       if (typeof vDiscChTitles === 'boolean') discordUseChapterTitles = vDiscChTitles;
       const vDiscShowTitle = get('discord.showTitle');
       if (typeof vDiscShowTitle === 'boolean') discordShowTitle = vDiscShowTitle;
+      const vDiscNsfwMode = get('discord.nsfwProtectionMode');
+      if (typeof vDiscNsfwMode === 'string' && vDiscNsfwMode.trim()) discordNsfwMode = vDiscNsfwMode;
+      const vDiscStyle = get('discord.presenceStyle');
+      if (typeof vDiscStyle === 'string' && vDiscStyle.trim()) discordPresenceStyle = vDiscStyle;
+      const vDiscBackdrop = get('discord.coverBackdropStyle');
+      if (typeof vDiscBackdrop === 'string' && vDiscBackdrop.trim()) discordCoverBackdropStyle = vDiscBackdrop;
+      const vDiscCustom = get('discord.customMessage');
+      if (typeof vDiscCustom === 'string') discordCustomMessage = vDiscCustom;
+      const vDiscProg = get('discord.showProgress');
+      if (typeof vDiscProg === 'boolean') discordShowProgress = vDiscProg;
+      const vDiscCover = get('discord.showCover');
+      if (typeof vDiscCover === 'boolean') discordShowCover = vDiscCover;
+      const vDiscTs = get('discord.showTimestamp');
+      if (typeof vDiscTs === 'boolean') discordShowTimestamp = vDiscTs;
       const vDispProf = get('ui.displayProfile');
       if (typeof vDispProf === 'string' && vDispProf.trim()) {
         displayProfile = vDispProf;
@@ -1397,12 +1431,33 @@
       else if (key === 'discord.status') discordStatus = Number(value ?? 1);
       else if (key === 'discord.useChapterTitles') discordUseChapterTitles = Boolean(value);
       else if (key === 'discord.showTitle') discordShowTitle = Boolean(value);
+      else if (key === 'discord.nsfwProtectionMode') discordNsfwMode = String(value || 'HIDE_COMPLETELY');
+      else if (key === 'discord.presenceStyle') discordPresenceStyle = String(value || 'NOX_SIGNATURE');
+      else if (key === 'discord.coverBackdropStyle') discordCoverBackdropStyle = String(value || 'AMBIENT_BLUR');
+      else if (key === 'discord.customMessage') discordCustomMessage = String(value || '');
+      else if (key === 'discord.showProgress') discordShowProgress = Boolean(value);
+      else if (key === 'discord.showCover') discordShowCover = Boolean(value);
+      else if (key === 'discord.showTimestamp') discordShowTimestamp = Boolean(value);
+      if (key === 'discord.enabled' && !Boolean(value) && discordAppId) {
+        invoke('discord_update_presence', {
+          appId: discordAppId,
+          payload: { state: '', details: '', isNsfw: false, shieldNsfw: true, mediaVerb: 'Navegando', incognitoHidden: true },
+        }).catch(() => {});
+      }
     };
     const onAppearancePref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
       if (key === 'ui.displayProfile') {
         displayProfile = String(value || 'default');
         if (typeof document !== 'undefined') document.documentElement.dataset.displayProfile = displayProfile;
+      } else if (key === 'ui.glassEnabled') {
+        glassEnabled = Boolean(value);
+      } else if (key === 'ui.ambientEffect') {
+        ambientEffect = Math.max(0, Math.min(8, Math.round(Number(value) || 0)));
+      } else if (key === 'ui.ambientIntensity') {
+        ambientIntensity = Math.max(1, Math.min(3, Math.round(Number(value) || 2)));
+      } else if (key === 'ui.profileEffects') {
+        profileEffects = Boolean(value);
       }
     };
     window.addEventListener('nox-library-pref-changed', onLibPref);
@@ -1559,6 +1614,7 @@
         dataUrl: `data:${p.mime};base64,${p.dataBase64}`,
       }));
       readerPageIdx = Math.max(0, Math.min(resumePage, Math.max(0, readerPages.length - 1)));
+      syncDiscordPresence('manga', item.workTitle, item.chapterName || '', false);
     } catch (e) {
       chapterError = toFriendlyError(e);
     } finally {
@@ -2693,6 +2749,7 @@
       if (myGen !== openSessionGen) return;
       readerPageIdx = initPage;
       readerPages = Array.isArray(list) ? list : Array.isArray(list?.pages) ? list.pages : [];
+      syncDiscordPresence('manga', selectedWork?.title || activeSourceName, ch.name || '', Boolean(installed.find((e) => e.pkgName === activeExtPkg)?.isNsfw));
       if (!incognitoMode && selectedWork?.title && selectedWork?.url) {
         invoke('record_reading_history', {
           item: {
@@ -2827,7 +2884,20 @@
 
   function syncDiscordPresence(kind: 'nav' | 'manga' | 'anime' | 'novel', title = '', detail = '', isNsfw = false) {
     if (!discordEnabled) return;
-    if (incognitoMode && discordHideInIncognito) return;
+    if (incognitoMode && discordHideInIncognito) {
+      invoke('discord_update_presence', {
+        appId: discordAppId || '',
+        payload: {
+          state: '',
+          details: '',
+          isNsfw: false,
+          shieldNsfw: true,
+          mediaVerb: 'Navegando',
+          incognitoHidden: true,
+        },
+      }).catch(() => {});
+      return;
+    }
     if (kind === 'manga' && !discordShowManga) return;
     if (kind === 'anime' && !discordShowAnime) return;
     if (kind === 'novel' && !discordShowNovel) return;
@@ -2840,7 +2910,14 @@
         details: kind === 'nav' ? 'Project Nox Desktop' : (discordShowTitle ? title : ''),
         isNsfw,
         shieldNsfw: discordShieldNsfw,
+        nsfwProtectionMode: discordNsfwMode,
         mediaVerb: verb,
+        showProgress: discordShowProgress,
+        showCover: discordShowCover,
+        showTimestamp: discordShowTimestamp,
+        customMessage: discordCustomMessage || null,
+        presenceStyle: discordPresenceStyle,
+        coverBackdropStyle: discordCoverBackdropStyle,
         discordUsername: discordUsername || null,
         discordStatus,
         useChapterTitles: discordUseChapterTitles,
@@ -2898,11 +2975,12 @@
   });
 </script>
 
-<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:reduce-motion={perfReduceMotion} data-display-profile={displayProfile} data-feed-sections-len={feedRawSections.length} dir={isRtl ? 'rtl' : 'ltr'}>
+<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:reduce-motion={perfReduceMotion} data-glass-enabled={glassEnabled ? 'true' : 'false'} data-profile-effects={profileEffects ? 'true' : 'false'} data-reduce-motion={perfReduceMotion ? 'true' : 'false'} data-display-profile={displayProfile} data-feed-sections-len={feedRawSections.length} dir={isRtl ? 'rtl' : 'ltr'}>
   <CosmicBackground {theme} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
+  <AmbientOverlay effectId={ambientEffect} intensity={ambientIntensity} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
 
   <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
-  {#if !activeChapter && !playerModalOpen && !playerOpenUrl && !novelReaderOpen && !(activeTab === 'more' && moreSection === 'settings')}
+  {#if !activeChapter && !playerModalOpen && !playerOpenUrl && !novelReaderOpen && !(activeTab === 'more' && (moreSection === 'settings' || moreSection === 'sync'))}
     <NavigationBar
       items={visibleTabs.map((v) => ({
         ...v,
@@ -3897,7 +3975,11 @@
                   aria-label="Modo anônimo"
                   class="nox-switch"
                   class:on={incognitoMode}
-                  onclick={() => { incognitoMode = !incognitoMode; saveSetting('ui.incognitoMode', incognitoMode); }}
+                  onclick={() => {
+                    incognitoMode = !incognitoMode;
+                    saveSetting('ui.incognitoMode', incognitoMode);
+                    syncDiscordPresence('nav');
+                  }}
                 ></button>
               </div>
             </div>
@@ -4210,6 +4292,32 @@
                           playerOpenTitle = item.title;
                         }}>
                           <Icon name="play" size={14} /> <span>Reproduzir</span>
+                        </button>
+                      {:else if item.format === 'txt' || item.format === 'epub' || item.format === 'html' || item.format === 'htm'}
+                        <button class="btn btn-accent btn-sm" onclick={() => openOfflineItem({
+                          mediaType: 'novel',
+                          sourceName: 'Local',
+                          workTitle: item.title,
+                          chapterName: item.title,
+                          path: item.path,
+                          format: item.format.toUpperCase(),
+                          sizeBytes: item.sizeBytes,
+                          modifiedAt: '',
+                        })}>
+                          <Icon name="novel" size={14} /> <span>Ler</span>
+                        </button>
+                      {:else if item.format === 'cbz' || item.format === 'cbr' || item.format === 'zip'}
+                        <button class="btn btn-accent btn-sm" onclick={() => openOfflineItem({
+                          mediaType: 'manga',
+                          sourceName: 'Local',
+                          workTitle: item.title,
+                          chapterName: item.title,
+                          path: item.path,
+                          format: item.format.toUpperCase(),
+                          sizeBytes: item.sizeBytes,
+                          modifiedAt: '',
+                        })}>
+                          <Icon name="manga" size={14} /> <span>Ler</span>
                         </button>
                       {/if}
                     </div>
@@ -4562,7 +4670,7 @@
         preloadPages={perfPreloadPages}
         initialFit={readerFit}
         initialWidthPct={readerWidthPct}
-        onClose={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; }}
+        onClose={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; syncDiscordPresence('nav'); }}
         onPageChange={(i) => {
           readerPageIdx = i;
           if (!incognitoMode && selectedWork?.url && activeChapter?.url) {

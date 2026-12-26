@@ -195,9 +195,12 @@ pub fn is_region_stylized(img: &RgbaImage, region: &TextRegion) -> bool {
         && region.confidence < 0.42
         && (samples.luma_std > 42.0 || samples.mean_chroma > 48.0);
     let vibrant_textured_art = samples.mean_chroma > 65.0 && samples.luma_std > 50.0;
+    // Wide horizontal speech lines in monochrome manga naturally exceed 5:1 and may touch
+    // dark glyph edges (high luma_std). Only treat extreme banners as stylized art when colorful.
     let extreme_banner =
         (region.w > region.h.saturating_mul(5) || region.h > region.w.saturating_mul(5))
-            && samples.luma_std > 35.0;
+            && samples.luma_std > 35.0
+            && samples.mean_chroma > 30.0;
     low_conf_sfx || vibrant_textured_art || extreme_banner
 }
 
@@ -265,7 +268,12 @@ fn compute_mask_alpha(
     let fy = py as f32 + 0.5;
 
     let radius = if contour_fitting {
-        (w.min(h) * 0.34).clamp(4.0, 28.0)
+        if w > h * 2.5 || h > w * 2.5 {
+            // Avoid shaving the first/last letters on wide horizontal speech lines.
+            (w.min(h) * 0.14).clamp(2.5, 10.0)
+        } else {
+            (w.min(h) * 0.34).clamp(4.0, 28.0)
+        }
     } else {
         0.0
     };
@@ -275,12 +283,187 @@ fn compute_mask_alpha(
         return 1.0;
     }
     let feather_px = if feather {
-        (w.min(h) * 0.14).clamp(2.5, 10.0)
+        if w > h * 2.5 || h > w * 2.5 {
+            (w.min(h) * 0.06).clamp(1.2, 3.0)
+        } else {
+            (w.min(h) * 0.14).clamp(2.5, 10.0)
+        }
     } else {
         1.4
     };
     // SDF is <= 0 inside the shape; fade smoothly from 1.0 deep inside to 0.0 at boundary.
     1.0 - smoothstep(-feather_px, 0.25, sdf)
+}
+
+#[inline]
+fn color_dist_l1(a: Rgba<u8>, b: Rgba<u8>) -> i32 {
+    (a[0] as i32 - b[0] as i32).abs()
+        + (a[1] as i32 - b[1] as i32).abs()
+        + (a[2] as i32 - b[2] as i32).abs()
+}
+
+/// Computes an adaptive expanded erase box when a tight DBNet text-line box slices
+/// through bold glyph ascenders/descenders, halting cleanly at balloon background margins
+/// or solid dark balloon border strokes.
+fn expand_erase_box_for_clipped_glyphs(
+    img: &RgbaImage,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    bg: Rgba<u8>,
+) -> (u32, u32, u32, u32, bool) {
+    let (iw, ih) = img.dimensions();
+    let w = x1.saturating_sub(x0);
+    let h = y1.saturating_sub(y0);
+    if w == 0 || h == 0 {
+        return (x0, y0, x1, y1, false);
+    }
+
+    let ink_thresh = 60;
+    let row_ink_frac = |y: u32, lx: u32, rx: u32| -> f32 {
+        let len = rx.saturating_sub(lx).max(1);
+        let mut ink = 0u32;
+        for px in lx..rx {
+            if color_dist_l1(*img.get_pixel(px, y), bg) > ink_thresh {
+                ink += 1;
+            }
+        }
+        ink as f32 / len as f32
+    };
+    let col_ink_frac = |x: u32, ty: u32, by: u32| -> f32 {
+        let len = by.saturating_sub(ty).max(1);
+        let mut ink = 0u32;
+        for py in ty..by {
+            if color_dist_l1(*img.get_pixel(x, py), bg) > ink_thresh {
+                ink += 1;
+            }
+        }
+        ink as f32 / len as f32
+    };
+
+    let max_exp_y = ((h as f32 * 0.85).round() as u32).clamp(14, 38);
+    let max_exp_x = ((h as f32 * 0.65).round() as u32).clamp(12, 30);
+    let is_vert_border = |x: u32, ty: u32, by: u32| -> bool {
+        if col_ink_frac(x, ty, by) < 0.80 {
+            return false;
+        }
+        let above = ty.saturating_sub(3);
+        let below = (by + 2).min(ih.saturating_sub(1));
+        color_dist_l1(*img.get_pixel(x, above), bg) > ink_thresh
+            && color_dist_l1(*img.get_pixel(x, below), bg) > ink_thresh
+    };
+    let mut expanded = false;
+
+    let mut ey0 = y0;
+    if y0 > 0 {
+        let f_out = row_ink_frac(y0 - 1, x0, x1);
+        if f_out > 0.015 && f_out < 0.80 {
+            let mut clean = 0u32;
+            let limit = y0.saturating_sub(max_exp_y);
+            let mut y = y0;
+            while y > limit {
+                y -= 1;
+                let f = row_ink_frac(y, x0, x1);
+                if f >= 0.80 {
+                    break;
+                }
+                ey0 = y;
+                expanded = true;
+                if f <= 0.015 {
+                    clean += 1;
+                    if clean >= 4 {
+                        break;
+                    }
+                } else {
+                    clean = 0;
+                }
+            }
+        }
+    }
+
+    let mut ey1 = y1;
+    if y1 < ih {
+        let f_out = row_ink_frac(y1, x0, x1);
+        if f_out > 0.015 && f_out < 0.80 {
+            let mut clean = 0u32;
+            let limit = (y1 + max_exp_y).min(ih);
+            let mut y = y1;
+            while y < limit {
+                let f = row_ink_frac(y, x0, x1);
+                if f >= 0.80 {
+                    break;
+                }
+                ey1 = y + 1;
+                expanded = true;
+                if f <= 0.015 {
+                    clean += 1;
+                    if clean >= 4 {
+                        break;
+                    }
+                } else {
+                    clean = 0;
+                }
+                y += 1;
+            }
+        }
+    }
+
+    let mut ex0 = x0;
+    if x0 > 0 {
+        let f_out = col_ink_frac(x0 - 1, ey0, ey1);
+        if f_out > 0.015 && !is_vert_border(x0 - 1, ey0, ey1) {
+            let mut clean = 0u32;
+            let limit = x0.saturating_sub(max_exp_x);
+            let mut x = x0;
+            while x > limit {
+                x -= 1;
+                if is_vert_border(x, ey0, ey1) {
+                    break;
+                }
+                let f = col_ink_frac(x, ey0, ey1);
+                ex0 = x;
+                expanded = true;
+                if f <= 0.015 {
+                    clean += 1;
+                    if clean >= 4 {
+                        break;
+                    }
+                } else {
+                    clean = 0;
+                }
+            }
+        }
+    }
+
+    let mut ex1 = x1;
+    if x1 < iw {
+        let f_out = col_ink_frac(x1, ey0, ey1);
+        if f_out > 0.015 && !is_vert_border(x1, ey0, ey1) {
+            let mut clean = 0u32;
+            let limit = (x1 + max_exp_x).min(iw);
+            let mut x = x1;
+            while x < limit {
+                if is_vert_border(x, ey0, ey1) {
+                    break;
+                }
+                let f = col_ink_frac(x, ey0, ey1);
+                ex1 = x + 1;
+                expanded = true;
+                if f <= 0.015 {
+                    clean += 1;
+                    if clean >= 4 {
+                        break;
+                    }
+                } else {
+                    clean = 0;
+                }
+                x += 1;
+            }
+        }
+    }
+
+    (ex0, ey0, ex1, ey1, expanded)
 }
 
 fn clamp_outlier_to_median(px: Rgba<u8>, median: Rgba<u8>) -> Rgba<u8> {
@@ -434,42 +617,67 @@ pub fn render_translated_page_with_options(
             continue;
         }
 
-        let x0 = r.x.min(iw);
-        let y0 = r.y.min(ih);
-        let x1 = (r.x + r.w).min(iw);
-        let y1 = (r.y + r.h).min(ih);
+        let raw_x0 = r.x.min(iw);
+        let raw_y0 = r.y.min(ih);
+        let raw_x1 = (r.x + r.w).min(iw);
+        let raw_y1 = (r.y + r.h).min(ih);
+        let raw_w = raw_x1.saturating_sub(raw_x0);
+        let raw_h = raw_y1.saturating_sub(raw_y0);
+        if raw_w == 0 || raw_h == 0 {
+            continue;
+        }
+
+        let init_samples = collect_border_samples(&out, raw_x0, raw_y0, raw_w, raw_h);
+        let init_bg = if options.hybrid_inpainting {
+            init_samples.median
+        } else {
+            init_samples.mean
+        };
+        let (x0, y0, x1, y1, was_expanded) =
+            expand_erase_box_for_clipped_glyphs(&out, raw_x0, raw_y0, raw_x1, raw_y1, init_bg);
         let rw = x1.saturating_sub(x0) as usize;
         let rh = y1.saturating_sub(y0) as usize;
         if rw == 0 || rh == 0 {
             continue;
         }
 
-        let samples = collect_border_samples(&out, x0, y0, rw as u32, rh as u32);
+        let samples = if was_expanded {
+            collect_border_samples(&out, x0, y0, rw as u32, rh as u32)
+        } else {
+            init_samples
+        };
         let base_bg = if options.hybrid_inpainting {
             samples.median
         } else {
             samples.mean
         };
         let ink = contrasting_ink(base_bg);
-        let feather = options.blend_lettering_into_art || options.hybrid_inpainting;
+        let uniform_balloon = was_expanded && samples.luma_std < 22.0 && samples.mean_chroma < 18.0;
+        let feather = !uniform_balloon && (options.blend_lettering_into_art || options.hybrid_inpainting);
 
         // Clean background using flat fill or contour-fitted + feathered hybrid inpainting.
         for py in y0..y1 {
             for px in x0..x1 {
-                let mask_a = compute_mask_alpha(
-                    px,
-                    py,
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    options.balloon_contour_fitting,
-                    feather,
-                );
+                let mask_a = if uniform_balloon {
+                    1.0
+                } else {
+                    compute_mask_alpha(
+                        px,
+                        py,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        options.balloon_contour_fitting,
+                        feather,
+                    )
+                };
                 if mask_a <= 0.001 {
                     continue;
                 }
-                let fill = if options.hybrid_inpainting {
+                let fill = if uniform_balloon {
+                    samples.median
+                } else if options.hybrid_inpainting {
                     sample_hybrid_inpaint_pixel(&samples, (px - x0) as usize, (py - y0) as usize, rw, rh)
                 } else {
                     samples.mean
@@ -500,16 +708,22 @@ pub fn render_translated_page_with_options(
             _ => 1.00,
         };
         let (type_pad_ratio, type_line_ratio, type_scale_cap, faux_bold) = match balloon_type {
-            BalloonType::Shout => (0.06, 1.10, 44, true),
-            BalloonType::Whisper => (0.12, 1.24, 30, false),
-            BalloonType::Narration => (0.10, 1.20, 34, false),
-            BalloonType::Dialogue => (0.08, 1.18, 42, options.font_preset >= 4),
+            BalloonType::Shout => (0.05, 1.08, 52, true),
+            BalloonType::Whisper => (0.10, 1.22, 34, false),
+            BalloonType::Narration => (0.08, 1.18, 38, false),
+            BalloonType::Dialogue => (0.06, 1.14, 48, options.font_preset >= 4),
         };
 
-        let pad_x = (r.w as f32 * type_pad_ratio).max(3.0);
-        let pad_y = (r.h as f32 * type_pad_ratio).max(3.0);
-        let avail_w = (r.w as f32 - pad_x * 2.0).max(8.0);
-        let avail_h = (r.h as f32 - pad_y * 2.0).max(8.0);
+        let box_w = rw as f32;
+        let box_h = rh as f32;
+        let pad_x = (box_w * type_pad_ratio).max(3.0).min(18.0);
+        let pad_y = if uniform_balloon {
+            (box_h * 0.04).max(2.0).min(8.0)
+        } else {
+            (box_h * type_pad_ratio).max(3.0).min(14.0)
+        };
+        let avail_w = (box_w - pad_x * 2.0).max(8.0);
+        let avail_h = (box_h - pad_y * 2.0).max(8.0);
 
         let mut chosen_scale = 12.0f32;
         let mut chosen_lines = wrap_text(&r.translated_text, 16);
@@ -812,5 +1026,84 @@ mod tests {
         assert!(count_diff_pixels(&p0, &p4) > 20);
         let default_res = render_translated_page(&img, &shout, &font).unwrap();
         assert!(count_diff_pixels(&img, &default_res) > 20);
+    }
+
+    #[test]
+    fn wide_monochrome_dialogue_balloon_is_not_skipped_as_stylized() {
+        let font = test_font_bytes();
+        // White balloon with dark monochrome text touching border edges, ratio > 5:1 (420x48).
+        let mut img = RgbaImage::from_pixel(500, 120, Rgba([255, 255, 255, 255]));
+        for x in 40..460 {
+            if (x / 10) % 2 == 0 {
+                img.put_pixel(x, 36, Rgba([0, 0, 0, 255]));
+                img.put_pixel(x, 83, Rgba([0, 0, 0, 255]));
+            }
+        }
+        let regions = [TextRegion {
+            x: 40,
+            y: 36,
+            w: 420,
+            h: 48,
+            source_text: "HEY! ARE YOU READY".into(),
+            translated_text: "EI! VOCE ESTA PRONTO".into(),
+            confidence: 0.92,
+            is_vertical: false,
+        }];
+        assert!(!is_region_stylized(&img, &regions[0]));
+        let rendered = render_translated_page_with_options(
+            &img,
+            &regions,
+            &font,
+            &RenderOptions::default(),
+        )
+        .unwrap();
+        assert!(count_diff_pixels(&img, &rendered) > 50);
+    }
+
+    #[test]
+    fn tight_box_slicing_bold_glyphs_erases_full_stroke_extent() {
+        let font = test_font_bytes();
+        // White speech balloon bordered by solid black lines at y=10..14 and y=106..110.
+        let mut img = RgbaImage::from_pixel(460, 120, Rgba([255, 255, 255, 255]));
+        for x in 20..440 {
+            for by in 10..14 {
+                img.put_pixel(x, by, Rgba([0, 0, 0, 255]));
+            }
+            for by in 106..110 {
+                img.put_pixel(x, by, Rgba([0, 0, 0, 255]));
+            }
+        }
+        // Bold vertical English-like strokes spanning y=32..80 (48px tall)
+        for sx in (60..390).step_by(24) {
+            for py in 32..80 {
+                for px in sx..(sx + 6) {
+                    img.put_pixel(px, py, Rgba([0, 0, 0, 255]));
+                }
+            }
+        }
+        // Tight shrunk DBNet box slicing only the middle band y=44..66 (22px tall)
+        let regions = [TextRegion {
+            x: 62,
+            y: 44,
+            w: 332,
+            h: 22,
+            source_text: "HEY ARE YOU READY".into(),
+            translated_text: "OK".into(),
+            confidence: 0.96,
+            is_vertical: false,
+        }];
+        let rendered = render_translated_page_with_options(
+            &img,
+            &regions,
+            &font,
+            &RenderOptions::default(),
+        )
+        .unwrap();
+        // Upper/lower clipped stroke fragments far from the centered "OK" must be cleanly white.
+        assert_eq!(*rendered.get_pixel(61, 34), Rgba([255, 255, 255, 255]));
+        assert_eq!(*rendered.get_pixel(61, 78), Rgba([255, 255, 255, 255]));
+        // Solid balloon border must stay completely intact!
+        assert_eq!(*rendered.get_pixel(100, 12), Rgba([0, 0, 0, 255]));
+        assert_eq!(*rendered.get_pixel(100, 108), Rgba([0, 0, 0, 255]));
     }
 }

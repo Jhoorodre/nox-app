@@ -253,25 +253,38 @@
     }
   });
 
-  // Exact Android SettingsMainScreen.kt order with Perfil e Vitrine at position 3
-  const CATEGORIES: Array<{ id: SettingsCategory | 'profile'; icon: string; title: string; subtitle: string }> = [
-    { id: 'appearance', icon: 'palette', title: 'Aparência', subtitle: 'Tema AMOLED, layout, escala, barra e visibilidade' },
-    { id: 'performance', icon: 'speed', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
-    { id: 'profile', icon: 'user', title: 'Perfil e Vitrine', subtitle: 'Nível, XP, sequência diária, estatísticas e 116 conquistas' },
-    { id: 'library', icon: 'books', title: 'Biblioteca', subtitle: 'Duplicatas, categorias e atualização' },
-    { id: 'reader', icon: 'manga', title: 'Leitor', subtitle: 'Modos de leitura, direção e ajuste de página' },
-    { id: 'player', icon: 'play', title: 'Player', subtitle: 'Preferências de vídeo, legendas, áudio e atalhos' },
-    { id: 'downloads', icon: 'download', title: 'Downloads', subtitle: 'Formato CBZ, filas e organização de arquivos' },
-    { id: 'telegram', icon: 'cloud', title: 'Telegram', subtitle: 'Backup em nuvem e fontes Telegram' },
-    { id: 'translation', icon: 'translate', title: 'Traduções e OCR', subtitle: 'OCR local, provedores IA, glossário e detecção de idioma' },
-    { id: 'tracking', icon: 'sync', title: 'Rastreamento', subtitle: 'AniList, MyAnimeList, Kitsu e mais 12 serviços' },
-    { id: 'discord', icon: 'shield', title: 'Discord', subtitle: 'Rich Presence e escudo de privacidade +18' },
-    { id: 'browse', icon: 'browse', title: 'Explorar', subtitle: 'Fontes, extensões, filtro +18 e atualizações automáticas' },
-    { id: 'data', icon: 'storage', title: 'Dados e armazenamento', subtitle: 'Pastas, cache, migração e backups' },
-    { id: 'security', icon: 'lock', title: 'Segurança e privacidade', subtitle: 'Cofre local, modo anônimo e isolamento' },
-    { id: 'advanced', icon: 'settings', title: 'Avançado', subtitle: 'Atualizações do aplicativo e atalhos de teclado' },
-    { id: 'about', icon: 'info', title: 'Sobre', subtitle: `Project Nox Desktop v${appInfo?.version ?? '0.4.1'}` },
+  // Exact Android SettingsMainScreen.kt 4 groups (Yōmotsu v0.24.0, Apache-2.0) keeping all 16 Nox categories
+  const GROUP_ORDER: Array<{ id: 'personalization' | 'content' | 'services' | 'system'; label: string }> = [
+    { id: 'personalization', label: 'Personalização' },
+    { id: 'content', label: 'Conteúdo' },
+    { id: 'services', label: 'Serviços' },
+    { id: 'system', label: 'Sistema' },
   ];
+  const CATEGORIES: Array<{ id: SettingsCategory | 'profile'; group: 'personalization' | 'content' | 'services' | 'system'; icon: string; title: string; subtitle: string }> = [
+    { id: 'appearance', group: 'personalization', icon: 'palette', title: 'Aparência', subtitle: 'Tema AMOLED, Liquid Glass, efeitos, layout e escala' },
+    { id: 'performance', group: 'personalization', icon: 'speed', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
+    { id: 'profile', group: 'personalization', icon: 'user', title: 'Perfil e Vitrine', subtitle: 'Nível, XP, sequência diária, estatísticas e 116 conquistas' },
+    { id: 'library', group: 'content', icon: 'books', title: 'Biblioteca', subtitle: 'Duplicatas, categorias e atualização' },
+    { id: 'reader', group: 'content', icon: 'manga', title: 'Leitor', subtitle: 'Modos de leitura, direção e ajuste de página' },
+    { id: 'player', group: 'content', icon: 'play', title: 'Player', subtitle: 'Preferências de vídeo, legendas, áudio e atalhos' },
+    { id: 'downloads', group: 'content', icon: 'download', title: 'Downloads', subtitle: 'Formato CBZ, filas e organização de arquivos' },
+    { id: 'browse', group: 'content', icon: 'browse', title: 'Explorar', subtitle: 'Fontes, extensões, filtro +18 e atualizações automáticas' },
+    { id: 'telegram', group: 'services', icon: 'cloud', title: 'Telegram', subtitle: 'Backup em nuvem e fontes Telegram' },
+    { id: 'translation', group: 'services', icon: 'translate', title: 'Traduções e OCR', subtitle: 'OCR local, provedores IA, glossário e detecção de idioma' },
+    { id: 'tracking', group: 'services', icon: 'sync', title: 'Rastreamento', subtitle: 'AniList, MyAnimeList, Kitsu e mais 12 serviços' },
+    { id: 'discord', group: 'services', icon: 'shield', title: 'Discord', subtitle: 'Rich Presence e escudo de privacidade +18' },
+    { id: 'data', group: 'system', icon: 'storage', title: 'Dados e armazenamento', subtitle: 'Pastas, cache, migração e backups' },
+    { id: 'security', group: 'system', icon: 'lock', title: 'Segurança e privacidade', subtitle: 'Cofre local, modo anônimo e isolamento' },
+    { id: 'advanced', group: 'system', icon: 'settings', title: 'Avançado', subtitle: 'Atualizações do aplicativo e atalhos de teclado' },
+    { id: 'about', group: 'system', icon: 'info', title: 'Sobre', subtitle: `Project Nox Desktop v${appInfo?.version ?? '0.4.1'}` },
+  ];
+
+  const groupedCategories = $derived(
+    GROUP_ORDER.map((g) => ({
+      ...g,
+      items: filteredCategories.filter((c) => c.group === g.id),
+    })).filter((g) => g.items.length > 0)
+  );
 
   const filteredCategories = $derived(
     searchQuery.trim()
@@ -304,21 +317,25 @@
       </div>
     </div>
 
-    <div class="more-group-card settings-list-card">
-      {#each filteredCategories as item (item.id)}
-        <button class="pref-row" onclick={() => item.id === 'profile' ? onOpenProfile?.() : onCategoryChange(item.id)}>
-          <span class="pref-icon"><Icon name={item.icon as any} size={22} /></span>
-          <span class="pref-copy">
-            <span class="pref-title">{item.title}</span>
-            <span class="pref-sub">{item.subtitle}</span>
-          </span>
-          <Icon name="forward" size={18} />
-        </button>
+    {#if groupedCategories.length === 0}
+      <div class="more-group-card settings-list-card" style="padding:28px;text-align:center;color:var(--text-dim)">Nenhuma configuração encontrada.</div>
+    {:else}
+      {#each groupedCategories as grp (grp.id)}
+        <div class="settings-group-heading" role="heading" aria-level="3">{grp.label}</div>
+        <div class="more-group-card settings-list-card settings-grouped-card">
+          {#each grp.items as item (item.id)}
+            <button class="pref-row" onclick={() => item.id === 'profile' ? onOpenProfile?.() : onCategoryChange(item.id)}>
+              <span class="pref-icon"><Icon name={item.icon as any} size={22} /></span>
+              <span class="pref-copy">
+                <span class="pref-title">{item.title}</span>
+                <span class="pref-sub">{item.subtitle}</span>
+              </span>
+              <Icon name="forward" size={18} />
+            </button>
+          {/each}
+        </div>
       {/each}
-      {#if filteredCategories.length === 0}
-        <div style="padding:28px;text-align:center;color:var(--text-dim)">Nenhuma configuração encontrada.</div>
-      {/if}
-    </div>
+    {/if}
 
     <div class="more-group-card settings-list-card" style="margin-top:12px">
       <div class="pref-row highlight" style="cursor:pointer" onclick={onOpenSync} role="button" tabindex="0" onkeydown={(e) => e.key === 'Enter' && onOpenSync()}>
@@ -604,6 +621,26 @@
   }
   .settings-list-card {
     width: 100%;
+  }
+  .settings-group-heading {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    padding: 8px 10px 0;
+  }
+  .settings-grouped-card {
+    border-radius: 20px;
+    overflow: hidden;
+    backdrop-filter: blur(var(--glass-blur, 16px));
+    -webkit-backdrop-filter: blur(var(--glass-blur, 16px));
+    border-color: var(--glass-border, var(--outline-variant));
+    background: var(--glass-bg, var(--surface-glass));
+  }
+  :global(.app[data-glass-enabled="false"]) .settings-grouped-card {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--surface-high);
   }
   .settings-sub-header {
     display: flex;

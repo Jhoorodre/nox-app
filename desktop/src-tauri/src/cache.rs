@@ -25,10 +25,11 @@ const THUMB_MAX_WIDTH: u32 = 640;
 const THUMB_JPEG_QUALITY: u8 = 92;
 const THUMBS_DIR_NAME: &str = "thumbs_v2";
 
-pub const SWR_CATEGORIES: [&str; 16] = [
+pub const SWR_CATEGORIES: [&str; 17] = [
     "covers",
     "thumbs",
     "pages",
+    "translations",
     "icons",
     "repo_catalogs",
     "extension_meta",
@@ -137,6 +138,10 @@ pub struct CacheStatsDto {
     pub icons_count: u64,
     pub pages_bytes: u64,
     pub pages_count: u64,
+    #[serde(default)]
+    pub translations_bytes: u64,
+    #[serde(default)]
+    pub translations_count: u64,
     pub temp_bytes: u64,
     pub temp_count: u64,
     pub ram_covers_bytes: u64,
@@ -160,7 +165,7 @@ pub struct GlobalCacheManager {
 impl GlobalCacheManager {
     pub fn new(data_root: &Path) -> Self {
         let root = data_root.join("cache");
-        for sub in ["covers", THUMBS_DIR_NAME, "icons", "pages", "temp"] {
+        for sub in ["covers", THUMBS_DIR_NAME, "icons", "pages", "translations", "temp"] {
             let _ = std::fs::create_dir_all(root.join(sub));
         }
         let mut by_category = BTreeMap::new();
@@ -195,6 +200,7 @@ impl GlobalCacheManager {
             "thumbs" => self.root.join(THUMBS_DIR_NAME),
             "icons" => self.root.join("icons"),
             "pages" => self.root.join("pages"),
+            "translations" => self.root.join("translations"),
             _ => self.root.join("temp"),
         }
     }
@@ -461,6 +467,7 @@ impl GlobalCacheManager {
         let (thumbs_bytes, thumbs_count) = dir_usage(&self.root.join(THUMBS_DIR_NAME));
         let (icons_bytes, icons_count) = dir_usage(&self.root.join("icons"));
         let (pages_bytes, pages_count) = dir_usage(&self.root.join("pages"));
+        let (translations_bytes, translations_count) = dir_usage(&self.root.join("translations"));
         let (temp_bytes, temp_count) = dir_usage(&self.root.join("temp"));
         let ram_covers_bytes = self.covers_lru.lock().map(|g| g.total_bytes as u64).unwrap_or(0);
         let ram_thumbs_bytes = self.thumbs_lru.lock().map(|g| g.total_bytes as u64).unwrap_or(0);
@@ -478,6 +485,9 @@ impl GlobalCacheManager {
         if let Some(c) = metrics.by_category.get_mut("pages") {
             c.bytes = pages_bytes;
         }
+        if let Some(c) = metrics.by_category.get_mut("translations") {
+            c.bytes = translations_bytes;
+        }
         CacheStatsDto {
             covers_bytes,
             covers_count,
@@ -487,13 +497,15 @@ impl GlobalCacheManager {
             icons_count,
             pages_bytes,
             pages_count,
+            translations_bytes,
+            translations_count,
             temp_bytes,
             temp_count,
             ram_covers_bytes,
             ram_thumbs_bytes,
             ram_pages_bytes,
             metadata_entries,
-            total_bytes: covers_bytes + thumbs_bytes + icons_bytes + pages_bytes + temp_bytes,
+            total_bytes: covers_bytes + thumbs_bytes + icons_bytes + pages_bytes + translations_bytes + temp_bytes,
             metrics,
         }
     }
@@ -505,8 +517,9 @@ impl GlobalCacheManager {
             "thumbs" => vec!["thumbs"],
             "icons" => vec!["icons"],
             "pages" => vec!["pages"],
+            "translations" => vec!["translations"],
             "temp" => vec!["temp"],
-            "all" | "all_cache" => vec!["covers", "thumbs", "icons", "pages", "temp"],
+            "all" | "all_cache" => vec!["covers", "thumbs", "icons", "pages", "translations", "temp"],
             _ => vec![],
         };
         for sub in targets {
@@ -660,7 +673,8 @@ mod tests {
         let st = cache.stats(3);
         assert_eq!(st.covers_count, 1);
         assert_eq!(st.metadata_entries, 3);
-        assert_eq!(st.metrics.by_category.len(), 16);
+        assert_eq!(st.metrics.by_category.len(), 17);
+        assert!(st.metrics.by_category.contains_key("translations"));
         assert!(cache.clear_category("covers") > 0);
         assert_eq!(cache.stats(3).covers_count, 0);
     }

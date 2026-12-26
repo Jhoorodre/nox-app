@@ -84,16 +84,16 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 112px;
-    background: linear-gradient(to bottom, transparent 0%, rgba(7, 4, 15, 0.82) 55%, rgba(0, 0, 0, 0.96) 100%);
+    height: 98px;
+    background: linear-gradient(to bottom, transparent 0%, rgba(6, 3, 14, 0.72) 52%, rgba(0, 0, 0, 0.95) 100%);
     pointer-events: none;
     z-index: 35;
   }
   :global(.theme-light) .nav-bottom-scrim {
-    background: linear-gradient(to bottom, transparent 0%, rgba(244, 240, 250, 0.85) 55%, rgba(244, 240, 250, 0.98) 100%);
+    background: linear-gradient(to bottom, transparent 0%, rgba(244, 240, 250, 0.74) 52%, rgba(244, 240, 250, 0.96) 100%);
   }
 
-  /* === 1. Bottom Floating (DEFAULT — matches Android Nox/Tadami pill) === */
+  /* === 1. Bottom Floating (DEFAULT — matches Android Nox/Tadami pill with Liquid Glass) === */
   .nox-nav.pos-bottom_floating {
     position: fixed;
     left: 50%;
@@ -104,16 +104,19 @@
     min-width: min(560px, calc(100% - 32px));
     max-width: calc(100% - 24px);
     border-radius: 34px;
-    background: var(--nav-bg, rgba(14, 9, 26, 0.98));
-    border: 1px solid rgba(147, 51, 234, 0.42);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+    background: color-mix(in srgb, var(--glass-bg, var(--nav-bg, rgba(14, 9, 26, 0.96))) 92%, #08040f);
+    background-image: var(--glass-sheen, none);
+    backdrop-filter: blur(var(--glass-blur, 18px));
+    -webkit-backdrop-filter: blur(var(--glass-blur, 18px));
+    border: 1px solid var(--glass-border, rgba(147, 51, 234, 0.42));
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(147, 51, 234, 0.18) inset;
     padding: 0 14px;
   }
 
   .nox-nav.pos-bottom_floating.tadami {
     border-radius: 26px;
     border: 1.5px solid rgba(251, 191, 36, 0.36);
-    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.68), 0 0 24px rgba(147, 51, 234, 0.16);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 24px rgba(147, 51, 234, 0.16);
   }
 
   .nox-nav.pos-bottom_floating.docked {
@@ -153,9 +156,12 @@
     min-width: min(560px, calc(100% - 32px));
     max-width: calc(100% - 24px);
     border-radius: 28px;
-    background: var(--nav-bg, rgba(18, 11, 32, 0.96));
-    border: 1px solid rgba(147, 51, 234, 0.36);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    background: var(--glass-bg, var(--nav-bg, rgba(18, 11, 32, 0.96)));
+    background-image: var(--glass-sheen, none);
+    backdrop-filter: blur(var(--glass-blur, 16px));
+    -webkit-backdrop-filter: blur(var(--glass-blur, 16px));
+    border: 1px solid var(--glass-border, rgba(147, 51, 234, 0.36));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
     padding: 0 14px;
   }
   .nox-nav.pos-top.nav-hidden {
@@ -170,10 +176,13 @@
     position: fixed;
     top: 50%;
     transform: translateY(-50%);
-    background: var(--nav-bg, rgba(18, 11, 32, 0.96));
-    border: 1px solid rgba(147, 51, 234, 0.32);
+    background: var(--glass-bg, var(--nav-bg, rgba(18, 11, 32, 0.96)));
+    background-image: var(--glass-sheen, none);
+    backdrop-filter: blur(var(--glass-blur, 16px));
+    -webkit-backdrop-filter: blur(var(--glass-blur, 16px));
+    border: 1px solid var(--glass-border, rgba(147, 51, 234, 0.32));
     border-radius: 28px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.50);
     padding: 12px 8px;
     width: 112px;
   }
@@ -231,7 +240,7 @@
     height: 32px;
     border-radius: 16px;
     background: transparent;
-    transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1), color 180ms ease;
+    transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1), color 180ms ease, transform 200ms cubic-bezier(0.2, 0, 0, 1), box-shadow 220ms ease;
   }
   .nav-item:hover .nav-pill {
     background: rgba(147, 51, 234, 0.14);
@@ -239,6 +248,8 @@
   .nav-item.active .nav-pill {
     background: var(--primary-container);
     color: var(--active-color);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12) inset;
+    transform: scale(1.04);
   }
   .nav-item.active {
     color: var(--active-color);

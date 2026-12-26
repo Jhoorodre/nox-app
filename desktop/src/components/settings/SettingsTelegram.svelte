@@ -435,7 +435,7 @@
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pausar downloads de canais em conexão limitada</span></div><button class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Cache local de arquivos</span><span class="pref-sub">Remove cópias temporárias de CBZ, PDF e EPUB</span></div>
-        <button class="btn btn-ghost btn-sm" onclick={async () => {
+        <button class="btn btn-tonal btn-sm" onclick={async () => {
           try {
             const freed = await invoke<number>('cache_clear', { category: 'temp' });
             onNotify(`Cache temporário limpo (${(freed / 1048576).toFixed(2)} MB liberados).`, 'ok');
@@ -451,7 +451,10 @@
 {#if showHelp}
   <div class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="modal-card" style="width:min(520px,92vw);display:flex;flex-direction:column;gap:12px">
-      <h3 style="margin:0">{showHelp === 'cloud' ? 'Como usar o Telegram Cloud' : 'Como usar o Telegram Extensão'}</h3>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <h3 style="margin:0">{showHelp === 'cloud' ? 'Como usar o Telegram Cloud' : 'Como usar o Telegram Extensão'}</h3>
+        <button class="icon-btn" onclick={() => (showHelp = null)} aria-label="Fechar"><Icon name="close" size={18} /></button>
+      </div>
       {#if showHelp === 'cloud'}
         <p style="margin:0;color:var(--text-dim);line-height:1.55">1. Crie um bot gratuito no @BotFather do Telegram e um grupo privado.<br/>2. Ative a opção "Tópicos" no grupo se quiser organizar por obra.<br/>3. Cole o token e o grupo em "Configurações avançadas".<br/>4. Opcionalmente conecte sua conta para descobrir tópicos e compartilhar com o Telegram Extensão.</p>
       {:else}

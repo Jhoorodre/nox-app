@@ -3,6 +3,7 @@
   import { LOCALE_LIST } from '../../lib/i18n';
   import type { LayoutStyle, LocaleCode, NavPosition, ThemeMode, UiScaleMode } from '../../lib/types';
   import Icon from '../Icon.svelte';
+  import AmbientOverlay from '../AmbientOverlay.svelte';
   import NoxSelect from '../ui/NoxSelect.svelte';
 
   interface Props {
@@ -80,6 +81,22 @@
   let panoramaCover = $state(false);
   let groupUpdates = $state(true);
   let pureAmoled = $state(true);
+  let glassEnabled = $state(true);
+  let profileEffects = $state(true);
+  let ambientEffect = $state(0);
+  let ambientIntensity = $state(2);
+
+  const AMBIENT_EFFECTS = [
+    { id: 0, name: 'Desativado' },
+    { id: 1, name: 'Neve' },
+    { id: 2, name: 'Sakura' },
+    { id: 3, name: 'Aurora' },
+    { id: 4, name: 'Vagalumes' },
+    { id: 5, name: 'Chuva' },
+    { id: 6, name: 'Estrelas cadentes' },
+    { id: 7, name: 'Brasas' },
+    { id: 8, name: 'Fogos' },
+  ];
 
   const LAYOUT_CARDS: Array<{ id: LayoutStyle; name: string; desc: string; cols: number; dock: string }> = [
     { id: 'Nox', name: 'Nox', desc: 'Identidade Obsidian com barra flutuante e destaque editorial', cols: 3, dock: 'pill' },
@@ -127,11 +144,11 @@
 
   const BG_STATIC = [
     { id: 'NONE', name: 'Nenhum (Preto puro)', grad: '#000000' },
-    { id: 'PNG_LATTICE_CITADEL', name: 'Lattice Citadel', grad: 'linear-gradient(160deg,#1e1b4b,#312e81,#000)' },
-    { id: 'PNG_OBSIDIAN_NEBULA', name: 'Obsidian Nebula', grad: 'linear-gradient(160deg,#3b0764,#1e0f34,#000)' },
-    { id: 'PNG_GOLD_ECLIPSE', name: 'Gold Eclipse', grad: 'radial-gradient(circle at 60% 30%,#b45309,#18100a,#000)' },
-    { id: 'PNG_AMETHYST_HORIZON', name: 'Amethyst Horizon', grad: 'linear-gradient(180deg,#581c87,#0f071c)' },
-    { id: 'PNG_MIDNIGHT_PRISM', name: 'Midnight Prism', grad: 'linear-gradient(135deg,#0f172a,#4c1d95,#000)' },
+    { id: 'PNG_LATTICE_CITADEL', name: 'Cidadela em Grade', grad: 'linear-gradient(160deg,#1e1b4b,#312e81,#000)' },
+    { id: 'PNG_OBSIDIAN_NEBULA', name: 'Nebulosa Obsidiana', grad: 'linear-gradient(160deg,#3b0764,#1e0f34,#000)' },
+    { id: 'PNG_GOLD_ECLIPSE', name: 'Eclipse Dourado', grad: 'radial-gradient(circle at 60% 30%,#b45309,#18100a,#000)' },
+    { id: 'PNG_AMETHYST_HORIZON', name: 'Horizonte Ametista', grad: 'linear-gradient(180deg,#581c87,#0f071c)' },
+    { id: 'PNG_MIDNIGHT_PRISM', name: 'Prisma da Meia-Noite', grad: 'linear-gradient(135deg,#0f172a,#4c1d95,#000)' },
   ];
 
   async function save(key: string, value: any) {
@@ -242,6 +259,10 @@
     loadPref('ui.panoramaCover', (v) => { panoramaCover = Boolean(v); });
     loadPref('ui.groupUpdates', (v) => { groupUpdates = Boolean(v); });
     loadPref('ui.pureAmoled', (v) => { pureAmoled = Boolean(v); });
+    loadPref('ui.glassEnabled', (v) => { glassEnabled = Boolean(v); });
+    loadPref('ui.profileEffects', (v) => { profileEffects = Boolean(v); });
+    loadPref('ui.ambientEffect', (v) => { ambientEffect = Math.max(0, Math.min(8, Math.round(Number(v) || 0))); });
+    loadPref('ui.ambientIntensity', (v) => { ambientIntensity = Math.max(1, Math.min(3, Math.round(Number(v) || 2))); });
   });
 
   function applyThemeVars(id: string) {
@@ -467,7 +488,7 @@
   </div>
 
   <!-- 5. 3-Section Visual Background Picker -->
-  <div class="group-label">Fundo do aplicativo — Animados</div>
+  <div class="group-label">Fundos animados (GIF / WebGL)</div>
   <div class="bg-strip">
     {#each BG_ANIMATED as b (b.id)}
       <button class="bg-card" class:selected={bgStyle === b.id} onclick={() => selectBg(b.id)}>
@@ -476,7 +497,32 @@
       </button>
     {/each}
   </div>
-  <div class="group-label">Fundo do aplicativo — Estáticos</div>
+  <div class="group-label">Efeitos de ambiente (camada sobre o fundo)</div>
+  <div class="bg-strip">
+    {#each AMBIENT_EFFECTS as eff (eff.id)}
+      <button type="button" class="bg-card ambient-card" class:selected={ambientEffect === eff.id} onclick={() => { ambientEffect = eff.id; save('ui.ambientEffect', eff.id); }}>
+        <div class="bg-swatch ambient-preview">
+          {#if eff.id > 0}
+            <AmbientOverlay effectId={eff.id} intensity={ambientIntensity} preview={true} />
+          {/if}
+        </div>
+        <span>{eff.name}</span>
+      </button>
+    {/each}
+  </div>
+  {#if ambientEffect > 0}
+    <div class="more-group-card">
+      <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+        <div class="pref-copy"><span class="pref-title">Intensidade do efeito</span><span class="pref-sub">Pausa automaticamente em leitores, player e modo de movimento reduzido</span></div>
+        <div class="seg-row">
+          {#each [{ id: 1, label: 'Baixa' }, { id: 2, label: 'Média' }, { id: 3, label: 'Alta' }] as lvl}
+            <button type="button" class="chip" class:active={ambientIntensity === lvl.id} onclick={() => { ambientIntensity = lvl.id; save('ui.ambientIntensity', lvl.id); }}>{lvl.label}</button>
+          {/each}
+        </div>
+      </div>
+    </div>
+  {/if}
+  <div class="group-label">Fundos estáticos (PNG)</div>
   <div class="bg-strip">
     {#each BG_STATIC as b (b.id)}
       <button class="bg-card" class:selected={bgStyle === b.id} onclick={() => selectBg(b.id)}>
@@ -488,7 +534,7 @@
   <div class="more-group-card">
     <div class="pref-row" style="flex-wrap:wrap;gap:10px">
       <div class="pref-copy">
-        <span class="pref-title">Imagem ou GIF personalizado</span>
+        <span class="pref-title">Fundo personalizado</span>
         <span class="pref-sub">{customBgPath ? 'Imagem personalizada ativa' : 'Escolha uma imagem PNG, JPEG, WebP ou GIF (máx. 24 MB)'}</span>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -556,6 +602,14 @@
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Cor dinâmica baseada na capa</span><span class="pref-sub">Adapta o destaque na página de detalhes da obra</span></div>
       <button class="nox-switch" class:on={coverBasedTheme} onclick={() => { coverBasedTheme = !coverBasedTheme; save('ui.coverBasedTheme', coverBasedTheme); }}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Efeito Liquid Glass</span><span class="pref-sub">Cabeçalhos, navegação e botões translúcidos com desfoque suave</span></div>
+      <button type="button" aria-label="Efeito Liquid Glass" class="nox-switch" class:on={glassEnabled} onclick={() => { glassEnabled = !glassEnabled; save('ui.glassEnabled', glassEnabled); }}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Animações do perfil e vitrine</span><span class="pref-sub">Aura, anel do avatar, brilho de XP, parallax e cartões de troféus</span></div>
+      <button type="button" aria-label="Animações do perfil e vitrine" class="nox-switch" class:on={profileEffects} onclick={() => { profileEffects = !profileEffects; save('ui.profileEffects', profileEffects); }}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Restaurar padrões Nox</span><span class="pref-sub">Volta para Obsidian Purple + AMOLED #000000 + Nox Cósmico</span></div>
@@ -729,13 +783,15 @@
   .lc-desc { font-size: 0.76rem; color: var(--text-dim); line-height: 1.3; }
   .selected-dot { position: absolute; top: 8px; right: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #000; font-size: 0.8rem; font-weight: 900; display: flex; align-items: center; justify-content: center; }
   .theme-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 10px; }
-  .theme-card { padding: 8px; border-radius: 14px; border: 1px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+  .theme-card { padding: 8px; border-radius: 14px; border: 2px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 6px; align-items: center; transition: border-color 220ms cubic-bezier(0.2, 0, 0, 1), box-shadow 220ms ease, transform 140ms ease; }
+  .theme-card:active { transform: scale(0.965); }
   .theme-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .tp-preview { width: 100%; height: 64px; border-radius: 9px; border: 2px solid; padding: 6px; display: flex; flex-direction: column; justify-content: space-between; }
-  .tp-card { height: 28px; border-radius: 5px; }
+  .tp-card { height: 28px; border-radius: 5px; background: linear-gradient(180deg, rgba(255,255,255,0.16), rgba(0,0,0,0.18)); }
   .tp-bars { display: flex; gap: 4px; }
   .tp-bars span { flex: 1; height: 8px; border-radius: 999px; }
   .tp-name { font-size: 0.76rem; font-weight: 600; text-align: center; }
+  .ambient-preview { position: relative; overflow: hidden; background: radial-gradient(circle at 50% 45%, #1e1038, #07040e 85%); }
   .swatch-row { display: flex; gap: 8px; flex-wrap: wrap; }
   .swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
   .swatch.active { border-color: #fff; transform: scale(1.12); }

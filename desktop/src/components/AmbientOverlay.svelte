@@ -1,0 +1,269 @@
+<!--
+  Adapted selectively from kiritsuguxs/yomotsu v0.24.0 (Apache License 2.0)
+  https://github.com/kiritsuguxs/yomotsu
+-->
+<script lang="ts">
+  interface Props {
+    effectId?: number;
+    intensity?: number;
+    paused?: boolean;
+    preview?: boolean;
+  }
+
+  let {
+    effectId = 0,
+    intensity = 2,
+    paused = false,
+    preview = false,
+  }: Props = $props();
+
+  let canvas: HTMLCanvasElement | undefined = $state();
+
+  const density = $derived(intensity <= 1 ? 0.5 : intensity >= 3 ? 1.55 : 1.0);
+  const strength = $derived(intensity <= 1 ? 0.65 : intensity >= 3 ? 1.25 : 1.0);
+
+  $effect(() => {
+    const el = canvas;
+    if (!el || effectId <= 0) return;
+
+    const ctx = el.getContext('2d');
+    if (!ctx) return;
+
+    let raf = 0;
+    let last = performance.now();
+    let elapsed = 0;
+    let width = 0;
+    let height = 0;
+    let hidden = typeof document !== 'undefined' && document.hidden;
+
+    const resize = () => {
+      const rect = preview
+        ? el.getBoundingClientRect()
+        : { width: window.innerWidth, height: window.innerHeight };
+      const dpr = preview ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
+      width = Math.max(1, Math.round(rect.width));
+      height = Math.max(1, Math.round(rect.height));
+      el.width = Math.round(width * dpr);
+      el.height = Math.round(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+
+    const baseCount = preview ? 16 : 38;
+    const count = Math.max(6, Math.round(baseCount * density));
+    const seed = Array.from({ length: count }, (_, i) => ({
+      x: ((i * 73.13 + 17) % 100) / 100,
+      y: ((i * 41.77 + 29) % 100) / 100,
+      s: 0.55 + ((i * 19.3) % 10) / 10,
+      p: (i * 1.37) % (Math.PI * 2),
+      hue: i % 3,
+    }));
+
+    const drawFrame = (t: number) => {
+      ctx.clearRect(0, 0, width, height);
+      const a = Math.min(1, (preview ? 0.85 : 0.54) * strength);
+
+      if (effectId === 1) {
+        // Snow
+        ctx.fillStyle = `rgba(255,255,255,${0.72 * a})`;
+        for (const p of seed) {
+          const py = ((p.y + t * (0.045 + p.s * 0.04)) % 1) * height;
+          const px = (p.x * width + Math.sin(t * 1.1 + p.p) * (preview ? 8 : 22) + width) % width;
+          ctx.beginPath();
+          ctx.arc(px, py, (preview ? 1.4 : 2.1) * p.s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (effectId === 2) {
+        // Sakura petals
+        for (const p of seed) {
+          const py = ((p.y + t * (0.055 + p.s * 0.035)) % 1) * height;
+          const px = (p.x * width + t * 18 + Math.sin(t * 1.8 + p.p) * (preview ? 10 : 30) + width * 4) % width;
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(t * 1.4 + p.p);
+          ctx.fillStyle = p.hue === 0 ? `rgba(255,192,216,${0.78 * a})` : `rgba(255,148,194,${0.66 * a})`;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, (preview ? 3.2 : 5.2) * p.s, (preview ? 1.7 : 2.8) * p.s, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      } else if (effectId === 3) {
+        // Soft vertical Aurora curtains fading cleanly to zero on every edge (no pinched horizontal ribbon)
+        const palette = [
+          [52, 211, 153],
+          [168, 85, 247],
+          [56, 189, 248],
+        ];
+        const curtains = preview ? 5 : 10;
+        const maxH = height * (preview ? 0.92 : 0.72);
+        for (let i = 0; i < curtains; i++) {
+          const frac = (i + 0.5) / curtains;
+          const [cr, cg, cb] = palette[i % palette.length];
+          const cx = width * frac + Math.sin(t * (0.45 + (i % 3) * 0.12) + i * 1.1) * (preview ? 5 : 34);
+          const colW = (width / curtains) * (preview ? 1.5 : 1.75);
+          const edgeFade = Math.sin(frac * Math.PI);
+          const waveAlpha = (0.55 + 0.45 * Math.sin(t * 0.75 + i * 0.9)) * edgeFade;
+          const peakA = (preview ? 0.42 : 0.20) * waveAlpha * a;
+          const grad = ctx.createLinearGradient(0, 0, 0, maxH);
+          grad.addColorStop(0, `rgba(${cr},${cg},${cb},0)`);
+          grad.addColorStop(0.28, `rgba(${cr},${cg},${cb},${peakA * 0.85})`);
+          grad.addColorStop(0.58, `rgba(${cr},${cg},${cb},${peakA})`);
+          grad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+          ctx.save();
+          ctx.translate(cx, -height * 0.04);
+          ctx.transform(1, 0, Math.sin(t * 0.35 + i) * 0.14, 1, 0, 0);
+          ctx.globalAlpha = 0.85;
+          ctx.fillStyle = grad;
+          // Horizontal fade via soft radial ellipse mask? Simpler: draw narrow vertical feathered bars
+          const strips = preview ? 5 : 7;
+          for (let s = 0; s < strips; s++) {
+            const u = (s + 0.5) / strips - 0.5;
+            const bell = Math.exp(-u * u * 8.0);
+            ctx.globalAlpha = bell;
+            ctx.fillRect(u * colW - (colW / strips) * 0.65, 0, (colW / strips) * 1.3, maxH);
+          }
+          ctx.restore();
+        }
+      } else if (effectId === 4) {
+        // Fireflies
+        for (const p of seed) {
+          const px = ((p.x + Math.sin(t * 0.35 + p.p) * 0.06 + 1) % 1) * width;
+          const py = ((p.y + Math.cos(t * 0.28 + p.p * 1.4) * 0.06 + 1) % 1) * height;
+          const pulse = 0.35 + 0.65 * Math.abs(Math.sin(t * (1.2 + p.s * 0.6) + p.p));
+          const r = (preview ? 3.5 : 6.5) * p.s;
+          const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.1);
+          g.addColorStop(0, `rgba(253,224,71,${0.75 * pulse * a})`);
+          g.addColorStop(1, 'rgba(253,224,71,0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(px, py, r * 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (effectId === 5) {
+        // Rain
+        ctx.strokeStyle = `rgba(191,219,254,${0.48 * a})`;
+        ctx.lineWidth = preview ? 1 : 1.3;
+        const rainCount = Math.round(count * 1.3);
+        ctx.beginPath();
+        for (let i = 0; i < rainCount; i++) {
+          const p = seed[i % seed.length];
+          const py = ((p.y + i * 0.13 + t * (0.85 + p.s * 0.4)) % 1) * height;
+          const px = ((p.x * width + py * 0.14) % width + width) % width;
+          const len = (preview ? 10 : 20) * p.s;
+          ctx.moveTo(px, py);
+          ctx.lineTo(px + len * 0.14, py + len);
+        }
+        ctx.stroke();
+      } else if (effectId === 6) {
+        // Shooting stars
+        const stars = preview ? 2 : 4;
+        for (let i = 0; i < stars; i++) {
+          const cycle = (t * 0.32 + i * 0.37) % 1;
+          if (cycle > 0.42) continue;
+          const prog = cycle / 0.42;
+          const x = width * (0.15 + i * 0.22 + prog * 0.45);
+          const y = height * (0.08 + (i % 2) * 0.18 + prog * 0.35);
+          const tail = (preview ? 36 : 95) * (1 - prog * 0.35);
+          const grad = ctx.createLinearGradient(x - tail, y - tail * 0.6, x, y);
+          grad.addColorStop(0, 'rgba(255,255,255,0)');
+          grad.addColorStop(1, `rgba(255,255,255,${(1 - prog) * 0.85 * a})`);
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = preview ? 1.4 : 2.1;
+          ctx.beginPath();
+          ctx.moveTo(x - tail, y - tail * 0.6);
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        }
+      } else if (effectId === 7) {
+        // Embers
+        for (const p of seed) {
+          const py = ((1 - ((p.y + t * (0.08 + p.s * 0.06)) % 1))) * height;
+          const px = (p.x * width + Math.sin(t * 1.9 + p.p) * (preview ? 6 : 18) + width) % width;
+          const fade = Math.min(1, py / Math.max(1, height * 0.45));
+          ctx.fillStyle = p.hue === 0
+            ? `rgba(251,146,60,${0.72 * fade * a})`
+            : `rgba(250,204,21,${0.58 * fade * a})`;
+          ctx.beginPath();
+          ctx.arc(px, py, (preview ? 1.3 : 2.2) * p.s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (effectId === 8) {
+        // Fireworks
+        const bursts = preview ? 2 : 3;
+        for (let b = 0; b < bursts; b++) {
+          const cycle = (t * 0.45 + b * 0.33) % 1;
+          const cx = width * (0.24 + b * 0.28);
+          const cy = height * (0.26 + (b % 2) * 0.16);
+          const radius = cycle * (preview ? 26 : 86);
+          const alpha = (1 - cycle) * 0.85 * a;
+          const rgb = b === 0 ? '251,191,36' : b === 1 ? '192,132,252' : '96,165,250';
+          ctx.fillStyle = `rgba(${rgb},${alpha})`;
+          const rays = preview ? 10 : 18;
+          for (let r = 0; r < rays; r++) {
+            const ang = (r / rays) * Math.PI * 2 + b * 0.3;
+            const px = cx + Math.cos(ang) * radius;
+            const py = cy + Math.sin(ang) * radius + cycle * cycle * (preview ? 12 : 36);
+            ctx.beginPath();
+            ctx.arc(px, py, preview ? 1.5 : 2.3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    };
+
+    const tick = (now: number) => {
+      if (paused || hidden) {
+        raf = 0;
+        return;
+      }
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      elapsed += dt;
+      drawFrame(elapsed);
+      raf = requestAnimationFrame(tick);
+    };
+
+    const onVis = () => {
+      hidden = document.hidden;
+      if (!paused && !hidden && !raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    };
+
+    drawFrame(elapsed);
+    if (!paused && !hidden) raf = requestAnimationFrame(tick);
+
+    window.addEventListener('resize', resize);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  });
+</script>
+
+{#if effectId > 0}
+  <canvas
+    bind:this={canvas}
+    class="ambient-overlay"
+    class:preview
+    aria-hidden="true"
+  ></canvas>
+{/if}
+
+<style>
+  .ambient-overlay {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .ambient-overlay.preview {
+    position: absolute;
+    inset: 0;
+  }
+</style>

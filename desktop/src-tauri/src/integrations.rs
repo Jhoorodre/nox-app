@@ -60,6 +60,8 @@ pub struct DiscordPresencePayload {
     pub show_title: bool,
     #[serde(default)]
     pub chapter_title: Option<String>,
+    #[serde(default)]
+    pub incognito_hidden: bool,
 }
 
 impl Default for DiscordPresencePayload {
@@ -87,6 +89,7 @@ impl Default for DiscordPresencePayload {
             use_chapter_titles: false,
             show_title: true,
             chapter_title: None,
+            incognito_hidden: false,
         }
     }
 }
@@ -157,7 +160,7 @@ fn normalize_nsfw_mode(raw: Option<&str>) -> &'static str {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn backdrop_label(style: &str) -> &'static str {
     match style {
         "DARK_SOLID" => "Project Nox • Preto sólido",
@@ -273,6 +276,27 @@ pub fn sanitize_discord_activity(p: &DiscordPresencePayload) -> SanitizedDiscord
     } else {
         verb_clean
     };
+
+    if p.incognito_hidden {
+        return SanitizedDiscordActivity {
+            details: String::new(),
+            state: String::new(),
+            redacted: true,
+            hidden: true,
+            nsfw_mode_applied: "INCOGNITO_HIDDEN".to_string(),
+            large_image: None,
+            start_timestamp: None,
+            end_timestamp: None,
+            presence_style,
+            cover_backdrop_style,
+            discord_username: None,
+            discord_status,
+            use_chapter_titles: false,
+            show_title: false,
+            ipc_available: false,
+            ipc_status: String::new(),
+        };
+    }
 
     if p.shield_nsfw && p.is_nsfw {
         let mode = normalize_nsfw_mode(p.nsfw_protection_mode.as_deref());
@@ -438,7 +462,127 @@ pub fn apply_discord_nsfw_shield(p: &DiscordPresencePayload) -> SanitizedDiscord
     sanitize_discord_activity(p)
 }
 
-/// Writes a framed Discord IPC activity message (`op=1`) if a local socket is present.
+#[cfg(any(unix, windows))]
+fn build_discord_activity_value(safe: &SanitizedDiscordActivity) -> serde_json::Value {
+    if safe.hidden {
+        serde_json::Value::Null
+    } else {
+        let mut obj = serde_json::Map::new();
+        obj.insert("details".into(), serde_json::Value::String(safe.details.clone()));
+        if !safe.state.is_empty() {
+            obj.insert("state".into(), serde_json::Value::String(safe.state.clone()));
+        }
+        if let Some(ref img) = safe.large_image {
+            obj.insert(
+                "assets".into(),
+                serde_json::json!({
+                    "large_image": img,
+                    "large_text": backdrop_label(&safe.cover_backdrop_style),
+                }),
+            );
+        }
+        let mut ts = serde_json::Map::new();
+        if let Some(start) = safe.start_timestamp {
+            ts.insert("start".into(), serde_json::Value::from(start));
+        }
+        if let Some(end) = safe.end_timestamp {
+            ts.insert("end".into(), serde_json::Value::from(end));
+        }
+        if !ts.is_empty() {
+            obj.insert("timestamps".into(), serde_json::Value::Object(ts));
+        }
+        serde_json::Value::Object(obj)
+    }
+}
+
+#[cfg(unix)]
+pub fn send_discord_ipc_in_dir(
+    runtime_dir: &Path,
+    app_id: &str,
+    payload: &DiscordPresencePayload,
+) -> Result<SanitizedDiscordActivity, String> {
+    use std::os::unix::net::UnixStream;
+    let mut last_res: Option<SanitizedDiscordActivity> = None;
+    let mut any_exists = false;
+    for idx in 0..10 {
+        let candidate = runtime_dir.join(format!("discord-ipc-{idx}"));
+        if !candidate.exists() {
+            continue;
+        }
+        any_exists = true;
+        if app_id.trim().is_empty() {
+            if UnixStream::connect(&candidate).is_ok() {
+                let mut safe = sanitize_discord_activity(payload);
+                safe.ipc_available = true;
+                safe.ipc_status = "IPC_AVAILABLE".to_string();
+                return Ok(safe);
+            }
+            continue;
+        }
+        let res = send_discord_ipc_to_path(&candidate, app_id, payload)?;
+        if res.ipc_status == "SENT" || res.ipc_status == "HIDDEN" {
+            return Ok(res);
+        }
+        last_res = Some(res);
+    }
+    if let Some(res) = last_res {
+        return Ok(res);
+    }
+    let mut safe = sanitize_discord_activity(payload);
+    safe.ipc_available = any_exists;
+    safe.ipc_status = if any_exists {
+        "CONNECT_FAILED"
+    } else {
+        "IPC_UNAVAILABLE"
+    }
+    .to_string();
+    Ok(safe)
+}
+
+#[cfg(windows)]
+fn send_discord_ipc_named_pipe(
+    pipe_path: &str,
+    app_id: &str,
+    payload: &DiscordPresencePayload,
+) -> Result<SanitizedDiscordActivity, String> {
+    use std::fs::OpenOptions;
+    let mut safe = sanitize_discord_activity(payload);
+    let mut pipe = match OpenOptions::new().read(true).write(true).open(pipe_path) {
+        Ok(f) => f,
+        Err(_) => {
+            safe.ipc_available = false;
+            safe.ipc_status = "IPC_UNAVAILABLE".to_string();
+            return Ok(safe);
+        }
+    };
+    safe.ipc_available = true;
+    if app_id.trim().is_empty() {
+        safe.ipc_status = "IPC_AVAILABLE".to_string();
+        return Ok(safe);
+    }
+    let hs = serde_json::json!({ "v": 1, "client_id": app_id.trim() }).to_string();
+    if write_discord_frame(&mut pipe, 0, hs.as_bytes()).is_err() {
+        safe.ipc_status = "CONNECT_FAILED".to_string();
+        return Ok(safe);
+    }
+    let act = serde_json::json!({
+        "cmd": "SET_ACTIVITY",
+        "args": {
+            "pid": std::process::id(),
+            "activity": build_discord_activity_value(&safe),
+        },
+        "nonce": format!("nox_{}", chrono::Utc::now().timestamp_millis())
+    })
+    .to_string();
+    if write_discord_frame(&mut pipe, 1, act.as_bytes()).is_ok() {
+        safe.ipc_status = if safe.hidden { "HIDDEN" } else { "SENT" }.to_string();
+    } else {
+        safe.ipc_status = "CONNECT_FAILED".to_string();
+    }
+    Ok(safe)
+}
+
+/// Writes a framed Discord IPC activity message (`op=1`) if a local socket or named pipe is present.
 pub fn send_discord_ipc_if_available(
     app_id: &str,
     payload: &DiscordPresencePayload,
@@ -446,17 +590,30 @@ pub fn send_discord_ipc_if_available(
     #[cfg(unix)]
     {
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-        let mut sock_path = Path::new(&runtime).join("discord-ipc-0");
+        return send_discord_ipc_in_dir(Path::new(&runtime), app_id, payload);
+    }
+    #[cfg(windows)]
+    {
+        let mut last_res: Option<SanitizedDiscordActivity> = None;
         for idx in 0..10 {
-            let candidate = Path::new(&runtime).join(format!("discord-ipc-{idx}"));
-            if candidate.exists() {
-                sock_path = candidate;
-                break;
+            let pipe_path = format!(r"\\.\pipe\discord-ipc-{idx}");
+            let res = send_discord_ipc_named_pipe(&pipe_path, app_id, payload)?;
+            if res.ipc_status == "SENT" || res.ipc_status == "HIDDEN" || res.ipc_status == "IPC_AVAILABLE" {
+                return Ok(res);
+            }
+            if res.ipc_available {
+                last_res = Some(res);
             }
         }
-        return send_discord_ipc_to_path(&sock_path, app_id, payload);
+        if let Some(res) = last_res {
+            return Ok(res);
+        }
+        let mut safe = sanitize_discord_activity(payload);
+        safe.ipc_available = false;
+        safe.ipc_status = "IPC_UNAVAILABLE".to_string();
+        return Ok(safe);
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let mut safe = sanitize_discord_activity(payload);
         safe.ipc_available = false;
@@ -495,40 +652,11 @@ pub fn send_discord_ipc_to_path(
                 safe.ipc_status = "CONNECT_FAILED".to_string();
                 return Ok(safe);
             }
-            let activity_val = if safe.hidden {
-                serde_json::Value::Null
-            } else {
-                let mut obj = serde_json::Map::new();
-                obj.insert("details".into(), serde_json::Value::String(safe.details.clone()));
-                if !safe.state.is_empty() {
-                    obj.insert("state".into(), serde_json::Value::String(safe.state.clone()));
-                }
-                if let Some(ref img) = safe.large_image {
-                    obj.insert(
-                        "assets".into(),
-                        serde_json::json!({
-                            "large_image": img,
-                            "large_text": backdrop_label(&safe.cover_backdrop_style),
-                        }),
-                    );
-                }
-                let mut ts = serde_json::Map::new();
-                if let Some(start) = safe.start_timestamp {
-                    ts.insert("start".into(), serde_json::Value::from(start));
-                }
-                if let Some(end) = safe.end_timestamp {
-                    ts.insert("end".into(), serde_json::Value::from(end));
-                }
-                if !ts.is_empty() {
-                    obj.insert("timestamps".into(), serde_json::Value::Object(ts));
-                }
-                serde_json::Value::Object(obj)
-            };
             let act = serde_json::json!({
                 "cmd": "SET_ACTIVITY",
                 "args": {
                     "pid": std::process::id(),
-                    "activity": activity_val,
+                    "activity": build_discord_activity_value(&safe),
                 },
                 "nonce": format!("nox_{}", chrono::Utc::now().timestamp_millis())
             })
@@ -1004,5 +1132,83 @@ mod tests {
         let res = send_discord_ipc_to_path(&missing, "", &DiscordPresencePayload::default()).unwrap();
         assert!(!res.ipc_available);
         assert_eq!(res.ipc_status, "IPC_UNAVAILABLE");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discord_ipc_incognito_clear_stale_fallback_nsfw_modes_and_reconnect() {
+        use std::io::Read;
+        use std::os::unix::net::UnixListener;
+
+        fn accept_two_frames(listener: UnixListener) -> std::thread::JoinHandle<Vec<(u32, String)>> {
+            std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut frames = Vec::new();
+                for _ in 0..2 {
+                    let mut hdr = [0u8; 8];
+                    conn.read_exact(&mut hdr).unwrap();
+                    let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+                    let len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+                    let mut body = vec![0u8; len];
+                    conn.read_exact(&mut body).unwrap();
+                    frames.push((op, String::from_utf8(body).unwrap()));
+                }
+                frames
+            })
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        // 1. Create stale socket file at discord-ipc-0 and live listener at discord-ipc-1
+        let stale0 = tmp.path().join("discord-ipc-0");
+        {
+            let _dead = UnixListener::bind(&stale0).unwrap();
+        }
+        assert!(stale0.exists());
+        let sock1 = tmp.path().join("discord-ipc-1");
+        let l1 = UnixListener::bind(&sock1).unwrap();
+        let t1 = accept_two_frames(l1);
+        let incog = DiscordPresencePayload {
+            details: "Secret Manga".into(),
+            state: "Cap. 42".into(),
+            incognito_hidden: true,
+            ..Default::default()
+        };
+        let res_incog = send_discord_ipc_in_dir(tmp.path(), "999", &incog).unwrap();
+        assert!(res_incog.hidden);
+        assert_eq!(res_incog.nsfw_mode_applied, "INCOGNITO_HIDDEN");
+        assert_eq!(res_incog.ipc_status, "HIDDEN");
+        let f1 = t1.join().unwrap();
+        assert!(f1[1].1.contains("\"activity\":null"));
+        assert!(!f1[1].1.contains("Secret Manga"));
+
+        // 2. Drop discord-ipc-1 -> stale0 left behind -> CONNECT_FAILED
+        let _ = std::fs::remove_file(&sock1);
+        let res_dead = send_discord_ipc_in_dir(tmp.path(), "999", &DiscordPresencePayload::default()).unwrap();
+        assert_eq!(res_dead.ipc_status, "CONNECT_FAILED");
+
+        // 3. Re-bind discord-ipc-1 and test MASK_TITLE + SHOW_SAFE_LABEL + HIDE_COMPLETELY
+        for (mode, expected_status, must_contain, must_exclude) in [
+            ("MASK_TITLE", "SENT", "\"Project Nox\"", "AdultTitle"),
+            ("SHOW_SAFE_LABEL", "SENT", "Lendo conteúdo privado", "AdultTitle"),
+            ("HIDE_COMPLETELY", "HIDDEN", "\"activity\":null", "AdultTitle"),
+        ] {
+            let l = UnixListener::bind(&sock1).unwrap();
+            let th = accept_two_frames(l);
+            let p = DiscordPresencePayload {
+                details: "AdultTitle".into(),
+                state: "Cap. 10".into(),
+                is_nsfw: true,
+                shield_nsfw: true,
+                media_verb: "Lendo".into(),
+                nsfw_protection_mode: Some(mode.into()),
+                ..Default::default()
+            };
+            let res = send_discord_ipc_in_dir(tmp.path(), "999", &p).unwrap();
+            assert_eq!(res.ipc_status, expected_status);
+            let frames = th.join().unwrap();
+            assert!(frames[1].1.contains(must_contain), "mode={mode} body={}", frames[1].1);
+            assert!(!frames[1].1.contains(must_exclude), "mode={mode} body={}", frames[1].1);
+            let _ = std::fs::remove_file(&sock1);
+        }
     }
 }
