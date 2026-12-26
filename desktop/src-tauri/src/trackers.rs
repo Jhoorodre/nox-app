@@ -1,20 +1,65 @@
 //! Official Android Tracker Catalog (15 trackers from `TrackerManager.kt`) +
-//! real browser loopback OAuth (AniList implicit `#access_token`, MAL plain PKCE),
-//! Kitsu/MangaUpdates credential login, encrypted local vault storage, and live
-//! AniList GraphQL (`Viewer`, search, progress update).
+//! OAuth2 browser/WebView flows (AniList implicit, MAL plain PKCE, ComicK & MangaBaka
+//! PKCE S256, Bangumi, Shikimori, Hikka), Kitsu/MangaUpdates credential login,
+//! RanobeDB/NovelList/NovelUpdates session auth, self-hosted Enhanced trackers
+//! (Komga, Kavita, Suwayomi), encrypted local vault storage, normalized search
+//! results, and live progress sync.
 
 use crate::integrations::{load_local_secret, save_local_secret};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use url::form_urlencoded;
 
+// Public OAuth client identifiers matching Android TrackerManager (NO client secrets embedded).
 const ANILIST_CLIENT_ID: &str = "16329";
 const MAL_CLIENT_ID: &str = "c46c9e24640a64dad5be5ca7a1a53a0f";
+const BANGUMI_CLIENT_ID: &str = "bgm291665acbd06a4c28";
+const SHIKIMORI_CLIENT_ID: &str = "PB9dq8DzI405s7wdtwTdirYqHiyVMh--djnP7lBUqSA";
+const COMICK_CLIENT_ID: &str = "SGrUojDvbgqfhSCQbwfCjUPIccYMJdBH";
+const MANGABAKA_CLIENT_ID: &str = "zEZYMHXLWsLsafgbvJHXqzGvqQNOdkpo";
+const HIKKA_CLIENT_REFERENCE: &str = "598ef1f5-b9d2-4e66-8b65-06949d5e14fc";
 const KITSU_CLIENT_ID: &str = "dd031b32d2f56c990b1425efe6c42ad847e7fe3ab46bf1299f05ecd856bdb7dd";
+
 const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co/";
+const KITSU_BASE_URL: &str = "https://kitsu.app/api/edge";
+const KITSU_OAUTH_URL: &str = "https://kitsu.app/api/oauth/token";
+const KITSU_ALGOLIA_APP_ID: &str = "AWQO5J657S";
+const KITSU_ALGOLIA_URL: &str = "https://AWQO5J657S-dsn.algolia.net/1/indexes/production_media/query/";
+const KITSU_ALGOLIA_MANGA_FILTER: &str = "&facetFilters=%5B%22kind%3Amanga%22%5D&attributesToRetrieve=%5B%22synopsis%22%2C%22averageRating%22%2C%22canonicalTitle%22%2C%22chapterCount%22%2C%22posterImage%22%2C%22startDate%22%2C%22subtype%22%2C%22endDate%22%2C%22id%22%5D";
+const KITSU_ALGOLIA_ANIME_FILTER: &str = "&facetFilters=%5B%22kind%3Aanime%22%5D&attributesToRetrieve=%5B%22synopsis%22%2C%22averageRating%22%2C%22canonicalTitle%22%2C%22episodeCount%22%2C%22chapterCount%22%2C%22posterImage%22%2C%22startDate%22%2C%22subtype%22%2C%22endDate%22%2C%22id%22%5D";
+
+const SHIKIMORI_BASE_URL: &str = "https://shikimori.io";
+const SHIKIMORI_GRAPHQL_URL: &str = "https://shikimori.io/api/graphql";
+const COMICK_OAUTH_URL: &str = "https://comick.dev/api/auth/oauth2";
+const COMICK_API_URL: &str = "https://api.comick.dev/integrations/v1";
+const COMICK_REDIRECT_URI: &str = "app.mihon://comick-auth";
+const COMICK_SCOPES: &str = "library:read library:write offline_access";
+const MANGABAKA_BASE_URL: &str = "https://mangabaka.org";
+const MANGABAKA_API_URL: &str = "https://api.mangabaka.org";
+const MANGABAKA_REDIRECT_URI: &str = "mihon://mangabaka-auth";
+const MANGABAKA_SCOPES: &str = "library.read library.write offline_access openid";
+const BANGUMI_REDIRECT_URI: &str = "mihon://bangumi-auth";
+const SHIKIMORI_REDIRECT_URI: &str = "mihon://shikimori-auth";
+const HIKKA_BASE_URL: &str = "https://hikka.io";
+const HIKKA_API_URL: &str = "https://api.hikka.io";
+const HIKKA_SCOPES: &str = "readlist,read:user-details";
+const RANOBEDB_BASE_URL: &str = "https://ranobedb.org";
+const RANOBEDB_IMAGES_HOST: &str = "https://images.ranobedb.org";
+const NOVELLIST_BE_URL: &str = "https://novellist-be-960019704910.asia-east1.run.app";
+const NOVELLIST_SITE_URL: &str = "https://www.novellist.co";
+const NOVELUPDATES_BASE_URL: &str = "https://www.novelupdates.com";
+
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static PKCE_PENDING: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,21 +74,21 @@ pub struct TrackerCatalogItem {
 
 pub fn tracker_catalog() -> Vec<TrackerCatalogItem> {
     vec![
-        TrackerCatalogItem { id: "mal".into(), name: "MyAnimeList".into(), desc: "Mangá e Anime".into(), media_types: vec!["manga".into(), "anime".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Login pelo navegador (PKCE)".into() },
+        TrackerCatalogItem { id: "mal".into(), name: "MyAnimeList".into(), desc: "Mangá, Anime e Light Novel".into(), media_types: vec!["manga".into(), "anime".into(), "novel".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Login pelo navegador (OAuth2 PKCE)".into() },
         TrackerCatalogItem { id: "anilist".into(), name: "AniList".into(), desc: "Mangá, Anime e Light Novel".into(), media_types: vec!["manga".into(), "anime".into(), "novel".into()], auth_kind: "oauth_implicit".into(), oauth_hint: "Login oficial pelo navegador (OAuth2)".into() },
-        TrackerCatalogItem { id: "kitsu".into(), name: "Kitsu".into(), desc: "Mangá e Anime".into(), media_types: vec!["manga".into(), "anime".into()], auth_kind: "credentials".into(), oauth_hint: "E-mail e senha (OAuth2)".into() },
+        TrackerCatalogItem { id: "kitsu".into(), name: "Kitsu".into(), desc: "Mangá, Anime e Light Novel".into(), media_types: vec!["manga".into(), "anime".into(), "novel".into()], auth_kind: "credentials".into(), oauth_hint: "E-mail e senha (OAuth2)".into() },
         TrackerCatalogItem { id: "mangaupdates".into(), name: "MangaUpdates".into(), desc: "Mangá".into(), media_types: vec!["manga".into()], auth_kind: "credentials".into(), oauth_hint: "Usuário e senha".into() },
-        TrackerCatalogItem { id: "shikimori".into(), name: "Shikimori".into(), desc: "Mangá e Anime".into(), media_types: vec!["manga".into(), "anime".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Token ou OAuth2".into() },
-        TrackerCatalogItem { id: "bangumi".into(), name: "Bangumi".into(), desc: "Mangá e Anime".into(), media_types: vec!["manga".into(), "anime".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Token ou OAuth2".into() },
-        TrackerCatalogItem { id: "comick".into(), name: "ComicK".into(), desc: "Mangá".into(), media_types: vec!["manga".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Token ou OAuth2".into() },
-        TrackerCatalogItem { id: "mangabaka".into(), name: "MangaBaka".into(), desc: "Mangá".into(), media_types: vec!["manga".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Token ou OAuth2".into() },
-        TrackerCatalogItem { id: "hikka".into(), name: "Hikka".into(), desc: "Mangá e Anime".into(), media_types: vec!["manga".into(), "anime".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Token ou OAuth2".into() },
-        TrackerCatalogItem { id: "ranobedb".into(), name: "RanobeDB".into(), desc: "Light Novels".into(), media_types: vec!["novel".into()], auth_kind: "webview".into(), oauth_hint: "Token ou sessão".into() },
-        TrackerCatalogItem { id: "novellist".into(), name: "NovelList".into(), desc: "Light Novels".into(), media_types: vec!["novel".into()], auth_kind: "webview".into(), oauth_hint: "Token ou sessão".into() },
-        TrackerCatalogItem { id: "novelupdates".into(), name: "NovelUpdates".into(), desc: "Light Novels".into(), media_types: vec!["novel".into()], auth_kind: "webview".into(), oauth_hint: "Sessão ou cookie".into() },
-        TrackerCatalogItem { id: "komga".into(), name: "Komga".into(), desc: "Servidor próprio (Enhanced)".into(), media_types: vec!["manga".into()], auth_kind: "enhanced".into(), oauth_hint: "URL e credenciais".into() },
+        TrackerCatalogItem { id: "shikimori".into(), name: "Shikimori".into(), desc: "Mangá, Anime e Light Novel".into(), media_types: vec!["manga".into(), "anime".into(), "novel".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Navegador ou token OAuth2".into() },
+        TrackerCatalogItem { id: "bangumi".into(), name: "Bangumi".into(), desc: "Mangá, Anime e Light Novel".into(), media_types: vec!["manga".into(), "anime".into(), "novel".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Navegador ou token de acesso".into() },
+        TrackerCatalogItem { id: "comick".into(), name: "ComicK".into(), desc: "Mangá".into(), media_types: vec!["manga".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Login pelo navegador (PKCE S256)".into() },
+        TrackerCatalogItem { id: "mangabaka".into(), name: "MangaBaka".into(), desc: "Mangá".into(), media_types: vec!["manga".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Login pelo navegador (PKCE S256)".into() },
+        TrackerCatalogItem { id: "hikka".into(), name: "Hikka".into(), desc: "Mangá e Anime".into(), media_types: vec!["manga".into(), "anime".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "Navegador ou token de acesso".into() },
+        TrackerCatalogItem { id: "ranobedb".into(), name: "RanobeDB".into(), desc: "Light Novels".into(), media_types: vec!["novel".into()], auth_kind: "webview".into(), oauth_hint: "Sessão (cookie auth_session)".into() },
+        TrackerCatalogItem { id: "novellist".into(), name: "NovelList".into(), desc: "Light Novels".into(), media_types: vec!["novel".into()], auth_kind: "webview".into(), oauth_hint: "Token Bearer da sessão".into() },
+        TrackerCatalogItem { id: "novelupdates".into(), name: "NovelUpdates".into(), desc: "Light Novels".into(), media_types: vec!["novel".into()], auth_kind: "webview".into(), oauth_hint: "Cookie de sessão".into() },
+        TrackerCatalogItem { id: "komga".into(), name: "Komga".into(), desc: "Servidor próprio (Enhanced)".into(), media_types: vec!["manga".into()], auth_kind: "enhanced".into(), oauth_hint: "URL e credenciais / API key".into() },
         TrackerCatalogItem { id: "kavita".into(), name: "Kavita".into(), desc: "Servidor próprio (Enhanced)".into(), media_types: vec!["manga".into(), "novel".into()], auth_kind: "enhanced".into(), oauth_hint: "URL e API key".into() },
-        TrackerCatalogItem { id: "suwayomi".into(), name: "Suwayomi".into(), desc: "Servidor próprio (Enhanced)".into(), media_types: vec!["manga".into()], auth_kind: "enhanced".into(), oauth_hint: "URL local".into() },
+        TrackerCatalogItem { id: "suwayomi".into(), name: "Suwayomi".into(), desc: "Servidor próprio (Enhanced)".into(), media_types: vec!["manga".into()], auth_kind: "enhanced".into(), oauth_hint: "URL local GraphQL".into() },
     ]
 }
 
@@ -51,19 +96,57 @@ fn secret_key(service_id: &str) -> String {
     format!("tracker_{}_token", service_id.trim().to_ascii_lowercase())
 }
 
-fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+fn http_client() -> Result<&'static reqwest::Client, String> {
+    if let Some(c) = HTTP_CLIENT.get() {
+        return Ok(c);
+    }
+    let built = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .user_agent("ProjectNox-Desktop/0.4.1")
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(HTTP_CLIENT.get_or_init(|| built))
+}
+
+fn encode_q(s: &str) -> String {
+    form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
 fn generate_pkce_verifier() -> String {
-    use rand::RngCore;
     let mut bytes = [0u8; 48];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     hex::encode(bytes)
+}
+
+/// Generates an RFC 7636 conformant PKCE S256 pair `(code_verifier, code_challenge)`.
+pub fn generate_pkce_s256() -> (String, String) {
+    let mut bytes = [0u8; 48];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let verifier = URL_SAFE_NO_PAD.encode(bytes);
+    let digest = Sha256::digest(verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(digest);
+    (verifier, challenge)
+}
+
+fn generate_oauth_state() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn store_pkce_pending(service_id: &str, verifier: &str, redirect_uri: &str) {
+    let map = PKCE_PENDING.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(
+            service_id.trim().to_ascii_lowercase(),
+            (verifier.to_string(), redirect_uri.to_string()),
+        );
+    }
+}
+
+fn take_pkce_pending(service_id: &str) -> Option<(String, String)> {
+    let map = PKCE_PENDING.get()?;
+    map.lock().ok()?.remove(&service_id.trim().to_ascii_lowercase())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +167,44 @@ pub struct TrackerAuthResult {
     pub username: String,
     pub user_id: String,
     pub verified: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SelfHostedConfig {
+    server_url: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    secret: String,
+}
+
+fn parse_self_hosted_config(raw: &str) -> Result<SelfHostedConfig, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Configuração do servidor ausente.".into());
+    }
+    if trimmed.starts_with('{') {
+        let cfg: SelfHostedConfig = serde_json::from_str(trimmed)
+            .map_err(|_| "Configuração JSON inválida para servidor próprio.".to_string())?;
+        let url = cfg.server_url.trim().trim_end_matches('/').to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("A URL do servidor deve começar com http:// ou https://.".into());
+        }
+        return Ok(SelfHostedConfig {
+            server_url: url,
+            username: cfg.username.trim().to_string(),
+            secret: cfg.secret.trim().to_string(),
+        });
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Ok(SelfHostedConfig {
+            server_url: trimmed.trim_end_matches('/').to_string(),
+            username: String::new(),
+            secret: String::new(),
+        });
+    }
+    Err("Informe a URL do servidor (http:// ou https://) em Configurações > Rastreamento.".into())
 }
 
 fn open_system_browser(url: &str) -> bool {
@@ -152,123 +273,210 @@ pub fn extract_token_from_input(raw: &str) -> Option<String> {
     None
 }
 
-/// Starts local loopback callback server + opens system browser for AniList / MAL OAuth.
-/// Returns immediately with the `authorize_url` & `callback_url` while background task awaits callback
-/// and persists the verified token into the encrypted vault + SQLite.
+/// Extracts an OAuth2 authorization `code` parameter from a redirect URL or query string.
+pub fn extract_code_from_input(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let query_part = trimmed
+        .split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or(trimmed)
+        .split('#')
+        .next()
+        .unwrap_or("");
+    for (k, v) in form_urlencoded::parse(query_part.as_bytes()) {
+        if k == "code" && !v.trim().is_empty() {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
+}
+
+fn oauth_service_name(sid: &str) -> &'static str {
+    match sid {
+        "anilist" => "AniList",
+        "mal" => "MyAnimeList",
+        "bangumi" => "Bangumi",
+        "shikimori" => "Shikimori",
+        "comick" => "ComicK",
+        "mangabaka" => "MangaBaka",
+        "hikka" => "Hikka",
+        "kitsu" => "Kitsu",
+        "mangaupdates" => "MangaUpdates",
+        "ranobedb" => "RanobeDB",
+        "novellist" => "NovelList",
+        "novelupdates" => "NovelUpdates",
+        "komga" => "Komga",
+        "kavita" => "Kavita",
+        "suwayomi" => "Suwayomi",
+        _ => "Tracker",
+    }
+}
+
+/// Starts browser OAuth for all 7 OAuth services.
+/// AniList & MAL use a local loopback listener when possible; ComicK & MangaBaka use
+/// PKCE S256 with automatic code exchange upon paste in `complete_token_login`;
+/// Bangumi, Shikimori, and Hikka open their official authorize pages without embedding
+/// any client secret, accepting a personal access token verified live.
 pub async fn start_browser_oauth(
     service_id: &str,
     vault_dir: std::path::PathBuf,
     on_verified: impl FnOnce(TrackerAuthResult) + Send + 'static,
 ) -> Result<OAuthStartResult, String> {
     let sid = service_id.trim().to_ascii_lowercase();
-    let listener = TcpListener::bind("127.0.0.1:43821")
-        .await
-        .or_else(|_| Err(()));
-    let listener = match listener {
-        Ok(l) => l,
-        Err(_) => TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| format!("Não foi possível abrir porta loopback local: {e}"))?,
-    };
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let callback_url = format!("http://127.0.0.1:{port}/callback");
-
-    let (auth_url, verifier, instructions) = match sid.as_str() {
-        "anilist" => (
-            format!("https://anilist.co/api/v2/oauth/authorize?client_id={ANILIST_CLIENT_ID}&response_type=token"),
-            String::new(),
-            "Autorize no navegador. Se o AniList redirecionar para um link `nox://` ou `mihon://`, cole a URL ou o token no campo abaixo.".to_string(),
-        ),
-        "mal" => {
-            let v = generate_pkce_verifier();
-            let u = format!(
-                "https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id={MAL_CLIENT_ID}&code_challenge={v}&code_challenge_method=plain&redirect_uri={}",
-                url::form_urlencoded::byte_serialize(callback_url.as_bytes()).collect::<String>()
-            );
-            (
-                u,
-                v,
-                "Autorize no navegador. O MyAnimeList enviará o código automaticamente para o Project Nox.".to_string(),
-            )
-        }
-        _ => return Err(format!("OAuth pelo navegador ainda não configurado para '{sid}'. Use login/token.")),
-    };
-
-    let browser_opened = open_system_browser(&auth_url);
-    let sid_bg = sid.clone();
-    let cb_bg = callback_url.clone();
-    let vault_bg = vault_dir.clone();
-
-    tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-        loop {
-            let accept_res = tokio::time::timeout_at(deadline, listener.accept()).await;
-            let Ok(Ok((mut sock, _))) = accept_res else { break };
-            let mut buf = vec![0u8; 8192];
-            let n = match sock.read(&mut buf).await {
-                Ok(n) if n > 0 => n,
-                _ => continue,
+    match sid.as_str() {
+        "anilist" | "mal" => {
+            let listener = match TcpListener::bind("127.0.0.1:43821").await {
+                Ok(l) => l,
+                Err(_) => TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .map_err(|e| format!("Não foi possível abrir porta loopback local: {e}"))?,
             };
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let first_line = req.lines().next().unwrap_or("");
-            let mut parts = first_line.split_whitespace();
-            let method = parts.next().unwrap_or("GET");
-            let path = parts.next().unwrap_or("/");
-
-            if method == "GET" && path.starts_with("/callback") {
-                if let Some(code_idx) = path.find("code=") {
-                    let rest = &path[code_idx + 5..];
-                    let code = rest.split('&').next().unwrap_or(rest);
-                    if sid_bg == "mal" && !code.is_empty() {
-                        if let Ok(auth) = exchange_mal_code(code, &verifier, &cb_bg, &vault_bg).await {
-                            on_verified(auth);
-                            let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style='background:#090610;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>MyAnimeList conectado ao Project Nox!</h2><p>Você já pode fechar esta aba.</p></body></html>";
-                            let _ = sock.write_all(html.as_bytes()).await;
-                            break;
-                        }
-                    }
-                }
-                // Serve tiny fragment-capturing page for implicit OAuth (#access_token=...)
-                let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style='background:#090610;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2 id='st'>Finalizando conexão com o Project Nox...</h2><script>const h=new URLSearchParams(location.hash.slice(1));const tok=h.get('access_token');if(tok){fetch('/callback-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok})}).then(r=>{document.getElementById('st').textContent=r.ok?'Conectado ao Project Nox! Você pode fechar esta aba.':'Falha verificando token.';});}else{document.getElementById('st').textContent='Token não encontrado na URL.';}</script></body></html>";
-                let _ = sock.write_all(html.as_bytes()).await;
-            } else if method == "POST" && path == "/callback-token" {
-                let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
-                let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
-                let tok = parsed.get("token").and_then(|v| v.as_str()).unwrap_or("");
-                if !tok.is_empty() && sid_bg == "anilist" {
-                    match verify_anilist_token(tok).await {
-                        Ok((uid, uname)) => {
-                            let _ = save_local_secret(&vault_dir, &secret_key("anilist"), tok);
-                            on_verified(TrackerAuthResult {
-                                service_id: "anilist".into(),
-                                service_name: "AniList".into(),
-                                username: uname,
-                                user_id: uid,
-                                verified: true,
-                            });
-                            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
-                            break;
-                        }
-                        Err(_) => {
-                            let _ = sock.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 3\r\nConnection: close\r\n\r\nerr").await;
-                        }
-                    }
-                } else {
-                    let _ = sock.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad").await;
-                }
+            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+            let callback_url = format!("http://127.0.0.1:{port}/callback");
+            let (auth_url, verifier, instructions) = if sid == "anilist" {
+                (
+                    format!("https://anilist.co/api/v2/oauth/authorize?client_id={ANILIST_CLIENT_ID}&response_type=token"),
+                    String::new(),
+                    "Autorize no navegador. Se o AniList redirecionar para um link `nox://` ou `mihon://`, cole a URL ou o token no campo abaixo.".to_string(),
+                )
             } else {
-                let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-            }
-        }
-    });
+                let v = generate_pkce_verifier();
+                store_pkce_pending("mal", &v, &callback_url);
+                let u = format!(
+                    "https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id={MAL_CLIENT_ID}&code_challenge={v}&code_challenge_method=plain&redirect_uri={}",
+                    encode_q(&callback_url)
+                );
+                (
+                    u,
+                    v,
+                    "Autorize no navegador. O MyAnimeList enviará o código automaticamente para o Project Nox (ou cole a URL de retorno abaixo).".to_string(),
+                )
+            };
 
-    Ok(OAuthStartResult {
-        service_id: sid,
-        authorize_url: auth_url,
-        callback_url,
-        browser_opened,
-        instructions,
-    })
+            let browser_opened = open_system_browser(&auth_url);
+            let sid_bg = sid.clone();
+            let cb_bg = callback_url.clone();
+            let vault_bg = vault_dir;
+
+            tokio::spawn(async move {
+                let mut on_verified = Some(on_verified);
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+                loop {
+                    let accept_res = tokio::time::timeout_at(deadline, listener.accept()).await;
+                    let Ok(Ok((mut sock, _))) = accept_res else { break };
+                    let mut buf = vec![0u8; 8192];
+                    let n = match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => continue,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let first_line = req.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+
+                    if method == "GET" && path.starts_with("/callback") {
+                        if let Some(code) = extract_code_from_input(path) {
+                            if sid_bg == "mal" {
+                                if let Ok(auth) = exchange_mal_code(&code, &verifier, &cb_bg, &vault_bg).await {
+                                    if let Some(cb) = on_verified.take() {
+                                        cb(auth);
+                                    }
+                                    let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style='background:#090610;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>MyAnimeList conectado ao Project Nox!</h2><p>Você já pode fechar esta aba.</p></body></html>";
+                                    let _ = sock.write_all(html.as_bytes()).await;
+                                    break;
+                                }
+                            }
+                        }
+                        let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style='background:#090610;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2 id='st'>Finalizando conexão com o Project Nox...</h2><script>const h=new URLSearchParams(location.hash.slice(1));const tok=h.get('access_token');if(tok){fetch('/callback-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok})}).then(r=>{document.getElementById('st').textContent=r.ok?'Conectado ao Project Nox! Você pode fechar esta aba.':'Falha verificando token.';});}else{document.getElementById('st').textContent='Token não encontrado na URL.';}</script></body></html>";
+                        let _ = sock.write_all(html.as_bytes()).await;
+                    } else if method == "POST" && path == "/callback-token" {
+                        let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                        let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                        let tok = parsed.get("token").and_then(|v| v.as_str()).unwrap_or("");
+                        if !tok.is_empty() && sid_bg == "anilist" {
+                            match verify_anilist_token(tok).await {
+                                Ok((uid, uname)) => {
+                                    let _ = save_local_secret(&vault_bg, &secret_key("anilist"), tok);
+                                    if let Some(cb) = on_verified.take() {
+                                        cb(TrackerAuthResult {
+                                            service_id: "anilist".into(),
+                                            service_name: "AniList".into(),
+                                            username: uname,
+                                            user_id: uid,
+                                            verified: true,
+                                        });
+                                    }
+                                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                                    break;
+                                }
+                                Err(_) => {
+                                    let _ = sock.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 3\r\nConnection: close\r\n\r\nerr").await;
+                                }
+                            }
+                        } else {
+                            let _ = sock.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad").await;
+                        }
+                    } else {
+                        let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    }
+                }
+            });
+
+            Ok(OAuthStartResult {
+                service_id: sid,
+                authorize_url: auth_url,
+                callback_url,
+                browser_opened,
+                instructions,
+            })
+        }
+        "comick" | "mangabaka" => {
+            let (auth_url, verifier) = oauth_authorize_url_for(&sid)?;
+            let redirect_uri = if sid == "comick" { COMICK_REDIRECT_URI } else { MANGABAKA_REDIRECT_URI };
+            store_pkce_pending(&sid, &verifier, redirect_uri);
+            let browser_opened = open_system_browser(&auth_url);
+            let name = oauth_service_name(&sid);
+            Ok(OAuthStartResult {
+                service_id: sid,
+                authorize_url: auth_url,
+                callback_url: redirect_uri.into(),
+                browser_opened,
+                instructions: format!(
+                    "Autorize no navegador. Ao redirecionar para `{redirect_uri}?code=...`, copie a URL completa (ou um access token) e cole abaixo para concluir via PKCE S256 no {name}."
+                ),
+            })
+        }
+        "bangumi" | "shikimori" | "hikka" => {
+            let (auth_url, _) = oauth_authorize_url_for(&sid)?;
+            let browser_opened = open_system_browser(&auth_url);
+            let (cb_hint, instructions) = match sid.as_str() {
+                "bangumi" => (
+                    BANGUMI_REDIRECT_URI,
+                    "A troca automática do código Bangumi exige client_secret de servidor (não embutido neste desktop). Gere um Personal Access Token em https://next.bgm.tv/demo/access-token (ou autorize no navegador) e cole o token abaixo para validar em /v0/me.",
+                ),
+                "shikimori" => (
+                    SHIKIMORI_REDIRECT_URI,
+                    "A troca automática do código Shikimori exige client_secret de servidor (não embutido neste desktop). Autorize ou gere um token Bearer OAuth2 e cole abaixo para validar em /api/graphql.",
+                ),
+                _ => (
+                    "https://hikka.io/oauth",
+                    "A troca automática do reference Hikka exige client_secret de servidor (não embutido neste desktop). Autorize no navegador e cole seu token de acesso abaixo para validar em /user/me.",
+                ),
+            };
+            Ok(OAuthStartResult {
+                service_id: sid,
+                authorize_url: auth_url,
+                callback_url: cb_hint.into(),
+                browser_opened,
+                instructions: instructions.into(),
+            })
+        }
+        _ => Err(format!("OAuth pelo navegador não configurado para '{sid}'. Use login/token.")),
+    }
 }
 
 pub async fn exchange_mal_code(
@@ -317,6 +525,214 @@ pub async fn exchange_mal_code(
     })
 }
 
+async fn exchange_comick_code(
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+    vault_dir: &Path,
+) -> Result<TrackerAuthResult, String> {
+    let client = http_client()?;
+    let resp = client
+        .post(format!("{COMICK_OAUTH_URL}/token"))
+        .header("Accept", "application/json")
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", COMICK_CLIENT_ID),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", verifier),
+            ("resource", COMICK_API_URL),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Falha trocando código ComicK: {e}"))?;
+    let status = resp.status();
+    let val: Value = resp.json().await.map_err(|e| format!("Resposta inválida do ComicK: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("ComicK recusou troca OAuth (HTTP {status})."));
+    }
+    let access_token = val
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "ComicK não retornou access_token.".to_string())?;
+    save_local_secret(vault_dir, &secret_key("comick"), access_token)?;
+    if let Some(rt) = val.get("refresh_token").and_then(|v| v.as_str()) {
+        let _ = save_local_secret(vault_dir, "tracker_comick_refresh", rt);
+    }
+    let (uid, uname) = verify_comick_token(access_token).await.unwrap_or_default();
+    Ok(TrackerAuthResult {
+        service_id: "comick".into(),
+        service_name: "ComicK".into(),
+        username: if uname.is_empty() { "ComicK User".into() } else { uname },
+        user_id: uid,
+        verified: true,
+    })
+}
+
+async fn exchange_mangabaka_code(
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+    vault_dir: &Path,
+) -> Result<TrackerAuthResult, String> {
+    let client = http_client()?;
+    let resp = client
+        .post(format!("{MANGABAKA_BASE_URL}/auth/oauth2/token"))
+        .form(&[
+            ("client_id", MANGABAKA_CLIENT_ID),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("code_challenge_method", "S256"),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", redirect_uri),
+            ("scope", MANGABAKA_SCOPES),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Falha trocando código MangaBaka: {e}"))?;
+    let status = resp.status();
+    let val: Value = resp.json().await.map_err(|e| format!("Resposta inválida do MangaBaka: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("MangaBaka recusou troca OAuth (HTTP {status})."));
+    }
+    let access_token = val
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "MangaBaka não retornou access_token.".to_string())?;
+    save_local_secret(vault_dir, &secret_key("mangabaka"), access_token)?;
+    if let Some(rt) = val.get("refresh_token").and_then(|v| v.as_str()) {
+        let _ = save_local_secret(vault_dir, "tracker_mangabaka_refresh", rt);
+    }
+    let (uid, uname) = verify_mangabaka_token(access_token).await.unwrap_or_default();
+    Ok(TrackerAuthResult {
+        service_id: "mangabaka".into(),
+        service_name: "MangaBaka".into(),
+        username: if uname.is_empty() { "MangaBaka User".into() } else { uname },
+        user_id: uid,
+        verified: true,
+    })
+}
+
+async fn verify_bangumi_token(token: &str) -> Result<(String, String), String> {
+    let client = http_client()?;
+    let resp = client
+        .get("https://api.bgm.tv/v0/me")
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Falha conectando ao Bangumi: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("Bangumi recusou o token (HTTP {status})."));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let uid = val.get("id").map(json_id_str).unwrap_or_default();
+    let uname = val
+        .get("nickname")
+        .or_else(|| val.get("username"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Bangumi User")
+        .to_string();
+    Ok((uid, uname))
+}
+
+async fn verify_shikimori_token(token: &str) -> Result<(String, String), String> {
+    let client = http_client()?;
+    let resp = client
+        .post(SHIKIMORI_GRAPHQL_URL)
+        .bearer_auth(token.trim())
+        .json(&json!({ "query": "{ currentUser { id nickname } }" }))
+        .send()
+        .await
+        .map_err(|e| format!("Falha conectando ao Shikimori: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("Shikimori recusou o token (HTTP {status})."));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    if val.get("errors").is_some() {
+        return Err("Shikimori recusou o token na consulta currentUser.".into());
+    }
+    let cu = val.pointer("/data/currentUser")
+        .ok_or_else(|| "Shikimori não retornou currentUser.".to_string())?;
+    let uid = cu.get("id").map(json_id_str).unwrap_or_default();
+    let uname = cu.get("nickname").and_then(|v| v.as_str()).unwrap_or("Shikimori User").to_string();
+    Ok((uid, uname))
+}
+
+async fn verify_comick_token(token: &str) -> Result<(String, String), String> {
+    let client = http_client()?;
+    let resp = client
+        .get(format!("{COMICK_API_URL}/me"))
+        .bearer_auth(token.trim())
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("Falha conectando ao ComicK: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("ComicK recusou o token (HTTP {status})."));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let uid = val.get("id").or_else(|| val.pointer("/data/id")).map(json_id_str).unwrap_or_default();
+    let uname = val
+        .get("username")
+        .or_else(|| val.pointer("/data/username"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("ComicK User")
+        .to_string();
+    Ok((uid, uname))
+}
+
+async fn verify_mangabaka_token(token: &str) -> Result<(String, String), String> {
+    let client = http_client()?;
+    let resp = client
+        .get(format!("{MANGABAKA_API_URL}/v1/my/profile"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Falha conectando ao MangaBaka: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("MangaBaka recusou o token (HTTP {status})."));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let data = val.get("data").unwrap_or(&val);
+    let uid = data.get("id").map(json_id_str).unwrap_or_default();
+    let uname = data
+        .get("username")
+        .or_else(|| data.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("MangaBaka User")
+        .to_string();
+    Ok((uid, uname))
+}
+
+async fn verify_hikka_token(token: &str) -> Result<(String, String), String> {
+    let client = http_client()?;
+    let resp = client
+        .get(format!("{HIKKA_API_URL}/user/me"))
+        .header("auth", token.trim())
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("Falha conectando ao Hikka: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("Hikka recusou o token (HTTP {status})."));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let uid = val.get("id").or_else(|| val.get("username")).map(json_id_str).unwrap_or_default();
+    let uname = val
+        .get("username")
+        .or_else(|| val.get("nickname"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Hikka User")
+        .to_string();
+    Ok((uid, uname))
+}
+
+/// Official OAuth2 authorize URL for all 7 OAuth services. Never embeds client secrets.
 pub fn oauth_authorize_url_for(service_id: &str) -> Result<(String, String), String> {
     match service_id.trim().to_ascii_lowercase().as_str() {
         "anilist" => Ok((
@@ -326,15 +742,881 @@ pub fn oauth_authorize_url_for(service_id: &str) -> Result<(String, String), Str
         "mal" => {
             let v = generate_pkce_verifier();
             Ok((
-                format!("https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id={MAL_CLIENT_ID}&code_challenge={v}&code_challenge_method=plain&redirect_uri=nox%3A%2F%2Fmal-auth"),
+                format!(
+                    "https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id={MAL_CLIENT_ID}&code_challenge={v}&code_challenge_method=plain&redirect_uri=nox%3A%2F%2Fmal-auth"
+                ),
                 v,
             ))
         }
-        "shikimori" => Ok((
-            "https://shikimori.one/oauth/authorize?response_type=code&redirect_uri=urn:ietf:wg:oauth:2.0:oob".into(),
+        "bangumi" => Ok((
+            format!(
+                "https://bgm.tv/oauth/authorize?client_id={BANGUMI_CLIENT_ID}&response_type=code&redirect_uri={}",
+                encode_q(BANGUMI_REDIRECT_URI)
+            ),
             String::new(),
         )),
-        other => Err(format!("OAuth automático via WebView ainda não configurado para '{other}'.")),
+        "shikimori" => Ok((
+            format!(
+                "{SHIKIMORI_BASE_URL}/oauth/authorize?client_id={SHIKIMORI_CLIENT_ID}&redirect_uri={}&response_type=code",
+                encode_q(SHIKIMORI_REDIRECT_URI)
+            ),
+            String::new(),
+        )),
+        "comick" => {
+            let (verifier, challenge) = generate_pkce_s256();
+            let state = generate_oauth_state();
+            Ok((
+                format!(
+                    "{COMICK_OAUTH_URL}/authorize?response_type=code&client_id={COMICK_CLIENT_ID}&redirect_uri={}&scope={}&resource={}&state={}&code_challenge={challenge}&code_challenge_method=S256",
+                    encode_q(COMICK_REDIRECT_URI),
+                    encode_q(COMICK_SCOPES),
+                    encode_q(COMICK_API_URL),
+                    encode_q(&state),
+                ),
+                verifier,
+            ))
+        }
+        "mangabaka" => {
+            let (verifier, challenge) = generate_pkce_s256();
+            let state = generate_oauth_state();
+            Ok((
+                format!(
+                    "{MANGABAKA_BASE_URL}/auth/oauth2/authorize?client_id={MANGABAKA_CLIENT_ID}&code_challenge={challenge}&code_challenge_method=S256&response_type=code&scope={}&redirect_uri={}&state={}",
+                    encode_q(MANGABAKA_SCOPES),
+                    encode_q(MANGABAKA_REDIRECT_URI),
+                    encode_q(&state),
+                ),
+                verifier,
+            ))
+        }
+        "hikka" => Ok((
+            format!(
+                "{HIKKA_BASE_URL}/oauth?reference={HIKKA_CLIENT_REFERENCE}&scope={}",
+                encode_q(HIKKA_SCOPES)
+            ),
+            String::new(),
+        )),
+        other => Err(format!("OAuth automático via navegador não configurado para '{other}'.")),
+    }
+}
+
+fn json_id_str(v: &Value) -> String {
+    v.as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })
+}
+
+fn strip_html_basic(raw: &str) -> String {
+    let normalized = raw
+        .replace("<br/>", " ")
+        .replace("<br />", " ")
+        .replace("<br>", " ")
+        .replace("<BR>", " ")
+        .replace("</p>", " ")
+        .replace("<i>", "")
+        .replace("</i>", "")
+        .replace("<b>", "")
+        .replace("</b>", "");
+    let mut out = String::with_capacity(normalized.len());
+    let mut in_tag = false;
+    for ch in normalized.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#039;", "'")
+        .replace("&nbsp;", " ");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn normalize_score_10(raw: Option<f64>, out_of_100: bool) -> Value {
+    let Some(mut v) = raw else { return Value::Null };
+    if !v.is_finite() || v <= 0.0 {
+        return Value::Null;
+    }
+    if out_of_100 || v > 10.0 {
+        v /= 10.0;
+    }
+    let rounded = (v * 100.0).round() / 100.0;
+    json!(rounded)
+}
+
+fn format_epoch_date(sec: Option<i64>) -> String {
+    sec.filter(|&s| s > 0)
+        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+fn humanize_status(raw: &str) -> String {
+    let s = raw.trim().replace('_', " ");
+    if s.is_empty() {
+        return String::new();
+    }
+    let lower = s.to_ascii_lowercase();
+    match lower.as_str() {
+        "releasing" | "ongoing" | "currently airing" | "publishing" => "Ongoing".into(),
+        "finished" | "completed" | "finished airing" => "Completed".into(),
+        "not yet released" | "not yet aired" | "anons" | "upcoming" => "Upcoming".into(),
+        "hiatus" | "paused" => "Hiatus".into(),
+        "cancelled" | "canceled" | "discontinued" => "Cancelled".into(),
+        _ => {
+            let mut chars = lower.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn normalized_item(
+    id: String,
+    title: String,
+    cover: String,
+    author: String,
+    media_type: String,
+    start_date: String,
+    publishing_status: String,
+    score: Value,
+    synopsis: String,
+    total_units: i64,
+    tracking_url: String,
+) -> Value {
+    json!({
+        "id": id,
+        "title": title,
+        "cover": cover,
+        "author": author,
+        "mediaType": media_type,
+        "startDate": start_date,
+        "publishingStatus": publishing_status,
+        "score": score,
+        "synopsis": strip_html_basic(&synopsis),
+        "totalUnits": total_units.max(0),
+        "trackingUrl": tracking_url,
+    })
+}
+
+fn normalize_anilist_results(val: &Value, media_type: &str) -> Vec<Value> {
+    val.pointer("/data/Page/media")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|n| {
+                    let id = n.get("id").map(json_id_str).unwrap_or_default();
+                    let title = n
+                        .pointer("/title/userPreferred")
+                        .or_else(|| n.pointer("/title/romaji"))
+                        .or_else(|| n.pointer("/title/english"))
+                        .or_else(|| n.pointer("/title/native"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let cover = n
+                        .pointer("/coverImage/large")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let author = n
+                        .pointer("/staff/edges")
+                        .and_then(|v| v.as_array())
+                        .map(|edges| {
+                            edges
+                                .iter()
+                                .filter(|e| {
+                                    let role = e.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                                    role.contains("Story") || role.contains("Original") || role.contains("Author")
+                                })
+                                .filter_map(|e| {
+                                    e.pointer("/node/name/userPreferred")
+                                        .or_else(|| e.pointer("/node/name/full"))
+                                        .or_else(|| e.pointer("/node/name/native"))
+                                        .and_then(|v| v.as_str())
+                                })
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    let country = n.get("countryOfOrigin").and_then(|v| v.as_str()).unwrap_or("");
+                    let fmt = n.get("format").and_then(|v| v.as_str()).unwrap_or("");
+                    let resolved_type = match fmt {
+                        "MANGA" => match country {
+                            "KR" => "Manhwa",
+                            "CN" | "TW" => "Manhua",
+                            _ => "Manga",
+                        },
+                        "NOVEL" => "Light Novel",
+                        "" => if media_type.eq_ignore_ascii_case("anime") { "Anime" } else { "Manga" },
+                        other => other,
+                    }
+                    .replace('_', " ");
+                    let y = n.pointer("/startDate/year").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let m = n.pointer("/startDate/month").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let d = n.pointer("/startDate/day").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let start_date = match (y, m, d) {
+                        (y, m, d) if y > 0 && m > 0 && d > 0 => format!("{y:04}-{m:02}-{d:02}"),
+                        (y, m, _) if y > 0 && m > 0 => format!("{y:04}-{m:02}"),
+                        (y, _, _) if y > 0 => format!("{y:04}"),
+                        _ => String::new(),
+                    };
+                    let status = humanize_status(n.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let score = normalize_score_10(n.get("averageScore").and_then(|v| v.as_f64()), true);
+                    let synopsis = n.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let total = n
+                        .get("episodes")
+                        .or_else(|| n.get("chapters"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let path_seg = if media_type.eq_ignore_ascii_case("anime") { "anime" } else { "manga" };
+                    let tracking_url = if id.is_empty() {
+                        String::new()
+                    } else {
+                        format!("https://anilist.co/{path_seg}/{id}")
+                    };
+                    normalized_item(id, title, cover, author, resolved_type, start_date, status, score, synopsis, total, tracking_url)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_mal_results(val: &Value, media_type: &str) -> Vec<Value> {
+    let is_anime = media_type.eq_ignore_ascii_case("anime");
+    let is_novel = media_type.eq_ignore_ascii_case("novel");
+    val.get("data")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|row| {
+                    let n = row.get("node")?;
+                    let raw_mt = n.get("media_type").and_then(|v| v.as_str()).unwrap_or("");
+                    if !is_anime && !is_novel && raw_mt.contains("novel") {
+                        return None;
+                    }
+                    let id = n.get("id")?.to_string();
+                    let title = n.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let cover = n
+                        .pointer("/main_picture/large")
+                        .or_else(|| n.pointer("/main_picture/medium"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let author = n
+                        .get("authors")
+                        .and_then(|v| v.as_array())
+                        .map(|list| {
+                            list.iter()
+                                .filter(|a| a.get("role").and_then(|v| v.as_str()).unwrap_or("").contains("Story"))
+                                .filter_map(|a| {
+                                    let first = a.pointer("/node/first_name").and_then(|v| v.as_str()).unwrap_or("");
+                                    let last = a.pointer("/node/last_name").and_then(|v| v.as_str()).unwrap_or("");
+                                    let full = format!("{first} {last}").trim().to_string();
+                                    if full.is_empty() { None } else { Some(full) }
+                                })
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    let start_date = n.get("start_date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let status = humanize_status(n.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let score = normalize_score_10(n.get("mean").and_then(|v| v.as_f64()), false);
+                    let synopsis = n.get("synopsis").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let total = if is_anime {
+                        n.get("num_episodes").or_else(|| n.get("num_chapters"))
+                    } else {
+                        n.get("num_chapters").or_else(|| n.get("num_episodes"))
+                    }
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                    let mt_label = humanize_status(raw_mt);
+                    let seg = if is_anime { "anime" } else { "manga" };
+                    let tracking_url = format!("https://myanimelist.net/{seg}/{id}");
+                    Some(normalized_item(id, title, cover, author, mt_label, start_date, status, score, synopsis, total, tracking_url))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_kitsu_algolia_results(val: &Value, media_type: &str) -> Vec<Value> {
+    let is_anime = media_type.eq_ignore_ascii_case("anime");
+    let is_novel = media_type.eq_ignore_ascii_case("novel");
+    val.get("hits")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| {
+                    let subtype = n.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+                    if !is_anime && !is_novel && subtype.eq_ignore_ascii_case("novel") {
+                        return None;
+                    }
+                    let id = n.get("id").map(json_id_str).unwrap_or_default();
+                    let title = n.get("canonicalTitle").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let cover = n
+                        .pointer("/posterImage/small")
+                        .or_else(|| n.pointer("/posterImage/medium"))
+                        .or_else(|| n.pointer("/posterImage/original"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let start_date = format_epoch_date(n.get("startDate").and_then(|v| v.as_i64()));
+                    let status = if n.get("endDate").is_some_and(|v| !v.is_null()) {
+                        "Completed"
+                    } else {
+                        "Ongoing"
+                    }
+                    .to_string();
+                    let score = normalize_score_10(n.get("averageRating").and_then(|v| v.as_f64()), true);
+                    let synopsis = n.get("synopsis").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let total = n
+                        .get("episodeCount")
+                        .or_else(|| n.get("chapterCount"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let seg = if is_anime { "anime" } else { "manga" };
+                    let tracking_url = if id.is_empty() { String::new() } else { format!("https://kitsu.app/{seg}/{id}") };
+                    Some(normalized_item(id, title, cover, String::new(), humanize_status(subtype), start_date, status, score, synopsis, total, tracking_url))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_kitsu_edge_results(val: &Value, media_type: &str) -> Vec<Value> {
+    let is_anime = media_type.eq_ignore_ascii_case("anime");
+    let is_novel = media_type.eq_ignore_ascii_case("novel");
+    val.get("data")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| {
+                    let attrs = n.get("attributes")?;
+                    let subtype = attrs.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+                    if !is_anime && !is_novel && subtype.eq_ignore_ascii_case("novel") {
+                        return None;
+                    }
+                    let id = n.get("id").map(json_id_str).unwrap_or_default();
+                    let title = attrs.get("canonicalTitle").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let cover = attrs
+                        .pointer("/posterImage/small")
+                        .or_else(|| attrs.pointer("/posterImage/medium"))
+                        .or_else(|| attrs.pointer("/posterImage/original"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let start_date = attrs.get("startDate").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let status = humanize_status(attrs.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let score_num = attrs
+                        .get("averageRating")
+                        .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())));
+                    let score = normalize_score_10(score_num, true);
+                    let synopsis = attrs.get("synopsis").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let total = attrs
+                        .get("chapterCount")
+                        .or_else(|| attrs.get("episodeCount"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let seg = if is_anime { "anime" } else { "manga" };
+                    let tracking_url = if id.is_empty() { String::new() } else { format!("https://kitsu.app/{seg}/{id}") };
+                    Some(normalized_item(id, title, cover, String::new(), humanize_status(subtype), start_date, status, score, synopsis, total, tracking_url))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_mangaupdates_results(val: &Value) -> Vec<Value> {
+    val.get("results")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| {
+                    let rec = r.get("record")?;
+                    let id = rec.get("series_id")?.to_string();
+                    let title = strip_html_basic(rec.get("title").and_then(|v| v.as_str()).unwrap_or(""));
+                    let cover = rec
+                        .pointer("/image/url/original")
+                        .or_else(|| rec.pointer("/image/url/thumb"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let media_type = rec.get("type").and_then(|v| v.as_str()).unwrap_or("Manga").to_string();
+                    let start_date = rec.get("year").map(json_id_str).unwrap_or_default();
+                    let score = normalize_score_10(rec.get("bayesian_rating").and_then(|v| v.as_f64()), false);
+                    let synopsis = rec.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let total = rec.get("latest_chapter").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let tracking_url = rec.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    Some(normalized_item(id, title, cover, String::new(), media_type, start_date, String::new(), score, synopsis, total, tracking_url))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_shikimori_graphql_results(val: &Value, media_type: &str) -> Vec<Value> {
+    let is_anime = media_type.eq_ignore_ascii_case("anime");
+    let field = if is_anime { "animes" } else { "mangas" };
+    val.pointer(&format!("/data/{field}"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|n| {
+                    let id = n.get("id").map(json_id_str).unwrap_or_default();
+                    let title = n.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let cover = n
+                        .pointer("/poster/mainUrl")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let author = n
+                        .get("personRoles")
+                        .and_then(|v| v.as_array())
+                        .map(|roles| {
+                            roles
+                                .iter()
+                                .filter(|r| {
+                                    r.get("rolesEn")
+                                        .and_then(|v| v.as_array())
+                                        .is_some_and(|arr| arr.iter().any(|x| x.as_str().unwrap_or("").contains("Story")))
+                                })
+                                .filter_map(|r| r.pointer("/person/name").and_then(|v| v.as_str()))
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    let start_date = n.pointer("/airedOn/date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let status = humanize_status(n.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let score = normalize_score_10(n.get("score").and_then(|v| v.as_f64()), false);
+                    let synopsis = n.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let total = n
+                        .get("episodes")
+                        .or_else(|| n.get("chapters"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let kind = humanize_status(n.get("kind").and_then(|v| v.as_str()).unwrap_or(""));
+                    let raw_url = n.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                    let tracking_url = if raw_url.starts_with("http") {
+                        raw_url.to_string()
+                    } else if !raw_url.is_empty() {
+                        format!("{SHIKIMORI_BASE_URL}{raw_url}")
+                    } else {
+                        String::new()
+                    };
+                    normalized_item(id, title, cover, author, kind, start_date, status, score, synopsis, total, tracking_url)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_shikimori_rest_results(val: &Value, media_type: &str) -> Vec<Value> {
+    let ep = if media_type.eq_ignore_ascii_case("anime") { "animes" } else { "mangas" };
+    val.as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|n| {
+                    let id = n.get("id").map(json_id_str).unwrap_or_default();
+                    let title = n.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let cover = n
+                        .pointer("/image/preview")
+                        .and_then(|v| v.as_str())
+                        .map(|s| if s.starts_with("http") { s.to_string() } else { format!("{SHIKIMORI_BASE_URL}{s}") })
+                        .unwrap_or_default();
+                    let start_date = n.get("aired_on").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let status = humanize_status(n.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let score = normalize_score_10(
+                        n.get("score").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))),
+                        false,
+                    );
+                    let total = n.get("chapters").or_else(|| n.get("episodes")).and_then(|v| v.as_i64()).unwrap_or(0);
+                    let kind = humanize_status(n.get("kind").and_then(|v| v.as_str()).unwrap_or(""));
+                    let tracking_url = if id.is_empty() { String::new() } else { format!("{SHIKIMORI_BASE_URL}/{ep}/{id}") };
+                    normalized_item(id, title, cover, String::new(), kind, start_date, status, score, String::new(), total, tracking_url)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_bangumi_results(val: &Value, media_type: &str) -> Vec<Value> {
+    let is_anime = media_type.eq_ignore_ascii_case("anime");
+    let is_novel = media_type.eq_ignore_ascii_case("novel");
+    val.get("data")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| {
+                    let platform = n.get("platform").and_then(|v| v.as_str()).unwrap_or("");
+                    if !is_anime && !is_novel && !platform.is_empty() && platform != "漫画" {
+                        return None;
+                    }
+                    let id = n.get("id").map(json_id_str).unwrap_or_default();
+                    let name_cn = n.get("name_cn").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = n.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let title = if name_cn.trim().is_empty() { name } else { name_cn }.to_string();
+                    let cover = n
+                        .pointer("/images/common")
+                        .or_else(|| n.pointer("/images/medium"))
+                        .or_else(|| n.pointer("/images/small"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let start_date = n.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let score = normalize_score_10(n.pointer("/rating/score").and_then(|v| v.as_f64()), false);
+                    let synopsis = n.get("summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let total = n.get("eps").or_else(|| n.get("volumes")).and_then(|v| v.as_i64()).unwrap_or(0);
+                    let tracking_url = if id.is_empty() { String::new() } else { format!("https://bangumi.tv/subject/{id}") };
+                    let mt = if !platform.is_empty() { platform } else if is_anime { "Anime" } else { "Manga" }.to_string();
+                    Some(normalized_item(id, title, cover, String::new(), mt, start_date, String::new(), score, synopsis, total, tracking_url))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_comick_results(val: &Value) -> Vec<Value> {
+    let rows = val
+        .get("data")
+        .and_then(|v| v.as_array())
+        .or_else(|| val.as_array());
+    rows.map(|arr| {
+        arr.iter()
+            .map(|n| {
+                let id = n.get("hid").or_else(|| n.get("id")).map(json_id_str).unwrap_or_default();
+                let title = n.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let cover = n
+                    .get("cover_url")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        n.pointer("/md_covers/0/b2key")
+                            .and_then(|v| v.as_str())
+                            .map(|k| format!("https://meo.comick.pictures/{k}"))
+                    })
+                    .unwrap_or_default();
+                let country = n.get("country").and_then(|v| v.as_str()).unwrap_or("");
+                let media_type = match country {
+                    "kr" => "Manhwa",
+                    "cn" => "Manhua",
+                    "fr" => "Manfra",
+                    _ => "Manga",
+                }
+                .to_string();
+                let start_date = n.get("year").map(json_id_str).unwrap_or_default();
+                let status = match n.get("status").and_then(|v| v.as_i64()) {
+                    Some(1) => "Ongoing",
+                    Some(2) => "Completed",
+                    Some(3) => "Cancelled",
+                    Some(4) => "Hiatus",
+                    _ => "",
+                }
+                .to_string();
+                let score = normalize_score_10(n.get("bayesian_rating").and_then(|v| v.as_f64()), false);
+                let synopsis = n.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let total = n.get("last_chapter").and_then(|v| v.as_i64()).unwrap_or(0);
+                let tracking_url = n.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                normalized_item(id, title, cover, String::new(), media_type, start_date, status, score, synopsis, total, tracking_url)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn choose_mangabaka_title(n: &Value) -> String {
+    let priorities = ["en", "ja-Latn", "ja", "ko-Latn", "ko", "zh-Latn", "zh"];
+    if let Some(titles) = n.get("titles").and_then(|v| v.as_array()) {
+        for lang in priorities {
+            let best = titles
+                .iter()
+                .filter(|t| t.get("language").and_then(|v| v.as_str()) == Some(lang))
+                .min_by_key(|t| {
+                    if t.get("is_primary").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        0
+                    } else if t.get("traits").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|x| x.as_str() == Some("official"))) {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            if let Some(s) = best.and_then(|t| t.get("title").and_then(|v| v.as_str())) {
+                if !s.trim().is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+        if let Some(s) = titles.first().and_then(|t| t.get("title").and_then(|v| v.as_str())) {
+            return s.to_string();
+        }
+    }
+    n.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+fn normalize_mangabaka_results(val: &Value) -> Vec<Value> {
+    val.get("data")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(15)
+                .map(|n| {
+                    let id = n.get("id").map(json_id_str).unwrap_or_default();
+                    let title = choose_mangabaka_title(n);
+                    let cover = n
+                        .pointer("/cover/x250/x1")
+                        .or_else(|| n.pointer("/cover/x250"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let author = n
+                        .get("authors")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str()).take(2).collect::<Vec<_>>().join(", "))
+                        .unwrap_or_default();
+                    let media_type = humanize_status(n.get("type").and_then(|v| v.as_str()).unwrap_or("manga"));
+                    let start_date = n
+                        .pointer("/published/start_date")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let status = humanize_status(n.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let score = normalize_score_10(n.get("rating").and_then(|v| v.as_f64()), false);
+                    let synopsis = n.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let total = n.get("total_chapters").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let tracking_url = if id.is_empty() { String::new() } else { format!("{MANGABAKA_BASE_URL}/{id}") };
+                    normalized_item(id, title, cover, author, media_type, start_date, status, score, synopsis, total, tracking_url)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_hikka_results(val: &Value, media_type: &str) -> Vec<Value> {
+    let ep = if media_type.eq_ignore_ascii_case("anime") { "anime" } else { "manga" };
+    val.get("list")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|n| {
+                    let id = n.get("slug").map(json_id_str).unwrap_or_default();
+                    let title = n
+                        .get("title_en")
+                        .or_else(|| n.get("title_ua"))
+                        .or_else(|| n.get("title_original"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let cover = n.get("image").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let start_date = format_epoch_date(n.get("start_date").and_then(|v| v.as_i64()));
+                    let status = humanize_status(n.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let score = normalize_score_10(n.get("score").and_then(|v| v.as_f64()), false);
+                    let mt = humanize_status(n.get("media_type").and_then(|v| v.as_str()).unwrap_or(ep));
+                    let total = n
+                        .get("episodes_total")
+                        .or_else(|| n.get("chapters"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let tracking_url = if id.is_empty() { String::new() } else { format!("{HIKKA_BASE_URL}/{ep}/{id}") };
+                    normalized_item(id, title, cover, String::new(), mt, start_date, status, score, String::new(), total, tracking_url)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_ranobedb_results(val: &Value) -> Vec<Value> {
+    val.get("books")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| {
+                    let id = n.get("id").map(json_id_str)?;
+                    let title = n
+                        .get("title")
+                        .or_else(|| n.get("romaji"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let cover = n
+                        .pointer("/image/filename")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|f| format!("{RANOBEDB_IMAGES_HOST}/{f}"))
+                        .unwrap_or_default();
+                    let start_date = n
+                        .get("c_release_date")
+                        .or_else(|| n.get("release_date"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let synopsis = n.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let tracking_url = format!("{RANOBEDB_BASE_URL}/book/{id}");
+                    Some(normalized_item(
+                        id,
+                        title,
+                        cover,
+                        String::new(),
+                        "Light Novel".into(),
+                        start_date,
+                        String::new(),
+                        Value::Null,
+                        synopsis,
+                        0,
+                        tracking_url,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_novellist_results(val: &Value) -> Vec<Value> {
+    let arr = val
+        .as_array()
+        .or_else(|| val.get("data").and_then(|v| v.as_array()))
+        .or_else(|| val.get("novels").and_then(|v| v.as_array()));
+    arr.map(|list| {
+        list.iter()
+            .take(15)
+            .map(|n| {
+                let id = n.get("id").map(json_id_str).unwrap_or_default();
+                let title = n
+                    .get("english_title")
+                    .or_else(|| n.get("title"))
+                    .or_else(|| n.get("raw_title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let cover = n
+                    .get("cover_image_link")
+                    .or_else(|| n.get("image_url"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let synopsis = n.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let status = humanize_status(n.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                let slug = n.get("slug").and_then(|v| v.as_str()).unwrap_or(&id);
+                let tracking_url = if id.is_empty() {
+                    String::new()
+                } else {
+                    format!("{NOVELLIST_SITE_URL}/novels/{slug}#{id}")
+                };
+                normalized_item(
+                    id,
+                    title,
+                    cover,
+                    String::new(),
+                    "Light Novel".into(),
+                    String::new(),
+                    status,
+                    Value::Null,
+                    synopsis,
+                    0,
+                    tracking_url,
+                )
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn extract_between<'a>(haystack: &'a str, start_pat: &str, end_pat: &str) -> Option<&'a str> {
+    let start = haystack.find(start_pat)? + start_pat.len();
+    let rest = &haystack[start..];
+    let end = rest.find(end_pat)?;
+    Some(&rest[..end])
+}
+
+fn parse_novelupdates_html(html: &str) -> Vec<Value> {
+    let mut results = Vec::new();
+    for chunk in html.split("search_main_box_nu").skip(1).take(15) {
+        let id = extract_between(chunk, "id=\"sid", "\"")
+            .or_else(|| extract_between(chunk, "id='sid", "'"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let title_section = chunk.find("search_title").map(|i| &chunk[i..]).unwrap_or(chunk);
+        let tracking_url = extract_between(title_section, "href=\"", "\"")
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let title = title_section
+            .find("<a ")
+            .and_then(|i| {
+                let sub = &title_section[i..];
+                let gt = sub.find('>')? + 1;
+                let end = sub[gt..].find("</a>")?;
+                Some(strip_html_basic(&sub[gt..gt + end]))
+            })
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let img_section = chunk.find("search_img_nu").map(|i| &chunk[i..]).unwrap_or("");
+        let raw_cover = extract_between(img_section, "src=\"", "\"").unwrap_or("").trim();
+        let cover = if raw_cover.is_empty() {
+            String::new()
+        } else if raw_cover.starts_with("http") {
+            raw_cover.to_string()
+        } else {
+            format!("{NOVELUPDATES_BASE_URL}{raw_cover}")
+        };
+        let body_section = chunk.find("search_body_nu").map(|i| &chunk[i..]).unwrap_or("");
+        let synopsis = extract_between(body_section, ">", "</div>")
+            .map(strip_html_basic)
+            .unwrap_or_default()
+            .replace("... more>>", "")
+            .replace("<<less", "")
+            .trim()
+            .to_string();
+        let genre_section = chunk.find("search_genre").map(|i| &chunk[i..]).unwrap_or("");
+        let status = if genre_section.to_ascii_lowercase().contains("completed") {
+            "Completed"
+        } else if genre_section.to_ascii_lowercase().contains("ongoing") {
+            "Ongoing"
+        } else {
+            ""
+        }
+        .to_string();
+        let final_id = if !id.is_empty() { id } else { tracking_url.clone() };
+        results.push(normalized_item(
+            final_id,
+            title,
+            cover,
+            String::new(),
+            "Light Novel".into(),
+            String::new(),
+            status,
+            Value::Null,
+            synopsis,
+            0,
+            tracking_url,
+        ));
+    }
+    results
+}
+
+fn cookie_header_value(raw: &str, cookie_name: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains('=') {
+        trimmed.to_string()
+    } else {
+        format!("{cookie_name}={trimmed}")
     }
 }
 
@@ -349,177 +1631,423 @@ pub async fn tracker_search_media(
     if q.is_empty() {
         return Ok(json!([]));
     }
-    let mt = if media_type.eq_ignore_ascii_case("anime") { "anime" } else { "manga" };
+    let mt = match media_type.to_ascii_lowercase().as_str() {
+        "anime" => "anime",
+        "novel" => "novel",
+        _ => "manga",
+    };
     let client = http_client()?;
-    let enc_q: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
-    let tok = load_local_secret(vault_dir, &secret_key(&sid)).ok().flatten().filter(|s| !s.trim().is_empty());
+    let enc_q = encode_q(q);
+    let tok = load_local_secret(vault_dir, &secret_key(&sid))
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
 
     match sid.as_str() {
         "anilist" => anilist_search_media(q, mt, vault_dir).await,
         "mal" => {
             let token = tok.ok_or_else(|| "REQUER_AUTENTICACAO: conecte o MyAnimeList primeiro.".to_string())?;
+            let api_mt = if mt == "anime" { "anime" } else { "manga" };
+            let fields = if api_mt == "anime" {
+                "id,title,synopsis,num_episodes,mean,main_picture,status,media_type,start_date"
+            } else {
+                "id,title,synopsis,num_chapters,mean,main_picture,status,media_type,start_date,authors{first_name,last_name}"
+            };
+            let q_trimmed: String = q.chars().take(64).collect();
             let resp = client
-                .get(format!("https://api.myanimelist.net/v2/{mt}?q={enc_q}&limit=10&fields=id,title,main_picture,num_chapters,num_episodes"))
+                .get(format!(
+                    "https://api.myanimelist.net/v2/{api_mt}?q={}&limit=15&nsfw=true&fields={fields}",
+                    encode_q(&q_trimmed)
+                ))
                 .bearer_auth(token)
-                .send().await.map_err(|e| format!("Falha buscando no MAL: {e}"))?;
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no MAL: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("MyAnimeList retornou HTTP {}.", resp.status()));
+            }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.get("data").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().filter_map(|row| {
-                    let n = row.get("node")?;
-                    Some(json!({
-                        "id": n.get("id")?.to_string(),
-                        "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                        "cover": n.pointer("/main_picture/medium").and_then(|v| v.as_str()).unwrap_or(""),
-                        "total": n.get("num_chapters").or_else(|| n.get("num_episodes")).and_then(|v| v.as_i64()).unwrap_or(0),
-                    }))
-                }).collect()
-            }).unwrap_or_default();
-            Ok(json!(items))
+            Ok(json!(normalize_mal_results(&val, mt)))
         }
         "kitsu" => {
+            // Try official Algolia search first (matching KitsuApi.kt), fallback to JSON:API edge.
+            let mut algolia_req = client
+                .get(format!("{KITSU_BASE_URL}/algolia-keys/media/"))
+                .header("Accept", "application/vnd.api+json");
+            if let Some(ref t) = tok {
+                algolia_req = algolia_req.bearer_auth(t);
+            }
+            if let Ok(key_resp) = algolia_req.send().await {
+                if key_resp.status().is_success() {
+                    if let Ok(key_json) = key_resp.json::<Value>().await {
+                        if let Some(api_key) = key_json.pointer("/media/key").and_then(|v| v.as_str()) {
+                            let filter = if mt == "anime" {
+                                KITSU_ALGOLIA_ANIME_FILTER
+                            } else {
+                                KITSU_ALGOLIA_MANGA_FILTER
+                            };
+                            let params = format!("query={enc_q}{filter}");
+                            if let Ok(alg_resp) = client
+                                .post(KITSU_ALGOLIA_URL)
+                                .header("X-Algolia-Application-Id", KITSU_ALGOLIA_APP_ID)
+                                .header("X-Algolia-API-Key", api_key)
+                                .json(&json!({ "params": params }))
+                                .send()
+                                .await
+                            {
+                                if alg_resp.status().is_success() {
+                                    if let Ok(alg_val) = alg_resp.json::<Value>().await {
+                                        return Ok(json!(normalize_kitsu_algolia_results(&alg_val, mt)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let edge_mt = if mt == "anime" { "anime" } else { "manga" };
             let resp = client
-                .get(format!("https://kitsu.io/api/edge/{mt}?filter[text]={enc_q}&page[limit]=10"))
+                .get(format!("{KITSU_BASE_URL}/{edge_mt}?filter[text]={enc_q}&page[limit]=15"))
                 .header("Accept", "application/vnd.api+json")
-                .send().await.map_err(|e| format!("Falha buscando no Kitsu: {e}"))?;
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no Kitsu: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Kitsu retornou HTTP {}.", resp.status()));
+            }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.get("data").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().map(|n| json!({
-                    "id": n.get("id").and_then(|v| v.as_str()).unwrap_or(""),
-                    "title": n.pointer("/attributes/canonicalTitle").and_then(|v| v.as_str()).unwrap_or(""),
-                    "cover": n.pointer("/attributes/posterImage/small").and_then(|v| v.as_str()).unwrap_or(""),
-                    "total": n.pointer("/attributes/chapterCount").or_else(|| n.pointer("/attributes/episodeCount")).and_then(|v| v.as_i64()).unwrap_or(0),
-                })).collect()
-            }).unwrap_or_default();
-            Ok(json!(items))
+            Ok(json!(normalize_kitsu_edge_results(&val, mt)))
         }
         "mangaupdates" => {
             let resp = client
                 .post("https://api.mangaupdates.com/v1/series/search")
-                .json(&json!({ "search": q, "perpage": 10 }))
-                .send().await.map_err(|e| format!("Falha buscando no MangaUpdates: {e}"))?;
+                .json(&json!({ "search": q, "perpage": 15, "filter_types": ["drama cd", "novel"] }))
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no MangaUpdates: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("MangaUpdates retornou HTTP {}.", resp.status()));
+            }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.get("results").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().filter_map(|r| {
-                    let rec = r.get("record")?;
-                    Some(json!({
-                        "id": rec.get("series_id")?.to_string(),
-                        "title": rec.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                        "cover": rec.pointer("/image/url/thumb").and_then(|v| v.as_str()).unwrap_or(""),
-                        "total": 0,
-                    }))
-                }).collect()
-            }).unwrap_or_default();
-            Ok(json!(items))
+            Ok(json!(normalize_mangaupdates_results(&val)))
         }
         "shikimori" => {
-            let ep = if mt == "anime" { "animes" } else { "mangas" };
+            let is_anime = mt == "anime";
+            let root = if is_anime { "animes" } else { "mangas" };
+            let count_field = if is_anime { "episodes" } else { "chapters" };
+            let kind_filter = if is_anime || mt == "novel" { "" } else { ", kind:\"!light_novel,!novel\"" };
+            let gql = format!(
+                "query($q: String) {{ {root}(search: $q, limit: 15{kind_filter}) {{ id name {count_field} kind poster {{ mainUrl }} score url status airedOn {{ date }} description personRoles {{ person {{ name }} rolesEn }} }} }}"
+            );
+            let mut gql_req = client
+                .post(SHIKIMORI_GRAPHQL_URL)
+                .json(&json!({ "query": gql, "variables": { "q": q } }));
+            if let Some(ref t) = tok {
+                gql_req = gql_req.bearer_auth(t);
+            }
+            if let Ok(resp) = gql_req.send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if val.get("errors").is_none() {
+                            return Ok(json!(normalize_shikimori_graphql_results(&val, mt)));
+                        }
+                    }
+                }
+            }
             let resp = client
-                .get(format!("https://shikimori.one/api/{ep}?search={enc_q}&limit=10"))
-                .send().await.map_err(|e| format!("Falha buscando no Shikimori: {e}"))?;
+                .get(format!("{SHIKIMORI_BASE_URL}/api/{root}?search={enc_q}&limit=15"))
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no Shikimori: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Shikimori retornou HTTP {}.", resp.status()));
+            }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.as_array().map(|arr| {
-                arr.iter().map(|n| json!({
-                    "id": n.get("id").map(|v| v.to_string()).unwrap_or_default(),
-                    "title": n.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-                    "cover": n.pointer("/image/preview").and_then(|v| v.as_str()).map(|s| if s.starts_with("http") { s.to_string() } else { format!("https://shikimori.one{s}") }).unwrap_or_default(),
-                    "total": n.get("chapters").or_else(|| n.get("episodes")).and_then(|v| v.as_i64()).unwrap_or(0),
-                })).collect()
-            }).unwrap_or_default();
-            Ok(json!(items))
+            Ok(json!(normalize_shikimori_rest_results(&val, mt)))
         }
         "bangumi" => {
             let stype = if mt == "anime" { 2 } else { 1 };
             let resp = client
-                .post("https://api.bgm.tv/v0/search/subjects?limit=10")
-                .json(&json!({ "keyword": q, "filter": { "type": [stype] } }))
-                .send().await.map_err(|e| format!("Falha buscando no Bangumi: {e}"))?;
+                .post("https://api.bgm.tv/v0/search/subjects?limit=15")
+                .json(&json!({ "keyword": q, "sort": "match", "filter": { "type": [stype] } }))
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no Bangumi: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Bangumi retornou HTTP {}.", resp.status()));
+            }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.get("data").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().map(|n| json!({
-                    "id": n.get("id").map(|v| v.to_string()).unwrap_or_default(),
-                    "title": n.get("name_cn").or_else(|| n.get("name")).and_then(|v| v.as_str()).unwrap_or(""),
-                    "cover": n.pointer("/images/small").and_then(|v| v.as_str()).unwrap_or(""),
-                    "total": n.get("eps").and_then(|v| v.as_i64()).unwrap_or(0),
-                })).collect()
-            }).unwrap_or_default();
-            Ok(json!(items))
+            Ok(json!(normalize_bangumi_results(&val, mt)))
         }
         "ranobedb" => {
-            let resp = client
-                .get(format!("https://ranobedb.org/api/v0/series?q={enc_q}&limit=10"))
-                .send().await.map_err(|e| format!("Falha buscando no RanobeDB: {e}"))?;
+            let mut req = client
+                .get(format!("{RANOBEDB_BASE_URL}/api/v0/books?q={enc_q}"))
+                .header("Accept", "application/json")
+                .header("Origin", RANOBEDB_BASE_URL)
+                .header("Referer", format!("{RANOBEDB_BASE_URL}/"));
+            if let Some(ref t) = tok {
+                req = req.header("Cookie", cookie_header_value(t, "auth_session"));
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no RanobeDB: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("RanobeDB retornou HTTP {}.", resp.status()));
+            }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.get("series").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().map(|n| json!({
-                    "id": n.get("id").map(|v| v.to_string()).unwrap_or_default(),
-                    "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                    "cover": "",
-                    "total": 0,
-                })).collect()
-            }).unwrap_or_default();
-            Ok(json!(items))
+            Ok(json!(normalize_ranobedb_results(&val)))
         }
         "mangabaka" => {
-            let resp = client
-                .get(format!("https://api.mangabaka.dev/v1/series/search?q={enc_q}"))
-                .send().await.map_err(|e| format!("Falha buscando no MangaBaka: {e}"))?;
+            let mut req = client
+                .get(format!("{MANGABAKA_API_URL}/v1/series/search?q={enc_q}&type_not=novel"));
+            if let Some(ref t) = tok {
+                req = req.bearer_auth(t);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no MangaBaka: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("MangaBaka retornou HTTP {}.", resp.status()));
+            }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.get("data").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().take(10).map(|n| json!({
-                    "id": n.get("id").map(|v| v.to_string()).unwrap_or_default(),
-                    "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                    "cover": n.pointer("/cover/x250").and_then(|v| v.as_str()).unwrap_or(""),
-                    "total": n.get("total_chapters").and_then(|v| v.as_i64()).unwrap_or(0),
-                })).collect()
-            }).unwrap_or_default();
-            Ok(json!(items))
+            Ok(json!(normalize_mangabaka_results(&val)))
         }
         "comick" => {
-            let resp = client
-                .get(format!("https://api.comick.io/v1.0/search?q={enc_q}&limit=10"))
-                .send().await.map_err(|e| format!("Falha buscando no ComicK: {e}"))?;
+            let q_trimmed: String = q.chars().take(100).collect();
+            let mut req = client
+                .get(format!("{COMICK_API_URL}/titles?q={}&media_type=manga&limit=15", encode_q(&q_trimmed)))
+                .header("Accept", "application/json");
+            if let Some(ref t) = tok {
+                req = req.bearer_auth(t);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no ComicK: {e}"))?;
             if !resp.status().is_success() {
                 return Err(format!("ComicK retornou HTTP {}.", resp.status()));
             }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.as_array().map(|arr| {
-                arr.iter().map(|n| json!({
-                    "id": n.get("hid").or_else(|| n.get("id")).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default(),
-                    "title": n.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                    "cover": n.pointer("/md_covers/0/b2key").and_then(|v| v.as_str()).map(|k| format!("https://meo.comick.pictures/{k}")).unwrap_or_default(),
-                    "total": n.get("last_chapter").and_then(|v| v.as_i64()).unwrap_or(0),
-                })).collect()
-            }).unwrap_or_default();
-            Ok(json!(items))
+            Ok(json!(normalize_comick_results(&val)))
         }
         "hikka" => {
             let ep = if mt == "anime" { "anime" } else { "manga" };
-            let resp = client
-                .post(format!("https://api.hikka.io/{ep}?size=10"))
-                .json(&json!({ "query": q }))
-                .send().await.map_err(|e| format!("Falha buscando no Hikka: {e}"))?;
+            let mut get_req = client
+                .get(format!("{HIKKA_API_URL}/{ep}?query={enc_q}&size=15"))
+                .header("Accept", "application/json");
+            if let Some(ref t) = tok {
+                get_req = get_req.header("auth", t);
+            }
+            if let Ok(resp) = get_req.send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if val.get("list").and_then(|v| v.as_array()).is_some() {
+                            return Ok(json!(normalize_hikka_results(&val, mt)));
+                        }
+                    }
+                }
+            }
+            // Fallback to Android HikkaApi POST filter search.
+            let mut post_req = client
+                .post(format!("{HIKKA_API_URL}/{ep}?page=1&size=15"))
+                .header("Accept", "application/json")
+                .json(&json!({
+                    "media_type": [],
+                    "status": [],
+                    "only_translated": false,
+                    "magazines": [],
+                    "genres": [],
+                    "score": [0, 10],
+                    "query": q,
+                    "sort": ["score:desc", "scored_by:desc"]
+                }));
+            if let Some(ref t) = tok {
+                post_req = post_req.header("auth", t);
+            }
+            let resp = post_req
+                .send()
+                .await
+                .map_err(|e| format!("Falha buscando no Hikka: {e}"))?;
             if !resp.status().is_success() {
                 return Err(format!("Hikka retornou HTTP {}.", resp.status()));
             }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            let items: Vec<Value> = val.get("list").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().map(|n| json!({
-                    "id": n.get("slug").and_then(|v| v.as_str()).unwrap_or(""),
-                    "title": n.get("title_en").or_else(|| n.get("title_original")).and_then(|v| v.as_str()).unwrap_or(""),
-                    "cover": n.get("image").and_then(|v| v.as_str()).unwrap_or(""),
-                    "total": n.get("episodes_total").or_else(|| n.get("chapters")).and_then(|v| v.as_i64()).unwrap_or(0),
-                })).collect()
-            }).unwrap_or_default();
+            Ok(json!(normalize_hikka_results(&val, mt)))
+        }
+        "novellist" => {
+            let payload = json!({
+                "page": 1,
+                "sort_order": "MOST_TRENDING",
+                "title_search_query": q,
+                "language": "UNKNOWN",
+                "label_ids": [],
+                "excluded_label_ids": []
+            });
+            for endpoint in [
+                format!("{NOVELLIST_BE_URL}/api/novels/filter"),
+                format!("{NOVELLIST_SITE_URL}/api/novels/filter"),
+            ] {
+                let mut req = client
+                    .post(&endpoint)
+                    .header("Accept", "application/json")
+                    .header("Origin", NOVELLIST_SITE_URL)
+                    .header("Referer", format!("{NOVELLIST_SITE_URL}/"))
+                    .json(&payload);
+                if let Some(ref t) = tok {
+                    req = req.bearer_auth(t);
+                }
+                if let Ok(resp) = req.send().await {
+                    if resp.status().is_success() {
+                        if let Ok(val) = resp.json::<Value>().await {
+                            return Ok(json!(normalize_novellist_results(&val)));
+                        }
+                    }
+                }
+            }
+            Err("REQUER_AUTENTICACAO: NovelList não respondeu à busca (configure o token de sessão em Configurações > Rastreamento).".into())
+        }
+        "novelupdates" => {
+            let mut req = client
+                .get(format!("{NOVELUPDATES_BASE_URL}/series-finder/?sf=1&sh={enc_q}&sort=sdate&order=desc"))
+                .header("Referer", format!("{NOVELUPDATES_BASE_URL}/"));
+            if let Some(ref t) = tok {
+                req = req.header("Cookie", t);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|_| "REQUER_AUTENTICACAO: NovelUpdates indisponível sem sessão ativa.".to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "REQUER_AUTENTICACAO: NovelUpdates retornou HTTP {} (configure o cookie de sessão em Configurações > Rastreamento).",
+                    resp.status()
+                ));
+            }
+            let html = resp.text().await.unwrap_or_default();
+            let items = parse_novelupdates_html(&html);
+            if items.is_empty() && (html.contains("Just a moment") || html.contains("cf-browser-verification")) {
+                return Err("REQUER_AUTENTICACAO: NovelUpdates solicitou verificação do navegador (configure o cookie em Configurações > Rastreamento).".into());
+            }
             Ok(json!(items))
         }
-        "komga" | "kavita" | "suwayomi" => {
-            Err(format!("REQUER_AUTENTICACAO: configure URL e credenciais do servidor '{sid}' em Configurações > Rastreamento."))
-        }
-        "novellist" | "novelupdates" => {
-            if tok.is_none() {
-                return Err(format!("REQUER_AUTENTICACAO: '{sid}' exige sessão/API autorizada em Configurações > Rastreamento (use RanobeDB para busca pública de novels)."));
+        "komga" => {
+            let raw = tok.ok_or_else(|| "REQUER_AUTENTICACAO: configure URL e credenciais do servidor 'komga' em Configurações > Rastreamento.".to_string())?;
+            let cfg = parse_self_hosted_config(&raw)?;
+            let mut req = client
+                .get(format!("{}/api/v1/series?search={enc_q}&size=15", cfg.server_url))
+                .header("Accept", "application/json");
+            if !cfg.username.is_empty() {
+                req = req.basic_auth(&cfg.username, Some(&cfg.secret));
+            } else if !cfg.secret.is_empty() {
+                req = req.header("X-API-Key", &cfg.secret);
             }
-            Err(format!("API_NAO_EXPOSTA: '{sid}' não disponibiliza endpoint público estável de busca neste cliente."))
+            let resp = req.send().await.map_err(|e| format!("Falha conectando ao Komga: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Komga retornou HTTP {}.", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val
+                .get("content")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|n| {
+                            let id = n.get("id").map(json_id_str).unwrap_or_default();
+                            let title = n.pointer("/metadata/title").or_else(|| n.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let synopsis = n.pointer("/metadata/summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let status = humanize_status(n.pointer("/metadata/status").and_then(|v| v.as_str()).unwrap_or(""));
+                            let total = n.get("booksCount").and_then(|v| v.as_i64()).unwrap_or(0);
+                            let cover = if id.is_empty() { String::new() } else { format!("{}/api/v1/series/{id}/thumbnail", cfg.server_url) };
+                            let url = if id.is_empty() { String::new() } else { format!("{}/series/{id}", cfg.server_url) };
+                            normalized_item(id, title, cover, String::new(), "Komga".into(), String::new(), status, Value::Null, synopsis, total, url)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(json!(items))
+        }
+        "kavita" => {
+            let raw = tok.ok_or_else(|| "REQUER_AUTENTICACAO: configure URL e API key do servidor 'kavita' em Configurações > Rastreamento.".to_string())?;
+            let cfg = parse_self_hosted_config(&raw)?;
+            let jwt = kavita_authenticate(&cfg).await?;
+            let resp = client
+                .get(format!("{}/api/Search/search?queryString={enc_q}", cfg.server_url))
+                .bearer_auth(&jwt)
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("Falha conectando ao Kavita: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Kavita retornou HTTP {}.", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = val
+                .get("series")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .take(15)
+                        .map(|n| {
+                            let id = n.get("seriesId").or_else(|| n.get("id")).map(json_id_str).unwrap_or_default();
+                            let title = n.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let cover = if id.is_empty() { String::new() } else { format!("{}/api/image/series-cover?seriesId={id}", cfg.server_url) };
+                            let url = if id.is_empty() { String::new() } else { format!("{}/library/{}/series/{id}", cfg.server_url, n.get("libraryId").map(json_id_str).unwrap_or_default()) };
+                            normalized_item(id, title, cover, String::new(), "Kavita".into(), String::new(), String::new(), Value::Null, String::new(), 0, url)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(json!(items))
+        }
+        "suwayomi" => {
+            let raw = tok.ok_or_else(|| "REQUER_AUTENTICACAO: configure URL do servidor 'suwayomi' em Configurações > Rastreamento.".to_string())?;
+            let cfg = parse_self_hosted_config(&raw)?;
+            let mut req = client
+                .post(format!("{}/api/graphql", cfg.server_url))
+                .json(&json!({
+                    "query": "{ mangas { nodes { id title thumbnailUrl description status chapters { totalCount } } } }"
+                }));
+            if !cfg.username.is_empty() {
+                req = req.basic_auth(&cfg.username, Some(&cfg.secret));
+            } else if !cfg.secret.is_empty() {
+                req = req.bearer_auth(&cfg.secret);
+            }
+            let resp = req.send().await.map_err(|e| format!("Falha conectando ao Suwayomi: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Suwayomi retornou HTTP {}.", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let q_low = q.to_ascii_lowercase();
+            let items: Vec<Value> = val
+                .pointer("/data/mangas/nodes")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|n| n.get("title").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase().contains(&q_low))
+                        .take(15)
+                        .map(|n| {
+                            let id = n.get("id").map(json_id_str).unwrap_or_default();
+                            let title = n.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let thumb = n.get("thumbnailUrl").and_then(|v| v.as_str()).unwrap_or("");
+                            let cover = if thumb.is_empty() {
+                                String::new()
+                            } else if thumb.starts_with("http") {
+                                thumb.to_string()
+                            } else {
+                                format!("{}/{}", cfg.server_url, thumb.trim_start_matches('/'))
+                            };
+                            let synopsis = n.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let status = humanize_status(n.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                            let total = n.pointer("/chapters/totalCount").and_then(|v| v.as_i64()).unwrap_or(0);
+                            let url = if id.is_empty() { String::new() } else { format!("{}/manga/{id}", cfg.server_url) };
+                            normalized_item(id, title, cover, String::new(), "Suwayomi".into(), String::new(), status, Value::Null, synopsis, total, url)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(json!(items))
         }
         _ => {
             if tok.is_none() {
@@ -528,6 +2056,63 @@ pub async fn tracker_search_media(
             Err(format!("SERVICO_NAO_SUPORTADO: busca ainda não implementada para '{sid}'."))
         }
     }
+}
+
+async fn kavita_authenticate(cfg: &SelfHostedConfig) -> Result<String, String> {
+    if cfg.secret.is_empty() {
+        return Err("REQUER_AUTENTICACAO: API key do Kavita ausente.".into());
+    }
+    let client = http_client()?;
+    let resp = client
+        .post(format!(
+            "{}/api/Plugin/authenticate?apiKey={}&pluginName=ProjectNox",
+            cfg.server_url,
+            encode_q(&cfg.secret)
+        ))
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .map_err(|e| format!("Falha autenticando no Kavita: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Kavita recusou a API key (HTTP {}).", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    val.get("token")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "Kavita não retornou token JWT.".to_string())
+}
+
+fn encode_ranobedb_superform(label_id: i64, status_name: &str, score: Option<f64>) -> String {
+    let score_val = match score.map(|s| s.round() as i64) {
+        Some(sc) if (1..=10).contains(&sc) => json!(sc),
+        _ => Value::Null,
+    };
+    json!([
+        {
+            "labels": 1,
+            "selectedCustLabels": 5,
+            "readingStatus": 6,
+            "score": 7,
+            "started": 8,
+            "finished": 9,
+            "notes": 10,
+            "type": 11
+        },
+        [2],
+        { "id": 3, "label": 4 },
+        label_id,
+        status_name,
+        [],
+        status_name,
+        score_val,
+        "",
+        "",
+        "",
+        "add"
+    ])
+    .to_string()
 }
 
 pub async fn tracker_push_progress(
@@ -566,13 +2151,15 @@ pub async fn tracker_push_progress(
             let prog_field = if mt == "anime" { "num_watched_episodes" } else { "num_chapters_read" };
             let mut form = vec![("status", mal_status.to_string()), (prog_field, progress.to_string())];
             if let Some(sc) = score.filter(|&x| x > 0.0) {
-                form.push(("score", format!("{}", sc.round() as i64)));
+                form.push(("score", format!("{}", (sc.round() as i64).clamp(1, 10))));
             }
             let resp = client
                 .put(format!("https://api.myanimelist.net/v2/{mt}/{rid}/my_list_status"))
                 .bearer_auth(token)
                 .form(&form)
-                .send().await.map_err(|e| format!("Falha atualizando MAL: {e}"))?;
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando MAL: {e}"))?;
             let sc_code = resp.status();
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
             if !sc_code.is_success() {
@@ -582,27 +2169,48 @@ pub async fn tracker_push_progress(
         }
         "mangaupdates" => {
             let sid_num = rid.parse::<i64>().map_err(|_| "ID MangaUpdates inválido.")?;
+            let list_id = match status.to_ascii_lowercase().as_str() {
+                "completed" => 2,
+                "paused" | "on_hold" => 4,
+                "dropped" => 3,
+                "plan_to_read" | "planning" => 1,
+                _ => 0,
+            };
             let resp = client
                 .post("https://api.mangaupdates.com/v1/lists/series/update")
-                .bearer_auth(token)
-                .json(&json!([{ "series": { "id": sid_num }, "list_id": 0, "status": { "chapter": progress } }]))
-                .send().await.map_err(|e| format!("Falha atualizando MangaUpdates: {e}"))?;
+                .bearer_auth(&token)
+                .json(&json!([{ "series": { "id": sid_num }, "list_id": list_id, "status": { "chapter": progress } }]))
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando MangaUpdates: {e}"))?;
             if !resp.status().is_success() {
                 return Err(format!("MangaUpdates recusou atualização (HTTP {}).", resp.status()));
+            }
+            if let Some(sc) = score.filter(|&x| x > 0.0) {
+                let _ = client
+                    .put(format!("https://api.mangaupdates.com/v1/series/{sid_num}/rating"))
+                    .bearer_auth(&token)
+                    .json(&json!({ "rating": sc }))
+                    .send()
+                    .await;
             }
             Ok(json!({ "ok": true, "progress": progress }))
         }
         "kitsu" => {
             let me_resp = client
-                .get("https://kitsu.io/api/edge/users?filter[self]=true")
+                .get(format!("{KITSU_BASE_URL}/users?filter[self]=true"))
                 .header("Accept", "application/vnd.api+json")
                 .bearer_auth(&token)
-                .send().await.map_err(|e| format!("Falha consultando usuário Kitsu: {e}"))?;
+                .send()
+                .await
+                .map_err(|e| format!("Falha consultando usuário Kitsu: {e}"))?;
             if !me_resp.status().is_success() {
                 return Err(format!("Kitsu recusou token (HTTP {}).", me_resp.status()));
             }
             let me_val: Value = me_resp.json().await.map_err(|e| e.to_string())?;
-            let user_id = me_val.pointer("/data/0/id").and_then(|v| v.as_str())
+            let user_id = me_val
+                .pointer("/data/0/id")
+                .and_then(|v| v.as_str())
                 .ok_or_else(|| "Usuário Kitsu não encontrado para este token.".to_string())?;
             let kitsu_status = match status.to_ascii_lowercase().as_str() {
                 "completed" => "completed",
@@ -613,10 +2221,12 @@ pub async fn tracker_push_progress(
             };
             let rel_type = if mt == "anime" { "anime" } else { "manga" };
             let find_resp = client
-                .get(format!("https://kitsu.io/api/edge/library-entries?filter[userId]={user_id}&filter[{rel_type}Id]={rid}"))
+                .get(format!("{KITSU_BASE_URL}/library-entries?filter[userId]={user_id}&filter[{rel_type}Id]={rid}"))
                 .header("Accept", "application/vnd.api+json")
                 .bearer_auth(&token)
-                .send().await.map_err(|e| format!("Falha consultando entrada Kitsu: {e}"))?;
+                .send()
+                .await
+                .map_err(|e| format!("Falha consultando entrada Kitsu: {e}"))?;
             let find_val: Value = find_resp.json().await.map_err(|e| e.to_string())?;
             let existing_id = find_val.pointer("/data/0/id").and_then(|v| v.as_str()).map(str::to_string);
             let mut attrs = json!({ "status": kitsu_status, "progress": progress });
@@ -624,14 +2234,18 @@ pub async fn tracker_push_progress(
                 attrs["ratingTwenty"] = json!(((sc * 2.0).round() as i64).clamp(2, 20));
             }
             let resp = if let Some(eid) = existing_id {
-                client.patch(format!("https://kitsu.io/api/edge/library-entries/{eid}"))
+                client
+                    .patch(format!("{KITSU_BASE_URL}/library-entries/{eid}"))
                     .header("Content-Type", "application/vnd.api+json")
                     .header("Accept", "application/vnd.api+json")
                     .bearer_auth(&token)
                     .json(&json!({ "data": { "type": "libraryEntries", "id": eid, "attributes": attrs } }))
-                    .send().await.map_err(|e| format!("Falha atualizando Kitsu: {e}"))?
+                    .send()
+                    .await
+                    .map_err(|e| format!("Falha atualizando Kitsu: {e}"))?
             } else {
-                client.post("https://kitsu.io/api/edge/library-entries")
+                client
+                    .post(format!("{KITSU_BASE_URL}/library-entries"))
                     .header("Content-Type", "application/vnd.api+json")
                     .header("Accept", "application/vnd.api+json")
                     .bearer_auth(&token)
@@ -641,29 +2255,24 @@ pub async fn tracker_push_progress(
                             "attributes": attrs,
                             "relationships": {
                                 "user": { "data": { "type": "users", "id": user_id } },
-                                rel_type: { "data": { "type": rel_type, "id": rid } }
+                                "media": { "data": { "type": rel_type, "id": rid } }
                             }
                         }
                     }))
-                    .send().await.map_err(|e| format!("Falha criando entrada Kitsu: {e}"))?
+                    .send()
+                    .await
+                    .map_err(|e| format!("Falha criando entrada Kitsu: {e}"))?
             };
             if !resp.status().is_success() {
                 return Err(format!("Kitsu recusou atualização (HTTP {}).", resp.status()));
             }
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            Ok(val)
+            resp.json().await.map_err(|e| e.to_string())
         }
         "shikimori" => {
-            let who = client
-                .get("https://shikimori.one/api/users/whoami")
-                .bearer_auth(&token)
-                .send().await.map_err(|e| format!("Falha consultando usuário Shikimori: {e}"))?;
-            if !who.status().is_success() {
-                return Err(format!("Shikimori recusou token (HTTP {}).", who.status()));
-            }
-            let who_val: Value = who.json().await.map_err(|e| e.to_string())?;
-            let user_id = who_val.get("id").and_then(|v| v.as_i64())
-                .ok_or_else(|| "Usuário Shikimori não encontrado.".to_string())?;
+            let (uid_str, _) = verify_shikimori_token(&token).await?;
+            let user_id = uid_str
+                .parse::<i64>()
+                .map_err(|_| "Usuário Shikimori inválido.".to_string())?;
             let target_id = rid.parse::<i64>().map_err(|_| "ID Shikimori inválido.")?;
             let sh_status = match status.to_ascii_lowercase().as_str() {
                 "completed" => "completed",
@@ -679,18 +2288,25 @@ pub async fn tracker_push_progress(
                 "target_type": target_type,
                 "status": sh_status,
             });
-            if mt == "anime" { rate["episodes"] = json!(progress); } else { rate["chapters"] = json!(progress); }
-            if let Some(sc) = score.filter(|&x| x > 0.0) { rate["score"] = json!((sc.round() as i64).clamp(1, 10)); }
+            if mt == "anime" {
+                rate["episodes"] = json!(progress);
+            } else {
+                rate["chapters"] = json!(progress);
+            }
+            if let Some(sc) = score.filter(|&x| x > 0.0) {
+                rate["score"] = json!((sc.round() as i64).clamp(1, 10));
+            }
             let resp = client
-                .post("https://shikimori.one/api/v2/user_rates")
+                .post(format!("{SHIKIMORI_BASE_URL}/api/v2/user_rates"))
                 .bearer_auth(&token)
                 .json(&json!({ "user_rate": rate }))
-                .send().await.map_err(|e| format!("Falha atualizando Shikimori: {e}"))?;
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando Shikimori: {e}"))?;
             if !resp.status().is_success() {
                 return Err(format!("Shikimori recusou atualização (HTTP {}).", resp.status()));
             }
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            Ok(val)
+            resp.json().await.map_err(|e| e.to_string())
         }
         "bangumi" => {
             let sid_num = rid.parse::<i64>().map_err(|_| "ID Bangumi inválido.")?;
@@ -705,21 +2321,322 @@ pub async fn tracker_push_progress(
             if let Some(sc) = score.filter(|&x| x > 0.0) {
                 payload["rate"] = json!((sc.round() as i64).clamp(1, 10));
             }
-            let resp = client
-                .post(format!("https://api.bgm.tv/v0/users/-/collections/{sid_num}"))
+            let patch_resp = client
+                .patch(format!("https://api.bgm.tv/v0/users/-/collections/{sid_num}"))
                 .bearer_auth(&token)
                 .json(&payload)
-                .send().await.map_err(|e| format!("Falha atualizando Bangumi: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("Bangumi recusou atualização (HTTP {}).", resp.status()));
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando Bangumi: {e}"))?;
+            if patch_resp.status().is_success() {
+                return Ok(json!({ "ok": true, "serviceId": "bangumi", "remoteId": rid, "progress": progress }));
             }
-            Ok(json!({ "ok": true, "serviceId": "bangumi", "remoteId": rid, "progress": progress }))
+            if patch_resp.status() == reqwest::StatusCode::NOT_FOUND {
+                let post_resp = client
+                    .post(format!("https://api.bgm.tv/v0/users/-/collections/{sid_num}"))
+                    .bearer_auth(&token)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Falha adicionando no Bangumi: {e}"))?;
+                if post_resp.status().is_success() {
+                    return Ok(json!({ "ok": true, "serviceId": "bangumi", "remoteId": rid, "progress": progress }));
+                }
+                return Err(format!("Bangumi recusou atualização (HTTP {}).", post_resp.status()));
+            }
+            Err(format!("Bangumi recusou atualização (HTTP {}).", patch_resp.status()))
+        }
+        "comick" => {
+            let ck_status = match status.to_ascii_lowercase().as_str() {
+                "completed" => "completed",
+                "paused" | "on_hold" => "on_hold",
+                "dropped" => "dropped",
+                "plan_to_read" | "planning" => "plan_to_read",
+                _ => "reading",
+            };
+            let mut payload = json!({
+                "status": ck_status,
+                "progress": { "number": progress.to_string() },
+            });
+            if let Some(sc) = score.filter(|&x| x > 0.0) {
+                payload["rating"] = json!((sc.round() as i64).clamp(1, 10));
+            }
+            let url = format!("{COMICK_API_URL}/me/library/{rid}");
+            let patch_resp = client
+                .patch(&url)
+                .bearer_auth(&token)
+                .header("Accept", "application/json")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando ComicK: {e}"))?;
+            if patch_resp.status().is_success() {
+                return Ok(json!({ "ok": true, "serviceId": "comick", "remoteId": rid, "progress": progress }));
+            }
+            let put_resp = client
+                .put(&url)
+                .bearer_auth(&token)
+                .header("Accept", "application/json")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Falha adicionando no ComicK: {e}"))?;
+            if !put_resp.status().is_success() {
+                return Err(format!("ComicK recusou atualização (HTTP {}).", put_resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "comick", "remoteId": rid, "progress": progress }))
+        }
+        "mangabaka" => {
+            let mb_state = match status.to_ascii_lowercase().as_str() {
+                "completed" => "completed",
+                "paused" | "on_hold" => "paused",
+                "dropped" => "dropped",
+                "plan_to_read" | "planning" => "plan_to_read",
+                _ => "reading",
+            };
+            let mut payload = json!({
+                "state": mb_state,
+                "is_private": false,
+                "progress_chapter": progress,
+            });
+            if let Some(sc) = score.filter(|&x| x > 0.0) {
+                payload["rating"] = json!((sc.round() as i64).clamp(0, 100));
+            }
+            let url = format!("{MANGABAKA_API_URL}/v1/my/library/{rid}");
+            let put_resp = client
+                .put(&url)
+                .bearer_auth(&token)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando MangaBaka: {e}"))?;
+            if put_resp.status().is_success() {
+                return Ok(json!({ "ok": true, "serviceId": "mangabaka", "remoteId": rid, "progress": progress }));
+            }
+            if put_resp.status() == reqwest::StatusCode::NOT_FOUND {
+                let post_resp = client
+                    .post(&url)
+                    .bearer_auth(&token)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Falha adicionando no MangaBaka: {e}"))?;
+                if post_resp.status().is_success() {
+                    return Ok(json!({ "ok": true, "serviceId": "mangabaka", "remoteId": rid, "progress": progress }));
+                }
+                return Err(format!("MangaBaka recusou atualização (HTTP {}).", post_resp.status()));
+            }
+            Err(format!("MangaBaka recusou atualização (HTTP {}).", put_resp.status()))
+        }
+        "hikka" => {
+            let hk_status = match status.to_ascii_lowercase().as_str() {
+                "completed" => "completed",
+                "paused" | "on_hold" => "on_hold",
+                "dropped" => "dropped",
+                "plan_to_read" | "planning" => "planned",
+                _ => "reading",
+            };
+            let payload = json!({
+                "note": "",
+                "chapters": progress,
+                "volumes": 0,
+                "rereads": 0,
+                "score": score.map(|s| (s.round() as i64).clamp(0, 10)).unwrap_or(0),
+                "status": hk_status,
+            });
+            let resp = client
+                .put(format!("{HIKKA_API_URL}/read/manga/{rid}"))
+                .header("auth", &token)
+                .header("Accept", "application/json")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando Hikka: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Hikka recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "hikka", "remoteId": rid, "progress": progress }))
+        }
+        "ranobedb" => {
+            let book_id = rid.parse::<i64>().map_err(|_| "ID RanobeDB inválido.")?;
+            let (label_id, status_name) = match status.to_ascii_lowercase().as_str() {
+                "completed" => (2, "Finished"),
+                "paused" | "on_hold" => (4, "Stalled"),
+                "dropped" => (5, "Dropped"),
+                "plan_to_read" | "planning" => (3, "Plan to read"),
+                _ => (1, "Reading"),
+            };
+            let sf = encode_ranobedb_superform(label_id, status_name, score);
+            let resp = client
+                .post(format!("{RANOBEDB_BASE_URL}/api/i/user/book/{book_id}"))
+                .header("Cookie", cookie_header_value(&token, "auth_session"))
+                .header("Origin", RANOBEDB_BASE_URL)
+                .header("Referer", format!("{RANOBEDB_BASE_URL}/"))
+                .form(&[("__superform_json", sf.as_str()), ("__superform_id", "tsundoku")])
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando RanobeDB: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("RanobeDB recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "ranobedb", "remoteId": rid, "progress": progress }))
+        }
+        "novellist" => {
+            let nl_status = match status.to_ascii_lowercase().as_str() {
+                "completed" => "COMPLETED",
+                "dropped" => "DROPPED",
+                "paused" | "on_hold" | "plan_to_read" | "planning" => "PLANNED",
+                _ => "IN_PROGRESS",
+            };
+            let mut payload = json!({ "chapter_count": progress, "status": nl_status });
+            if let Some(sc) = score.filter(|&x| x > 0.0) {
+                payload["rating"] = json!((sc.round() as i64).clamp(1, 10));
+            }
+            let resp = client
+                .put(format!("{NOVELLIST_BE_URL}/api/users/current/reading-list/{rid}"))
+                .bearer_auth(&token)
+                .header("Origin", NOVELLIST_SITE_URL)
+                .header("Referer", format!("{NOVELLIST_SITE_URL}/"))
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando NovelList: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("NovelList recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "novellist", "remoteId": rid, "progress": progress }))
+        }
+        "novelupdates" => {
+            let _ = rid.parse::<i64>().map_err(|_| "ID numérico do NovelUpdates ausente.".to_string())?;
+            let lid = match status.to_ascii_lowercase().as_str() {
+                "completed" => 1,
+                "plan_to_read" | "planning" => 2,
+                "paused" | "on_hold" => 3,
+                "dropped" => 4,
+                _ => 0,
+            };
+            let resp = client
+                .get(format!("{NOVELUPDATES_BASE_URL}/updatelist.php?sid={rid}&lid={lid}&act=move"))
+                .header("Cookie", &token)
+                .header("Referer", format!("{NOVELUPDATES_BASE_URL}/"))
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando NovelUpdates: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("NovelUpdates recusou atualização (HTTP {}).", resp.status()));
+            }
+            if progress > 0 {
+                let progress_note = format!("total chapters read: {progress}");
+                let _ = client
+                    .post(format!("{NOVELUPDATES_BASE_URL}/wp-admin/admin-ajax.php"))
+                    .header("Cookie", &token)
+                    .header("Referer", format!("{NOVELUPDATES_BASE_URL}/"))
+                    .form(&[
+                        ("action", "wi_rlnotes"),
+                        ("strSID", rid),
+                        ("strNotes", progress_note.as_str()),
+                        ("strTags", ""),
+                    ])
+                    .send()
+                    .await;
+            }
+            Ok(json!({ "ok": true, "serviceId": "novelupdates", "remoteId": rid, "progress": progress }))
+        }
+        "komga" => {
+            let cfg = parse_self_hosted_config(&token)?;
+            let mut req = client
+                .put(format!("{}/api/v2/series/{rid}/read-progress/tachiyomi", cfg.server_url))
+                .json(&json!({ "lastBookNumberSortRead": progress as f64 }));
+            if !cfg.username.is_empty() {
+                req = req.basic_auth(&cfg.username, Some(&cfg.secret));
+            } else if !cfg.secret.is_empty() {
+                req = req.header("X-API-Key", &cfg.secret);
+            }
+            let resp = req.send().await.map_err(|e| format!("Falha atualizando Komga: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Komga recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "komga", "remoteId": rid, "progress": progress }))
+        }
+        "kavita" => {
+            let cfg = parse_self_hosted_config(&token)?;
+            let jwt = kavita_authenticate(&cfg).await?;
+            let resp = client
+                .post(format!(
+                    "{}/api/Tachiyomi/mark-chapter-until-as-read?seriesId={}&chapterNumber={progress}",
+                    cfg.server_url,
+                    encode_q(rid)
+                ))
+                .bearer_auth(&jwt)
+                .header("Content-Type", "application/json")
+                .body("{}")
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando Kavita: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Kavita recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "kavita", "remoteId": rid, "progress": progress }))
+        }
+        "suwayomi" => {
+            let cfg = parse_self_hosted_config(&token)?;
+            let mid = rid.parse::<i64>().map_err(|_| "ID Suwayomi inválido.")?;
+            let query = json!({
+                "query": "query($m: Int!) { chapters(condition: { mangaId: $m, isRead: false }) { nodes { id chapterNumber } } }",
+                "variables": { "m": mid }
+            });
+            let mut req = client.post(format!("{}/api/graphql", cfg.server_url)).json(&query);
+            if !cfg.username.is_empty() {
+                req = req.basic_auth(&cfg.username, Some(&cfg.secret));
+            } else if !cfg.secret.is_empty() {
+                req = req.bearer_auth(&cfg.secret);
+            }
+            let resp = req.send().await.map_err(|e| format!("Falha consultando Suwayomi: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Suwayomi recusou consulta (HTTP {}).", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let ids: Vec<i64> = val
+                .pointer("/data/chapters/nodes")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|n| {
+                            let ch_num = n.get("chapterNumber").and_then(|v| v.as_f64())?;
+                            if ch_num <= progress as f64 + 0.001 {
+                                n.get("id").and_then(|v| v.as_i64())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() {
+                return Ok(json!({ "ok": true, "serviceId": "suwayomi", "remoteId": rid, "updated": 0 }));
+            }
+            let mut mut_req = client
+                .post(format!("{}/api/graphql", cfg.server_url))
+                .json(&json!({
+                    "query": "mutation($ids: [Int!]!) { updateChapters(input: { ids: $ids, patch: { isRead: true } }) { chapters { id } } }",
+                    "variables": { "ids": ids }
+                }));
+            if !cfg.username.is_empty() {
+                mut_req = mut_req.basic_auth(&cfg.username, Some(&cfg.secret));
+            } else if !cfg.secret.is_empty() {
+                mut_req = mut_req.bearer_auth(&cfg.secret);
+            }
+            let mut_resp = mut_req.send().await.map_err(|e| format!("Falha atualizando Suwayomi: {e}"))?;
+            if !mut_resp.status().is_success() {
+                return Err(format!("Suwayomi recusou atualização (HTTP {}).", mut_resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "suwayomi", "remoteId": rid, "updated": ids.len() }))
         }
         _ => Err(format!("REQUER_AUTENTICACAO: envio automático pendente para '{sid}'.")),
     }
 }
 
-/// Real credential-based login for Kitsu (OAuth2 password grant) & MangaUpdates (PUT session).
+/// Real credential-based login for Kitsu (`kitsu.app` OAuth2 password grant) & MangaUpdates (PUT session).
 pub async fn login_credentials(
     service_id: &str,
     username: &str,
@@ -731,7 +2648,7 @@ pub async fn login_credentials(
     match sid.as_str() {
         "kitsu" => {
             let resp = client
-                .post("https://kitsu.io/api/oauth/token")
+                .post(KITSU_OAUTH_URL)
                 .form(&[
                     ("grant_type", "password"),
                     ("client_id", KITSU_CLIENT_ID),
@@ -750,6 +2667,9 @@ pub async fn login_credentials(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "Kitsu não retornou access_token.".to_string())?;
             save_local_secret(vault_dir, &secret_key("kitsu"), tok)?;
+            if let Some(rt) = val.get("refresh_token").and_then(|v| v.as_str()) {
+                let _ = save_local_secret(vault_dir, "tracker_kitsu_refresh", rt);
+            }
             Ok(TrackerAuthResult {
                 service_id: "kitsu".into(),
                 service_name: "Kitsu".into(),
@@ -794,46 +2714,162 @@ pub async fn complete_token_login(
     vault_dir: &Path,
 ) -> Result<TrackerAuthResult, String> {
     let sid = service_id.trim().to_ascii_lowercase();
-    let token = extract_token_from_input(raw_input)
-        .ok_or_else(|| "Cole a URL completa de retorno ou o token OAuth válido.".to_string())?;
-    if sid == "anilist" {
-        let (uid, uname) = verify_anilist_token(&token).await?;
-        save_local_secret(vault_dir, &secret_key("anilist"), &token)?;
+    let trimmed = raw_input.trim();
+
+    // Self-hosted Enhanced servers (Komga, Kavita, Suwayomi) accept JSON config or bare URL.
+    if matches!(sid.as_str(), "komga" | "kavita" | "suwayomi") {
+        let cfg = parse_self_hosted_config(trimmed)?;
+        let serialized = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
+        save_local_secret(vault_dir, &secret_key(&sid), &serialized)?;
+        let label = if !username_hint.trim().is_empty() {
+            username_hint.trim().to_string()
+        } else {
+            cfg.server_url
+        };
         return Ok(TrackerAuthResult {
-            service_id: "anilist".into(),
-            service_name: "AniList".into(),
-            username: uname,
-            user_id: uid,
-            verified: true,
+            service_id: sid,
+            service_name: service_name.to_string(),
+            username: label,
+            user_id: String::new(),
+            verified: false,
         });
     }
-    save_local_secret(vault_dir, &secret_key(&sid), &token)?;
-    Ok(TrackerAuthResult {
-        service_id: sid,
-        service_name: service_name.to_string(),
-        username: username_hint.trim().to_string(),
-        user_id: String::new(),
-        verified: false,
-    })
+
+    // Handle PKCE code exchange when user pastes the redirect URL containing `?code=...`.
+    if let Some(code) = extract_code_from_input(trimmed) {
+        if let Some((verifier, redirect_uri)) = take_pkce_pending(&sid) {
+            match sid.as_str() {
+                "mal" => return exchange_mal_code(&code, &verifier, &redirect_uri, vault_dir).await,
+                "comick" => return exchange_comick_code(&code, &verifier, &redirect_uri, vault_dir).await,
+                "mangabaka" => return exchange_mangabaka_code(&code, &verifier, &redirect_uri, vault_dir).await,
+                _ => {}
+            }
+        }
+    }
+
+    // Session cookie trackers may legitimately contain spaces or semicolons.
+    let token = if matches!(sid.as_str(), "ranobedb" | "novelupdates" | "novellist") {
+        if trimmed.is_empty() {
+            return Err("Cole o token ou cookie de sessão válido.".into());
+        }
+        trimmed.to_string()
+    } else {
+        extract_token_from_input(trimmed)
+            .ok_or_else(|| "Cole a URL completa de retorno ou o token OAuth válido.".to_string())?
+    };
+
+    match sid.as_str() {
+        "anilist" => {
+            let (uid, uname) = verify_anilist_token(&token).await?;
+            save_local_secret(vault_dir, &secret_key("anilist"), &token)?;
+            Ok(TrackerAuthResult {
+                service_id: "anilist".into(),
+                service_name: "AniList".into(),
+                username: uname,
+                user_id: uid,
+                verified: true,
+            })
+        }
+        "bangumi" => {
+            let (uid, uname) = verify_bangumi_token(&token).await?;
+            save_local_secret(vault_dir, &secret_key("bangumi"), &token)?;
+            Ok(TrackerAuthResult {
+                service_id: "bangumi".into(),
+                service_name: "Bangumi".into(),
+                username: uname,
+                user_id: uid,
+                verified: true,
+            })
+        }
+        "shikimori" => {
+            let (uid, uname) = verify_shikimori_token(&token).await?;
+            save_local_secret(vault_dir, &secret_key("shikimori"), &token)?;
+            Ok(TrackerAuthResult {
+                service_id: "shikimori".into(),
+                service_name: "Shikimori".into(),
+                username: uname,
+                user_id: uid,
+                verified: true,
+            })
+        }
+        "comick" => {
+            let (uid, uname) = verify_comick_token(&token).await?;
+            save_local_secret(vault_dir, &secret_key("comick"), &token)?;
+            Ok(TrackerAuthResult {
+                service_id: "comick".into(),
+                service_name: "ComicK".into(),
+                username: uname,
+                user_id: uid,
+                verified: true,
+            })
+        }
+        "mangabaka" => {
+            let (uid, uname) = verify_mangabaka_token(&token).await?;
+            save_local_secret(vault_dir, &secret_key("mangabaka"), &token)?;
+            Ok(TrackerAuthResult {
+                service_id: "mangabaka".into(),
+                service_name: "MangaBaka".into(),
+                username: uname,
+                user_id: uid,
+                verified: true,
+            })
+        }
+        "hikka" => {
+            let (uid, uname) = verify_hikka_token(&token).await?;
+            save_local_secret(vault_dir, &secret_key("hikka"), &token)?;
+            Ok(TrackerAuthResult {
+                service_id: "hikka".into(),
+                service_name: "Hikka".into(),
+                username: uname,
+                user_id: uid,
+                verified: true,
+            })
+        }
+        _ => {
+            save_local_secret(vault_dir, &secret_key(&sid), &token)?;
+            Ok(TrackerAuthResult {
+                service_id: sid,
+                service_name: service_name.to_string(),
+                username: username_hint.trim().to_string(),
+                user_id: String::new(),
+                verified: false,
+            })
+        }
+    }
 }
 
 pub async fn anilist_search_media(query: &str, media_type: &str, vault_dir: &Path) -> Result<Value, String> {
-    let gql_type = match media_type.to_ascii_lowercase().as_str() {
-        "anime" => "ANIME",
-        _ => "MANGA",
+    let type_filter = match media_type.to_ascii_lowercase().as_str() {
+        "anime" => "type: ANIME",
+        "novel" => "type: MANGA, format_in: [NOVEL]",
+        _ => "type: MANGA, format_not_in: [NOVEL]",
     };
+    let count_field = if media_type.eq_ignore_ascii_case("anime") {
+        "episodes"
+    } else {
+        "chapters"
+    };
+    let gql = format!(
+        "query ($q: String) {{ Page(perPage: 15) {{ media(search: $q, {type_filter}) {{ id title {{ userPreferred romaji english native }} coverImage {{ large }} format countryOfOrigin status {count_field} description(asHtml: false) startDate {{ year month day }} averageScore staff(perPage: 5) {{ edges {{ role node {{ name {{ userPreferred full native }} }} }} }} }} }} }}"
+    );
     let token = load_local_secret(vault_dir, &secret_key("anilist")).ok().flatten();
     let client = http_client()?;
     let mut req = client.post(ANILIST_GRAPHQL_URL).json(&json!({
-        "query": "query ($q: String, $t: MediaType) { Page(perPage: 10) { media(search: $q, type: $t) { id title { romaji english native } coverImage { large } status episodes chapters averageScore } } }",
-        "variables": { "q": query, "t": gql_type }
+        "query": gql,
+        "variables": { "q": query }
     }));
     if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
         req = req.bearer_auth(tok);
     }
-    let resp = req.send().await.map_err(|e| format!("Falha buscando no AniList: {e}"))?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Falha buscando no AniList: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("AniList retornou HTTP {}.", resp.status()));
+    }
     let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(val.pointer("/data/Page/media").cloned().unwrap_or_else(|| json!([])))
+    Ok(json!(normalize_anilist_results(&val, media_type)))
 }
 
 pub async fn anilist_update_progress(
@@ -845,7 +2881,7 @@ pub async fn anilist_update_progress(
 ) -> Result<Value, String> {
     let token = load_local_secret(vault_dir, &secret_key("anilist"))?
         .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| "AniList não autenticado. Conecte sua conta pelo navegador primeiro.".to_string())?;
+        .ok_or_else(|| "REQUER_AUTENTICACAO: AniList não autenticado. Conecte sua conta pelo navegador primeiro.".to_string())?;
     let gql_status = match status.to_ascii_lowercase().as_str() {
         "completed" => "COMPLETED",
         "paused" | "on_hold" => "PAUSED",
@@ -886,46 +2922,176 @@ mod tests {
     fn catalog_contains_all_15_android_trackers() {
         let cat = tracker_catalog();
         assert_eq!(cat.len(), 15);
+        for id in [
+            "mal", "anilist", "kitsu", "mangaupdates", "shikimori", "bangumi",
+            "comick", "mangabaka", "hikka", "ranobedb", "novellist", "novelupdates",
+            "komga", "kavita", "suwayomi",
+        ] {
+            assert!(cat.iter().any(|t| t.id == id), "Missing tracker {id}");
+        }
         assert!(cat.iter().any(|t| t.id == "anilist" && t.auth_kind == "oauth_implicit"));
         assert!(cat.iter().any(|t| t.id == "mal" && t.auth_kind == "oauth_pkce"));
-        assert!(cat.iter().any(|t| t.id == "ranobedb"));
     }
 
     #[test]
-    fn extracts_anilist_fragment_token() {
+    fn extracts_anilist_fragment_token_and_oauth_code() {
         let u = "nox://anilist-auth#access_token=eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.abc&token_type=Bearer&expires_in=31536000";
         assert_eq!(
             extract_token_from_input(u).as_deref(),
             Some("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.abc")
         );
         assert_eq!(extract_token_from_input("   "), None);
+        assert_eq!(
+            extract_code_from_input("app.mihon://comick-auth?code=abc123_xyz&state=s1").as_deref(),
+            Some("abc123_xyz")
+        );
+        assert_eq!(extract_code_from_input("https://example.com/?state=no-code"), None);
     }
 
     #[test]
-    fn oauth_urls_never_embed_secrets_and_mal_pkce_has_verifier() {
-        let (al_url, _) = oauth_authorize_url_for("anilist").unwrap();
-        assert!(al_url.contains("anilist.co/api/v2/oauth/authorize"));
-        let (mal_url, ver) = oauth_authorize_url_for("mal").unwrap();
-        assert!(mal_url.contains("myanimelist.net/v1/oauth2/authorize"));
-        assert!(ver.len() >= 43);
+    fn pkce_s256_matches_rfc7636() {
+        let (verifier, challenge) = generate_pkce_s256();
+        assert!((43..=128).contains(&verifier.len()));
+        assert_eq!(challenge.len(), 43);
+        let recomputed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        assert_eq!(challenge, recomputed);
+        assert!(!challenge.contains('='));
+        assert!(!challenge.contains('+'));
+        assert!(!challenge.contains('/'));
+    }
+
+    #[test]
+    fn oauth_urls_cover_all_7_services_without_secrets() {
+        let cases = [
+            ("anilist", "anilist.co/api/v2/oauth/authorize", false),
+            ("mal", "myanimelist.net/v1/oauth2/authorize", true),
+            ("bangumi", "bgm.tv/oauth/authorize", false),
+            ("shikimori", "shikimori.io/oauth/authorize", false),
+            ("comick", "comick.dev/api/auth/oauth2/authorize", true),
+            ("mangabaka", "mangabaka.org/auth/oauth2/authorize", true),
+            ("hikka", "hikka.io/oauth", false),
+        ];
+        for (sid, expected_host, expects_verifier) in cases {
+            let (url, verifier) = oauth_authorize_url_for(sid).unwrap();
+            assert!(url.contains(expected_host), "Unexpected URL for {sid}: {url}");
+            assert!(!url.contains("client_secret"), "Secret leaked in {sid} URL");
+            if expects_verifier {
+                assert!(verifier.len() >= 43, "Missing PKCE verifier for {sid}");
+            }
+            if matches!(sid, "comick" | "mangabaka") {
+                assert!(url.contains("code_challenge_method=S256"), "Missing S256 for {sid}");
+                assert!(url.contains("state="), "Missing state for {sid}");
+            }
+        }
         assert!(oauth_authorize_url_for("unknown_svc").is_err());
+    }
+
+    #[test]
+    fn normalizes_all_search_payloads_to_unified_shape() {
+        let assert_shape = |item: &Value| {
+            for key in [
+                "id", "title", "cover", "author", "mediaType", "startDate",
+                "publishingStatus", "score", "synopsis", "totalUnits", "trackingUrl",
+            ] {
+                assert!(item.get(key).is_some(), "Missing key '{key}' in {item}");
+            }
+        };
+
+        let al = normalize_anilist_results(&json!({
+            "data": { "Page": { "media": [{
+                "id": 30002,
+                "title": { "userPreferred": "Berserk" },
+                "coverImage": { "large": "https://img/b.jpg" },
+                "format": "MANGA",
+                "countryOfOrigin": "JP",
+                "status": "RELEASING",
+                "chapters": 380,
+                "description": "<b>Dark</b> fantasy &amp; action.",
+                "startDate": { "year": 1989, "month": 8, "day": 25 },
+                "averageScore": 93,
+                "staff": { "edges": [{ "role": "Story & Art", "node": { "name": { "userPreferred": "Kentaro Miura" } } }] }
+            }] } }
+        }), "manga");
+        assert_eq!(al.len(), 1);
+        assert_shape(&al[0]);
+        assert_eq!(al[0]["author"], "Kentaro Miura");
+        assert_eq!(al[0]["score"], 9.3);
+        assert_eq!(al[0]["synopsis"], "Dark fantasy & action.");
+        assert_eq!(al[0]["startDate"], "1989-08-25");
+
+        let rb = normalize_ranobedb_results(&json!({
+            "books": [{ "id": 42, "title": "86 Vol 1", "image": { "filename": "abc.jpg" }, "c_release_date": "2017-02-10" }]
+        }));
+        assert_eq!(rb.len(), 1);
+        assert_shape(&rb[0]);
+        assert_eq!(rb[0]["cover"], "https://images.ranobedb.org/abc.jpg");
+
+        let mb = normalize_mangabaka_results(&json!({
+            "data": [{
+                "id": 99,
+                "titles": [{ "language": "en", "traits": [], "title": "Test Manga", "is_primary": true }],
+                "cover": { "x250": { "x1": "https://img/mb.webp" } },
+                "authors": ["Author A"],
+                "type": "manhwa",
+                "published": { "start_date": "2020-01-01" },
+                "status": "ongoing",
+                "rating": 8.4,
+                "description": "Hello",
+                "total_chapters": 50
+            }]
+        }));
+        assert_eq!(mb.len(), 1);
+        assert_shape(&mb[0]);
+        assert_eq!(mb[0]["title"], "Test Manga");
+        assert_eq!(mb[0]["trackingUrl"], "https://mangabaka.org/99");
+
+        let ck = normalize_comick_results(&json!({
+            "data": [{ "hid": "abc123", "title": "Solo", "year": 2018, "status": 2, "bayesian_rating": 8.9, "cover_url": "https://img/ck.jpg", "country": "kr", "url": "https://comick.dev/comic/solo", "description": "Rise" }]
+        }));
+        assert_eq!(ck.len(), 1);
+        assert_shape(&ck[0]);
+        assert_eq!(ck[0]["mediaType"], "Manhwa");
+        assert_eq!(ck[0]["publishingStatus"], "Completed");
+
+        let nu = parse_novelupdates_html(
+            r#"<div class="search_main_box_nu"><div class="search_img_nu"><img src="https://cdn/nu.jpg" /></div><div class="search_title"><span id="sid555"></span><a href="https://www.novelupdates.com/series/test/">My Novel</a></div><div class="search_genre">Ongoing Action</div><div class="search_body_nu">Great &amp; fun story ... more>></div></div>"#,
+        );
+        assert_eq!(nu.len(), 1);
+        assert_shape(&nu[0]);
+        assert_eq!(nu[0]["id"], "555");
+        assert_eq!(nu[0]["title"], "My Novel");
+        assert_eq!(nu[0]["publishingStatus"], "Ongoing");
     }
 
     #[tokio::test]
     async fn push_progress_never_fakes_success_without_auth() {
         let tmp = tempfile::TempDir::new().unwrap();
-        for sid in ["kitsu", "shikimori", "bangumi", "anilist", "mal"] {
-            let err = tracker_push_progress(sid, "123", "manga", "reading", 5, None, tmp.path()).await.unwrap_err();
-            assert!(err.contains("REQUER_AUTENTICACAO"), "Expected AUTH error for {sid}, got: {err}");
+        for sid in [
+            "anilist", "mal", "kitsu", "mangaupdates", "shikimori", "bangumi",
+            "comick", "mangabaka", "hikka", "ranobedb", "novellist", "novelupdates",
+            "komga", "kavita", "suwayomi",
+        ] {
+            let err = tracker_push_progress(sid, "123", "manga", "reading", 5, None, tmp.path())
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("REQUER_AUTENTICACAO"),
+                "Expected AUTH error for {sid}, got: {err}"
+            );
         }
     }
 
     #[tokio::test]
     async fn self_hosted_trackers_require_credentials_instead_of_empty_ok() {
         let tmp = tempfile::TempDir::new().unwrap();
-        for sid in ["komga", "kavita", "suwayomi", "novellist", "novelupdates"] {
-            let err = tracker_search_media(sid, "solo", "manga", tmp.path()).await.unwrap_err();
-            assert!(err.contains("REQUER_AUTENTICACAO"), "Expected honest AUTH error for {sid}, got: {err}");
+        for sid in ["komga", "kavita", "suwayomi"] {
+            let err = tracker_search_media(sid, "solo", "manga", tmp.path())
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("REQUER_AUTENTICACAO"),
+                "Expected honest AUTH error for {sid}, got: {err}"
+            );
         }
     }
 }

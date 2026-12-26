@@ -1,0 +1,178 @@
+<script lang="ts">
+  import { invoke } from '@tauri-apps/api/core';
+  import type { IndexedDownloadDto, StorageStatusDto } from '../../lib/types';
+  import StoragePanel from '../StoragePanel.svelte';
+  import NoxSelect from '../ui/NoxSelect.svelte';
+
+  interface Props {
+    t?: Record<string, string>;
+    storageStatus?: StorageStatusDto | null;
+    indexedDownloads?: IndexedDownloadDto[];
+    onRefreshStorage?: () => void;
+    onOpenOffline?: (item: IndexedDownloadDto) => void;
+    onNotify: (msg: string, kind?: 'ok' | 'err') => void;
+  }
+
+  let {
+    t = {},
+    storageStatus = null,
+    indexedDownloads = [],
+    onRefreshStorage = () => {},
+    onOpenOffline = () => {},
+    onNotify,
+  }: Props = $props();
+
+  let backupBusy = $state(false);
+  let backupPathInput = $state('');
+  let lastBackupInfo = $state<any | null>(null);
+  let backupIntervalHours = $state<number>(12);
+  let lastAutoBackupTimestamp = $state<number>(0);
+
+  const lastAutoBackupLabel = $derived.by(() => {
+    if (!Number.isFinite(lastAutoBackupTimestamp) || lastAutoBackupTimestamp <= 0) {
+      return 'Nenhum backup automático registrado ainda';
+    }
+    return new Date(lastAutoBackupTimestamp).toLocaleString();
+  });
+
+  async function saveBackupPref(key: string, val: any) {
+    try {
+      await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) });
+      window.dispatchEvent(new CustomEvent('nox-data-pref-changed', { detail: { key, value: val } }));
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro salvando preferência de backup.', 'err');
+    }
+  }
+
+  $effect(() => {
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        if (all['backup.intervalHours'] !== undefined) {
+          try {
+            const parsed = Number(JSON.parse(all['backup.intervalHours']));
+            if (Number.isFinite(parsed) && parsed >= 0) backupIntervalHours = parsed;
+          } catch {}
+        }
+        if (all['backup.lastAutoBackupTimestamp'] !== undefined) {
+          try {
+            const parsed = Number(JSON.parse(all['backup.lastAutoBackupTimestamp']));
+            if (Number.isFinite(parsed) && parsed >= 0) lastAutoBackupTimestamp = parsed;
+          } catch {}
+        }
+      })
+      .catch(() => {});
+  });
+
+  async function exportBackup() {
+    backupBusy = true;
+    try {
+      lastBackupInfo = await invoke<any>('export_full_backup', { destPath: null });
+      backupPathInput = lastBackupInfo.path || '';
+      onNotify(
+        `Backup exportado (${lastBackupInfo.libraryCount} obras, ${lastBackupInfo.historyCount} histórico).`,
+        'ok'
+      );
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro exportando backup.', 'err');
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function importBackup() {
+    if (!backupPathInput.trim()) return;
+    backupBusy = true;
+    try {
+      const res = await invoke<any>('import_full_backup', { path: backupPathInput.trim() });
+      lastBackupInfo = res;
+      onNotify(
+        res?.kind === 'tachibk_validated'
+          ? res.message
+          : `Backup restaurado (${res.restoredLibrary} obras, ${res.restoredHistory} histórico).`,
+        'ok'
+      );
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Falha restaurando backup.', 'err');
+    } finally {
+      backupBusy = false;
+    }
+  }
+</script>
+
+<div class="surface-card settings-section-card">
+  <StoragePanel
+    status={storageStatus}
+    indexed={indexedDownloads}
+    onRefresh={onRefreshStorage}
+    onOpenOffline={onOpenOffline}
+    onNotify={onNotify}
+  />
+
+  <div class="pref-divider"></div>
+
+  <div style="display:flex;flex-direction:column;gap:10px">
+    <div>
+      <h3 style="margin:0 0 4px">{t.backup || 'Backup e restauração'}</h3>
+      <p class="setting-sub" style="margin:0">
+        Exporte biblioteca, histórico, progresso e configurações (sem tokens/segredos) ou valide backups .tachibk do Project Nox Android.
+      </p>
+    </div>
+
+    <div class="pref-row" style="padding-left:0;padding-right:0">
+      <div class="pref-copy">
+        <span class="pref-title">Intervalo de backup automático</span>
+        <span class="pref-sub">Preferência salva e sincronizável; o agendamento em segundo plano depende do serviço de backup no desktop</span>
+      </div>
+      <NoxSelect
+        value={backupIntervalHours}
+        options={[
+          { value: 0, label: 'Desativado' },
+          { value: 6, label: 'A cada 6 horas' },
+          { value: 12, label: 'A cada 12 horas' },
+          { value: 24, label: 'Diariamente (24h)' },
+          { value: 48, label: 'A cada 2 dias' },
+          { value: 168, label: 'Semanalmente' },
+        ]}
+        onchange={(v) => {
+          const n = Number(v);
+          backupIntervalHours = n;
+          saveBackupPref('backup.intervalHours', n);
+        }}
+      />
+    </div>
+
+    <div class="pref-row" style="padding-left:0;padding-right:0">
+      <div class="pref-copy">
+        <span class="pref-title">Último backup automático</span>
+        <span class="pref-sub">Somente leitura — atualizado apenas por execuções automáticas</span>
+      </div>
+      <span class="setting-sub" style="font-variant-numeric:tabular-nums">{lastAutoBackupLabel}</span>
+    </div>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-primary btn-sm" disabled={backupBusy} onclick={exportBackup}>
+        {backupBusy ? 'Exportando...' : 'Exportar backup agora'}
+      </button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <input
+        class="nox-input"
+        style="flex:1;min-width:220px"
+        placeholder="Caminho de backup (.noxbackup.json ou .tachibk)"
+        bind:value={backupPathInput}
+      />
+      <button
+        type="button"
+        class="btn btn-tonal btn-sm"
+        disabled={backupBusy || !backupPathInput.trim()}
+        onclick={importBackup}
+      >Importar / Validar</button>
+    </div>
+    {#if lastBackupInfo}
+      <div class="setting-sub" style="word-break:break-all">
+        Último backup manual: {lastBackupInfo.path || lastBackupInfo.backupCopy || ''}
+        {lastBackupInfo.bytes ? ` • ${(lastBackupInfo.bytes / 1024).toFixed(1)} KB` : ''}
+      </div>
+    {/if}
+  </div>
+</div>

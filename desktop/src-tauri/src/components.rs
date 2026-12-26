@@ -98,6 +98,16 @@ pub struct InstalledManifest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentStatusDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub has_partial: bool,
     pub spec: ComponentSpec,
     pub installed: bool,
     pub installed_version: Option<String>,
@@ -107,6 +117,16 @@ pub struct ComponentStatusDto {
     pub last_error: Option<String>,
     pub download_available: bool,
     pub unavailable_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentProgressEvent {
+    pub id: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub phase: String,
 }
 
 /// Built-in catalog of strictly optional components.
@@ -321,6 +341,11 @@ fn build_status_dto(data_root: &Path, spec: &ComponentSpec, state: &ComponentsSt
         )
     };
     ComponentStatusDto {
+        id: spec.id.clone(),
+        name: spec.name.clone(),
+        description: spec.description.clone(),
+        version: spec.version.clone(),
+        has_partial: part_bytes > 0,
         spec: spec.clone(),
         installed,
         installed_version: if manifest_ok {
@@ -730,11 +755,39 @@ pub async fn install_or_resume_component(
     spec: &ComponentSpec,
     cancel: Arc<AtomicBool>,
 ) -> Result<ComponentStatusDto, String> {
+    install_or_resume_component_with_progress(data_root, spec, cancel, None).await
+}
+
+/// Same as [`install_or_resume_component`], optionally emitting throttled progress updates.
+pub async fn install_or_resume_component_with_progress(
+    data_root: &Path,
+    spec: &ComponentSpec,
+    cancel: Arc<AtomicBool>,
+    on_progress: Option<&(dyn Fn(ComponentProgressEvent) + Send + Sync)>,
+) -> Result<ComponentStatusDto, String> {
+    let emit = |downloaded_bytes: u64, total_bytes: u64, phase: &str| {
+        if let Some(cb) = on_progress {
+            let percent = if total_bytes > 0 {
+                ((downloaded_bytes as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            cb(ComponentProgressEvent {
+                id: spec.id.clone(),
+                downloaded_bytes,
+                total_bytes,
+                percent,
+                phase: phase.to_string(),
+            });
+        }
+    };
     validate_component_id(&spec.id)?;
     if let Err(e) = is_spec_downloadable(spec) {
+        emit(0, spec.size_bytes, "error");
         return record_error_and_return(data_root, &spec.id, e);
     }
     if cancel.load(Ordering::Relaxed) {
+        emit(0, spec.size_bytes, "cancelled");
         return record_error_and_return(
             data_root,
             &spec.id,
@@ -910,10 +963,25 @@ pub async fn install_or_resume_component(
         };
 
         let mut written = existing_len;
+        let expected_total = if spec.size_bytes > 0 {
+            spec.size_bytes
+        } else {
+            resp.content_length()
+                .map(|cl| existing_len.saturating_add(cl))
+                .unwrap_or(0)
+        };
+        let mut last_emit_at = std::time::Instant::now();
+        let mut last_emit_bytes = written;
+        emit(
+            written,
+            expected_total,
+            if existing_len > 0 { "resuming" } else { "downloading" },
+        );
         let mut chunk_err: Option<String> = None;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 let _ = file.flush();
+                emit(written, expected_total, "cancelled");
                 return record_error_and_return(
                     data_root,
                     &spec.id,
@@ -927,6 +995,7 @@ pub async fn install_or_resume_component(
                         || (spec.size_bytes > 0 && written > spec.size_bytes)
                     {
                         let _ = std::fs::remove_file(&part_path);
+                        emit(written, expected_total, "error");
                         return record_error_and_return(
                             data_root,
                             &spec.id,
@@ -934,14 +1003,25 @@ pub async fn install_or_resume_component(
                         );
                     }
                     if let Err(e) = file.write_all(&chunk) {
+                        emit(written, expected_total, "error");
                         return record_error_and_return(
                             data_root,
                             &spec.id,
                             format!("Erro gravando download parcial: {e}"),
                         );
                     }
+                    if written.saturating_sub(last_emit_bytes) >= 65_536
+                        || last_emit_at.elapsed() >= Duration::from_millis(100)
+                    {
+                        last_emit_bytes = written;
+                        last_emit_at = std::time::Instant::now();
+                        emit(written, expected_total, "downloading");
+                    }
                 }
-                Ok(None) => break,
+                Ok(None) => {
+                    emit(written, expected_total, "downloading");
+                    break;
+                }
                 Err(e) => {
                     chunk_err = Some(classify_reqwest_error(&spec.url, &e));
                     break;
@@ -979,12 +1059,15 @@ pub async fn install_or_resume_component(
 
     if !ready_to_verify {
         let msg = last_err.unwrap_or_else(|| format!("Falha ao baixar '{}'.", spec.id));
+        emit(0, spec.size_bytes, "error");
         return record_error_and_return(data_root, &spec.id, msg);
     }
 
+    emit(spec.size_bytes, spec.size_bytes, "verifying");
     if let Err(e) = verify_and_install_archive(data_root, spec, &part_path) {
         // Corrupt archive or unsafe ZIP: discard .part; existing installed dir was never modified.
         let _ = std::fs::remove_file(&part_path);
+        emit(0, spec.size_bytes, "error");
         return record_error_and_return(data_root, &spec.id, e);
     }
 
@@ -993,6 +1076,7 @@ pub async fn install_or_resume_component(
         st.installed_version = Some(spec.version.clone());
         st.last_error = None;
     })?;
+    emit(spec.size_bytes, spec.size_bytes, "installed");
     let state = load_state(data_root);
     Ok(build_status_dto(data_root, spec, &state))
 }

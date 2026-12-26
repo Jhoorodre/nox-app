@@ -12,6 +12,7 @@
     'reader.autoWebtoon': true,
     'reader.doubleTapAnimSpeed': 500,
     'reader.showReadingMode': true,
+    'reader.navOverlayNewUser': true,
     'reader.navOverlayOnStart': false,
     'reader.transitions': true,
     'reader.loadAheadWifiOnly': true,
@@ -43,6 +44,7 @@
     'reader.webtoonNavMode': 'default',
     'reader.webtoonTapInvert': 'NONE',
     'reader.webtoonSidePadding': 0,
+    'reader.autoScrollSpeed': 60,
     'reader.hideThreshold': 'LOW',
     'reader.cropBordersWebtoon': false,
     'reader.dualPageSplitWebtoon': false,
@@ -53,9 +55,21 @@
     'reader.webtoonDisableZoomOut': false,
     'reader.brightness': 100,
     'reader.contrast': 100,
+    'reader.customBrightness': false,
+    'reader.customBrightnessValue': 0,
+    'reader.colorFilter': false,
+    'reader.colorFilterValue': 0,
+    'reader.colorFilterMode': 0,
+    'reader.levelsWhitePoint': 0,
+    'reader.levelsMidtoneGamma': 0,
+    'reader.levelsBlackPoint': 0,
+    'reader.imageSharpening': 0,
+    'reader.imageDenoise': 0,
+    'reader.imageAdaptiveBinarization': 0,
     'reader.grayscale': false,
     'reader.invertedColors': false,
     'reader.seekbarPos': 'VERTICAL_RIGHT',
+    'reader.verticalNavigator': ['rtl', 'ltr', 'vertical_paged', 'webtoon', 'double_page'],
     'reader.verticalNavOnLeft': false,
     'reader.verticalNavHeight': 100,
     'reader.volumeKeys': false,
@@ -65,6 +79,54 @@
     'reader.mouseWheelStep': 120,
     'reader.showTranslations': true,
   });
+
+  const VERTICAL_NAV_MODES = [
+    { value: 'rtl', label: 'DIR → ESQ' },
+    { value: 'ltr', label: 'ESQ → DIR' },
+    { value: 'vertical_paged', label: 'Vertical' },
+    { value: 'webtoon', label: 'Webtoon' },
+    { value: 'double_page', label: 'Dupla' },
+  ];
+
+  function toggleVerticalNavMode(m: string) {
+    const cur = Array.isArray(stateMap['reader.verticalNavigator']) ? stateMap['reader.verticalNavigator'] : [];
+    const next = cur.includes(m) ? cur.filter((x: string) => x !== m) : [...cur, m];
+    save('reader.verticalNavigator', next);
+  }
+
+  function getArgbChannel(shift: number): number {
+    return (Number(stateMap['reader.colorFilterValue'] || 0) >>> shift) & 0xff;
+  }
+
+  function setArgbChannel(shift: number, ch: number) {
+    const cur = Number(stateMap['reader.colorFilterValue'] || 0) >>> 0;
+    const clamped = Math.max(0, Math.min(255, Math.round(ch)));
+    const mask = (~(0xff << shift)) >>> 0;
+    const next = (((cur & mask) | (clamped << shift)) >>> 0) | 0;
+    save('reader.colorFilterValue', next);
+  }
+
+  const colorSwatchCss = $derived(
+    `rgba(${getArgbChannel(16)}, ${getArgbChannel(8)}, ${getArgbChannel(0)}, ${(getArgbChannel(24) / 255).toFixed(2)})`
+  );
+
+  const anyEnhancementActive = $derived(
+    Number(stateMap['reader.levelsWhitePoint'] || 0) !== 0
+    || Number(stateMap['reader.levelsMidtoneGamma'] || 0) !== 0
+    || Number(stateMap['reader.levelsBlackPoint'] || 0) !== 0
+    || Number(stateMap['reader.imageSharpening'] || 0) !== 0
+    || Number(stateMap['reader.imageDenoise'] || 0) !== 0
+    || Number(stateMap['reader.imageAdaptiveBinarization'] || 0) !== 0
+  );
+
+  function resetEnhancements() {
+    save('reader.levelsWhitePoint', 0);
+    save('reader.levelsMidtoneGamma', 0);
+    save('reader.levelsBlackPoint', 0);
+    save('reader.imageSharpening', 0);
+    save('reader.imageDenoise', 0);
+    save('reader.imageAdaptiveBinarization', 0);
+  }
 
   async function save(k: string, v: any) {
     stateMap = { ...stateMap, [k]: v };
@@ -128,7 +190,21 @@
       />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar modo de leitura ao abrir</span></div><button class="nox-switch" class:on={stateMap['reader.showReadingMode']} onclick={() => save('reader.showReadingMode', !stateMap['reader.showReadingMode'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar zonas de clique ao iniciar</span></div><button class="nox-switch" class:on={stateMap['reader.navOverlayOnStart']} onclick={() => save('reader.navOverlayOnStart', !stateMap['reader.navOverlayOnStart'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar zonas de clique para novos usuários</span><span class="pref-sub">Exibe guia na primeira abertura quando um modo de zona estiver ativo</span></div><button type="button" aria-label="Mostrar zonas de clique para novos usuários" class="nox-switch" class:on={stateMap['reader.navOverlayNewUser']} onclick={() => save('reader.navOverlayNewUser', !stateMap['reader.navOverlayNewUser'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar zonas de clique ao iniciar</span><span class="pref-sub">Guia não bloqueante exibido rapidamente ao abrir o capítulo</span></div><button type="button" aria-label="Mostrar zonas de clique ao iniciar" class="nox-switch" class:on={stateMap['reader.navOverlayOnStart']} onclick={() => save('reader.navOverlayOnStart', !stateMap['reader.navOverlayOnStart'])}></button></div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Sensibilidade para ocultar barras ao rolar</span><span class="pref-sub">Distância de rolagem para esconder automaticamente o HUD</span></div>
+      <NoxSelect
+        value={stateMap['reader.hideThreshold']}
+        options={[
+          { value: 'HIGHEST', label: 'Muito alta (5 px)' },
+          { value: 'HIGH', label: 'Alta (13 px)' },
+          { value: 'LOW', label: 'Baixa (31 px)' },
+          { value: 'LOWEST', label: 'Muito baixa (47 px)' },
+        ]}
+        onchange={(v) => save('reader.hideThreshold', String(v))}
+      />
+    </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Animar transições de página</span></div><button class="nox-switch" class:on={stateMap['reader.transitions']} onclick={() => save('reader.transitions', !stateMap['reader.transitions'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir traduções sobrepostas no leitor</span></div><button class="nox-switch" class:on={stateMap['reader.showTranslations']} onclick={() => save('reader.showTranslations', !stateMap['reader.showTranslations'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pré-carregar páginas somente em conexão ilimitada</span></div><button class="nox-switch" class:on={stateMap['reader.loadAheadWifiOnly']} onclick={() => save('reader.loadAheadWifiOnly', !stateMap['reader.loadAheadWifiOnly'])}></button></div>
@@ -159,8 +235,87 @@
       <div class="pref-copy"><span class="pref-title">Contraste ({stateMap['reader.contrast']}%)</span></div>
       <input type="range" min="50" max="160" value={stateMap['reader.contrast']} oninput={(e) => save('reader.contrast', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Escala de cinza</span></div><button class="nox-switch" class:on={stateMap['reader.grayscale']} onclick={() => save('reader.grayscale', !stateMap['reader.grayscale'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter cores</span></div><button class="nox-switch" class:on={stateMap['reader.invertedColors']} onclick={() => save('reader.invertedColors', !stateMap['reader.invertedColors'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Escala de cinza</span></div><button type="button" aria-label="Escala de cinza" class="nox-switch" class:on={stateMap['reader.grayscale']} onclick={() => save('reader.grayscale', !stateMap['reader.grayscale'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter cores</span></div><button type="button" aria-label="Inverter cores" class="nox-switch" class:on={stateMap['reader.invertedColors']} onclick={() => save('reader.invertedColors', !stateMap['reader.invertedColors'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Brilho personalizado do leitor</span><span class="pref-sub">Valores negativos escurecem com camada preta; positivos realçam</span></div><button type="button" aria-label="Brilho personalizado do leitor" class="nox-switch" class:on={stateMap['reader.customBrightness']} onclick={() => save('reader.customBrightness', !stateMap['reader.customBrightness'])}></button></div>
+    {#if stateMap['reader.customBrightness']}
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Nível de brilho personalizado ({stateMap['reader.customBrightnessValue']})</span></div>
+        <input type="range" min="-75" max="100" value={stateMap['reader.customBrightnessValue']} oninput={(e) => save('reader.customBrightnessValue', Number((e.currentTarget as HTMLInputElement).value))} />
+      </div>
+    {/if}
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Filtro de cor (tinta sobreposta)</span><span class="pref-sub">Aplica camada ARGB com modo de mesclagem sobre as páginas</span></div><button type="button" aria-label="Filtro de cor" class="nox-switch" class:on={stateMap['reader.colorFilter']} onclick={() => save('reader.colorFilter', !stateMap['reader.colorFilter'])}></button></div>
+    {#if stateMap['reader.colorFilter']}
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Prévia da cor</span><span class="pref-sub">ARGB: {getArgbChannel(24)}, {getArgbChannel(16)}, {getArgbChannel(8)}, {getArgbChannel(0)}</span></div>
+        <span class="color-swatch" style={`background:${colorSwatchCss}`}></span>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Vermelho (R: {getArgbChannel(16)})</span></div>
+        <input type="range" min="0" max="255" value={getArgbChannel(16)} oninput={(e) => setArgbChannel(16, Number((e.currentTarget as HTMLInputElement).value))} />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Verde (G: {getArgbChannel(8)})</span></div>
+        <input type="range" min="0" max="255" value={getArgbChannel(8)} oninput={(e) => setArgbChannel(8, Number((e.currentTarget as HTMLInputElement).value))} />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Azul (B: {getArgbChannel(0)})</span></div>
+        <input type="range" min="0" max="255" value={getArgbChannel(0)} oninput={(e) => setArgbChannel(0, Number((e.currentTarget as HTMLInputElement).value))} />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Opacidade (A: {getArgbChannel(24)})</span></div>
+        <input type="range" min="0" max="255" value={getArgbChannel(24)} oninput={(e) => setArgbChannel(24, Number((e.currentTarget as HTMLInputElement).value))} />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Modo de mesclagem do filtro</span></div>
+        <NoxSelect
+          value={stateMap['reader.colorFilterMode']}
+          options={[
+            { value: 0, label: 'Padrão (Sobrepor)' },
+            { value: 1, label: 'Multiplicar (Multiply)' },
+            { value: 2, label: 'Tela (Screen)' },
+            { value: 3, label: 'Overlay' },
+            { value: 4, label: 'Clarear (Lighten)' },
+            { value: 5, label: 'Escurecer (Darken)' },
+          ]}
+          onchange={(v) => save('reader.colorFilterMode', Number(v))}
+        />
+      </div>
+    {/if}
+  </div>
+
+  <div class="group-label">Níveis e processamento de imagem</div>
+  <div class="more-group-card">
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Ponto branco ({stateMap['reader.levelsWhitePoint']}%)</span><span class="pref-sub">Aproxima tons claros do branco puro</span></div>
+      <input type="range" min="0" max="100" value={stateMap['reader.levelsWhitePoint']} oninput={(e) => save('reader.levelsWhitePoint', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Gama de meios-tons ({stateMap['reader.levelsMidtoneGamma']})</span><span class="pref-sub">Negativo escurece; positivo clareia meios-tons</span></div>
+      <input type="range" min="-100" max="100" value={stateMap['reader.levelsMidtoneGamma']} oninput={(e) => save('reader.levelsMidtoneGamma', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Ponto preto ({stateMap['reader.levelsBlackPoint']}%)</span><span class="pref-sub">Aprofunda tons escuros e traços</span></div>
+      <input type="range" min="0" max="100" value={stateMap['reader.levelsBlackPoint']} oninput={(e) => save('reader.levelsBlackPoint', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Nitidez ({stateMap['reader.imageSharpening']})</span><span class="pref-sub">Filtro SVG de convolução para traços e texto</span></div>
+      <input type="range" min="0" max="100" value={stateMap['reader.imageSharpening']} oninput={(e) => save('reader.imageSharpening', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Redução de ruído ({stateMap['reader.imageDenoise']})</span><span class="pref-sub">Suavização leve para scans granulados</span></div>
+      <input type="range" min="0" max="100" value={stateMap['reader.imageDenoise']} oninput={(e) => save('reader.imageDenoise', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Binarização adaptativa ({stateMap['reader.imageAdaptiveBinarization']})</span><span class="pref-sub">Realça contraste preto/branco em scans P&amp;B</span></div>
+      <input type="range" min="0" max="100" value={stateMap['reader.imageAdaptiveBinarization']} oninput={(e) => save('reader.imageAdaptiveBinarization', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    {#if anyEnhancementActive}
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Redefinir níveis e processamento</span></div>
+        <button type="button" class="btn btn-tonal btn-sm" onclick={() => { resetEnhancements(); onNotify('Filtros avançados zerados.', 'ok'); }}>Zerar</button>
+      </div>
+    {/if}
   </div>
 
   <div class="group-label">Leitura e capítulos</div>
@@ -244,6 +399,21 @@
       <input type="range" min="0" max="25" value={stateMap['reader.webtoonSidePadding']} oninput={(e) => save('reader.webtoonSidePadding', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
     <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Zonas de clique (Webtoon)</span><span class="pref-sub">No modo Padrão ou Desativado, clique em área livre alterna o HUD</span></div>
+      <NoxSelect
+        value={stateMap['reader.webtoonNavMode']}
+        options={[
+          { value: 'default', label: 'Padrão' },
+          { value: 'l_shape', label: 'Formato L' },
+          { value: 'kindle', label: 'Kindle' },
+          { value: 'edge', label: 'Bordas' },
+          { value: 'right_left', label: 'Esquerda e direita' },
+          { value: 'disabled', label: 'Desativado' },
+        ]}
+        onchange={(v) => save('reader.webtoonNavMode', String(v))}
+      />
+    </div>
+    <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Inverter zonas Webtoon</span></div>
       <NoxSelect
         value={stateMap['reader.webtoonTapInvert']}
@@ -255,6 +425,10 @@
         ]}
         onchange={(v) => save('reader.webtoonTapInvert', String(v))}
       />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Velocidade de rolagem automática ({stateMap['reader.autoScrollSpeed']} px/s)</span><span class="pref-sub">Ative ou pause no leitor contínuo usando o botão ou tecla A</span></div>
+      <input type="range" min="20" max="180" step="10" value={stateMap['reader.autoScrollSpeed']} oninput={(e) => save('reader.autoScrollSpeed', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Recortar bordas (Webtoon)</span></div><button class="nox-switch" class:on={stateMap['reader.cropBordersWebtoon']} onclick={() => save('reader.cropBordersWebtoon', !stateMap['reader.cropBordersWebtoon'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Zoom por duplo clique (Webtoon)</span></div><button class="nox-switch" class:on={stateMap['reader.webtoonDoubleTapZoom']} onclick={() => save('reader.webtoonDoubleTapZoom', !stateMap['reader.webtoonDoubleTapZoom'])}></button></div>
@@ -278,11 +452,49 @@
         onchange={(v) => save('reader.seekbarPos', String(v))}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical à esquerda</span></div><button class="nox-switch" class:on={stateMap['reader.verticalNavOnLeft']} onclick={() => save('reader.verticalNavOnLeft', !stateMap['reader.verticalNavOnLeft'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Criar pasta por obra ao salvar página</span></div><button class="nox-switch" class:on={stateMap['reader.createFolderPerManga']} onclick={() => save('reader.createFolderPerManga', !stateMap['reader.createFolderPerManga'])}></button></div>
+    <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+      <div class="pref-copy"><span class="pref-title">Navegador vertical nos modos</span><span class="pref-sub">Escolha em quais modos a barra vertical de páginas é exibida</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        {#each VERTICAL_NAV_MODES as vn (vn.value)}
+          <button
+            type="button"
+            class="chip"
+            class:active={Array.isArray(stateMap['reader.verticalNavigator']) && stateMap['reader.verticalNavigator'].includes(vn.value)}
+            onclick={() => toggleVerticalNavMode(vn.value)}
+          >{vn.label}</button>
+        {/each}
+      </div>
+    </div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical à esquerda</span></div><button type="button" aria-label="Navegador vertical à esquerda" class="nox-switch" class:on={stateMap['reader.verticalNavOnLeft']} onclick={() => save('reader.verticalNavOnLeft', !stateMap['reader.verticalNavOnLeft'])}></button></div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Altura do navegador vertical ({stateMap['reader.verticalNavHeight']}%)</span></div>
+      <input type="range" min="40" max="100" step="5" value={stateMap['reader.verticalNavHeight']} oninput={(e) => save('reader.verticalNavHeight', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Toque/clique longo para opções</span><span class="pref-sub">Segurar o botão esquerdo por 0,5s em área livre abre as opções do leitor</span></div><button type="button" aria-label="Clique longo para opções" class="nox-switch" class:on={stateMap['reader.longTap']} onclick={() => save('reader.longTap', !stateMap['reader.longTap'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegar com teclas de página / volume</span><span class="pref-sub">Desktop: mapeado para PageUp / PageDown e teclas de volume quando repassadas pelo SO (setas ←/→ sempre funcionam)</span></div><button type="button" aria-label="Navegar com teclas de página ou volume" class="nox-switch" class:on={stateMap['reader.volumeKeys']} onclick={() => save('reader.volumeKeys', !stateMap['reader.volumeKeys'])}></button></div>
+    {#if stateMap['reader.volumeKeys']}
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter teclas de página / volume</span><span class="pref-sub">Troca a direção de PageUp / PageDown e volume</span></div><button type="button" aria-label="Inverter teclas de página ou volume" class="nox-switch" class:on={stateMap['reader.volumeKeysInverted']} onclick={() => save('reader.volumeKeysInverted', !stateMap['reader.volumeKeysInverted'])}></button></div>
+    {/if}
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Criar pasta por obra ao salvar página</span></div><button type="button" aria-label="Criar pasta por obra ao salvar página" class="nox-switch" class:on={stateMap['reader.createFolderPerManga']} onclick={() => save('reader.createFolderPerManga', !stateMap['reader.createFolderPerManga'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Restaurar padrões do leitor</span></div>
-      <button class="btn btn-tonal btn-sm" onclick={() => { save('reader.mode', 'rtl'); save('reader.theme', 'black'); save('reader.brightness', 100); save('reader.contrast', 100); save('reader.grayscale', false); save('reader.invertedColors', false); onNotify('Padrões do leitor restaurados.', 'ok'); }}>Restaurar</button>
+      <button type="button" class="btn btn-tonal btn-sm" onclick={() => {
+        save('reader.mode', 'rtl');
+        save('reader.theme', 'black');
+        save('reader.brightness', 100);
+        save('reader.contrast', 100);
+        save('reader.customBrightness', false);
+        save('reader.customBrightnessValue', 0);
+        save('reader.colorFilter', false);
+        save('reader.colorFilterValue', 0);
+        save('reader.colorFilterMode', 0);
+        save('reader.grayscale', false);
+        save('reader.invertedColors', false);
+        save('reader.autoScrollSpeed', 60);
+        save('reader.hideThreshold', 'LOW');
+        resetEnhancements();
+        onNotify('Padrões do leitor restaurados.', 'ok');
+      }}>Restaurar</button>
     </div>
   </div>
 </div>
@@ -290,4 +502,5 @@
 <style>
   .set-col { display: flex; flex-direction: column; gap: 14px; }
   .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 6px; padding-left: 4px; }
+  .color-swatch { width: 32px; height: 24px; border-radius: 6px; border: 1px solid var(--outline-variant); background-image: linear-gradient(45deg, #444 25%, transparent 25%), linear-gradient(-45deg, #444 25%, transparent 25%); }
 </style>

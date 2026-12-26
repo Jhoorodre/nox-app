@@ -40,11 +40,16 @@
     'discord.showSource': false,
     'discord.idleText': 'Navegando no Project Nox',
     'discord.useCustomAssets': false,
+    'discord.username': '',
+    'discord.status': 1,
+    'discord.useChapterTitles': false,
+    'discord.showTitle': true,
   });
 
   let ipcStatus = $state<'checking' | 'available' | 'unavailable' | 'error'>('checking');
   let customMessageDraft = $state('');
   let idleTextDraft = $state('Navegando no Project Nox');
+  let usernameDraft = $state('');
   let appIdDraft = $state('');
   let avatarUrlDraft = $state('');
   let avatarUrlError = $state('');
@@ -136,6 +141,7 @@
       prefs = next;
       customMessageDraft = String(next['discord.customMessage'] || '');
       idleTextDraft = String(next['discord.idleText'] || 'Navegando no Project Nox');
+      usernameDraft = String(next['discord.username'] || '');
       appIdDraft = String(next['discord.applicationId'] || '');
       avatarUrlDraft = String(next['discord.avatarUrl'] || '');
       companionUrlDraft = String(next['discord.companionEndpointUrl'] || '');
@@ -331,6 +337,8 @@
     ['discord.showNovel', 'Mostrar leitura de Light Novels'],
     ['discord.showAppNavigation', 'Mostrar estado "Navegando"'],
     ['discord.showCover', 'Exibir capa da obra'],
+    ['discord.showTitle', 'Exibir título da obra'],
+    ['discord.useChapterTitles', 'Usar título completo do capítulo/episódio'],
     ['discord.showProgress', 'Exibir capítulo/episódio atual'],
     ['discord.showTimestamp', 'Exibir tempo decorrido'],
     ['discord.freezeTimerOnPause', 'Pausar temporizador ao pausar vídeo'],
@@ -352,6 +360,21 @@
     </label>
     <label style="font-size:13px;color:var(--text-dim)">Texto ao navegar
       <input class="nox-input" style="width:100%;margin-top:4px" bind:value={idleTextDraft} onblur={() => save('discord.idleText', idleTextDraft.trim() || 'Navegando no Project Nox')} />
+    </label>
+    <div class="pref-row" style="padding:4px 0">
+      <div class="pref-copy"><span class="pref-title">Status de presença</span></div>
+      <NoxSelect
+        value={Number(prefs['discord.status'] ?? 1)}
+        options={[
+          { value: 1, label: 'Online' },
+          { value: 0, label: 'Ausente' },
+          { value: -1, label: 'Não perturbe' },
+        ]}
+        onchange={(v) => save('discord.status', Number(v))}
+      />
+    </div>
+    <label style="font-size:13px;color:var(--text-dim)">Nome de usuário Discord exibido (opcional)
+      <input class="nox-input" style="width:100%;margin-top:4px" bind:value={usernameDraft} placeholder="@usuario" onblur={() => save('discord.username', usernameDraft.trim())} />
     </label>
     <label style="font-size:13px;color:var(--text-dim)">Application ID (avançado)
       <input class="nox-input" style="width:100%;margin-top:4px" bind:value={appIdDraft} placeholder="ID da aplicação Discord" onblur={() => save('discord.applicationId', appIdDraft.trim())} />

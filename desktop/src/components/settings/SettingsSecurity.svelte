@@ -16,6 +16,7 @@
     'security.lockAppAfterMinutes': 0,
     'security.secureScreenMode': 'INCOGNITO',
     'security.useSystemAuth': false,
+    'security.lastAppClosed': 0,
     'privacy.analytics': false,
     'privacy.crashReports': false,
     'network.redactSensitiveHeaders': true,
@@ -36,6 +37,7 @@
     prefs[key] = val;
     try {
       await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) });
+      window.dispatchEvent(new CustomEvent('nox-security-pref-changed', { detail: { key, value: val } }));
     } catch (e) {
       onNotify(typeof e === 'string' ? e : 'Erro salvando preferência de segurança.', 'err');
     }
@@ -54,7 +56,10 @@
   <div class="pref-divider"></div>
 
   <div class="pref-row">
-    <div class="pref-copy"><span class="pref-title">Proteção de tela / janela</span></div>
+    <div class="pref-copy">
+      <span class="pref-title">Proteção de tela / janela</span>
+      <span class="pref-sub">Preferência salva; no Linux (Wayland/X11) o bloqueio de captura via FLAG_SECURE não é garantido pelo compositor</span>
+    </div>
     <NoxSelect
       value={prefs['security.secureScreenMode']}
       options={[
@@ -67,7 +72,10 @@
   </div>
 
   <div class="pref-row">
-    <div class="pref-copy"><span class="pref-title">Bloquear aplicativo após inatividade</span></div>
+    <div class="pref-copy">
+      <span class="pref-title">Bloquear aplicativo após inatividade</span>
+      <span class="pref-sub">Timer local em memória no Desktop (sem timestamp persistente de fechamento Android)</span>
+    </div>
     <NoxSelect
       value={prefs['security.lockAppAfterMinutes']}
       options={[
@@ -89,7 +97,7 @@
   <div class="pref-row">
     <div class="pref-copy">
       <span class="pref-title">Autenticação do sistema ao desbloquear</span>
-      <span class="pref-sub">Usa verificação local do SO quando configurada</span>
+      <span class="pref-sub">Preferência salva; prompt biométrico nativo ainda depende de integração específica do SO</span>
     </div>
     <button type="button" aria-label="Autenticação do sistema" class="nox-switch" class:on={prefs['security.useSystemAuth']} onclick={() => save('security.useSystemAuth', !prefs['security.useSystemAuth'])}></button>
   </div>

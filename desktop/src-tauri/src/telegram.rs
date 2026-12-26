@@ -428,6 +428,28 @@ pub fn probe_tdlib(session_dir: &Path) -> TdlibProbe {
     client.probe()
 }
 
+pub const TELEGRAM_STATE_KEYS: &[&str] = &[
+    "tg.lastIndexMessageId",
+    "tg.extensionChannelsJson",
+    "tg.extensionWorksJson",
+    "tg.extensionSchemaVersion",
+    "tg.cloudHistoryJson",
+    "tg.localCloudUploadQueueJson",
+    "tg.localCloudSyncedHashesJson",
+    "tg.cloudWorkDestinationsJson",
+    "tg.cloudKnownTopicsJson",
+    "tg.autoSyncMangaIds",
+];
+
+pub fn load_persisted_state_summary(db: &crate::db::AppDb) -> Value {
+    let mut map = serde_json::Map::new();
+    for key in TELEGRAM_STATE_KEYS {
+        let raw = db.get_setting(key).ok().flatten().unwrap_or_default();
+        map.insert((*key).to_string(), Value::String(raw));
+    }
+    Value::Object(map)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,6 +5,7 @@ export type LocaleCode =
 export type NavTab = 'library' | 'updates' | 'history' | 'browse' | 'more';
 export type BrowseSubTab = 'sources' | 'extensions' | 'migrate' | 'feed';
 export type MediaTab = 'manga' | 'anime' | 'novel';
+export type ContentType = MediaTab;
 export type LayoutStyle = 'Nox' | 'Yōkai' | 'Tadami' | 'Komikku' | 'Mihon';
 export type ThemeMode = 'amoled' | 'obsidian' | 'light';
 export type NavPosition = 'bottom_floating' | 'top' | 'left' | 'right';
@@ -152,11 +153,12 @@ export interface WorkTrackerDto {
 export interface LibraryItem {
   stableId: string;
   contentType: string;
-  sourceId: number;
+  sourceId: number | string;
+  sourceIdStr?: string;
   url: string;
   title: string;
-  author?: string;
-  coverUrl?: string;
+  author?: string | null;
+  coverUrl?: string | null;
   category: string;
   favorite: boolean;
   chaptersRead: number;

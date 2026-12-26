@@ -78,6 +78,8 @@ struct AppState {
     ocr: Arc<DesktopOcrService>,
     tdlib: Arc<telegram::TdlibClient>,
     torrent: Arc<nox_core_torrent::TorrentSessionManager>,
+    http_client: reqwest::Client,
+    component_cancels: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
     in_flight_downloads: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
     update_cancel: Arc<AtomicBool>,
     data_root: PathBuf,
@@ -142,16 +144,13 @@ fn normalize_cover_for_db(raw: Option<String>, cache: &GlobalCacheManager) -> Op
     Some(c)
 }
 
-fn hydrate_cover_for_ui(raw: Option<String>, cache: &GlobalCacheManager, prefer_thumb: bool) -> Option<String> {
+fn hydrate_cover_for_ui(raw: Option<String>, prefer_thumb: bool) -> Option<String> {
     let c = raw?.trim().to_string();
     if c.is_empty() {
         return None;
     }
     if let Some(key) = extract_cover_hash(&c) {
-        if prefer_thumb && cache.ensure_thumb_for_key(key) {
-            return Some(media_proto_url("noxthumb", key));
-        }
-        return Some(media_proto_url("noxcover", key));
+        return Some(media_proto_url(if prefer_thumb { "noxthumb" } else { "noxcover" }, key));
     }
     Some(c)
 }
@@ -619,7 +618,8 @@ fn save_tracker_account(
 ) -> Result<(), String> {
     if let Some(tok) = token {
         if !tok.trim().is_empty() {
-            save_local_secret(&state.data_root, &format!("tracker_{service_id}_token"), tok.trim())?;
+            let sid = service_id.trim().to_ascii_lowercase();
+            save_local_secret(&state.data_root.join("vault"), &format!("tracker_{sid}_token"), tok.trim())?;
         }
     }
     state.db.upsert_tracker_account(&service_id, &service_name, username.trim(), true)
@@ -627,7 +627,11 @@ fn save_tracker_account(
 
 #[tauri::command]
 fn disconnect_tracker_account(state: State<'_, AppState>, service_id: String) -> Result<(), String> {
-    let _ = save_local_secret(&state.data_root, &format!("tracker_{service_id}_token"), "");
+    let sid = service_id.trim().to_ascii_lowercase();
+    let _ = save_local_secret(&state.data_root.join("vault"), &format!("tracker_{sid}_token"), "");
+    if sid == "mal" {
+        let _ = save_local_secret(&state.data_root.join("vault"), "tracker_mal_refresh", "");
+    }
     state.db.delete_tracker_account(&service_id)
 }
 
@@ -675,14 +679,31 @@ fn list_reading_history(
     content_type: Option<String>,
 ) -> Result<Vec<HistoryEntryDto>, String> {
     let mut items = state.db.list_history(content_type.as_deref())?;
-    for it in &mut items {
-        let missing = it.cover_url.as_deref().map(str::trim).unwrap_or("").is_empty();
-        if missing {
-            it.cover_url = state
-                .db
-                .lookup_cover_for_work(&it.content_type, &it.manga_url, &it.manga_title);
+    let missing_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it.cover_url.as_deref().map(str::trim).unwrap_or("").is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    if !missing_indices.is_empty() {
+        let keys: Vec<(&str, &str, &str)> = missing_indices
+            .iter()
+            .map(|&i| (items[i].content_type.as_str(), items[i].manga_url.as_str(), items[i].manga_title.as_str()))
+            .collect();
+        let cover_map = state.db.lookup_covers_for_items(&keys);
+        for i in missing_indices {
+            let k = (
+                items[i].content_type.clone(),
+                items[i].manga_url.clone(),
+                items[i].manga_title.clone(),
+            );
+            if let Some(c) = cover_map.get(&k) {
+                items[i].cover_url = Some(c.clone());
+            }
         }
-        it.cover_url = hydrate_cover_for_ui(it.cover_url.clone(), &state.cache, true);
+    }
+    for it in &mut items {
+        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), true);
     }
     Ok(items)
 }
@@ -1235,6 +1256,61 @@ async fn get_source_filters(
     call_ext(&state, &pkg_name, "get_filters", json!({ "sourceId": source_id, "mediaType": media_type })).await
 }
 
+const META_TTL_DETAILS_SEC: i64 = 21600;
+const META_TTL_CHAPTERS_SEC: i64 = 3600;
+#[allow(dead_code)]
+const META_TTL_CATALOG_SEC: i64 = 1800;
+
+async fn call_with_metadata_cache<F, Fut>(
+    state: &AppState,
+    cache_key: &str,
+    kind: &str,
+    metric_cat: &str,
+    ttl_sec: i64,
+    force_refresh: bool,
+    fetcher: F,
+) -> Result<Value, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let cached = state.db.get_metadata_cache(cache_key).ok().flatten();
+    if !force_refresh {
+        if let Some((payload, fetched_at_ms, stored_ttl)) = &cached {
+            let age_sec = (chrono::Utc::now().timestamp_millis() - *fetched_at_ms).max(0) / 1000;
+            let effective_ttl = if *stored_ttl > 0 { *stored_ttl } else { ttl_sec };
+            if age_sec <= effective_ttl {
+                if let Ok(parsed) = serde_json::from_str::<Value>(payload) {
+                    if !parsed.is_null() {
+                        state.cache.record_category_event(metric_cat, true, false, payload.len() as u64);
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
+    }
+    match fetcher().await {
+        Ok(res) => {
+            if let Ok(payload_str) = serde_json::to_string(&res) {
+                let _ = state.db.set_metadata_cache(cache_key, kind, &payload_str, ttl_sec);
+                state.cache.record_category_event(metric_cat, false, true, payload_str.len() as u64);
+            }
+            Ok(res)
+        }
+        Err(err) => {
+            if let Some((payload, _, _)) = cached {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
+                    if !parsed.is_null() {
+                        state.cache.record_category_event(metric_cat, true, true, payload.len() as u64);
+                        return Ok(parsed);
+                    }
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
 #[tauri::command]
 async fn get_manga_details(
     state: State<'_, AppState>,
@@ -1243,14 +1319,26 @@ async fn get_manga_details(
     manga_url: String,
     title: String,
     memo_json: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Value, String> {
+    let cache_key = GlobalCacheManager::hash_key(
+        "manga_details",
+        &format!("{pkg_name}\n{source_id}\n{manga_url}"),
+    );
     let mut params = json!({ "sourceId": source_id, "mangaUrl": manga_url, "title": title });
     if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
         params["memoJson"] = json!(m);
     }
-    let res = call_ext(&state, &pkg_name, "manga_details", params).await?;
-    state.cache.record_category_event("work_details", false, true, res.to_string().len() as u64);
-    Ok(res)
+    call_with_metadata_cache(
+        &state,
+        &cache_key,
+        "manga_details",
+        "work_details",
+        META_TTL_DETAILS_SEC,
+        force_refresh.unwrap_or(false),
+        || call_ext(&state, &pkg_name, "manga_details", params),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1261,14 +1349,26 @@ async fn get_chapter_list(
     manga_url: String,
     title: String,
     memo_json: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Value, String> {
+    let cache_key = GlobalCacheManager::hash_key(
+        "chapter_list",
+        &format!("{pkg_name}\n{source_id}\n{manga_url}"),
+    );
     let mut params = json!({ "sourceId": source_id, "mangaUrl": manga_url, "title": title });
     if let Some(m) = memo_json.filter(|s| !s.is_empty()) {
         params["memoJson"] = json!(m);
     }
-    let res = call_ext(&state, &pkg_name, "chapter_list", params).await?;
-    state.cache.record_category_event("chapters_episodes", false, true, res.to_string().len() as u64);
-    Ok(res)
+    call_with_metadata_cache(
+        &state,
+        &cache_key,
+        "chapter_list",
+        "chapters_episodes",
+        META_TTL_CHAPTERS_SEC,
+        force_refresh.unwrap_or(false),
+        || call_ext(&state, &pkg_name, "chapter_list", params),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1453,31 +1553,23 @@ async fn resolve_cover_url(
     }
     if let Some(key) = extract_cover_hash(clean_url) {
         if state.cache.has_key("covers", key) {
-            if use_thumb && state.cache.ensure_thumb_for_key(key) {
-                return Ok(media_proto_url("noxthumb", key));
-            }
-            return Ok(media_proto_url("noxcover", key));
+            return Ok(media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, key));
         }
         return Err("Capa em cache local não encontrada".into());
     }
     if clean_url.starts_with("data:") {
         if let Some(nox_uri) = state.cache.offload_data_uri_cover(clean_url) {
             let k = nox_uri.trim_start_matches("noxcover://");
-            if use_thumb && state.cache.ensure_thumb_for_key(k) {
-                return Ok(media_proto_url("noxthumb", k));
-            }
-            return Ok(media_proto_url("noxcover", k));
+            return Ok(media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, k));
         }
     }
     let cache_key = GlobalCacheManager::hash_key(&source_id, clean_url);
     if state.cache.has_key("covers", &cache_key) {
         state.cache.record_category_event("covers", true, false, 0);
-        if use_thumb && state.cache.ensure_thumb_for_key(&cache_key) {
-            return Ok(media_proto_url("noxthumb", &cache_key));
-        }
-        return Ok(media_proto_url("noxcover", &cache_key));
+        return Ok(media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, &cache_key));
     }
     let url_owned = clean_url.to_string();
+    let shared_http = state.http_client.clone();
     let _ = state
         .cache
         .get_or_fetch("covers", &cache_key, || {
@@ -1485,36 +1577,39 @@ async fn resolve_cover_url(
             let pkg = pkg_name.clone();
             let sid = source_id.clone();
             let u = url_owned.clone();
+            let cli = shared_http.clone();
             async move {
-                let try_direct_http = |target: String| async move {
-                    let origin = url::Url::parse(&target)
-                        .ok()
-                        .and_then(|pu| pu.host_str().map(|h| format!("{}://{h}/", pu.scheme())))
-                        .unwrap_or_default();
-                    let cli = reqwest::Client::builder()
-                        .timeout(std::time::Duration::from_secs(12))
-                        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                        .build()
-                        .map_err(|e| e.to_string())?;
-                    let mut req = cli.get(&target).header("Accept", "image/avif,image/webp,image/png,image/*,*/*;q=0.8");
-                    if !origin.is_empty() {
-                        req = req.header("Referer", origin);
+                let try_direct_http = |target: String| {
+                    let cli = cli.clone();
+                    async move {
+                        let origin = url::Url::parse(&target)
+                            .ok()
+                            .and_then(|pu| pu.host_str().map(|h| format!("{}://{h}/", pu.scheme())))
+                            .unwrap_or_default();
+                        let mut req = cli
+                            .get(&target)
+                            .timeout(std::time::Duration::from_secs(12))
+                            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                            .header("Accept", "image/avif,image/webp,image/png,image/*,*/*;q=0.8");
+                        if !origin.is_empty() {
+                            req = req.header("Referer", origin);
+                        }
+                        let resp = req.send().await.map_err(|e| e.to_string())?;
+                        if !resp.status().is_success() {
+                            return Err(format!("HTTP {}", resp.status()));
+                        }
+                        let mime = resp
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("image/jpeg")
+                            .split(';')
+                            .next()
+                            .unwrap_or("image/jpeg")
+                            .to_string();
+                        let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                        Ok(CachedBlob { mime, bytes })
                     }
-                    let resp = req.send().await.map_err(|e| e.to_string())?;
-                    if !resp.status().is_success() {
-                        return Err(format!("HTTP {}", resp.status()));
-                    }
-                    let mime = resp
-                        .headers()
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("image/jpeg")
-                        .split(';')
-                        .next()
-                        .unwrap_or("image/jpeg")
-                        .to_string();
-                    let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-                    Ok(CachedBlob { mime, bytes })
                 };
 
                 if pkg.is_empty() || pkg.starts_with("novel:") || sid == "novel" {
@@ -1539,10 +1634,7 @@ async fn resolve_cover_url(
             }
         })
         .await?;
-    if use_thumb && state.cache.ensure_thumb_for_key(&cache_key) {
-        return Ok(media_proto_url("noxthumb", &cache_key));
-    }
-    Ok(media_proto_url("noxcover", &cache_key))
+    Ok(media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, &cache_key))
 }
 
 #[tauri::command]
@@ -1826,21 +1918,56 @@ async fn anime_latest(state: State<'_, AppState>, pkg_name: String, source_id: S
 }
 
 #[tauri::command]
-async fn anime_details(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
-    let res = call_ext(&state, &pkg_name, "anime_details", json!({ "sourceId": source_id, "url": url })).await?;
-    state.cache.record_category_event("work_details", false, true, res.to_string().len() as u64);
-    Ok(res)
+async fn anime_details(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    url: String,
+    force_refresh: Option<bool>,
+) -> Result<Value, String> {
+    let cache_key = GlobalCacheManager::hash_key(
+        "anime_details",
+        &format!("{pkg_name}\n{source_id}\n{url}"),
+    );
+    call_with_metadata_cache(
+        &state,
+        &cache_key,
+        "anime_details",
+        "work_details",
+        META_TTL_DETAILS_SEC,
+        force_refresh.unwrap_or(false),
+        || call_ext(&state, &pkg_name, "anime_details", json!({ "sourceId": source_id, "url": url })),
+    )
+    .await
 }
 
 #[tauri::command]
-async fn anime_episodes(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
-    let res = call_ext(&state, &pkg_name, "anime_episodes", json!({ "sourceId": source_id, "url": url })).await?;
-    state.cache.record_category_event("chapters_episodes", false, true, res.to_string().len() as u64);
-    Ok(res)
+async fn anime_episodes(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    url: String,
+    force_refresh: Option<bool>,
+) -> Result<Value, String> {
+    let cache_key = GlobalCacheManager::hash_key(
+        "anime_episodes",
+        &format!("{pkg_name}\n{source_id}\n{url}"),
+    );
+    call_with_metadata_cache(
+        &state,
+        &cache_key,
+        "anime_episodes",
+        "chapters_episodes",
+        META_TTL_CHAPTERS_SEC,
+        force_refresh.unwrap_or(false),
+        || call_ext(&state, &pkg_name, "anime_episodes", json!({ "sourceId": source_id, "url": url })),
+    )
+    .await
 }
 
 #[tauri::command]
 async fn anime_videos(state: State<'_, AppState>, pkg_name: String, source_id: String, url: String) -> Result<Value, String> {
+    // Never cache anime_videos: signed stream URLs expire quickly.
     let res = call_ext(&state, &pkg_name, "anime_videos", json!({ "sourceId": source_id, "url": url })).await?;
     state.cache.record_category_event("video_links", false, true, res.to_string().len() as u64);
     Ok(res)
@@ -1891,17 +2018,29 @@ async fn novel_details(
     plugin_url: String,
     url: String,
     path: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Value, String> {
-    let res = state
-        .bridge
-        .call_rpc(
-            "__novel_rhino__",
-            "novel_details",
-            json!({ "pluginUrl": plugin_url, "url": url, "path": path.unwrap_or_default() }),
-        )
-        .await?;
-    state.cache.record_category_event("work_details", false, true, res.to_string().len() as u64);
-    Ok(res)
+    let path_str = path.unwrap_or_default();
+    let cache_key = GlobalCacheManager::hash_key(
+        "novel_details",
+        &format!("{plugin_url}\n{url}\n{path_str}"),
+    );
+    call_with_metadata_cache(
+        &state,
+        &cache_key,
+        "novel_details",
+        "work_details",
+        META_TTL_DETAILS_SEC,
+        force_refresh.unwrap_or(false),
+        || {
+            state.bridge.call_rpc(
+                "__novel_rhino__",
+                "novel_details",
+                json!({ "pluginUrl": plugin_url, "url": url, "path": path_str }),
+            )
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2173,19 +2312,68 @@ async fn test_sandbox_sentinel(
 
 // --- Marco 3: Library, External Repos (Ponto 7), Local Folder, Player, OCR/Trans, Sync, Integrations, Auto-Update ---
 
-#[tauri::command]
-fn list_library(state: State<'_, AppState>, content_type: Option<String>) -> Result<Vec<LibraryItemDto>, String> {
-    let mut items = state.db.list_library_items(content_type.as_deref())?;
-    for it in &mut items {
-        let missing = it.cover_url.as_deref().map(str::trim).unwrap_or("").is_empty();
-        if missing {
-            it.cover_url = state
-                .db
-                .lookup_cover_for_work(&it.content_type, &it.url, &it.title);
+fn list_library_inner(state: &AppState, content_type: Option<&str>) -> Result<Vec<LibraryItemDto>, String> {
+    let mut items = state.db.list_library_items(content_type)?;
+    let missing_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it.cover_url.as_deref().map(str::trim).unwrap_or("").is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    if !missing_indices.is_empty() {
+        let keys: Vec<(&str, &str, &str)> = missing_indices
+            .iter()
+            .map(|&i| (items[i].content_type.as_str(), items[i].url.as_str(), items[i].title.as_str()))
+            .collect();
+        let cover_map = state.db.lookup_covers_for_items(&keys);
+        for i in missing_indices {
+            let k = (
+                items[i].content_type.clone(),
+                items[i].url.clone(),
+                items[i].title.clone(),
+            );
+            if let Some(c) = cover_map.get(&k) {
+                items[i].cover_url = Some(c.clone());
+            }
         }
-        it.cover_url = hydrate_cover_for_ui(it.cover_url.clone(), &state.cache, true);
+    }
+    for it in &mut items {
+        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), true);
     }
     Ok(items)
+}
+
+#[tauri::command]
+fn list_library(state: State<'_, AppState>, content_type: Option<String>) -> Result<Vec<LibraryItemDto>, String> {
+    list_library_inner(&state, content_type.as_deref())
+}
+
+#[tauri::command]
+fn bootstrap_app_state(state: State<'_, AppState>) -> Result<Value, String> {
+    let settings = state.db.get_all_settings()?;
+    let library = list_library_inner(&state, None)?;
+    let extensions = state.db.list_extensions_by_media(None)?;
+    let repos = state.db.list_repos(None)?;
+    Ok(json!({
+        "settings": settings,
+        "library": library,
+        "extensions": extensions,
+        "repos": repos,
+    }))
+}
+
+#[tauri::command]
+async fn cancel_bridge_request(
+    state: State<'_, AppState>,
+    method: Option<String>,
+    tag: Option<String>,
+) -> Result<usize, String> {
+    let _ = tag;
+    let method_filter = method
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    Ok(state.bridge.cancel_active_requests(method_filter).await)
 }
 
 #[tauri::command]
@@ -2203,7 +2391,7 @@ fn find_library_duplicates(
     let mut groups = state.db.find_library_duplicates(content_type.as_deref())?;
     for g in &mut groups {
         for it in &mut g.items {
-            it.cover_url = hydrate_cover_for_ui(it.cover_url.clone(), &state.cache, true);
+            it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), true);
         }
     }
     Ok(groups)
@@ -2627,12 +2815,10 @@ async fn download_and_apply_update(
     } else {
         manifest_url
     };
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = &state.http_client;
     let resp = client
         .get(&url)
+        .timeout(std::time::Duration::from_secs(120))
         .send()
         .await
         .map_err(|e| format!("Falha de rede verificando atualização: {e}"))?;
@@ -2651,6 +2837,7 @@ async fn download_and_apply_update(
     let asset = check.asset.ok_or("Sem pacote compatível para esta plataforma")?;
     let mut bin_resp = client
         .get(&asset.url)
+        .timeout(std::time::Duration::from_secs(120))
         .send()
         .await
         .map_err(|e| format!("Falha baixando atualização: {e}"))?;
@@ -2748,6 +2935,7 @@ fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> R
 
 #[tauri::command]
 fn telegram_status(state: State<'_, AppState>) -> crate::telegram::TdlibProbe {
+    let _ = crate::telegram::load_persisted_state_summary(&state.db);
     state.tdlib.probe()
 }
 
@@ -3023,12 +3211,31 @@ fn components_list(state: State<'_, AppState>) -> Vec<components::ComponentStatu
 }
 
 #[tauri::command]
+fn list_optional_components(state: State<'_, AppState>) -> Vec<components::ComponentStatusDto> {
+    components_list(state)
+}
+
+#[tauri::command]
+fn components_cancel(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let map = state
+        .component_cancels
+        .lock()
+        .map_err(|_| "Lock de cancelamento corrompido")?;
+    if let Some(flag) = map.get(&id) {
+        flag.store(true, Ordering::SeqCst);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
 fn components_set_declined(state: State<'_, AppState>, id: String, declined: bool) -> Result<(), String> {
     components::set_component_declined_once(&state.data_root, &id, declined)
 }
 
 #[tauri::command]
 async fn components_install_or_resume(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<components::ComponentStatusDto, String> {
@@ -3036,9 +3243,40 @@ async fn components_install_or_resume(
         .into_iter()
         .find(|c| c.id == id)
         .ok_or_else(|| format!("Componente desconhecido: {id}"))?;
-    let cancel = state.update_cancel.clone();
-    cancel.store(false, Ordering::SeqCst);
-    components::install_or_resume_component(&state.data_root, &spec, cancel).await
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = state
+            .component_cancels
+            .lock()
+            .map_err(|_| "Lock de cancelamento corrompido")?;
+        map.insert(id.clone(), cancel.clone());
+    }
+    struct CancelGuard {
+        map: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
+        id: String,
+    }
+    impl Drop for CancelGuard {
+        fn drop(&mut self) {
+            if let Ok(mut map) = self.map.lock() {
+                map.remove(&self.id);
+            }
+        }
+    }
+    let _guard = CancelGuard {
+        map: state.component_cancels.clone(),
+        id: id.clone(),
+    };
+    let app_for_evt = app.clone();
+    let on_progress = move |evt: components::ComponentProgressEvent| {
+        let _ = app_for_evt.emit("component-progress", &evt);
+    };
+    components::install_or_resume_component_with_progress(
+        &state.data_root,
+        &spec,
+        cancel,
+        Some(&on_progress),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3174,11 +3412,13 @@ async fn nox_sync_execute_sync(
 
 #[tauri::command]
 async fn check_for_updates(state: State<'_, AppState>, manifest_url: String, allow_prerelease: bool) -> Result<UpdateCheckResult, String> {
-    let client = reqwest::Client::builder()
+    let resp = state
+        .http_client
+        .get(&manifest_url)
         .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client.get(&manifest_url).send().await.map_err(|e| format!("Falha de rede verificando atualização: {e}"))?;
+        .send()
+        .await
+        .map_err(|e| format!("Falha de rede verificando atualização: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("Servidor de atualização retornou HTTP {}", resp.status()));
     }
@@ -3191,13 +3431,11 @@ async fn check_for_updates(state: State<'_, AppState>, manifest_url: String, all
 #[tauri::command]
 async fn check_official_updates(state: State<'_, AppState>, channel: Option<String>) -> Result<Value, String> {
     let allow_pre = matches!(channel.as_deref(), Some("preview") | Some("beta") | Some("prerelease"));
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .user_agent("ProjectNox-Desktop/0.4.1")
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
+    let resp = state
+        .http_client
         .get("https://api.github.com/repos/ProjectNox-org/project-nox-app/releases?per_page=10")
+        .timeout(std::time::Duration::from_secs(12))
+        .header("User-Agent", "ProjectNox-Desktop/0.4.1")
         .send()
         .await
         .map_err(|e| format!("Não foi possível verificar atualizações agora: {e}"))?;
@@ -3230,17 +3468,30 @@ async fn check_official_updates(state: State<'_, AppState>, channel: Option<Stri
         (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
     };
     let has_update = parse_v(clean_tag) > parse_v(cur);
+    let skipped_ver = state
+        .db
+        .get_setting("update.skippedVersion")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<String>(&raw).ok().or(Some(raw)))
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .unwrap_or_default();
+    let is_skipped = has_update && !skipped_ver.is_empty() && (skipped_ver == tag || skipped_ver == clean_tag);
     let assets = rel.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let target_hint = if cfg!(target_os = "windows") { ".exe" } else { ".AppImage" };
     let matching_asset = assets.iter().find(|a| {
         a.get("name").and_then(|v| v.as_str()).map(|n| n.ends_with(target_hint)).unwrap_or(false)
     });
     Ok(json!({
-        "updateAvailable": has_update,
+        "updateAvailable": has_update && !is_skipped,
+        "skipped": is_skipped,
+        "skippedVersion": skipped_ver,
         "currentVersion": cur,
         "latestVersion": tag,
         "channel": if allow_pre { "preview" } else { "stable" },
-        "status": if has_update {
+        "status": if is_skipped {
+            format!("Versão {tag} ignorada (redefina em Configurações).")
+        } else if has_update {
             format!("Nova versão disponível: {tag}")
         } else {
             format!("Você já está na versão mais recente (v{cur}).")
@@ -3315,6 +3566,7 @@ fn storage_complete_onboarding(
         cfg.save_as_cbz = cbz;
     }
     crate::storage::save_config(&state.data_root, &cfg)?;
+    let _ = state.db.set_setting("storage.onboardingDone", "true");
     Ok(crate::storage::get_status(&state.data_root))
 }
 
@@ -3348,6 +3600,7 @@ fn storage_restore_defaults(state: State<'_, AppState>) -> Result<crate::storage
     cfg.downloads_override_dir = None;
     cfg.onboarding_done = true;
     crate::storage::save_config(&state.data_root, &cfg)?;
+    let _ = state.db.set_setting("storage.onboardingDone", "true");
     Ok(crate::storage::get_status(&state.data_root))
 }
 
@@ -3968,6 +4221,15 @@ pub fn run() {
     let tdlib = Arc::new(telegram::TdlibClient::new(data_root.join("tdlib_session")));
     let torrent = Arc::new(nox_core_torrent::TorrentSessionManager::new(data_root.join("torrent_cache")));
     let torrent_for_exit = torrent.clone();
+    let http_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_keepalive(std::time::Duration::from_secs(60))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let component_cancels = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let in_flight_downloads = Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new()));
     let update_cancel = Arc::new(AtomicBool::new(false));
     let mpv_for_proto = mpv.clone();
@@ -4064,7 +4326,7 @@ pub fn run() {
         })
         .register_uri_scheme_protocol("noxthumb", move |_ctx, req| {
             let key = extract_proto_key(req.uri());
-            if let Some(blob) = cache_for_thumbs.get_sync("thumbs", &key).or_else(|| cache_for_thumbs.get_sync("covers", &key)) {
+            if let Some(blob) = cache_for_thumbs.get_or_make_thumb_sync(&key) {
                 return tauri::http::Response::builder()
                     .status(200)
                     .header("Content-Type", blob.mime)
@@ -4105,6 +4367,8 @@ pub fn run() {
             ocr,
             tdlib,
             torrent,
+            http_client,
+            component_cancels,
             in_flight_downloads,
             update_cancel,
             data_root,
@@ -4205,6 +4469,8 @@ pub fn run() {
             mpv_diagnostics,
             export_sanitized_diagnostics,
             components_list,
+            list_optional_components,
+            components_cancel,
             components_set_declined,
             components_install_or_resume,
             components_repair,
@@ -4253,6 +4519,8 @@ pub fn run() {
             get_all_app_settings,
             get_app_setting,
             set_app_setting,
+            bootstrap_app_state,
+            cancel_bridge_request,
             storage_get_status,
             storage_pick_folder,
             storage_complete_onboarding,

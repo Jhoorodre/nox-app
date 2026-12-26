@@ -65,6 +65,37 @@
   let showPageNumberPref = $state(true);
   let mouseWheelStep = $state(120);
   let showTranslationsPref = $state(true);
+  let customBrightness = $state(false);
+  let customBrightnessValue = $state(0);
+  let colorFilter = $state(false);
+  let colorFilterValue = $state(0);
+  let colorFilterMode = $state(0);
+  let levelsWhitePoint = $state(0);
+  let levelsMidtoneGamma = $state(0);
+  let levelsBlackPoint = $state(0);
+  let imageSharpening = $state(0);
+  let imageDenoise = $state(0);
+  let imageAdaptiveBinarization = $state(0);
+  let verticalNavigator = $state<string[]>(['rtl', 'ltr', 'vertical_paged', 'webtoon', 'double_page']);
+  let seekbarPos = $state<'VERTICAL_RIGHT' | 'HORIZONTAL_BOTTOM'>('VERTICAL_RIGHT');
+  let verticalNavOnLeft = $state(false);
+  let verticalNavHeight = $state(100);
+  let autoScrollSpeed = $state(60);
+  let autoScrolling = $state(false);
+  let hideThreshold = $state<'HIGHEST' | 'HIGH' | 'LOW' | 'LOWEST'>('LOW');
+  let longTap = $state(true);
+  let volumeKeys = $state(false);
+  let volumeKeysInverted = $state(false);
+  let pagerNavMode = $state('default');
+  let webtoonNavMode = $state('default');
+  let pagerTapInvert = $state('NONE');
+  let webtoonTapInvert = $state('NONE');
+  let navOverlayNewUser = $state(true);
+  let navOverlayOnStart = $state(false);
+  let navOverlaySeen = $state(false);
+  let navOverlayVisible = $state(false);
+  let reducedImageCache = $state(false);
+  let lowConcurrency = $state(false);
   let hudVisible = $state(true);
   let settingsOpen = $state(false);
   const TARGET_LANGUAGES = [
@@ -260,15 +291,189 @@
   let clickStartY = 0;
   let clickStartTime = 0;
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  let clickToggleTimer: ReturnType<typeof setTimeout> | null = null;
+  let longTapTimer: ReturnType<typeof setTimeout> | null = null;
+  let navOverlayTimer: ReturnType<typeof setTimeout> | null = null;
+  let longTapTriggered = false;
+  let autoScrollRaf = 0;
+  let autoScrollLastMs = 0;
+  let lastScrollTop = 0;
+  let scrollDeltaAcc = 0;
+  let navOverlayEvaluated = false;
+
+  $effect(() => {
+    return () => {
+      if (hideTimer) clearTimeout(hideTimer);
+      if (clickToggleTimer) clearTimeout(clickToggleTimer);
+      if (longTapTimer) clearTimeout(longTapTimer);
+      if (navOverlayTimer) clearTimeout(navOverlayTimer);
+      if (autoScrollRaf) cancelAnimationFrame(autoScrollRaf);
+    };
+  });
+
+  const COLOR_BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'lighten', 'darken'] as const;
+  const HIDE_THRESHOLD_PX: Record<string, number> = { HIGHEST: 5, HIGH: 13, LOW: 31, LOWEST: 47 };
 
   const isContinuous = $derived(mode === 'webtoon' || mode === 'vertical_paged');
-  const activeFilter = $derived(
-    brightness === 100 && contrast === 100 && saturate === 100 && !grayscale && !invertedColors
-      ? ''
-      : `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`
-          + (grayscale ? ' grayscale(100%)' : '')
-          + (invertedColors ? ' invert(100%)' : '')
+  const activeNavMode = $derived(isContinuous ? webtoonNavMode : pagerNavMode);
+  const activeTapInvert = $derived(isContinuous ? webtoonTapInvert : pagerTapInvert);
+  const showVerticalNav = $derived(
+    seekbarPos === 'VERTICAL_RIGHT'
+    && Array.isArray(verticalNavigator)
+    && verticalNavigator.includes(mode)
+    && pages.length > 1
   );
+  const readerStageBg = $derived(
+    readerBgTheme === 'white' ? '#ffffff'
+    : readerBgTheme === 'gray' ? '#202124'
+    : readerBgTheme === 'auto' ? 'var(--bg, #000000)'
+    : '#000000'
+  );
+  const hasSvgEnhancement = $derived(
+    levelsWhitePoint !== 0
+    || levelsMidtoneGamma !== 0
+    || levelsBlackPoint !== 0
+    || imageSharpening !== 0
+    || imageDenoise !== 0
+    || imageAdaptiveBinarization !== 0
+  );
+  const needsTransferLut = $derived(
+    levelsWhitePoint !== 0
+    || levelsMidtoneGamma !== 0
+    || levelsBlackPoint !== 0
+    || imageAdaptiveBinarization !== 0
+  );
+  const transferTableValues = $derived.by(() => {
+    if (!needsTransferLut) return '0 1';
+    const b = Math.min(0.48, Math.max(0, (levelsBlackPoint / 100) * 0.48));
+    const w = Math.max(b + 0.04, 1 - (levelsWhitePoint / 100) * 0.48);
+    const gamma = Math.pow(2, -Math.max(-100, Math.min(100, levelsMidtoneGamma)) / 100);
+    const bin = Math.max(0, Math.min(100, imageAdaptiveBinarization)) / 100;
+    const steep = 1 + bin * 22;
+    const sig0 = 1 / (1 + Math.exp(steep * 0.52));
+    const sig1 = 1 / (1 + Math.exp(-steep * 0.48));
+    const samples = 65;
+    const vals: string[] = [];
+    for (let i = 0; i < samples; i++) {
+      const x = i / (samples - 1);
+      let v = Math.max(0, Math.min(1, (x - b) / (w - b)));
+      if (levelsMidtoneGamma !== 0) v = Math.pow(v, gamma);
+      if (bin > 0) {
+        const s = (1 / (1 + Math.exp(-steep * (v - 0.52))) - sig0) / Math.max(1e-5, sig1 - sig0);
+        v = v * (1 - bin) + Math.max(0, Math.min(1, s)) * bin;
+      }
+      vals.push(v.toFixed(4));
+    }
+    return vals.join(' ');
+  });
+  const sharpenKernel = $derived.by(() => {
+    const s = (Math.max(0, Math.min(100, imageSharpening)) / 100) * 1.1;
+    const c = 1 + 4 * s;
+    const n = (-s).toFixed(3);
+    return `0 ${n} 0 ${n} ${c.toFixed(3)} ${n} 0 ${n} 0`;
+  });
+  const denoiseStd = $derived(((Math.max(0, Math.min(100, imageDenoise)) / 100) * 1.4).toFixed(3));
+  const binSaturate = $derived(Math.max(0, 1 - Math.max(0, Math.min(100, imageAdaptiveBinarization)) / 100).toFixed(3));
+  const customBrightBoost = $derived(
+    customBrightness && customBrightnessValue > 0 ? 1 + customBrightnessValue * 0.005 : 1
+  );
+  const customDimOpacity = $derived(
+    customBrightness && customBrightnessValue < 0
+      ? Math.min(0.75, Math.abs(customBrightnessValue) / 100)
+      : 0
+  );
+  const colorFilterOverlayStyle = $derived.by(() => {
+    if (!colorFilter) return '';
+    const v = colorFilterValue >>> 0;
+    const a = (v >>> 24) & 0xff;
+    if (a === 0) return '';
+    const r = (v >>> 16) & 0xff;
+    const g = (v >>> 8) & 0xff;
+    const b = v & 0xff;
+    const blend = COLOR_BLEND_MODES[Math.max(0, Math.min(COLOR_BLEND_MODES.length - 1, colorFilterMode))] || 'normal';
+    return `background: rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)}); mix-blend-mode: ${blend};`;
+  });
+  const activeFilter = $derived.by(() => {
+    const effBright = Math.round(brightness * customBrightBoost);
+    const parts: string[] = [];
+    if (effBright !== 100 || contrast !== 100 || saturate !== 100) {
+      parts.push(`brightness(${effBright}%) contrast(${contrast}%) saturate(${saturate}%)`);
+    }
+    if (grayscale) parts.push('grayscale(100%)');
+    if (invertedColors) parts.push('invert(100%)');
+    if (hasSvgEnhancement) parts.push('url(#nox-reader-enhancements)');
+    return parts.join(' ');
+  });
+
+  function trimImageCache() {
+    const maxSize = reducedImageCache ? 12 : 42;
+    const keepSize = reducedImageCache ? 8 : 36;
+    if (imgCache.size > maxSize) {
+      const keys = Array.from(imgCache.keys()).sort((a, b) => Math.abs(b - currentIndex) - Math.abs(a - currentIndex));
+      for (const k of keys.slice(0, keys.length - keepSize)) {
+        imgCache.delete(k);
+      }
+    }
+  }
+
+  function applyReaderPref(key: string, value: any) {
+    if (key === 'reader.brightness') brightness = Number(value);
+    else if (key === 'reader.contrast') contrast = Number(value);
+    else if (key === 'reader.grayscale') grayscale = Boolean(value);
+    else if (key === 'reader.invertedColors') invertedColors = Boolean(value);
+    else if (key === 'reader.theme') readerBgTheme = String(value);
+    else if (key === 'reader.webtoonSidePadding') webtoonSidePad = Math.max(0, Math.min(25, Number(value) || 0));
+    else if (key === 'reader.showPageNumber') showPageNumberPref = Boolean(value);
+    else if (key === 'reader.mouseWheelStep') mouseWheelStep = Math.max(40, Number(value) || 120);
+    else if (key === 'reader.showTranslations') showTranslationsPref = Boolean(value);
+    else if (key === 'reader.customBrightness') customBrightness = Boolean(value);
+    else if (key === 'reader.customBrightnessValue') customBrightnessValue = Math.max(-75, Math.min(100, Number(value) || 0));
+    else if (key === 'reader.colorFilter') colorFilter = Boolean(value);
+    else if (key === 'reader.colorFilterValue') colorFilterValue = Number(value) | 0;
+    else if (key === 'reader.colorFilterMode') colorFilterMode = Math.max(0, Math.min(5, Number(value) || 0));
+    else if (key === 'reader.levelsWhitePoint') levelsWhitePoint = Math.max(0, Math.min(100, Number(value) || 0));
+    else if (key === 'reader.levelsMidtoneGamma') levelsMidtoneGamma = Math.max(-100, Math.min(100, Number(value) || 0));
+    else if (key === 'reader.levelsBlackPoint') levelsBlackPoint = Math.max(0, Math.min(100, Number(value) || 0));
+    else if (key === 'reader.imageSharpening') imageSharpening = Math.max(0, Math.min(100, Number(value) || 0));
+    else if (key === 'reader.imageDenoise') imageDenoise = Math.max(0, Math.min(100, Number(value) || 0));
+    else if (key === 'reader.imageAdaptiveBinarization') imageAdaptiveBinarization = Math.max(0, Math.min(100, Number(value) || 0));
+    else if (key === 'reader.verticalNavigator' && Array.isArray(value)) verticalNavigator = value.map(String);
+    else if (key === 'reader.seekbarPos') seekbarPos = value === 'HORIZONTAL_BOTTOM' ? 'HORIZONTAL_BOTTOM' : 'VERTICAL_RIGHT';
+    else if (key === 'reader.verticalNavOnLeft') verticalNavOnLeft = Boolean(value);
+    else if (key === 'reader.verticalNavHeight') verticalNavHeight = Math.max(40, Math.min(100, Number(value) || 100));
+    else if (key === 'reader.autoScrollSpeed') autoScrollSpeed = Math.max(20, Math.min(180, Number(value) || 60));
+    else if (key === 'reader.hideThreshold') {
+      const upper = String(value || 'LOW').toUpperCase();
+      if (upper === 'HIGHEST' || upper === 'HIGH' || upper === 'LOW' || upper === 'LOWEST') hideThreshold = upper;
+    } else if (key === 'reader.longTap') longTap = Boolean(value);
+    else if (key === 'reader.volumeKeys') volumeKeys = Boolean(value);
+    else if (key === 'reader.volumeKeysInverted') volumeKeysInverted = Boolean(value);
+    else if (key === 'reader.pagerNavMode') pagerNavMode = String(value || 'default');
+    else if (key === 'reader.webtoonNavMode') webtoonNavMode = String(value || 'default');
+    else if (key === 'reader.pagerTapInvert') pagerTapInvert = String(value || 'NONE').toUpperCase();
+    else if (key === 'reader.webtoonTapInvert') webtoonTapInvert = String(value || 'NONE').toUpperCase();
+    else if (key === 'reader.navOverlayNewUser') navOverlayNewUser = Boolean(value);
+    else if (key === 'reader.navOverlayOnStart') navOverlayOnStart = Boolean(value);
+    else if (key === 'reader.navOverlaySeen') navOverlaySeen = Boolean(value);
+  }
+
+  function saveReaderPref(key: string, value: any) {
+    applyReaderPref(key, value);
+    invoke('set_app_setting', { key, valueJson: JSON.stringify(value) }).catch(() => {});
+    window.dispatchEvent(new CustomEvent('nox-reader-pref-changed', { detail: { key, value } }));
+  }
+
+  function showNavOverlayBriefly(markSeen = false) {
+    navOverlayVisible = true;
+    if (navOverlayTimer) clearTimeout(navOverlayTimer);
+    navOverlayTimer = setTimeout(() => {
+      navOverlayVisible = false;
+      navOverlayTimer = null;
+    }, 2600);
+    if (markSeen && !navOverlaySeen) {
+      saveReaderPref('reader.navOverlaySeen', true);
+    }
+  }
 
   function applyTranslationPref(key: string, value: any) {
     if (key === 'tr.translateToLanguage') ocrTargetLang = String(value);
@@ -298,15 +503,26 @@
   $effect(() => {
     invoke<Record<string, string>>('get_all_app_settings')
       .then((all) => {
-        try { if (all['reader.brightness'] !== undefined) brightness = Number(JSON.parse(all['reader.brightness'])); } catch {}
-        try { if (all['reader.contrast'] !== undefined) contrast = Number(JSON.parse(all['reader.contrast'])); } catch {}
-        try { if (all['reader.grayscale'] !== undefined) grayscale = Boolean(JSON.parse(all['reader.grayscale'])); } catch {}
-        try { if (all['reader.invertedColors'] !== undefined) invertedColors = Boolean(JSON.parse(all['reader.invertedColors'])); } catch {}
-        try { if (all['reader.theme'] !== undefined) readerBgTheme = String(JSON.parse(all['reader.theme'])); } catch {}
-        try { if (all['reader.webtoonSidePadding'] !== undefined) webtoonSidePad = Number(JSON.parse(all['reader.webtoonSidePadding'])); } catch {}
-        try { if (all['reader.showPageNumber'] !== undefined) showPageNumberPref = Boolean(JSON.parse(all['reader.showPageNumber'])); } catch {}
-        try { if (all['reader.mouseWheelStep'] !== undefined) mouseWheelStep = Math.max(40, Number(JSON.parse(all['reader.mouseWheelStep'])) || 120); } catch {}
-        try { if (all['reader.showTranslations'] !== undefined) showTranslationsPref = Boolean(JSON.parse(all['reader.showTranslations'])); } catch {}
+        const readerKeys = [
+          'reader.brightness', 'reader.contrast', 'reader.grayscale', 'reader.invertedColors',
+          'reader.theme', 'reader.webtoonSidePadding', 'reader.showPageNumber', 'reader.mouseWheelStep',
+          'reader.showTranslations', 'reader.customBrightness', 'reader.customBrightnessValue',
+          'reader.colorFilter', 'reader.colorFilterValue', 'reader.colorFilterMode',
+          'reader.levelsWhitePoint', 'reader.levelsMidtoneGamma', 'reader.levelsBlackPoint',
+          'reader.imageSharpening', 'reader.imageDenoise', 'reader.imageAdaptiveBinarization',
+          'reader.verticalNavigator', 'reader.seekbarPos', 'reader.verticalNavOnLeft', 'reader.verticalNavHeight',
+          'reader.autoScrollSpeed', 'reader.hideThreshold', 'reader.longTap',
+          'reader.volumeKeys', 'reader.volumeKeysInverted',
+          'reader.pagerNavMode', 'reader.webtoonNavMode', 'reader.pagerTapInvert', 'reader.webtoonTapInvert',
+          'reader.navOverlayNewUser', 'reader.navOverlayOnStart', 'reader.navOverlaySeen',
+        ];
+        for (const k of readerKeys) {
+          if (all[k] !== undefined) {
+            try { applyReaderPref(k, JSON.parse(all[k])); } catch {}
+          }
+        }
+        try { if (all['perf.reducedImageCache'] !== undefined) reducedImageCache = Boolean(JSON.parse(all['perf.reducedImageCache'])); } catch {}
+        try { if (all['perf.lowConcurrency'] !== undefined) lowConcurrency = Boolean(JSON.parse(all['perf.lowConcurrency'])); } catch {}
         try {
           if (all['reader.imageScaleType'] !== undefined) {
             const st = String(JSON.parse(all['reader.imageScaleType']));
@@ -316,6 +532,12 @@
             else if (st === 'original') fit = 'original';
           }
         } catch {}
+        if (!navOverlayEvaluated) {
+          navOverlayEvaluated = true;
+          const hasExplicitZone = activeNavMode !== 'default' && activeNavMode !== 'disabled';
+          if (navOverlayOnStart) showNavOverlayBriefly(false);
+          else if (navOverlayNewUser && !navOverlaySeen && hasExplicitZone) showNavOverlayBriefly(true);
+        }
         const trKeys = [
           'tr.translateToLanguage',
           'tr.translateFromLanguage',
@@ -345,25 +567,52 @@
       .catch(() => {});
     const onReaderPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
-      if (key === 'reader.brightness') brightness = Number(value);
-      else if (key === 'reader.contrast') contrast = Number(value);
-      else if (key === 'reader.grayscale') grayscale = Boolean(value);
-      else if (key === 'reader.invertedColors') invertedColors = Boolean(value);
-      else if (key === 'reader.theme') readerBgTheme = String(value);
-      else if (key === 'reader.webtoonSidePadding') webtoonSidePad = Number(value);
-      else if (key === 'reader.showPageNumber') showPageNumberPref = Boolean(value);
-      else if (key === 'reader.mouseWheelStep') mouseWheelStep = Math.max(40, Number(value) || 120);
-      else if (key === 'reader.showTranslations') showTranslationsPref = Boolean(value);
+      if (typeof key === 'string') applyReaderPref(key, value);
+    };
+    const onPerfPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'perf.reducedImageCache') { reducedImageCache = Boolean(value); trimImageCache(); }
+      else if (key === 'perf.lowConcurrency') lowConcurrency = Boolean(value);
     };
     const onTrPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
       if (typeof key === 'string') applyTranslationPref(key, value);
     };
     window.addEventListener('nox-reader-pref-changed', onReaderPref);
+    window.addEventListener('nox-perf-changed', onPerfPref);
+    window.addEventListener('nox-appearance-pref-changed', onPerfPref);
     window.addEventListener('nox-translation-pref-changed', onTrPref);
     return () => {
       window.removeEventListener('nox-reader-pref-changed', onReaderPref);
+      window.removeEventListener('nox-perf-changed', onPerfPref);
+      window.removeEventListener('nox-appearance-pref-changed', onPerfPref);
       window.removeEventListener('nox-translation-pref-changed', onTrPref);
+    };
+  });
+
+  // Smooth continuous auto-scroll loop honoring `reader.autoScrollSpeed`
+  $effect(() => {
+    if (!autoScrolling || !isContinuous || !scrollEl) {
+      if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
+      return;
+    }
+    autoScrollLastMs = performance.now();
+    const tick = (now: number) => {
+      if (!autoScrolling || !scrollEl) { autoScrollRaf = 0; return; }
+      const dt = Math.min(0.1, Math.max(0, (now - autoScrollLastMs) / 1000));
+      autoScrollLastMs = now;
+      const maxTop = scrollEl.scrollHeight - scrollEl.clientHeight;
+      if (scrollEl.scrollTop >= maxTop - 1) {
+        autoScrolling = false;
+        autoScrollRaf = 0;
+        return;
+      }
+      scrollEl.scrollTop += autoScrollSpeed * dt;
+      autoScrollRaf = requestAnimationFrame(tick);
+    };
+    autoScrollRaf = requestAnimationFrame(tick);
+    return () => {
+      if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
     };
   });
 
@@ -391,6 +640,7 @@
   async function loadPage(idx: number) {
     if (idx < 0 || idx >= pages.length) return;
     if (imgCache.has(idx) || inFlight.has(idx)) return;
+    if (lowConcurrency && inFlight.size >= 1 && idx !== currentIndex) return;
     inFlight.add(idx);
     loadingSet.set(idx, true);
     imgErrors.delete(idx);
@@ -405,13 +655,7 @@
         });
       }
       imgCache.set(idx, src);
-      // Bound cache to ~40 decoded URLs around current index without cloning the whole map
-      if (imgCache.size > 42) {
-        const keys = Array.from(imgCache.keys()).sort((a, b) => Math.abs(b - currentIndex) - Math.abs(a - currentIndex));
-        for (const k of keys.slice(0, keys.length - 36)) {
-          imgCache.delete(k);
-        }
-      }
+      trimImageCache();
     } catch (e) {
       imgErrors.set(idx, toFriendlyError(e));
     } finally {
@@ -420,20 +664,22 @@
     }
   }
 
-  // Prefetch window around currentIndex honoring `perf.preloadPages`
+  // Prefetch window around currentIndex honoring `perf.preloadPages` and `perf.lowConcurrency`
   $effect(() => {
     const idx = currentIndex;
-    const ahead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 4 : 3)));
+    const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 4 : 3)));
+    const ahead = lowConcurrency ? 1 : baseAhead;
     loadPage(idx);
     for (let i = 1; i <= ahead; i++) loadPage(idx + i);
     if (mode === 'double_page') loadPage(idx + 1);
-    if (idx > 0) loadPage(idx - 1);
+    if (idx > 0 && !lowConcurrency) loadPage(idx - 1);
     onPageChange?.(idx);
   });
 
   // Notify mode/fit changes so parent persists per work/category
   function updateMode(next: ReaderMode) {
     mode = next;
+    if (next !== 'webtoon' && next !== 'vertical_paged') autoScrolling = false;
     zoom = 1;
     panX = 0;
     panY = 0;
@@ -469,7 +715,6 @@
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
       zoom = Math.max(0.5, Math.min(4.0, +(zoom * factor).toFixed(2)));
       if (zoom === 1) { panX = 0; panY = 0; }
-      showHud();
     }
   }
 
@@ -477,64 +722,141 @@
     clickStartX = e.clientX;
     clickStartY = e.clientY;
     clickStartTime = Date.now();
+    longTapTriggered = false;
+    if (longTapTimer) { clearTimeout(longTapTimer); longTapTimer = null; }
+    const target = e.target as HTMLElement | null;
+    if (longTap && e.button === 0 && !target?.closest('button, input, select, textarea, a, .reader-hud, .reader-settings, .reader-panel, .page-placeholder, .vertical-nav-rail')) {
+      longTapTimer = setTimeout(() => {
+        longTapTimer = null;
+        longTapTriggered = true;
+        if (clickToggleTimer) { clearTimeout(clickToggleTimer); clickToggleTimer = null; }
+        hudVisible = true;
+        settingsOpen = true;
+        ocrOpen = false;
+      }, 500);
+    }
     if (zoom <= 1 && e.button !== 1) return;
     dragging = true;
     dragStartX = e.clientX - panX;
     dragStartY = e.clientY - panY;
   }
   function onPointerMove(e: PointerEvent) {
+    if (longTapTimer && (Math.abs(e.clientX - clickStartX) > 8 || Math.abs(e.clientY - clickStartY) > 8)) {
+      clearTimeout(longTapTimer);
+      longTapTimer = null;
+    }
     if (!dragging) return;
     panX = e.clientX - dragStartX;
     panY = e.clientY - dragStartY;
   }
-  function onPointerUp() { dragging = false; }
+  function onPointerUp() {
+    if (longTapTimer) { clearTimeout(longTapTimer); longTapTimer = null; }
+    dragging = false;
+  }
+
+  function resolveTapAction(relX: number, relY: number, navMode: string, invertMode: string): 'prev' | 'next' | 'menu' {
+    if (navMode === 'default' || navMode === 'disabled') return 'menu';
+    const x = invertMode === 'HORIZONTAL' || invertMode === 'BOTH' ? 1 - relX : relX;
+    const y = invertMode === 'VERTICAL' || invertMode === 'BOTH' ? 1 - relY : relY;
+    if (navMode === 'l_shape') {
+      if (x < 0.34 && y < 0.66) return 'prev';
+      if (y >= 0.66 || x > 0.66) return 'next';
+      return 'menu';
+    }
+    if (navMode === 'kindle') {
+      if (y < 0.22 && x > 0.25 && x < 0.75) return 'menu';
+      return x < 0.30 ? 'prev' : 'next';
+    }
+    if (navMode === 'edge') {
+      if (x < 0.28) return 'prev';
+      if (x > 0.72) return 'next';
+      return 'menu';
+    }
+    if (navMode === 'right_left') {
+      if (x < 0.40) return 'prev';
+      if (x > 0.60) return 'next';
+      return 'menu';
+    }
+    return 'menu';
+  }
 
   function onStageClick(e: MouseEvent) {
     if (e.button !== 0) return;
+    if (longTapTriggered) { longTapTriggered = false; return; }
+    if (navOverlayVisible) { navOverlayVisible = false; }
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, select, textarea, .reader-hud, .reader-panel, .page-placeholder')) {
+    if (target?.closest('button, input, select, textarea, a, .reader-hud, .reader-settings, .reader-panel, .page-placeholder, .vertical-nav-rail')) {
       return;
     }
+    const sel = window.getSelection?.()?.toString().trim();
+    if (sel) return;
     const dx = Math.abs(e.clientX - clickStartX);
     const dy = Math.abs(e.clientY - clickStartY);
     const dt = Date.now() - clickStartTime;
     if (dx > 8 || dy > 8 || dt > 450) return;
 
-    const stage = scrollEl;
-    if (!stage) {
-      if (hideTimer) clearTimeout(hideTimer);
-      hudVisible = !hudVisible;
+    // Ignore double-click zoom sequence cleanly without flickering HUD
+    if (e.detail >= 2) {
+      if (clickToggleTimer) { clearTimeout(clickToggleTimer); clickToggleTimer = null; }
       return;
     }
-    const rect = stage.getBoundingClientRect();
-    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-    if (!isContinuous && relX < 0.28) {
-      stepPage(mode === 'rtl' ? 1 : -1);
-      return;
-    }
-    if (!isContinuous && relX > 0.72) {
-      stepPage(mode === 'rtl' ? -1 : 1);
-      return;
-    }
-    // Center tap toggles immersive HUD cleanly without auto-locking on mousemove
-    if (hideTimer) clearTimeout(hideTimer);
-    if (settingsOpen || ocrOpen) {
-      settingsOpen = false;
-      ocrOpen = false;
-      hudVisible = true;
-    } else {
-      hudVisible = !hudVisible;
-    }
+
+    // Issue 6.10: In default/disabled navigation mode, clicking free area always toggles HUD cleanly.
+    // Explicit non-default tap-zone modes evaluate geometry + inversion while center/menu zones toggle HUD.
+    const navMode = activeNavMode;
+    const stageRect = scrollEl?.getBoundingClientRect();
+    const action = stageRect && navMode !== 'default' && navMode !== 'disabled'
+      ? resolveTapAction(
+          (e.clientX - stageRect.left) / Math.max(1, stageRect.width),
+          (e.clientY - stageRect.top) / Math.max(1, stageRect.height),
+          navMode,
+          activeTapInvert
+        )
+      : 'menu';
+
+    if (clickToggleTimer) clearTimeout(clickToggleTimer);
+    clickToggleTimer = setTimeout(() => {
+      clickToggleTimer = null;
+      if (action === 'menu') {
+        if (hideTimer) clearTimeout(hideTimer);
+        if (settingsOpen || ocrOpen) {
+          settingsOpen = false;
+          ocrOpen = false;
+          hudVisible = true;
+        } else {
+          hudVisible = !hudVisible;
+        }
+      } else if (isContinuous && scrollEl) {
+        const delta = Math.max(180, scrollEl.clientHeight * 0.8);
+        scrollEl.scrollBy({ top: action === 'next' ? delta : -delta, behavior: 'smooth' });
+      } else {
+        const dir = action === 'next' ? 1 : -1;
+        stepPage(mode === 'rtl' ? -dir : dir);
+      }
+    }, isContinuous ? 0 : 180);
   }
 
   function onKeydown(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.key === 'Escape') {
+      if (autoScrolling) { autoScrolling = false; return; }
       if (settingsOpen) { settingsOpen = false; return; }
+      if (ocrOpen) { ocrOpen = false; return; }
       onClose();
     } else if (e.key === 'ArrowRight') {
       stepPage(mode === 'rtl' ? -1 : 1);
     } else if (e.key === 'ArrowLeft') {
       stepPage(mode === 'rtl' ? 1 : -1);
+    } else if (volumeKeys && (e.key === 'PageDown' || e.key === 'AudioVolumeDown')) {
+      e.preventDefault();
+      stepPage(volumeKeysInverted ? -1 : 1);
+    } else if (volumeKeys && (e.key === 'PageUp' || e.key === 'AudioVolumeUp')) {
+      e.preventDefault();
+      stepPage(volumeKeysInverted ? 1 : -1);
+    } else if (e.key.toLowerCase() === 'a' && isContinuous) {
+      e.preventDefault();
+      autoScrolling = !autoScrolling;
     } else if (e.key === '+' || e.key === '=') {
       zoom = Math.min(4, +(zoom + 0.15).toFixed(2));
     } else if (e.key === '-') {
@@ -544,12 +866,11 @@
     } else if (e.key.toLowerCase() === 'f') {
       toggleFullscreen();
     } else if (e.key === ' ') {
+      if (tag === 'BUTTON' || tag === 'A') return;
       e.preventDefault();
       if (hideTimer) clearTimeout(hideTimer);
       hudVisible = !hudVisible;
-      return;
     }
-    showHud();
   }
 
   function toggleFullscreen() {
@@ -562,6 +883,21 @@
 
   function onWebtoonScroll() {
     if (!scrollEl || !isContinuous) return;
+    const curTop = scrollEl.scrollTop;
+    const dy = curTop - lastScrollTop;
+    lastScrollTop = curTop;
+    if (!settingsOpen && !ocrOpen && dy !== 0) {
+      const thresh = HIDE_THRESHOLD_PX[hideThreshold] ?? 31;
+      if ((dy > 0 && scrollDeltaAcc < 0) || (dy < 0 && scrollDeltaAcc > 0)) scrollDeltaAcc = 0;
+      scrollDeltaAcc += dy;
+      if (scrollDeltaAcc >= thresh && hudVisible && curTop > thresh) {
+        hudVisible = false;
+        scrollDeltaAcc = 0;
+      } else if (scrollDeltaAcc <= -thresh * 2 && !hudVisible) {
+        hudVisible = true;
+        scrollDeltaAcc = 0;
+      }
+    }
     const rect = scrollEl.getBoundingClientRect();
     const mid = rect.top + rect.height * 0.35;
     const nodes = scrollEl.querySelectorAll('[data-page-idx]');
@@ -589,6 +925,7 @@
   const hasTransform = $derived(zoom !== 1 || panX !== 0 || panY !== 0);
   const stackStyle = $derived(
     `width: ${widthPct}%; max-width: ${mode === 'webtoon' ? '1120px' : '100%'};`
+      + (webtoonSidePad > 0 ? ` padding-inline: ${webtoonSidePad}%;` : '')
       + (hasTransform ? ` transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px); transform-origin: top center;` : '')
       + (activeFilter ? ` filter: ${activeFilter};` : '')
   );
@@ -605,10 +942,35 @@
 <div
   class="reader-root"
   class:hud-hidden={!hudVisible && !settingsOpen && !ocrOpen}
+  style={`background:${readerStageBg}`}
   onwheel={onWheel}
   role="region"
   aria-label={`Leitor: ${title} - ${chapterName}`}
 >
+  {#if hasSvgEnhancement}
+    <svg width="0" height="0" style="position:fixed;pointer-events:none;overflow:hidden" aria-hidden="true">
+      <defs>
+        <filter id="nox-reader-enhancements" color-interpolation-filters="sRGB">
+          {#if imageDenoise > 0}
+            <feGaussianBlur stdDeviation={denoiseStd} />
+          {/if}
+          {#if imageAdaptiveBinarization > 0}
+            <feColorMatrix type="saturate" values={binSaturate} />
+          {/if}
+          {#if needsTransferLut}
+            <feComponentTransfer>
+              <feFuncR type="table" tableValues={transferTableValues} />
+              <feFuncG type="table" tableValues={transferTableValues} />
+              <feFuncB type="table" tableValues={transferTableValues} />
+            </feComponentTransfer>
+          {/if}
+          {#if imageSharpening > 0}
+            <feConvolveMatrix order="3" kernelMatrix={sharpenKernel} preserveAlpha="true" />
+          {/if}
+        </filter>
+      </defs>
+    </svg>
+  {/if}
   <!-- Top HUD -->
   <header class="reader-hud top">
     <div class="hud-left">
@@ -617,10 +979,15 @@
       </button>
       <div class="hud-titles">
         <div class="hud-title">{title}</div>
-        <div class="hud-sub">{chapterName} · {currentIndex + 1}/{pages.length}</div>
+        <div class="hud-sub">{chapterName}{#if showPageNumberPref} · {currentIndex + 1}/{pages.length}{/if}</div>
       </div>
     </div>
     <div class="hud-right">
+      {#if isContinuous}
+        <button type="button" class="btn btn-sm" class:btn-accent={autoScrolling} class:btn-tonal={!autoScrolling} onclick={() => (autoScrolling = !autoScrolling)} title="Rolagem automática (A)">
+          {autoScrolling ? `Pausar (${autoScrollSpeed} px/s)` : 'Auto-scroll'}
+        </button>
+      {/if}
       <button type="button" class="btn btn-tonal btn-sm" onclick={() => { ocrOpen = !ocrOpen; if (ocrOpen) settingsOpen = false; }}>
         <Icon name="translate" size={16} /> OCR &amp; Tradução
       </button>
@@ -793,9 +1160,47 @@
           <span class="rs-val">{saturate}%</span>
           <input type="range" min="0" max="200" step="5" bind:value={saturate} />
         </label>
-        <button type="button" class="btn btn-ghost btn-sm" onclick={() => { brightness = 100; contrast = 100; saturate = 100; zoom = 1; panX = 0; panY = 0; }}>
-          Restaurar padrões
-        </button>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
+          <span>Brilho customizado</span>
+          <button type="button" aria-label="Brilho customizado" class="nox-switch" class:on={customBrightness} onclick={() => saveReaderPref('reader.customBrightness', !customBrightness)}></button>
+        </div>
+        {#if customBrightness}
+          <label class="rs-slider-row">
+            <span>Nível customizado</span>
+            <span class="rs-val">{customBrightnessValue}</span>
+            <input type="range" min="-75" max="100" step="5" value={customBrightnessValue} oninput={(e) => saveReaderPref('reader.customBrightnessValue', Number((e.currentTarget as HTMLInputElement).value))} />
+          </label>
+        {/if}
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
+          <span>Filtro de cor</span>
+          <button type="button" aria-label="Filtro de cor" class="nox-switch" class:on={colorFilter} onclick={() => saveReaderPref('reader.colorFilter', !colorFilter)}></button>
+        </div>
+        {#if isContinuous}
+          <label class="rs-slider-row">
+            <span>Velocidade auto-scroll</span>
+            <span class="rs-val">{autoScrollSpeed} px/s</span>
+            <input type="range" min="20" max="180" step="10" value={autoScrollSpeed} oninput={(e) => saveReaderPref('reader.autoScrollSpeed', Number((e.currentTarget as HTMLInputElement).value))} />
+          </label>
+        {/if}
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-tonal btn-sm" onclick={() => { settingsOpen = false; showNavOverlayBriefly(false); }}>
+            Ver zonas
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => {
+            brightness = 100; contrast = 100; saturate = 100; zoom = 1; panX = 0; panY = 0;
+            saveReaderPref('reader.customBrightness', false);
+            saveReaderPref('reader.customBrightnessValue', 0);
+            saveReaderPref('reader.colorFilter', false);
+            saveReaderPref('reader.levelsWhitePoint', 0);
+            saveReaderPref('reader.levelsMidtoneGamma', 0);
+            saveReaderPref('reader.levelsBlackPoint', 0);
+            saveReaderPref('reader.imageSharpening', 0);
+            saveReaderPref('reader.imageDenoise', 0);
+            saveReaderPref('reader.imageAdaptiveBinarization', 0);
+          }}>
+            Restaurar padrões
+          </button>
+        </div>
       </div>
     </aside>
   {/if}
@@ -805,6 +1210,7 @@
     class="reader-stage"
     class:continuous={isContinuous}
     class:double={mode === 'double_page'}
+    style={`background:${readerStageBg}`}
     bind:this={scrollEl}
     onscroll={onWebtoonScroll}
     onpointerdown={onPointerDown}
@@ -854,7 +1260,12 @@
               class="paged-img fit-{ef}"
               style={ef === 'width' ? `width: ${widthPct}%; max-width: 100%; height: auto;` : ''}
               onload={(e) => recordImgLoad(idx, e)}
-              ondblclick={() => { zoom = zoom > 1 ? 1 : 1.75; panX = 0; panY = 0; }}
+              ondblclick={() => {
+                if (clickToggleTimer) { clearTimeout(clickToggleTimer); clickToggleTimer = null; }
+                zoom = zoom > 1 ? 1 : 1.75;
+                panX = 0;
+                panY = 0;
+              }}
             />
           {:else if imgErrors.get(idx)}
             <StatusState mode="error" error={imgErrors.get(idx)!} onRetry={() => loadPage(idx)} onOpenWebView={onOpenWebView} />
@@ -866,26 +1277,78 @@
     {/if}
   </div>
 
+  <!-- Non-blocking screen brightness dim & color filter overlays -->
+  {#if customDimOpacity > 0}
+    <div class="reader-overlay" style={`background:rgba(0,0,0,${customDimOpacity.toFixed(3)})`} aria-hidden="true"></div>
+  {/if}
+  {#if colorFilterOverlayStyle}
+    <div class="reader-overlay" style={colorFilterOverlayStyle} aria-hidden="true"></div>
+  {/if}
+  {#if navOverlayVisible}
+    <div class="reader-nav-guide" aria-hidden="true">
+      <div class="ng-cell ng-prev">{activeNavMode === 'default' || activeNavMode === 'disabled' ? 'HUD' : 'Anterior'}</div>
+      <div class="ng-cell ng-menu">HUD / Menu</div>
+      <div class="ng-cell ng-next">{activeNavMode === 'default' || activeNavMode === 'disabled' ? 'HUD' : 'Próxima'}</div>
+    </div>
+  {/if}
+
+  <!-- Vertical Page Navigator -->
+  {#if showVerticalNav && hudVisible && !settingsOpen && !ocrOpen}
+    <div
+      class="vertical-nav-rail"
+      class:left={verticalNavOnLeft}
+      style={`height:${Math.min(72, Math.round(verticalNavHeight * 0.72))}vh`}
+    >
+      {#if showPageNumberPref}
+        <span class="vn-num">{currentIndex + 1}</span>
+      {/if}
+      <input
+        type="range"
+        class="vn-slider"
+        aria-label="Navegador vertical de páginas"
+        min="0"
+        max={Math.max(0, pages.length - 1)}
+        value={currentIndex}
+        oninput={(e) => {
+          const target = Number((e.currentTarget as HTMLInputElement).value);
+          currentIndex = target;
+          if (isContinuous && scrollEl) {
+            (scrollEl.querySelector(`[data-page-idx="${target}"]`) as HTMLElement | null)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+          }
+        }}
+      />
+      {#if showPageNumberPref}
+        <span class="vn-num">{pages.length}</span>
+      {/if}
+    </div>
+  {/if}
+
   <!-- Bottom HUD -->
   <footer class="reader-hud bottom">
     <button type="button" class="btn btn-tonal btn-sm" disabled={currentIndex === 0} onclick={() => stepPage(-1)}>
       ← Anterior
     </button>
-    <input
-      type="range"
-      class="page-scrubber"
-      min="0"
-      max={Math.max(0, pages.length - 1)}
-      value={currentIndex}
-      oninput={(e) => {
-        const target = Number((e.currentTarget as HTMLInputElement).value);
-        currentIndex = target;
-        if (isContinuous && scrollEl) {
-          (scrollEl.querySelector(`[data-page-idx="${target}"]`) as HTMLElement | null)?.scrollIntoView({ behavior: 'auto', block: 'start' });
-        }
-      }}
-    />
-    <span class="hud-page-counter">{currentIndex + 1} / {pages.length}</span>
+    {#if !showVerticalNav}
+      <input
+        type="range"
+        class="page-scrubber"
+        min="0"
+        max={Math.max(0, pages.length - 1)}
+        value={currentIndex}
+        oninput={(e) => {
+          const target = Number((e.currentTarget as HTMLInputElement).value);
+          currentIndex = target;
+          if (isContinuous && scrollEl) {
+            (scrollEl.querySelector(`[data-page-idx="${target}"]`) as HTMLElement | null)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+          }
+        }}
+      />
+    {:else}
+      <span style="flex:1"></span>
+    {/if}
+    {#if showPageNumberPref}
+      <span class="hud-page-counter">{currentIndex + 1} / {pages.length}</span>
+    {/if}
     <button type="button" class="btn btn-primary btn-sm" disabled={currentIndex >= pages.length - 1} onclick={() => stepPage(1)}>
       Próxima →
     </button>
@@ -1051,4 +1514,62 @@
     max-width: none;
     max-height: none;
   }
+  .reader-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 84;
+    pointer-events: none;
+  }
+  .reader-nav-guide {
+    position: fixed;
+    inset: 60px 0 64px;
+    z-index: 86;
+    display: grid;
+    grid-template-columns: 1fr 1.2fr 1fr;
+    pointer-events: none;
+    gap: 4px;
+    padding: 8px;
+  }
+  .ng-cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 14px;
+    border: 2px dashed rgba(251, 191, 36, 0.55);
+    font-weight: 700;
+    font-size: 0.92rem;
+    letter-spacing: 0.03em;
+    color: #fff;
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
+  }
+  .ng-prev { background: rgba(147, 51, 234, 0.16); }
+  .ng-menu { background: rgba(251, 191, 36, 0.14); }
+  .ng-next { background: rgba(56, 189, 248, 0.16); }
+  .vertical-nav-rail {
+    position: fixed;
+    right: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 88;
+    width: 34px;
+    padding: 10px 4px;
+    border-radius: 999px;
+    background: rgba(10, 6, 18, 0.86);
+    border: 1px solid rgba(147, 51, 234, 0.35);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .vertical-nav-rail.left { right: auto; left: 12px; }
+  .vn-slider {
+    flex: 1;
+    width: 24px;
+    writing-mode: vertical-lr;
+    direction: ltr;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .vn-num { font-size: 0.72rem; font-weight: 700; color: var(--accent); line-height: 1; }
 </style>

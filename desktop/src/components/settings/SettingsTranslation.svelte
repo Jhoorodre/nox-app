@@ -145,6 +145,8 @@
     'tr.openAiVisionModel': 'gpt-4.1-mini',
     'tr.openRouterModel': 'google/gemini-2.5-flash',
     'tr.openRouterVisionModel': 'google/gemini-2.5-flash',
+    'tr.openRouterAuthMethod': 'api_key',
+    'tr.openRouterAccountLabel': '',
     'tr.anthropicModel': 'claude-3-5-haiku-latest',
     'tr.deepSeekModel': 'deepseek-chat',
     'tr.customOpenAiEndpoint': 'https://api.openai.com/v1/chat/completions',
@@ -576,6 +578,19 @@
         <label class="setting-sub">Modelo OpenAI Vision<input class="nox-input" style="width:100%" value={prefs['tr.openAiVisionModel']} onchange={(e) => save('tr.openAiVisionModel', (e.currentTarget as HTMLInputElement).value)} /></label>
         <label class="setting-sub">Modelo OpenRouter<input class="nox-input" style="width:100%" value={prefs['tr.openRouterModel']} onchange={(e) => save('tr.openRouterModel', (e.currentTarget as HTMLInputElement).value)} /></label>
         <label class="setting-sub">Modelo OpenRouter Vision<input class="nox-input" style="width:100%" value={prefs['tr.openRouterVisionModel']} onchange={(e) => save('tr.openRouterVisionModel', (e.currentTarget as HTMLInputElement).value)} /></label>
+        <div class="setting-sub" style="display:flex;flex-direction:column;gap:4px">
+          <span>Autenticação OpenRouter</span>
+          <NoxSelect
+            minWidth="100%"
+            value={String(prefs['tr.openRouterAuthMethod'] || 'api_key')}
+            options={[
+              { value: 'api_key', label: 'Chave de API' },
+              { value: 'oauth_pkce', label: 'OAuth (PKCE)' },
+            ]}
+            onchange={(v) => save('tr.openRouterAuthMethod', String(v))}
+          />
+        </div>
+        <label class="setting-sub">Rótulo da conta OpenRouter<input class="nox-input" style="width:100%" value={prefs['tr.openRouterAccountLabel']} placeholder="Conta principal (opcional)" onchange={(e) => save('tr.openRouterAccountLabel', (e.currentTarget as HTMLInputElement).value)} /></label>
         <label class="setting-sub">Modelo Anthropic<input class="nox-input" style="width:100%" value={prefs['tr.anthropicModel']} onchange={(e) => save('tr.anthropicModel', (e.currentTarget as HTMLInputElement).value)} /></label>
         <label class="setting-sub">Modelo DeepSeek<input class="nox-input" style="width:100%" value={prefs['tr.deepSeekModel']} onchange={(e) => save('tr.deepSeekModel', (e.currentTarget as HTMLInputElement).value)} /></label>
         <label class="setting-sub">Modelo Gemini OCR<input class="nox-input" style="width:100%" value={prefs['tr.ocrGeminiModel']} onchange={(e) => save('tr.ocrGeminiModel', (e.currentTarget as HTMLInputElement).value)} /></label>
@@ -660,6 +675,8 @@
         ['tr.novelTranslationAutoGlossary', 'Glossário automático para novels'],
         ['tr.novelTranslationPreserveHtml', 'Preservar formatação HTML da novel'],
         ['tr.novelTranslationStrictOfflineMode', 'Novels: modo estritamente offline'],
+        ['tr.onlineTranslationConsentGranted', 'Consentimento para tradução online concedido'],
+        ['tr.userDeclinedOnlineTranslation', 'Tradução online recusada pelo usuário'],
       ] as [key, label]}
         <div class="pref-row">
           <div class="pref-copy"><span class="pref-title">{label}</span></div>

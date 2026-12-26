@@ -69,24 +69,33 @@
     return items.slice(startIdx, Math.min(items.length, endRow * cols));
   });
 
-  function measureMetrics(target: HTMLElement | null) {
+  let offsetMeasured = false;
+
+  function measureMetrics(target: HTMLElement | null, measureLayout = false) {
     if (!rootEl) return;
-    const gridRect = rootEl.getBoundingClientRect();
     if (target) {
-      const targetRect = target.getBoundingClientRect();
       const nextScroll = target.scrollTop;
-      const nextViewport = target.clientHeight || window.innerHeight || 720;
-      const nextOffset = gridRect.top - targetRect.top + nextScroll;
       if (Math.abs(nextScroll - scrollTop) >= 1) scrollTop = nextScroll;
-      if (Math.abs(nextViewport - viewportHeight) >= 1) viewportHeight = nextViewport;
-      if (Math.abs(nextOffset - gridOffset) >= 1) gridOffset = nextOffset;
+      if (measureLayout || !offsetMeasured) {
+        const gridRect = rootEl.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const nextViewport = target.clientHeight || window.innerHeight || 720;
+        const nextOffset = gridRect.top - targetRect.top + nextScroll;
+        if (Math.abs(nextViewport - viewportHeight) >= 1) viewportHeight = nextViewport;
+        if (Math.abs(nextOffset - gridOffset) >= 1) gridOffset = nextOffset;
+        offsetMeasured = true;
+      }
     } else {
       const nextScroll = window.scrollY || 0;
-      const nextViewport = window.innerHeight || 720;
-      const nextOffset = gridRect.top + nextScroll;
       if (Math.abs(nextScroll - scrollTop) >= 1) scrollTop = nextScroll;
-      if (Math.abs(nextViewport - viewportHeight) >= 1) viewportHeight = nextViewport;
-      if (Math.abs(nextOffset - gridOffset) >= 1) gridOffset = nextOffset;
+      if (measureLayout || !offsetMeasured) {
+        const gridRect = rootEl.getBoundingClientRect();
+        const nextViewport = window.innerHeight || 720;
+        const nextOffset = gridRect.top + nextScroll;
+        if (Math.abs(nextViewport - viewportHeight) >= 1) viewportHeight = nextViewport;
+        if (Math.abs(nextOffset - gridOffset) >= 1) gridOffset = nextOffset;
+        offsetMeasured = true;
+      }
     }
   }
 
@@ -95,44 +104,61 @@
     if (!el) return;
     const initialW = el.clientWidth;
     if (initialW > 0 && initialW !== containerWidth) containerWidth = initialW;
+    let roRaf = 0;
     const ro = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? el.clientWidth;
-      if (Math.abs(width - containerWidth) >= 1) {
-        containerWidth = width;
-      }
-      measureMetrics(scrollEl);
+      if (roRaf) return;
+      roRaf = requestAnimationFrame(() => {
+        roRaf = 0;
+        if (Math.abs(width - containerWidth) >= 1) {
+          containerWidth = width;
+        }
+        measureMetrics(scrollEl, true);
+      });
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (roRaf) cancelAnimationFrame(roRaf);
+      ro.disconnect();
+    };
   });
 
   $effect(() => {
     // Re-measure when items length changes (e.g. filters/tabs toggled)
     void items.length;
-    measureMetrics(scrollEl);
+    measureMetrics(scrollEl, true);
   });
 
   $effect(() => {
     const target = scrollEl;
     let rafId = 0;
+    offsetMeasured = false;
 
-    const scheduleMeasure = () => {
+    const scheduleScroll = () => {
       if (rafId !== 0) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        measureMetrics(target);
+        measureMetrics(target, false);
       });
     };
 
-    measureMetrics(target);
+    const scheduleResize = () => {
+      if (rafId !== 0) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        measureMetrics(target, true);
+      });
+    };
+
+    measureMetrics(target, true);
     const eventTarget: EventTarget = target ?? window;
-    eventTarget.addEventListener('scroll', scheduleMeasure, { passive: true });
-    window.addEventListener('resize', scheduleMeasure, { passive: true });
+    eventTarget.addEventListener('scroll', scheduleScroll, { passive: true });
+    window.addEventListener('resize', scheduleResize, { passive: true });
 
     return () => {
       if (rafId !== 0) cancelAnimationFrame(rafId);
-      eventTarget.removeEventListener('scroll', scheduleMeasure);
-      window.removeEventListener('resize', scheduleMeasure);
+      eventTarget.removeEventListener('scroll', scheduleScroll);
+      window.removeEventListener('resize', scheduleResize);
     };
   });
 </script>

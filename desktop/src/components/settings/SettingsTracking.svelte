@@ -14,6 +14,32 @@
     oauthHint: string;
   }
 
+  const OAUTH_SERVICES = new Set([
+    'anilist',
+    'mal',
+    'bangumi',
+    'shikimori',
+    'comick',
+    'mangabaka',
+    'hikka',
+  ]);
+  const CREDENTIAL_SERVICES = new Set(['kitsu', 'mangaupdates']);
+  const SESSION_URLS: Record<string, string> = {
+    ranobedb: 'https://ranobedb.org/login',
+    novellist: 'https://www.novellist.co/login',
+    novelupdates: 'https://www.novelupdates.com/login/',
+  };
+  const SESSION_HINTS: Record<string, string> = {
+    ranobedb: 'Faça login no site e cole o valor do cookie auth_session (ou o header Cookie completo).',
+    novellist: 'Faça login no site e cole o token Bearer da sua sessão.',
+    novelupdates: 'Faça login no site e cole o header Cookie completo da sua sessão.',
+  };
+  const SERVER_PLACEHOLDERS: Record<string, string> = {
+    komga: 'http://localhost:25600',
+    kavita: 'http://localhost:5000',
+    suwayomi: 'http://localhost:4567',
+  };
+
   let {
     trackerAccounts,
     trackerServices = [],
@@ -27,13 +53,28 @@
   } = $props();
 
   let catalog = $state<CatalogItem[]>([]);
-  let oauthPending = $state<{ id: string; name: string; instructions: string; authorizeUrl: string; rawInput: string } | null>(null);
+  let oauthPending = $state<{
+    id: string;
+    name: string;
+    instructions: string;
+    authorizeUrl: string;
+    rawInput: string;
+  } | null>(null);
   let credModal = $state<{ id: string; name: string; username: string; password: string } | null>(null);
-  let tokenModal = $state<{ id: string; name: string; username: string; token: string } | null>(null);
+  let sessionModal = $state<{ id: string; name: string; username: string; token: string } | null>(null);
+  let serverModal = $state<{
+    id: string;
+    name: string;
+    serverUrl: string;
+    username: string;
+    secret: string;
+  } | null>(null);
   let busy = $state(false);
+  let connectingId = $state<string | null>(null);
   let prefs = $state<Record<string, any>>({
     'track.autoUpdateOnMarkRead': 'ALWAYS',
     'track.autoSyncProgressFromTrackers': true,
+    'track.chapterSyncWatermarks': '{}',
     'track.autoUpdateMangaSync': true,
     'track.anilistScoreType': 'POINT_10',
     'track.mangabakaScoreType': 'STEP_1',
@@ -50,6 +91,16 @@
   let nuMappingDraft = $state('{}');
   let nuMappingError = $state('');
 
+  const watermarkCount = $derived.by(() => {
+    try {
+      const raw = prefs['track.chapterSyncWatermarks'];
+      const obj = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw;
+      return obj && typeof obj === 'object' && !Array.isArray(obj) ? Object.keys(obj).length : 0;
+    } catch {
+      return 0;
+    }
+  });
+
   const ANILIST_SCORE_TYPES = new Set(['POINT_10', 'POINT_10_DECIMAL', 'POINT_100', 'POINT_5', 'POINT_3']);
   const MANGABAKA_SCORE_TYPES = new Set(['STEP_1', 'STEP_0_5', 'PERCENT']);
 
@@ -58,6 +109,13 @@
       ? catalog
       : trackerServices.map((s) => ({ ...s, mediaTypes: [], authKind: 'token', oauthHint: '' }))
   );
+
+  function closeAllModals() {
+    oauthPending = null;
+    credModal = null;
+    sessionModal = null;
+    serverModal = null;
+  }
 
   function normalizeNuMappingJson(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
     let parsed: unknown = raw;
@@ -106,6 +164,13 @@
         }
         const checkedNu = normalizeNuMappingJson(next['track.novelupdatesCustomListMapping']);
         next['track.novelupdatesCustomListMapping'] = checkedNu.ok ? checkedNu.value : '{}';
+        if (typeof next['track.chapterSyncWatermarks'] !== 'string') {
+          try {
+            next['track.chapterSyncWatermarks'] = JSON.stringify(next['track.chapterSyncWatermarks'] ?? {});
+          } catch {
+            next['track.chapterSyncWatermarks'] = '{}';
+          }
+        }
         prefs = next;
         nuMappingDraft = String(next['track.novelupdatesCustomListMapping']);
       })
@@ -160,162 +225,385 @@
     return trackerAccounts.find((a) => a.serviceId === id);
   }
 
+  function isOAuthService(svc: CatalogItem): boolean {
+    return OAUTH_SERVICES.has(svc.id) || svc.authKind.startsWith('oauth_');
+  }
+
+  async function openExternal(url: string, label: string) {
+    try {
+      await invoke('open_external_url', { url });
+      onNotify(`${label} aberto no navegador.`, 'ok');
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Não foi possível abrir o navegador.', 'err');
+    }
+  }
+
   async function startConnect(svc: CatalogItem) {
-    if (svc.id === 'anilist' || svc.id === 'mal') {
+    closeAllModals();
+
+    if (isOAuthService(svc)) {
       busy = true;
+      connectingId = svc.id;
       try {
-        await invoke<any>('tracker_start_webview_oauth', { serviceId: svc.id });
-        onNotify(`Janela de login de ${svc.name} aberta. Ao autorizar, a conexão será concluída automaticamente!`, 'ok');
-      } catch {
-        try {
-          const res = await invoke<any>('tracker_start_oauth', { serviceId: svc.id });
-          oauthPending = {
-            id: svc.id,
-            name: svc.name,
-            instructions: res.instructions,
-            authorizeUrl: res.authorizeUrl,
-            rawInput: '',
-          };
-          onNotify(`Navegador aberto para conectar ${svc.name}.`, 'ok');
-        } catch (e) {
-          onNotify(typeof e === 'string' ? e : 'Falha iniciando OAuth.', 'err');
+        if (svc.id === 'anilist' || svc.id === 'mal') {
+          try {
+            await invoke<any>('tracker_start_webview_oauth', { serviceId: svc.id });
+            onNotify(`Janela de login de ${svc.name} aberta. Ao autorizar, a conexão será concluída automaticamente.`, 'ok');
+            return;
+          } catch {
+            // Fall through cleanly to system browser + loopback + paste-token fallback.
+          }
         }
+        const res = await invoke<any>('tracker_start_oauth', { serviceId: svc.id });
+        oauthPending = {
+          id: svc.id,
+          name: svc.name,
+          instructions: res.instructions || 'Autorize no navegador e cole a URL de retorno ou token abaixo.',
+          authorizeUrl: res.authorizeUrl || '',
+          rawInput: '',
+        };
+        onNotify(
+          res.browserOpened
+            ? `Navegador aberto para conectar ${svc.name}.`
+            : `Abra o link copiado para conectar ${svc.name}.`,
+          'ok'
+        );
+      } catch (e) {
+        onNotify(typeof e === 'string' ? e : `Falha iniciando conexão com ${svc.name}.`, 'err');
       } finally {
         busy = false;
+        connectingId = null;
       }
       return;
     }
-    if (svc.id === 'kitsu' || svc.id === 'mangaupdates') {
+
+    if (CREDENTIAL_SERVICES.has(svc.id) || svc.authKind === 'credentials') {
       credModal = { id: svc.id, name: svc.name, username: '', password: '' };
       return;
     }
-    tokenModal = { id: svc.id, name: svc.name, username: '', token: '' };
+
+    if (svc.authKind === 'enhanced' || ['komga', 'kavita', 'suwayomi'].includes(svc.id)) {
+      const existing = trackerFor(svc.id);
+      serverModal = {
+        id: svc.id,
+        name: svc.name,
+        serverUrl: existing?.username?.startsWith('http') ? existing.username : '',
+        username: '',
+        secret: '',
+      };
+      return;
+    }
+
+    sessionModal = { id: svc.id, name: svc.name, username: '', token: '' };
+  }
+
+  async function disconnect(svc: CatalogItem) {
+    busy = true;
+    try {
+      await invoke('disconnect_tracker_account', { serviceId: svc.id });
+      await onReloadTrackers();
+      onNotify(`${svc.name} desconectado.`, 'ok');
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : `Erro ao desconectar ${svc.name}.`, 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitOAuthFallback() {
+    if (!oauthPending || !oauthPending.rawInput.trim()) return;
+    busy = true;
+    try {
+      const res = await invoke<any>('tracker_complete_token', {
+        serviceId: oauthPending.id,
+        serviceName: oauthPending.name,
+        rawInput: oauthPending.rawInput.trim(),
+        usernameHint: null,
+      });
+      onNotify(
+        `${res.serviceName} conectado${res.username ? ` como ${res.username}` : ''}${res.verified ? ' (verificado)' : ''}!`,
+        'ok'
+      );
+      oauthPending = null;
+      await onReloadTrackers();
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Token ou URL de retorno inválido.', 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitCredentials() {
+    if (!credModal || !credModal.username.trim() || !credModal.password) return;
+    busy = true;
+    try {
+      const res = await invoke<any>('tracker_login_credentials', {
+        serviceId: credModal.id,
+        username: credModal.username.trim(),
+        password: credModal.password,
+      });
+      onNotify(`${res.serviceName} conectado como ${res.username}!`, 'ok');
+      credModal = null;
+      await onReloadTrackers();
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Falha no login.', 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitSession() {
+    if (!sessionModal || !sessionModal.token.trim()) return;
+    busy = true;
+    try {
+      const res = await invoke<any>('tracker_complete_token', {
+        serviceId: sessionModal.id,
+        serviceName: sessionModal.name,
+        rawInput: sessionModal.token.trim(),
+        usernameHint: sessionModal.username.trim() || 'Sessão ativa',
+      });
+      onNotify(`${res.serviceName} conectado com sucesso!`, 'ok');
+      sessionModal = null;
+      await onReloadTrackers();
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro ao salvar sessão do rastreador.', 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitServer() {
+    if (!serverModal) return;
+    const url = serverModal.serverUrl.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(url)) {
+      onNotify('A URL do servidor deve começar com http:// ou https://.', 'err');
+      return;
+    }
+    if (serverModal.id !== 'suwayomi' && !serverModal.secret.trim()) {
+      onNotify(`Informe a senha ou API key para ${serverModal.name}.`, 'err');
+      return;
+    }
+    busy = true;
+    try {
+      const payload = JSON.stringify({
+        serverUrl: url,
+        username: serverModal.username.trim(),
+        secret: serverModal.secret.trim(),
+      });
+      const res = await invoke<any>('tracker_complete_token', {
+        serviceId: serverModal.id,
+        serviceName: serverModal.name,
+        rawInput: payload,
+        usernameHint: url,
+      });
+      onNotify(`${res.serviceName} configurado em ${url}.`, 'ok');
+      serverModal = null;
+      await onReloadTrackers();
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro ao salvar servidor.', 'err');
+    } finally {
+      busy = false;
+    }
   }
 </script>
 
 <div class="surface-card settings-section-card">
   <p class="setting-sub" style="margin:0">
-    Conecte suas contas para sincronizar progresso automaticamente. Tokens e credenciais ficam cifrados apenas neste dispositivo.
+    Conecte suas contas para sincronizar progresso automaticamente. Tokens, cookies e credenciais ficam cifrados apenas neste dispositivo.
   </p>
 
-  {#each displayServices as svc (svc.id)}
-    {@const acc = trackerFor(svc.id)}
-    <div class="chapter-row">
-      <div>
-        <strong>{svc.name}</strong>
-        <div class="setting-sub">
-          {svc.desc}{svc.oauthHint ? ` • ${svc.oauthHint}` : ''}{acc?.connected ? ` • Conectado${acc.username ? ` como ${acc.username}` : ''}` : ' • AUTH_REQUIRED (não conectado)'}
+  <div class="tracker-list">
+    {#each displayServices as svc (svc.id)}
+      {@const acc = trackerFor(svc.id)}
+      {@const connected = Boolean(acc?.connected)}
+      <div class="tracker-row" class:is-connected={connected}>
+        <div class="tracker-row-info">
+          <div class="tracker-row-head">
+            <strong>{svc.name}</strong>
+            <span class="status-pill" class:ok={connected}>
+              {connected ? 'Conectado' : 'Não conectado'}
+            </span>
+          </div>
+          <div class="setting-sub">
+            {svc.desc}{svc.oauthHint ? ` • ${svc.oauthHint}` : ''}{connected && acc?.username ? ` • ${acc.username}` : ''}
+          </div>
+        </div>
+        <div class="tracker-row-actions">
+          {#if connected}
+            <button
+              type="button"
+              class="btn btn-tonal btn-sm"
+              disabled={busy}
+              onclick={() => startConnect(svc)}
+            >Reconectar</button>
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              disabled={busy}
+              onclick={() => disconnect(svc)}
+            >Desconectar</button>
+          {:else}
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              disabled={busy}
+              onclick={() => startConnect(svc)}
+            >
+              {#if connectingId === svc.id}
+                Abrindo...
+              {:else if isOAuthService(svc)}
+                Conectar pelo navegador
+              {:else}
+                Conectar
+              {/if}
+            </button>
+          {/if}
         </div>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        {#if acc?.connected}
-          <button type="button" class="btn btn-danger btn-sm" onclick={async () => {
-            await invoke('disconnect_tracker_account', { serviceId: svc.id });
-            await onReloadTrackers();
-            onNotify(`${svc.name} desconectado.`);
-          }}>Desconectar</button>
-        {:else}
-          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onclick={() => startConnect(svc)}>
-            {svc.id === 'anilist' || svc.id === 'mal' ? 'Conectar pelo navegador' : 'Conectar'}
-          </button>
-        {/if}
-      </div>
-    </div>
-  {/each}
+    {/each}
+  </div>
 
   {#if oauthPending}
-    <div class="surface-card" style="padding:14px;border-color:var(--accent);display:flex;flex-direction:column;gap:10px">
-      <strong>Autorizando {oauthPending.name} pelo navegador</strong>
-      <div class="setting-sub">{oauthPending.instructions}</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="btn btn-tonal btn-sm" onclick={() => invoke('open_external_url', { url: oauthPending!.authorizeUrl }).catch(() => {})}>
-          Abrir navegador novamente
-        </button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick={() => { navigator.clipboard?.writeText(oauthPending!.authorizeUrl); onNotify('Link copiado!', 'ok'); }}>
-          Copiar link
-        </button>
-      </div>
-      <input class="nox-input" placeholder="Ou cole aqui a URL de retorno (#access_token=...) ou token" bind:value={oauthPending.rawInput} />
-      <div style="display:flex;gap:8px;justify-content:flex-end">
+    <div class="tracker-panel">
+      <div class="tracker-panel-head">
+        <strong>Autorizando {oauthPending.name} pelo navegador</strong>
         <button type="button" class="btn btn-ghost btn-sm" onclick={() => (oauthPending = null)}>Fechar</button>
-        <button type="button" class="btn btn-accent btn-sm" disabled={busy || !oauthPending.rawInput.trim()} onclick={async () => {
-          if (!oauthPending) return;
-          busy = true;
-          try {
-            const res = await invoke<any>('tracker_complete_token', {
-              serviceId: oauthPending.id,
-              serviceName: oauthPending.name,
-              rawInput: oauthPending.rawInput,
-              usernameHint: null,
-            });
-            onNotify(`${res.serviceName} conectado${res.username ? ` como ${res.username}` : ''}!`, 'ok');
-            oauthPending = null;
-            await onReloadTrackers();
-          } catch (e) {
-            onNotify(typeof e === 'string' ? e : 'Token inválido.', 'err');
-          } finally { busy = false; }
-        }}>Validar e conectar</button>
+      </div>
+      <div class="setting-sub">{oauthPending.instructions}</div>
+      <div class="tracker-btn-row">
+        <button
+          type="button"
+          class="btn btn-tonal btn-sm"
+          disabled={!oauthPending.authorizeUrl}
+          onclick={() => openExternal(oauthPending!.authorizeUrl, oauthPending!.name)}
+        >Abrir navegador novamente</button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          disabled={!oauthPending.authorizeUrl}
+          onclick={() => {
+            navigator.clipboard?.writeText(oauthPending!.authorizeUrl);
+            onNotify('Link copiado!', 'ok');
+          }}
+        >Copiar link</button>
+      </div>
+      <input
+        class="nox-input"
+        placeholder="Cole a URL de retorno (#access_token=... / ?code=...) ou token"
+        bind:value={oauthPending.rawInput}
+        onkeydown={(e) => e.key === 'Enter' && submitOAuthFallback()}
+      />
+      <div class="tracker-panel-foot">
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (oauthPending = null)}>Cancelar</button>
+        <button
+          type="button"
+          class="btn btn-accent btn-sm"
+          disabled={busy || !oauthPending.rawInput.trim()}
+          onclick={submitOAuthFallback}
+        >{busy ? 'Validando...' : 'Validar e conectar'}</button>
       </div>
     </div>
   {/if}
 
   {#if credModal}
-    <div class="surface-card" style="padding:14px;border-color:var(--accent);display:flex;flex-direction:column;gap:10px">
-      <strong>Entrar em {credModal.name}</strong>
+    <div class="tracker-panel">
+      <div class="tracker-panel-head">
+        <strong>Entrar em {credModal.name}</strong>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (credModal = null)}>Fechar</button>
+      </div>
       <input class="nox-input" placeholder="E-mail ou usuário" bind:value={credModal.username} />
-      <input class="nox-input" type="password" placeholder="Senha" bind:value={credModal.password} />
-      <div style="display:flex;gap:8px;justify-content:flex-end">
+      <input
+        class="nox-input"
+        type="password"
+        placeholder="Senha"
+        bind:value={credModal.password}
+        onkeydown={(e) => e.key === 'Enter' && submitCredentials()}
+      />
+      <div class="tracker-panel-foot">
         <button type="button" class="btn btn-ghost btn-sm" onclick={() => (credModal = null)}>Cancelar</button>
-        <button type="button" class="btn btn-accent btn-sm" disabled={busy} onclick={async () => {
-          if (!credModal) return;
-          busy = true;
-          try {
-            const res = await invoke<any>('tracker_login_credentials', {
-              serviceId: credModal.id,
-              username: credModal.username,
-              password: credModal.password,
-            });
-            onNotify(`${res.serviceName} conectado como ${res.username}!`, 'ok');
-            credModal = null;
-            await onReloadTrackers();
-          } catch (e) {
-            onNotify(typeof e === 'string' ? e : 'Falha no login.', 'err');
-          } finally { busy = false; }
-        }}>Entrar</button>
+        <button
+          type="button"
+          class="btn btn-accent btn-sm"
+          disabled={busy || !credModal.username.trim() || !credModal.password}
+          onclick={submitCredentials}
+        >{busy ? 'Entrando...' : 'Entrar'}</button>
       </div>
     </div>
   {/if}
 
-  {#if tokenModal}
-    <div class="surface-card" style="padding:14px;border-color:var(--accent);display:flex;flex-direction:column;gap:10px">
-      <strong>Conectar {tokenModal.name}</strong>
-      <input class="nox-input" placeholder="Usuário / perfil / URL do servidor" bind:value={tokenModal.username} />
-      <input class="nox-input" type="password" placeholder="Token OAuth / API key" bind:value={tokenModal.token} />
-      <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (tokenModal = null)}>Cancelar</button>
-        <button type="button" class="btn btn-accent btn-sm" disabled={busy || !tokenModal.username.trim() || !tokenModal.token.trim()} onclick={async () => {
-          if (!tokenModal) return;
-          const user = tokenModal.username.trim();
-          const tok = tokenModal.token.trim();
-          if (!user || !tok) {
-            onNotify('Informe usuário/URL e token válido (AUTH_REQUIRED).', 'err');
-            return;
-          }
-          busy = true;
-          try {
-            await invoke('save_tracker_account', {
-              serviceId: tokenModal.id,
-              serviceName: tokenModal.name,
-              username: user,
-              token: tok,
-            });
-            onNotify(`${tokenModal.name}: credencial salva localmente (validação remota pendente).`, 'ok');
-            tokenModal = null;
-            await onReloadTrackers();
-          } catch (e) {
-            onNotify(typeof e === 'string' ? e : 'Erro ao salvar credencial do rastreador.', 'err');
-          } finally { busy = false; }
-        }}>Salvar</button>
+  {#if sessionModal}
+    <div class="tracker-panel">
+      <div class="tracker-panel-head">
+        <strong>Conectar {sessionModal.name}</strong>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (sessionModal = null)}>Fechar</button>
+      </div>
+      <div class="setting-sub">
+        {SESSION_HINTS[sessionModal.id] || 'Informe o token ou cookie de sessão do serviço.'}
+      </div>
+      {#if SESSION_URLS[sessionModal.id]}
+        <div class="tracker-btn-row">
+          <button
+            type="button"
+            class="btn btn-tonal btn-sm"
+            onclick={() => openExternal(SESSION_URLS[sessionModal!.id], sessionModal!.name)}
+          >Abrir site no navegador</button>
+        </div>
+      {/if}
+      <input class="nox-input" placeholder="Rótulo / usuário (opcional)" bind:value={sessionModal.username} />
+      <input
+        class="nox-input"
+        type="password"
+        placeholder="Token Bearer ou Cookie de sessão"
+        bind:value={sessionModal.token}
+        onkeydown={(e) => e.key === 'Enter' && submitSession()}
+      />
+      <div class="tracker-panel-foot">
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (sessionModal = null)}>Cancelar</button>
+        <button
+          type="button"
+          class="btn btn-accent btn-sm"
+          disabled={busy || !sessionModal.token.trim()}
+          onclick={submitSession}
+        >{busy ? 'Salvando...' : 'Salvar sessão'}</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if serverModal}
+    <div class="tracker-panel">
+      <div class="tracker-panel-head">
+        <strong>Configurar servidor {serverModal.name}</strong>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (serverModal = null)}>Fechar</button>
+      </div>
+      <input
+        class="nox-input"
+        placeholder={`URL do servidor (ex.: ${SERVER_PLACEHOLDERS[serverModal.id] || 'http://localhost:8080'})`}
+        bind:value={serverModal.serverUrl}
+      />
+      <input
+        class="nox-input"
+        placeholder={serverModal.id === 'kavita' ? 'Usuário (opcional)' : 'Usuário / E-mail (opcional se usar API key)'}
+        bind:value={serverModal.username}
+      />
+      <input
+        class="nox-input"
+        type="password"
+        placeholder={serverModal.id === 'kavita'
+          ? 'API key do Kavita'
+          : serverModal.id === 'suwayomi'
+            ? 'Senha / token (opcional para instância local)'
+            : 'Senha ou API key'}
+        bind:value={serverModal.secret}
+        onkeydown={(e) => e.key === 'Enter' && submitServer()}
+      />
+      <div class="tracker-panel-foot">
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (serverModal = null)}>Cancelar</button>
+        <button
+          type="button"
+          class="btn btn-accent btn-sm"
+          disabled={busy || !serverModal.serverUrl.trim()}
+          onclick={submitServer}
+        >{busy ? 'Salvando...' : 'Salvar servidor'}</button>
       </div>
     </div>
   {/if}
@@ -379,8 +667,104 @@
     <label style="font-size:13px;color:var(--text-dim)">Mapeamento NovelUpdates (JSON)
       <textarea class="nox-textarea" rows="2" style="width:100%;margin-top:4px" bind:value={nuMappingDraft} placeholder={`{"0":"1","1":"2"}`} onblur={saveNuCustomListMapping}></textarea>
       {#if nuMappingError}
-        <span style="color:var(--danger, #f87171);font-size:12px">{nuMappingError}</span>
+        <span style="color:var(--error, #fb7185);font-size:12px">{nuMappingError}</span>
       {/if}
     </label>
   {/if}
+
+  <div class="pref-row" style="flex-wrap:wrap;gap:8px">
+    <div class="pref-copy">
+      <span class="pref-title">Marcadores de sincronização de capítulos</span>
+      <span class="pref-sub">{watermarkCount} obra(s) com marca d'água salva para evitar retrocessos</span>
+    </div>
+    <button
+      type="button"
+      class="btn btn-ghost btn-sm"
+      disabled={watermarkCount === 0}
+      onclick={async () => {
+        const ok = await save('track.chapterSyncWatermarks', '{}');
+        if (ok) onNotify('Marcadores de sincronização zerados.', 'ok');
+      }}
+    >Limpar marcadores</button>
+  </div>
 </div>
+
+<style>
+  .tracker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .tracker-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: var(--radius-sm, 10px);
+    background: var(--surface-container, #120a1f);
+    border: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.24));
+    flex-wrap: wrap;
+    transition: border-color var(--transition-fast, 140ms), background var(--transition-fast, 140ms);
+  }
+  .tracker-row.is-connected {
+    border-color: rgba(52, 211, 153, 0.32);
+  }
+  .tracker-row-info {
+    min-width: 180px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .tracker-row-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .status-pill {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    background: rgba(139, 116, 184, 0.16);
+    color: var(--text-dim, #9c8bc4);
+    border: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.24));
+  }
+  .status-pill.ok {
+    background: var(--ok-container, rgba(6, 78, 59, 0.55));
+    color: var(--ok, #34d399);
+    border-color: rgba(52, 211, 153, 0.42);
+  }
+  .tracker-row-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .tracker-panel {
+    padding: 14px;
+    border-radius: var(--radius-md, 16px);
+    background: var(--surface-high, #1b122c);
+    border: 1px solid var(--accent, #fbbf24);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .tracker-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .tracker-btn-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tracker-panel-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+</style>

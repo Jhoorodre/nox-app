@@ -2,6 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import type { SyncOverview } from '../lib/types';
   import Icon from './Icon.svelte';
+  import NoxSelect from './ui/NoxSelect.svelte';
 
   let {
     syncInfo,
@@ -41,6 +42,53 @@
   let firstSyncBusy = $state(false);
   let firstSyncStatus = $state('');
   let autoPromptedForPeer = $state('');
+
+  // Sync preferences (non-secret endpoints & automation)
+  let syncService = $state<number>(0);
+  let webDavUrl = $state('');
+  let webDavFolder = $state('');
+  let webDavUsername = $state('');
+  let syncYomiHost = $state('');
+  let s3Endpoint = $state('');
+  let s3Region = $state('auto');
+  let s3Bucket = $state('');
+  let s3ObjectKey = $state('nox/nox_sync.proto');
+  let syncOnAppStart = $state(false);
+  let syncOnChapterRead = $state(false);
+  let lastSyncEtag = $state('');
+  let lastPushedHash = $state('');
+  let lastSyncTimestamp = $state(0);
+  let localDeviceId = $state('');
+
+  async function saveSyncPref(key: string, val: any) {
+    try {
+      await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) });
+      window.dispatchEvent(new CustomEvent('nox-sync-pref-changed', { detail: { key, value: val } }));
+    } catch {}
+  }
+
+  $effect(() => {
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        const g = (k: string) => { try { return all[k] !== undefined ? JSON.parse(all[k]) : undefined; } catch { return undefined; } };
+        if (g('sync.service') !== undefined) syncService = Number(g('sync.service')) || 0;
+        if (typeof g('sync.webDavUrl') === 'string') webDavUrl = g('sync.webDavUrl');
+        if (typeof g('sync.webDavFolder') === 'string') webDavFolder = g('sync.webDavFolder');
+        if (typeof g('sync.webDavUsername') === 'string') webDavUsername = g('sync.webDavUsername');
+        if (typeof g('sync.syncYomiHost') === 'string') syncYomiHost = g('sync.syncYomiHost');
+        if (typeof g('sync.s3Endpoint') === 'string') s3Endpoint = g('sync.s3Endpoint');
+        if (typeof g('sync.s3Region') === 'string') s3Region = g('sync.s3Region');
+        if (typeof g('sync.s3Bucket') === 'string') s3Bucket = g('sync.s3Bucket');
+        if (typeof g('sync.s3ObjectKey') === 'string') s3ObjectKey = g('sync.s3ObjectKey');
+        if (g('sync.onAppStart') !== undefined) syncOnAppStart = Boolean(g('sync.onAppStart'));
+        if (g('sync.onChapterRead') !== undefined) syncOnChapterRead = Boolean(g('sync.onChapterRead'));
+        if (typeof g('sync.lastEtag') === 'string') lastSyncEtag = g('sync.lastEtag');
+        if (typeof g('sync.lastPushedHash') === 'string') lastPushedHash = g('sync.lastPushedHash');
+        if (g('sync.lastSyncTimestamp') !== undefined) lastSyncTimestamp = Number(g('sync.lastSyncTimestamp')) || 0;
+        if (typeof g('sync.deviceId') === 'string') localDeviceId = g('sync.deviceId');
+      })
+      .catch(() => {});
+  });
 
   // Auto-open mandatory first-sync pop-up when a new trusted peer is paired and not yet synced
   $effect(() => {
@@ -356,6 +404,55 @@
               disabled={pairing}
               onclick={() => pairByAddress(pairHost, parseInt(pairPort, 10) || 49210, pairCode)}
             >{pairing ? 'Conectando...' : 'Conectar'}</button>
+          </div>
+          <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px;font-size:13px">
+            <strong style="font-size:12px;opacity:0.8">Automação e provedores alternativos (WebDAV / SyncYomi / S3)</strong>
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span>Sincronizar ao abrir o aplicativo</span>
+              <input type="checkbox" checked={syncOnAppStart} onchange={(e) => { syncOnAppStart = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.onAppStart', syncOnAppStart); }} />
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span>Sincronizar ao concluir capítulo/episódio</span>
+              <input type="checkbox" checked={syncOnChapterRead} onchange={(e) => { syncOnChapterRead = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.onChapterRead', syncOnChapterRead); }} />
+            </label>
+            <div class="sync-pair-form">
+              <NoxSelect
+                minWidth="210px"
+                value={syncService}
+                options={[
+                  { value: 0, label: 'Nox Sync Local (LAN)' },
+                  { value: 1, label: 'WebDAV' },
+                  { value: 2, label: 'SyncYomi' },
+                  { value: 3, label: 'S3 Compatível' },
+                ]}
+                onchange={(v) => { syncService = Number(v); saveSyncPref('sync.service', syncService); }}
+              />
+              <input class="nox-input" placeholder="ID do dispositivo" value={localDeviceId || syncInfo?.deviceId || ''} onchange={(e) => { localDeviceId = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.deviceId', localDeviceId); }} />
+            </div>
+            {#if syncService === 1}
+              <div class="sync-pair-form">
+                <input class="nox-input" placeholder="URL WebDAV" value={webDavUrl} onchange={(e) => { webDavUrl = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.webDavUrl', webDavUrl); }} />
+                <input class="nox-input" placeholder="Pasta WebDAV" value={webDavFolder} onchange={(e) => { webDavFolder = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.webDavFolder', webDavFolder); }} />
+                <input class="nox-input" placeholder="Usuário WebDAV" value={webDavUsername} onchange={(e) => { webDavUsername = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.webDavUsername', webDavUsername); }} />
+              </div>
+            {:else if syncService === 2}
+              <div class="sync-pair-form">
+                <input class="nox-input" placeholder="Host SyncYomi (https://...)" value={syncYomiHost} onchange={(e) => { syncYomiHost = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.syncYomiHost', syncYomiHost); }} />
+              </div>
+            {:else if syncService === 3}
+              <div class="sync-pair-form">
+                <input class="nox-input" placeholder="Endpoint S3" value={s3Endpoint} onchange={(e) => { s3Endpoint = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.s3Endpoint', s3Endpoint); }} />
+                <input class="nox-input" placeholder="Região S3" style="max-width:120px" value={s3Region} onchange={(e) => { s3Region = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.s3Region', s3Region); }} />
+                <input class="nox-input" placeholder="Bucket S3" value={s3Bucket} onchange={(e) => { s3Bucket = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.s3Bucket', s3Bucket); }} />
+                <input class="nox-input" placeholder="Objeto S3" value={s3ObjectKey} onchange={(e) => { s3ObjectKey = (e.currentTarget as HTMLInputElement).value; saveSyncPref('sync.s3ObjectKey', s3ObjectKey); }} />
+              </div>
+            {/if}
+            {#if lastSyncEtag || lastPushedHash || lastSyncTimestamp > 0}
+              <div class="sync-muted" style="font-size:11px;word-break:break-all">
+                {#if lastSyncTimestamp > 0}Último sync: {new Date(lastSyncTimestamp).toLocaleString()} · {/if}
+                ETag: {lastSyncEtag || '—'} · Hash: {lastPushedHash || '—'}
+              </div>
+            {/if}
           </div>
         </div>
       {/if}

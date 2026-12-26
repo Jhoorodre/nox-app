@@ -78,10 +78,46 @@ type PipeOut = TokioFile;
 
 enum RpcOutcome {
     Response(Result<Value, String>),
+    Cancelled(String),
     TransportDead(String),
 }
 
-type PendingRpcMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<RpcOutcome>>>>;
+struct PendingRpc {
+    method: String,
+    tx: oneshot::Sender<RpcOutcome>,
+}
+
+type PendingRpcMap = Arc<StdMutex<HashMap<u64, PendingRpc>>>;
+
+fn cancel_pending_matching(
+    pending: &PendingRpcMap,
+    method_filter: Option<&str>,
+    reason: &str,
+) -> Vec<u64> {
+    let filter = method_filter.map(str::trim).filter(|s| !s.is_empty());
+    let mut cancelled_ids = Vec::new();
+    let mut waiters = Vec::new();
+    if let Ok(mut map) = pending.lock() {
+        let keys: Vec<u64> = map
+            .iter()
+            .filter(|(_, entry)| match filter {
+                Some(m) => entry.method == m,
+                None => !is_control_method(&entry.method),
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in keys {
+            if let Some(entry) = map.remove(&id) {
+                cancelled_ids.push(id);
+                waiters.push(entry.tx);
+            }
+        }
+    }
+    for tx in waiters {
+        let _ = tx.send(RpcOutcome::Cancelled(reason.to_string()));
+    }
+    cancelled_ids
+}
 
 fn is_isolated_media_method(method: &str) -> bool {
     matches!(method, "fetch_cover" | "fetch_image" | "fetch_page_image")
@@ -125,8 +161,8 @@ fn route_rpc_response(pending: &PendingRpcMap, line: &str) -> Result<bool, Strin
         return Ok(false);
     };
     let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id));
-    if let Some(tx) = waiter {
-        let _ = tx.send(RpcOutcome::Response(result));
+    if let Some(entry) = waiter {
+        let _ = entry.tx.send(RpcOutcome::Response(result));
         Ok(true)
     } else {
         Ok(false)
@@ -135,12 +171,12 @@ fn route_rpc_response(pending: &PendingRpcMap, line: &str) -> Result<bool, Strin
 
 fn fail_all_pending(pending: &PendingRpcMap, alive: &AtomicBool, reason: &str) {
     alive.store(false, Ordering::SeqCst);
-    let waiters: Vec<oneshot::Sender<RpcOutcome>> = match pending.lock() {
-        Ok(mut map) => map.drain().map(|(_, tx)| tx).collect(),
-        Err(poisoned) => poisoned.into_inner().drain().map(|(_, tx)| tx).collect(),
+    let waiters: Vec<PendingRpc> = match pending.lock() {
+        Ok(mut map) => map.drain().map(|(_, entry)| entry).collect(),
+        Err(poisoned) => poisoned.into_inner().drain().map(|(_, entry)| entry).collect(),
     };
-    for tx in waiters {
-        let _ = tx.send(RpcOutcome::TransportDead(reason.to_string()));
+    for entry in waiters {
+        let _ = entry.tx.send(RpcOutcome::TransportDead(reason.to_string()));
     }
 }
 
@@ -606,10 +642,36 @@ impl BridgeManager {
                 .pending
                 .lock()
                 .map_err(|_| "Fila IPC do worker JVM corrompida.".to_string())?;
-            pending.insert(id, tx);
+            pending.insert(
+                id,
+                PendingRpc {
+                    method: method.to_string(),
+                    tx,
+                },
+            );
         }
 
+        // Remove waiter automatically if the caller drops/cancels this future.
+        struct WaiterGuard {
+            handle: Arc<WorkerHandle>,
+            id: u64,
+            armed: bool,
+        }
+        impl Drop for WaiterGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.handle.remove_waiter(self.id);
+                }
+            }
+        }
+        let mut waiter_guard = WaiterGuard {
+            handle: handle.clone(),
+            id,
+            armed: true,
+        };
+
         if !handle.alive.load(Ordering::SeqCst) {
+            waiter_guard.armed = false;
             handle.remove_waiter(id);
             self.remove_worker_if_same(origin_hash, &handle).await;
             return Err("Processo JVM auxiliar já encerrou. Tente novamente para recuperar.".into());
@@ -644,6 +706,7 @@ impl BridgeManager {
             )),
         };
         if let Some(err) = write_err {
+            waiter_guard.armed = false;
             handle.remove_waiter(id);
             self.remove_worker_if_same(origin_hash, &handle).await;
             force_kill_worker(handle, &err).await;
@@ -654,6 +717,7 @@ impl BridgeManager {
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(RpcOutcome::Response(res))) => {
+                waiter_guard.armed = false;
                 if !is_isolated_media_method(method) {
                     handle
                         .consecutive_general_timeouts
@@ -662,18 +726,26 @@ impl BridgeManager {
                 handle.touch();
                 res
             }
+            Ok(Ok(RpcOutcome::Cancelled(reason))) => {
+                waiter_guard.armed = false;
+                handle.remove_waiter(id);
+                Err(reason)
+            }
             Ok(Ok(RpcOutcome::TransportDead(reason))) => {
+                waiter_guard.armed = false;
                 self.remove_worker_if_same(origin_hash, &handle).await;
                 force_kill_worker(handle, &reason).await;
                 Err(reason)
             }
             Ok(Err(_)) => {
+                waiter_guard.armed = false;
                 let reason = "Processo JVM auxiliar encerrou inesperadamente (canal IPC fechado). Tente novamente para recuperar.".to_string();
                 self.remove_worker_if_same(origin_hash, &handle).await;
                 force_kill_worker(handle, &reason).await;
                 Err(reason)
             }
             Err(_) => {
+                waiter_guard.armed = false;
                 handle.remove_waiter(id);
                 if is_isolated_media_method(method) {
                     return Err(format!(
@@ -796,6 +868,50 @@ impl BridgeManager {
         }
     }
 
+    /// Drops pending RPC waiters matching `method_filter` (or all non-control requests if `None`)
+    /// and sends a best-effort `cancel_request` notification to each affected JVM worker.
+    pub async fn cancel_active_requests(&self, method_filter: Option<&str>) -> usize {
+        let workers: Vec<Arc<WorkerHandle>> = {
+            let map = self.workers.lock().await;
+            map.values().cloned().collect()
+        };
+        let mut total = 0usize;
+        for w in workers {
+            let ids = cancel_pending_matching(
+                &w.pending,
+                method_filter,
+                "Requisição cancelada pelo usuário.",
+            );
+            if ids.is_empty() {
+                continue;
+            }
+            total += ids.len();
+            if !w.alive.load(Ordering::SeqCst) {
+                continue;
+            }
+            for req_id in ids {
+                let notif = json!({
+                    "id": 0,
+                    "method": "cancel_request",
+                    "params": {
+                        "id": req_id,
+                        "method": method_filter.unwrap_or(""),
+                    }
+                });
+                if let Ok(line) = serde_json::to_string(&notif) {
+                    let payload = format!("{line}\n");
+                    let _ = tokio::time::timeout(Duration::from_millis(250), async {
+                        let mut stdin = w.stdin.lock().await;
+                        let _ = stdin.write_all(payload.as_bytes()).await;
+                        let _ = stdin.flush().await;
+                    })
+                    .await;
+                }
+            }
+        }
+        total
+    }
+
     pub async fn shutdown_all(&self) {
         let entries: Vec<(String, Arc<WorkerHandle>)> = {
             let mut map = self.workers.lock().await;
@@ -839,8 +955,8 @@ mod tests {
         let (tx2, mut rx2) = oneshot::channel();
         {
             let mut map = pending.lock().unwrap();
-            map.insert(1, tx1);
-            map.insert(2, tx2);
+            map.insert(1, PendingRpc { method: "a".into(), tx: tx1 });
+            map.insert(2, PendingRpc { method: "b".into(), tx: tx2 });
         }
 
         // Stray non-JSON log line must not break pending waiters
@@ -889,9 +1005,9 @@ mod tests {
         let (tx3, rx3) = oneshot::channel();
         {
             let mut map = pending.lock().unwrap();
-            map.insert(1, tx1);
-            map.insert(2, tx2);
-            map.insert(3, tx3);
+            map.insert(1, PendingRpc { method: "a".into(), tx: tx1 });
+            map.insert(2, PendingRpc { method: "b".into(), tx: tx2 });
+            map.insert(3, PendingRpc { method: "c".into(), tx: tx3 });
         }
 
         let reader = spawn_stdout_reader(read_half, pending.clone(), alive.clone());
@@ -921,5 +1037,31 @@ mod tests {
             RpcOutcome::TransportDead(msg) => assert!(msg.contains("EOF")),
             _ => panic!("expected TransportDead on EOF"),
         }
+    }
+
+    #[test]
+    fn cancel_pending_matching_drops_only_matching_waiters() {
+        let pending: PendingRpcMap = Arc::new(StdMutex::new(HashMap::new()));
+        let (tx_vid, mut rx_vid) = oneshot::channel();
+        let (tx_ping, mut rx_ping) = oneshot::channel();
+        let (tx_page, mut rx_page) = oneshot::channel();
+        {
+            let mut map = pending.lock().unwrap();
+            map.insert(1, PendingRpc { method: "anime_videos".into(), tx: tx_vid });
+            map.insert(2, PendingRpc { method: "ping".into(), tx: tx_ping });
+            map.insert(3, PendingRpc { method: "page_list".into(), tx: tx_page });
+        }
+        let ids = cancel_pending_matching(&pending, Some("anime_videos"), "cancelled");
+        assert_eq!(ids, vec![1]);
+        assert!(matches!(rx_vid.try_recv().unwrap(), RpcOutcome::Cancelled(m) if m == "cancelled"));
+        assert!(rx_ping.try_recv().is_err());
+        assert!(rx_page.try_recv().is_err());
+
+        // None cancels all remaining non-control methods while preserving ping
+        let rest = cancel_pending_matching(&pending, None, "cancelled-all");
+        assert_eq!(rest, vec![3]);
+        assert!(matches!(rx_page.try_recv().unwrap(), RpcOutcome::Cancelled(m) if m == "cancelled-all"));
+        assert!(rx_ping.try_recv().is_err());
+        assert_eq!(pending.lock().unwrap().len(), 1);
     }
 }

@@ -18,6 +18,12 @@
 
   // Cloud preferences
   let cloudEnabled = $state(false);
+  let cloudStorageMode = $state('BOT');
+  let cloudPersonalChatId = $state('');
+  let cloudChatIsForum = $state(false);
+  let cloudChatTitle = $state('');
+  let cloudVerifiedBotUsername = $state('');
+  let cloudSetupVerified = $state(false);
   let uploadMode = $state('ORIGINAL');
   let topicMode = $state('MANUAL');
   let deleteLocalSafe = $state(false);
@@ -31,6 +37,53 @@
   // Extension preferences
   let extOrganizeMode = $state('AUTO');
   let extWifiOnly = $state(true);
+
+  // Persisted cloud/extension state keys
+  let lastIndexMessageId = $state(0);
+  let extensionSchemaVersion = $state(1);
+  let extensionChannelsJson = $state('[]');
+  let extensionWorksJson = $state('[]');
+  let cloudHistoryJson = $state('[]');
+  let localCloudUploadQueueJson = $state('[]');
+  let localCloudSyncedHashesJson = $state('[]');
+  let cloudWorkDestinationsJson = $state('{}');
+  let cloudKnownTopicsJson = $state('{}');
+  let autoSyncMangaIds = $state<string[]>([]);
+
+  function countJsonEntries(raw: string, expectArray: boolean): number {
+    try {
+      const p = JSON.parse(raw || (expectArray ? '[]' : '{}'));
+      if (expectArray && Array.isArray(p)) return p.length;
+      if (!expectArray && p && typeof p === 'object' && !Array.isArray(p)) return Object.keys(p).length;
+    } catch {}
+    return 0;
+  }
+
+  async function resetTelegramStateCaches() {
+    lastIndexMessageId = 0;
+    extensionSchemaVersion = 1;
+    extensionChannelsJson = '[]';
+    extensionWorksJson = '[]';
+    cloudHistoryJson = '[]';
+    localCloudUploadQueueJson = '[]';
+    localCloudSyncedHashesJson = '[]';
+    cloudWorkDestinationsJson = '{}';
+    cloudKnownTopicsJson = '{}';
+    autoSyncMangaIds = [];
+    await Promise.all([
+      save('tg.lastIndexMessageId', 0),
+      save('tg.extensionSchemaVersion', 1),
+      save('tg.extensionChannelsJson', '[]'),
+      save('tg.extensionWorksJson', '[]'),
+      save('tg.cloudHistoryJson', '[]'),
+      save('tg.localCloudUploadQueueJson', '[]'),
+      save('tg.localCloudSyncedHashesJson', '[]'),
+      save('tg.cloudWorkDestinationsJson', '{}'),
+      save('tg.cloudKnownTopicsJson', '{}'),
+      save('tg.autoSyncMangaIds', []),
+    ]);
+    onNotify('Cache de estado e índices do Telegram redefinidos.', 'ok');
+  }
 
   // Shared friendly auth modal
   let authStep = $state<'start' | 'phone' | 'code' | '2fa'>('start');
@@ -51,6 +104,12 @@
       .then((all) => {
         const g = (k: string) => { try { return all[k] !== undefined ? JSON.parse(all[k]) : undefined; } catch { return undefined; } };
         if (g('tg.cloudEnabled') !== undefined) cloudEnabled = Boolean(g('tg.cloudEnabled'));
+        if (typeof g('tg.cloudStorageMode') === 'string') cloudStorageMode = g('tg.cloudStorageMode');
+        if (typeof g('tg.cloudPersonalChatId') === 'string') cloudPersonalChatId = g('tg.cloudPersonalChatId');
+        if (g('tg.cloudChatIsForum') !== undefined) cloudChatIsForum = Boolean(g('tg.cloudChatIsForum'));
+        if (typeof g('tg.cloudChatTitle') === 'string') cloudChatTitle = g('tg.cloudChatTitle');
+        if (typeof g('tg.cloudVerifiedBotUsername') === 'string') cloudVerifiedBotUsername = g('tg.cloudVerifiedBotUsername');
+        if (g('tg.cloudSetupVerified') !== undefined) cloudSetupVerified = Boolean(g('tg.cloudSetupVerified'));
         if (g('tg.uploadMode') !== undefined) uploadMode = g('tg.uploadMode');
         if (g('tg.topicMode') !== undefined) topicMode = g('tg.topicMode');
         if (g('tg.deleteLocalSafe') !== undefined) deleteLocalSafe = Boolean(g('tg.deleteLocalSafe'));
@@ -61,6 +120,16 @@
         if (g('tg.chatId') !== undefined) chatId = g('tg.chatId') || '';
         if (g('tg.extOrganizeMode') !== undefined) extOrganizeMode = g('tg.extOrganizeMode');
         if (g('tg.extWifiOnly') !== undefined) extWifiOnly = Boolean(g('tg.extWifiOnly'));
+        if (g('tg.lastIndexMessageId') !== undefined) lastIndexMessageId = Number(g('tg.lastIndexMessageId')) || 0;
+        if (g('tg.extensionSchemaVersion') !== undefined) extensionSchemaVersion = Number(g('tg.extensionSchemaVersion')) || 1;
+        if (typeof g('tg.extensionChannelsJson') === 'string') extensionChannelsJson = g('tg.extensionChannelsJson');
+        if (typeof g('tg.extensionWorksJson') === 'string') extensionWorksJson = g('tg.extensionWorksJson');
+        if (typeof g('tg.cloudHistoryJson') === 'string') cloudHistoryJson = g('tg.cloudHistoryJson');
+        if (typeof g('tg.localCloudUploadQueueJson') === 'string') localCloudUploadQueueJson = g('tg.localCloudUploadQueueJson');
+        if (typeof g('tg.localCloudSyncedHashesJson') === 'string') localCloudSyncedHashesJson = g('tg.localCloudSyncedHashesJson');
+        if (typeof g('tg.cloudWorkDestinationsJson') === 'string') cloudWorkDestinationsJson = g('tg.cloudWorkDestinationsJson');
+        if (typeof g('tg.cloudKnownTopicsJson') === 'string') cloudKnownTopicsJson = g('tg.cloudKnownTopicsJson');
+        if (Array.isArray(g('tg.autoSyncMangaIds'))) autoSyncMangaIds = g('tg.autoSyncMangaIds').map(String);
       })
       .catch(() => {});
   });
@@ -261,7 +330,25 @@
           <div class="pref-copy"><span class="pref-title">Grupo / Canal de destino</span></div>
           <input class="nox-input" style="max-width:260px" placeholder="ID do grupo (ex.: -100...)" bind:value={chatId} onblur={() => save('tg.chatId', chatId)} />
         </div>
-        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Upload automático da Pasta Local</span></div><button class="nox-switch" class:on={autoSyncLocal} onclick={() => { autoSyncLocal = !autoSyncLocal; save('tg.autoSyncLocal', autoSyncLocal); }}></button></div>
+        <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+          <div class="pref-copy"><span class="pref-title">Modo de armazenamento</span></div>
+          <NoxSelect
+            value={cloudStorageMode}
+            options={[
+              { value: 'BOT', label: 'Bot (BotFather)' },
+              { value: 'PERSONAL', label: 'Conta pessoal (TDLib)' },
+            ]}
+            onchange={(v) => { cloudStorageMode = String(v); save('tg.cloudStorageMode', cloudStorageMode); }}
+          />
+        </div>
+        {#if cloudStorageMode === 'PERSONAL'}
+          <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+            <div class="pref-copy"><span class="pref-title">Chat pessoal de destino</span></div>
+            <input class="nox-input" style="max-width:260px" placeholder="ID do chat pessoal" bind:value={cloudPersonalChatId} onblur={() => save('tg.cloudPersonalChatId', cloudPersonalChatId)} />
+          </div>
+        {/if}
+        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Grupo é fórum (tópicos ativos)</span><span class="pref-sub">{cloudChatTitle ? `Grupo: ${cloudChatTitle}` : 'Configure o grupo acima'}{cloudVerifiedBotUsername ? ` · @${cloudVerifiedBotUsername}` : ''}</span></div><button type="button" aria-label="Grupo é fórum" class="nox-switch" class:on={cloudChatIsForum} onclick={() => { cloudChatIsForum = !cloudChatIsForum; save('tg.cloudChatIsForum', cloudChatIsForum); }}></button></div>
+        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Upload automático da Pasta Local</span></div><button type="button" aria-label="Upload automático da Pasta Local" class="nox-switch" class:on={autoSyncLocal} onclick={() => { autoSyncLocal = !autoSyncLocal; save('tg.autoSyncLocal', autoSyncLocal); }}></button></div>
         <div class="pref-row"><div class="pref-copy"><span class="pref-title">Restaurar para a Pasta Local</span></div><button class="nox-switch" class:on={restoreToLocal} onclick={() => { restoreToLocal = !restoreToLocal; save('tg.restoreToLocal', restoreToLocal); }}></button></div>
         <div class="pref-row">
           <div class="pref-copy"><span class="pref-title">Nomeação dos arquivos</span><span class="pref-sub">Prévia: {previewFile}</span></div>
@@ -280,8 +367,22 @@
         {/if}
         <div class="pref-row">
           <div class="pref-copy">
+            <span class="pref-title">Estado sincronizado da nuvem</span>
+            <span class="pref-sub">
+              Histórico: {countJsonEntries(cloudHistoryJson, true)} •
+              Fila local: {countJsonEntries(localCloudUploadQueueJson, true)} •
+              Hashes: {countJsonEntries(localCloudSyncedHashesJson, true)} •
+              Destinos: {countJsonEntries(cloudWorkDestinationsJson, false)} •
+              Tópicos: {countJsonEntries(cloudKnownTopicsJson, false)} •
+              Auto-sync: {autoSyncMangaIds.length}
+            </span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={resetTelegramStateCaches}>Limpar estado</button>
+        </div>
+        <div class="pref-row">
+          <div class="pref-copy">
             <span class="pref-title">Diagnóstico interno</span>
-            <span class="pref-sub">Biblioteca nativa: {tdlibReady ? `Carregada (v${telegramInfo?.tdlibVersion || '?'})` : (telegramInfo?.detail || 'Indisponível')}</span>
+            <span class="pref-sub">Biblioteca nativa: {tdlibReady ? `Carregada (v${telegramInfo?.tdlibVersion || '?'})` : (telegramInfo?.detail || 'Indisponível')} • Índice #{lastIndexMessageId} • Schema v{extensionSchemaVersion} • Canais: {countJsonEntries(extensionChannelsJson, true)} • Obras: {countJsonEntries(extensionWorksJson, true)}</span>
           </div>
           <button class="btn btn-ghost btn-sm" onclick={onRefreshTelegram}>Verificar</button>
         </div>

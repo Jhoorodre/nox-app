@@ -50,6 +50,16 @@ pub struct DiscordPresencePayload {
     pub presence_style: Option<String>, // "NOX_SIGNATURE" | "MINIMAL" | "DETAILED"
     #[serde(default)]
     pub cover_backdrop_style: Option<String>, // "AMBIENT_BLUR" | "DARK_SOLID" | "PURPLE_GLOW"
+    #[serde(default)]
+    pub discord_username: Option<String>,
+    #[serde(default)]
+    pub discord_status: Option<i32>, // -1=DND, 0=Idle, 1=Online
+    #[serde(default)]
+    pub use_chapter_titles: bool,
+    #[serde(default = "default_true")]
+    pub show_title: bool,
+    #[serde(default)]
+    pub chapter_title: Option<String>,
 }
 
 impl Default for DiscordPresencePayload {
@@ -72,6 +82,11 @@ impl Default for DiscordPresencePayload {
             cover_url: None,
             presence_style: None,
             cover_backdrop_style: None,
+            discord_username: None,
+            discord_status: Some(1),
+            use_chapter_titles: false,
+            show_title: true,
+            chapter_title: None,
         }
     }
 }
@@ -97,9 +112,25 @@ pub struct SanitizedDiscordActivity {
     #[serde(default)]
     pub cover_backdrop_style: String,
     #[serde(default)]
+    pub discord_username: Option<String>,
+    #[serde(default)]
+    pub discord_status: i32,
+    #[serde(default)]
+    pub use_chapter_titles: bool,
+    #[serde(default = "default_true")]
+    pub show_title: bool,
+    #[serde(default)]
     pub ipc_available: bool,
     #[serde(default)]
     pub ipc_status: String,
+}
+
+fn normalize_discord_status(raw: Option<i32>) -> i32 {
+    match raw {
+        Some(-1) => -1, // DND
+        Some(0) => 0,   // Idle
+        _ => 1,         // Online (default)
+    }
 }
 
 fn normalize_presence_style(raw: Option<&str>) -> &'static str {
@@ -230,6 +261,12 @@ pub fn sanitize_discord_activity(p: &DiscordPresencePayload) -> SanitizedDiscord
     let presence_style = normalize_presence_style(p.presence_style.as_deref()).to_string();
     let cover_backdrop_style =
         normalize_cover_backdrop_style(p.cover_backdrop_style.as_deref()).to_string();
+    let discord_status = normalize_discord_status(p.discord_status);
+    let discord_username = p
+        .discord_username
+        .as_deref()
+        .map(|u| sanitize_text_field(u, 64))
+        .filter(|u| !u.is_empty());
     let verb_clean = sanitize_text_field(&p.media_verb, 32);
     let verb = if verb_clean.is_empty() {
         "Navegando".to_string()
@@ -268,6 +305,10 @@ pub fn sanitize_discord_activity(p: &DiscordPresencePayload) -> SanitizedDiscord
                     end_timestamp,
                     presence_style,
                     cover_backdrop_style,
+                    discord_username,
+                    discord_status,
+                    use_chapter_titles: false,
+                    show_title: false,
                     ipc_available: false,
                     ipc_status: String::new(),
                 }
@@ -283,6 +324,10 @@ pub fn sanitize_discord_activity(p: &DiscordPresencePayload) -> SanitizedDiscord
                 end_timestamp: None,
                 presence_style,
                 cover_backdrop_style,
+                discord_username,
+                discord_status,
+                use_chapter_titles: false,
+                show_title: false,
                 ipc_available: false,
                 ipc_status: String::new(),
             },
@@ -297,6 +342,10 @@ pub fn sanitize_discord_activity(p: &DiscordPresencePayload) -> SanitizedDiscord
                 end_timestamp: None,
                 presence_style,
                 cover_backdrop_style,
+                discord_username: None,
+                discord_status,
+                use_chapter_titles: false,
+                show_title: false,
                 ipc_available: false,
                 ipc_status: String::new(),
             },
@@ -304,13 +353,22 @@ pub fn sanitize_discord_activity(p: &DiscordPresencePayload) -> SanitizedDiscord
     }
 
     let raw_details = sanitize_text_field(&p.details, 128);
-    let base_details = if raw_details.is_empty() {
+    let base_details = if !p.show_title || raw_details.is_empty() {
         "Project Nox".to_string()
     } else {
         raw_details
     };
     let progress = if p.show_progress {
-        sanitize_text_field(&p.state, 128)
+        if p.use_chapter_titles {
+            let ch_title = p
+                .chapter_title
+                .as_deref()
+                .map(|c| sanitize_text_field(c, 128))
+                .filter(|c| !c.is_empty());
+            ch_title.unwrap_or_else(|| sanitize_text_field(&p.state, 128))
+        } else {
+            sanitize_text_field(&p.state, 128)
+        }
     } else {
         String::new()
     };
@@ -366,6 +424,10 @@ pub fn sanitize_discord_activity(p: &DiscordPresencePayload) -> SanitizedDiscord
         end_timestamp,
         presence_style,
         cover_backdrop_style,
+        discord_username,
+        discord_status,
+        use_chapter_titles: p.use_chapter_titles,
+        show_title: p.show_title,
         ipc_available: false,
         ipc_status: String::new(),
     }
@@ -825,6 +887,54 @@ mod tests {
         assert_eq!(s.state, "Cap. 5");
         assert_eq!(s.presence_style, "NOX_SIGNATURE");
         assert_eq!(s.cover_backdrop_style, "AMBIENT_BLUR");
+        assert_eq!(s.discord_status, 1);
+        assert!(s.show_title);
+        assert!(!s.use_chapter_titles);
+        assert!(s.discord_username.is_none());
+    }
+
+    #[test]
+    fn discord_username_status_show_title_and_chapter_titles() {
+        let p = DiscordPresencePayload {
+            details: "Obra Secreta".into(),
+            state: "Cap. 7".into(),
+            chapter_title: Some("  O Despertar\n\tFinal  ".into()),
+            media_verb: "Lendo".into(),
+            show_title: false,
+            use_chapter_titles: true,
+            discord_username: Some("  nox_user\n".into()),
+            discord_status: Some(-1),
+            ..Default::default()
+        };
+        let s = sanitize_discord_activity(&p);
+        assert_eq!(s.details, "Project Nox");
+        assert_eq!(s.state, "O Despertar Final");
+        assert_eq!(s.discord_username.as_deref(), Some("nox_user"));
+        assert_eq!(s.discord_status, -1);
+        assert!(!s.show_title);
+        assert!(s.use_chapter_titles);
+
+        let fallback_ch = sanitize_discord_activity(&DiscordPresencePayload {
+            use_chapter_titles: false,
+            show_title: true,
+            discord_status: Some(99),
+            ..p.clone()
+        });
+        assert_eq!(fallback_ch.details, "Obra Secreta");
+        assert_eq!(fallback_ch.state, "Cap. 7");
+        assert_eq!(fallback_ch.discord_status, 1);
+
+        let idle_nsfw_hide = sanitize_discord_activity(&DiscordPresencePayload {
+            is_nsfw: true,
+            shield_nsfw: true,
+            nsfw_protection_mode: Some("HIDE_COMPLETELY".into()),
+            discord_status: Some(0),
+            ..p
+        });
+        assert!(idle_nsfw_hide.hidden);
+        assert!(idle_nsfw_hide.discord_username.is_none());
+        assert_eq!(idle_nsfw_hide.discord_status, 0);
+        assert!(!idle_nsfw_hide.state.contains("Despertar"));
     }
 
     #[test]

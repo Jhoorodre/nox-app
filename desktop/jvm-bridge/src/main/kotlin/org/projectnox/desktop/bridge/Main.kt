@@ -59,8 +59,12 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.system.exitProcess
@@ -75,7 +79,39 @@ private val loadedSources = ConcurrentHashMap<Long, Source>()
 private val loadedAnimeSources = ConcurrentHashMap<Long, AnimeSource>()
 private val classLoaders = CopyOnWriteArrayList<URLClassLoader>()
 private val MEDIA_RPC_METHODS = setOf("fetch_cover", "fetch_image", "fetch_page_image")
-private val INLINE_RPC_METHODS = setOf("ping", "keiyoushi_status")
+private val INLINE_RPC_METHODS = setOf("ping", "keiyoushi_status", "cancel_request")
+internal const val DEFAULT_HOSTER_CONCURRENCY = 3
+internal const val DEFAULT_HOSTER_TIMEOUT_MS = 15_000L
+
+internal class ActiveRequest(
+    @Volatile var mainFuture: Future<*>? = null,
+    @Volatile var cancelled: Boolean = false,
+    val children: CopyOnWriteArrayList<Future<*>> = CopyOnWriteArrayList(),
+) {
+    fun cancelAll() {
+        cancelled = true
+        children.forEach { it.cancel(true) }
+        mainFuture?.cancel(true)
+    }
+}
+
+private val activeRequests = ConcurrentHashMap<Long, ActiveRequest>()
+private val currentRequestId = ThreadLocal<Long?>()
+private val hosterCounter = AtomicInteger(1)
+private val hosterPool = Executors.newFixedThreadPool(DEFAULT_HOSTER_CONCURRENCY) { r ->
+    Thread(r, "nox-hoster-${hosterCounter.getAndIncrement()}").apply { isDaemon = true }
+}
+
+internal fun parseRequestId(el: JsonElement?): Long? {
+    val prim = el as? JsonPrimitive ?: return null
+    return prim.longOrNull ?: prim.content.trim().toLongOrNull()
+}
+
+internal fun isCurrentRequestCancelled(): Boolean {
+    if (Thread.currentThread().isInterrupted) return true
+    val reqId = currentRequestId.get() ?: return false
+    return activeRequests[reqId]?.cancelled == true
+}
 
 fun main(args: Array<String>) {
     if (args.isEmpty()) {
@@ -155,24 +191,52 @@ private fun serve(dataDir: File, idleSec: Long) {
         Thread(r, "nox-media-${mediaCounter.getAndIncrement()}").apply { isDaemon = true }
     }
 
-    fun dispatchRpc(out: java.io.PrintStream, id: JsonElement?, method: String, params: JsonObject) {
+    fun dispatchRpc(
+        out: java.io.PrintStream,
+        id: JsonElement?,
+        method: String,
+        params: JsonObject,
+        reqId: Long? = null,
+        active: ActiveRequest? = null,
+    ) {
         inFlight.incrementAndGet()
         lastActivity.set(System.currentTimeMillis())
+        if (reqId != null) currentRequestId.set(reqId)
         try {
             val resp = try {
-                val result = handleCommand(method, params)
-                okJson(id, result)
+                if (active?.cancelled == true || Thread.currentThread().isInterrupted) {
+                    errorJson(id, "CANCELLED", "Request cancelled")
+                } else {
+                    val result = handleCommand(method, params)
+                    if (active?.cancelled == true || Thread.currentThread().isInterrupted) {
+                        errorJson(id, "CANCELLED", "Request cancelled")
+                    } else {
+                        okJson(id, result)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                errorJson(id, "CANCELLED", "Request cancelled")
             } catch (e: UnsupportedDesktopApiException) {
                 errorJson(id, "UNSUPPORTED_API", e.message ?: "Unsupported desktop API")
             } catch (t: Throwable) {
-                val cause = t.cause?.let { c -> " | cause=${c::class.simpleName}: ${c.message ?: ""}" } ?: ""
-                val msg = ("${t::class.simpleName}: ${t.message ?: ""}$cause").take(512)
-                val trace = (t.cause ?: t).stackTrace.take(6).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
-                System.err.println("[BRIDGE-ERR] $method -> $msg | $trace")
-                errorJson(id, "BRIDGE_ERROR", msg)
+                if (active?.cancelled == true || t is java.util.concurrent.CancellationException || t.cause is InterruptedException) {
+                    errorJson(id, "CANCELLED", "Request cancelled")
+                } else {
+                    val cause = t.cause?.let { c -> " | cause=${c::class.simpleName}: ${c.message ?: ""}" } ?: ""
+                    val msg = ("${t::class.simpleName}: ${t.message ?: ""}$cause").take(512)
+                    val trace = (t.cause ?: t).stackTrace.take(6).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+                    System.err.println("[BRIDGE-ERR] $method -> $msg | $trace")
+                    errorJson(id, "BRIDGE_ERROR", msg)
+                }
             }
             writeJson(out, resp)
         } finally {
+            if (reqId != null) {
+                currentRequestId.remove()
+                if (active != null) activeRequests.remove(reqId, active)
+            }
+            // Clear interrupt status so cancelled requests never poison pooled workers
+            Thread.interrupted()
             lastActivity.set(System.currentTimeMillis())
             inFlight.decrementAndGet()
         }
@@ -197,13 +261,17 @@ private fun serve(dataDir: File, idleSec: Long) {
                 continue
             }
             val id = req["id"]
+            val reqId = parseRequestId(id)
             val method = req["method"]?.jsonPrimitive?.content ?: ""
             val params = req["params"] as? JsonObject ?: JsonObject(emptyMap())
 
             if (method == "shutdown") {
+                activeRequests.values.forEach { it.cancelAll() }
+                activeRequests.clear()
                 writeJson(out, okJson(id, buildJsonObject { put("bye", true) }))
                 generalPool.shutdown()
                 mediaPool.shutdown()
+                hosterPool.shutdown()
                 val deadline = System.currentTimeMillis() + 2000L
                 runCatching {
                     val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
@@ -213,8 +281,13 @@ private fun serve(dataDir: File, idleSec: Long) {
                     val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
                     mediaPool.awaitTermination(rem, TimeUnit.MILLISECONDS)
                 }
+                runCatching {
+                    val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
+                    hosterPool.awaitTermination(rem, TimeUnit.MILLISECONDS)
+                }
                 generalPool.shutdownNow()
                 mediaPool.shutdownNow()
+                hosterPool.shutdownNow()
                 watchdog.shutdownNow()
                 exitProcess(0)
             }
@@ -225,19 +298,32 @@ private fun serve(dataDir: File, idleSec: Long) {
             }
 
             val targetPool = if (method in MEDIA_RPC_METHODS) mediaPool else generalPool
+            val active = if (reqId != null) ActiveRequest().also { activeRequests[reqId] = it } else null
             try {
-                targetPool.execute { dispatchRpc(out, id, method, params) }
+                val future = targetPool.submit { dispatchRpc(out, id, method, params, reqId, active) }
+                if (active != null) {
+                    active.mainFuture = future
+                    if (active.cancelled) {
+                        future.cancel(true)
+                    }
+                }
             } catch (_: RejectedExecutionException) {
+                if (reqId != null && active != null) activeRequests.remove(reqId, active)
                 writeJson(out, errorJson(id, "SHUTTING_DOWN", "Bridge worker is shutting down"))
             }
         }
     } finally {
+        activeRequests.values.forEach { it.cancelAll() }
+        activeRequests.clear()
         generalPool.shutdown()
         mediaPool.shutdown()
+        hosterPool.shutdown()
         runCatching { generalPool.awaitTermination(1000L, TimeUnit.MILLISECONDS) }
         runCatching { mediaPool.awaitTermination(1000L, TimeUnit.MILLISECONDS) }
+        runCatching { hosterPool.awaitTermination(1000L, TimeUnit.MILLISECONDS) }
         generalPool.shutdownNow()
         mediaPool.shutdownNow()
+        hosterPool.shutdownNow()
         watchdog.shutdownNow()
     }
 }
@@ -263,6 +349,7 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
             put("requestedWithState", "applied")
         }
     }
+    "cancel_request" -> cancelRequest(params)
     "load_extension" -> loadExtension(params)
     "manga_popular" -> mangaPopular(params)
     "manga_latest" -> mangaLatest(params)
@@ -347,13 +434,59 @@ internal fun rewriteRecursiveRegexLiterals(classBytes: ByteArray): ByteArray {
     return if (changed) cw.toByteArray() else classBytes
 }
 
+internal fun resolveExtensionClassName(pkgName: String, extClassRaw: String, jarPath: String): Pair<String, String> {
+    val trimmedPkg = pkgName.trim()
+    val trimmedCls = extClassRaw.trim()
+    if (!trimmedCls.startsWith(".")) {
+        return trimmedPkg to trimmedCls
+    }
+    val resolvedPkg = if (trimmedPkg.isNotBlank()) {
+        trimmedPkg
+    } else {
+        readSiblingMetaPackageName(jarPath)
+    }
+    if (resolvedPkg.isBlank()) {
+        throw IllegalArgumentException(
+            "extensionClass '$trimmedCls' starts with '.' but packageName was not provided and no sibling .meta.json was found"
+        )
+    }
+    return resolvedPkg to "$resolvedPkg$trimmedCls"
+}
+
+private fun readSiblingMetaPackageName(jarPath: String): String {
+    if (!jarPath.endsWith(".jar", ignoreCase = true)) return ""
+    val metaFile = File(jarPath.dropLast(4) + ".meta.json")
+    if (!metaFile.isFile) return ""
+    return runCatching {
+        val obj = json.parseToJsonElement(metaFile.readText(Charsets.UTF_8)).jsonObject
+        obj["packageName"]?.jsonPrimitive?.content?.trim().orEmpty()
+    }.getOrDefault("")
+}
+
+private fun cancelRequest(params: JsonObject): JsonObject {
+    val targetId = parseRequestId(params["id"] ?: params["requestId"])
+        ?: throw IllegalArgumentException("Missing or invalid request id")
+    val active = activeRequests.remove(targetId)
+    val cancelled = if (active != null) {
+        active.cancelAll()
+        true
+    } else {
+        false
+    }
+    return buildJsonObject {
+        put("ok", true)
+        put("id", targetId)
+        put("cancelled", cancelled)
+    }
+}
+
 private fun loadExtension(params: JsonObject): JsonObject {
     val jarPath = params["jarPath"]?.jsonPrimitive?.content
         ?: throw IllegalArgumentException("Missing jarPath")
-    val pkgName = params["packageName"]?.jsonPrimitive?.content ?: ""
+    val pkgNameRaw = params["packageName"]?.jsonPrimitive?.content ?: ""
     val extClassRaw = params["extensionClass"]?.jsonPrimitive?.content
         ?: throw IllegalArgumentException("Missing extensionClass")
-    val extClass = if (extClassRaw.startsWith(".")) "$pkgName$extClassRaw" else extClassRaw
+    val (pkgName, extClass) = resolveExtensionClassName(pkgNameRaw, extClassRaw, jarPath)
 
     val jarFile = File(jarPath)
     require(jarFile.isFile) { "Extension JAR not found: $jarPath" }
@@ -538,11 +671,117 @@ private fun animeEpisodes(params: JsonObject): JsonObject {
     }
 }
 
+internal data class HosterResolutionResult(
+    val index: Int,
+    val videos: List<eu.kanade.tachiyomi.animesource.model.Video>,
+    val error: Throwable? = null,
+)
+
+internal fun resolveHostersBounded(
+    hosters: List<eu.kanade.tachiyomi.animesource.model.Hoster>,
+    allHosters: Boolean,
+    timeoutMs: Long = DEFAULT_HOSTER_TIMEOUT_MS,
+    reqId: Long? = currentRequestId.get(),
+    pool: java.util.concurrent.ExecutorService = hosterPool,
+    resolver: (eu.kanade.tachiyomi.animesource.model.Hoster) -> List<eu.kanade.tachiyomi.animesource.model.Video>,
+): Pair<List<eu.kanade.tachiyomi.animesource.model.Video>, List<Throwable>> {
+    if (hosters.isEmpty()) return emptyList<eu.kanade.tachiyomi.animesource.model.Video>() to emptyList()
+    val active = if (reqId != null) activeRequests[reqId] else null
+    if (active?.cancelled == true || Thread.currentThread().isInterrupted) {
+        throw InterruptedException("Request cancelled")
+    }
+
+    val doneQueue = LinkedBlockingQueue<HosterResolutionResult>()
+    val startedAt = Array(hosters.size) { AtomicLong(0L) }
+    val finished = Array(hosters.size) { AtomicBoolean(false) }
+    val futures = arrayOfNulls<Future<*>>(hosters.size)
+    val resultsByIndex = arrayOfNulls<HosterResolutionResult>(hosters.size)
+    val errors = mutableListOf<Throwable>()
+
+    try {
+        for ((idx, h) in hosters.withIndex()) {
+            val f = pool.submit {
+                if (active?.cancelled == true || Thread.currentThread().isInterrupted) {
+                    if (finished[idx].compareAndSet(false, true)) {
+                        doneQueue.offer(HosterResolutionResult(idx, emptyList(), InterruptedException("Cancelled")))
+                    }
+                    return@submit
+                }
+                startedAt[idx].set(System.currentTimeMillis())
+                try {
+                    val vids = resolver(h)
+                    if (finished[idx].compareAndSet(false, true)) {
+                        doneQueue.offer(HosterResolutionResult(idx, vids, null))
+                    }
+                } catch (he: Throwable) {
+                    if (finished[idx].compareAndSet(false, true)) {
+                        doneQueue.offer(HosterResolutionResult(idx, emptyList(), he))
+                    }
+                } finally {
+                    Thread.interrupted()
+                }
+            }
+            futures[idx] = f
+            active?.children?.add(f)
+            if (active?.cancelled == true) {
+                f.cancel(true)
+            }
+        }
+
+        var remaining = hosters.size
+        while (remaining > 0) {
+            if (active?.cancelled == true || Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Request cancelled")
+            }
+            val item = doneQueue.poll(50L, TimeUnit.MILLISECONDS)
+            if (item != null) {
+                resultsByIndex[item.index] = item
+                remaining--
+                if (item.error != null) {
+                    errors.add(item.error)
+                }
+                if (!allHosters && item.videos.isNotEmpty()) {
+                    return item.videos to errors
+                }
+            }
+            val now = System.currentTimeMillis()
+            for (i in hosters.indices) {
+                if (finished[i].get()) continue
+                val start = startedAt[i].get()
+                if (start > 0L && now - start >= timeoutMs) {
+                    if (finished[i].compareAndSet(false, true)) {
+                        futures[i]?.cancel(true)
+                        val te = TimeoutException("Hoster '${hosters[i].hosterName}' timed out after ${timeoutMs}ms")
+                        System.err.println("[BRIDGE] ${te.message}")
+                        resultsByIndex[i] = HosterResolutionResult(i, emptyList(), te)
+                        errors.add(te)
+                        remaining--
+                    }
+                }
+            }
+        }
+
+        val ordered = mutableListOf<eu.kanade.tachiyomi.animesource.model.Video>()
+        for (i in hosters.indices) {
+            resultsByIndex[i]?.videos?.let { ordered.addAll(it) }
+        }
+        return ordered to errors
+    } finally {
+        for (f in futures) {
+            if (f != null) {
+                if (!f.isDone) f.cancel(true)
+                active?.children?.remove(f)
+            }
+        }
+    }
+}
+
 private fun animeVideos(params: JsonObject): JsonObject {
     val source = requireAnimeSource(params)
     val url = params["url"]?.jsonPrimitive?.content
         ?: params["episodeUrl"]?.jsonPrimitive?.content
         ?: throw IllegalArgumentException("Missing url")
+    val allHosters = params["allHosters"]?.jsonPrimitive?.content == "true"
     val ep = SEpisode.create().apply { this.url = url }
 
     val hostersMeta = mutableListOf<JsonObject>()
@@ -574,21 +813,23 @@ private fun animeVideos(params: JsonObject): JsonObject {
                 put("url", h.hosterUrl)
                 put("lazy", h.lazy)
             })
+        }
+        val (videos, errs) = resolveHostersBounded(
+            hosters = hosters,
+            allHosters = allHosters,
+            timeoutMs = DEFAULT_HOSTER_TIMEOUT_MS,
+        ) { h ->
             val existingList = h.videoList
             val hVids = if (!existingList.isNullOrEmpty()) {
                 existingList
             } else {
-                runBlocking {
-                    try {
-                        source.getVideoList(h)
-                    } catch (he: Throwable) {
-                        hosterErrors.add(he)
-                        System.err.println("[BRIDGE] getVideoList(hoster=${h.hosterName}) failed: ${he.javaClass.simpleName}: ${he.message}")
-                        emptyList()
-                    }
-                }
+                runBlocking { source.getVideoList(h) }
             }
+            val perHoster = mutableListOf<eu.kanade.tachiyomi.animesource.model.Video>()
             for (v in hVids) {
+                if (isCurrentRequestCancelled() || Thread.currentThread().isInterrupted) {
+                    throw InterruptedException("Cancelled")
+                }
                 val resolved = if (source is AnimeHttpSource) {
                     runBlocking {
                         runCatching {
@@ -601,16 +842,23 @@ private fun animeVideos(params: JsonObject): JsonObject {
                         }.getOrDefault(v)
                     }
                 } else v
-                resolvedVideos.add(resolved)
-                // Stop after first hoster yields playable URLs unless caller asks for all
-                if (params["allHosters"]?.jsonPrimitive?.content != "true" && resolvedVideos.size >= 4) break
+                perHoster.add(resolved)
+                if (!allHosters && perHoster.size >= 4) break
             }
-            if (params["allHosters"]?.jsonPrimitive?.content != "true" && resolvedVideos.isNotEmpty()) break
+            perHoster
         }
+        for (e in errs) {
+            if (e !is InterruptedException && e !is TimeoutException) {
+                System.err.println("[BRIDGE] getVideoList(hoster) failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
+            hosterErrors.add(e)
+        }
+        resolvedVideos.addAll(videos)
     }
 
     // 2. Fallback to legacy getVideoList(episode) for extensions-lib 14/15 sources
     if (resolvedVideos.isEmpty()) {
+        if (isCurrentRequestCancelled()) throw InterruptedException("Cancelled")
         val primaryErr = hosterErrors.firstOrNull() ?: hosterError
         if (hosters.isNotEmpty() && primaryErr != null) {
             throw primaryErr
@@ -625,6 +873,7 @@ private fun animeVideos(params: JsonObject): JsonObject {
             throw e
         }
         for (v in legacyVids) {
+            if (isCurrentRequestCancelled()) throw InterruptedException("Cancelled")
             val resolved = if (source is AnimeHttpSource) {
                 runBlocking { runCatching { source.resolveVideo(v) ?: v }.getOrDefault(v) }
             } else v

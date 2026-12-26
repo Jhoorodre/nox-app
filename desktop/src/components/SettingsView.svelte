@@ -27,6 +27,8 @@
   import SettingsSecurity from './settings/SettingsSecurity.svelte';
   import SettingsNetworkAdvanced from './settings/SettingsNetworkAdvanced.svelte';
   import SettingsTranslation from './settings/SettingsTranslation.svelte';
+  import SettingsBrowse from './settings/SettingsBrowse.svelte';
+  import SettingsData from './settings/SettingsData.svelte';
 
   let showSyncHelp = $state(false);
 
@@ -180,6 +182,7 @@
   let updateProgressPct = $state(0);
   let updateManifestUrl = $state('');
   let updatePubkeyB64 = $state('');
+  let skippedVersion = $state('');
 
   // Trackers
   const TRACKER_SERVICES = [
@@ -225,6 +228,15 @@
     if (category === 'tracking') loadTrackers();
     if (category === 'telegram') onRefreshTelegram();
     if (category === 'translation' && aiProviders.length === 0) onLoadAiProviders();
+    if (category === 'advanced') {
+      invoke<string | null>('get_app_setting', { key: 'update.skippedVersion' })
+        .then((raw) => {
+          if (raw) {
+            try { skippedVersion = String(JSON.parse(raw) || ''); } catch { skippedVersion = raw; }
+          }
+        })
+        .catch(() => {});
+    }
     if (category === 'browse') {
       invoke<Record<string, string>>('get_all_app_settings')
         .then((all) => {
@@ -393,109 +405,25 @@
       <SettingsDiscord {t} {discordShieldNsfw} {onDiscordShieldChange} {onNotify} />
 
     {:else if category === 'browse'}
-      <div class="surface-card settings-section-card">
-        <div class="setting-toggle-row">
-          <div>
-            <span>{t.showNsfw}</span>
-            <div class="setting-sub">Exibe extensões marcadas como +18 em Explorar e na instalação em massa.</div>
-          </div>
-          <button aria-label={t.showNsfw} class="nox-switch" class:on={showNsfw} onclick={() => onShowNsfwChange(!showNsfw)}></button>
-        </div>
-        <div class="pref-divider"></div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Pesquisar apenas fontes fixadas</span>
-            <div class="setting-sub">Limita a pesquisa global às fontes marcadas como favoritas.</div>
-          </div>
-          <button aria-label="Pesquisar apenas fixadas" class="nox-switch" class:on={browsePrefs['browse.searchPinnedOnly']} onclick={() => saveBrowsePref('browse.searchPinnedOnly', !browsePrefs['browse.searchPinnedOnly'])}></button>
-        </div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Ocultar obras já na biblioteca</span>
-            <div class="setting-sub">Esconde nos catálogos títulos que você já salvou.</div>
-          </div>
-          <button aria-label="Ocultar já na biblioteca" class="nox-switch" class:on={browsePrefs['browse.hideInLibrary']} onclick={() => saveBrowsePref('browse.hideInLibrary', !browsePrefs['browse.hideInLibrary'])}></button>
-        </div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Exibir selos de repositório nas extensões</span>
-            <div class="setting-sub">Identifica rapidamente a origem de cada extensão.</div>
-          </div>
-          <button aria-label="Exibir selos de repositório" class="nox-switch" class:on={browsePrefs['browse.showRepoBadges']} onclick={() => saveBrowsePref('browse.showRepoBadges', !browsePrefs['browse.showRepoBadges'])}></button>
-        </div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Mostrar pastas ocultas na fonte local</span>
-          </div>
-          <button aria-label="Mostrar pastas ocultas" class="nox-switch" class:on={browsePrefs['browse.localSourceShowHidden']} onclick={() => saveBrowsePref('browse.localSourceShowHidden', !browsePrefs['browse.localSourceShowHidden'])}></button>
-        </div>
-        <div class="pref-row" style="padding-left:0;padding-right:0">
-          <div class="pref-copy"><span class="pref-title">Concorrência da pesquisa global ({browsePrefs['browse.globalSearchConcurrency']})</span></div>
-          <input type="range" min="1" max="6" step="1" value={browsePrefs['browse.globalSearchConcurrency']} oninput={(e) => saveBrowsePref('browse.globalSearchConcurrency', Number((e.currentTarget as HTMLInputElement).value))} />
-        </div>
-        <div class="pref-divider"></div>
-        <div class="setting-toggle-row">
-          <div>
-            <span>Verificar atualizações de extensões automaticamente</span>
-            <div class="setting-sub">Compara versões instaladas com os repositórios ativos e exibe avisos sem interromper sua leitura.</div>
-          </div>
-          <button aria-label="Auto-verificar atualizações de extensões" class="nox-switch" class:on={autoCheckExtUpdates} onclick={() => onAutoCheckExtUpdatesChange(!autoCheckExtUpdates)}></button>
-        </div>
-        <div style="display:flex;justify-content:flex-start">
-          <button class="btn btn-tonal btn-sm" onclick={onCheckExtUpdatesNow}>
-            <Icon name="refresh" size={15} /> <span>Verificar atualizações de extensões agora</span>
-          </button>
-        </div>
-      </div>
+      <SettingsBrowse
+        {t}
+        {showNsfw}
+        {onShowNsfwChange}
+        {autoCheckExtUpdates}
+        {onAutoCheckExtUpdatesChange}
+        {onCheckExtUpdatesNow}
+        {onNotify}
+      />
 
     {:else if category === 'data'}
-      <div class="surface-card settings-section-card">
-        <StoragePanel
-          status={storageStatus}
-          indexed={indexedDownloads}
-          onRefresh={onRefreshStorage}
-          onOpenOffline={onOpenOffline}
-          onNotify={onNotify}
-        />
-        <div class="pref-divider"></div>
-        <div style="display:flex;flex-direction:column;gap:10px">
-          <div>
-            <h3 style="margin:0 0 4px">{t.backup}</h3>
-            <p class="setting-sub" style="margin:0">Exporte biblioteca, histórico, progresso e configurações (sem tokens/segredos) ou valide backups .tachibk do Project Nox Android.</p>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" class="btn btn-primary btn-sm" disabled={backupBusy} onclick={async () => {
-              backupBusy = true;
-              try {
-                lastBackupInfo = await invoke<any>('export_full_backup', { destPath: null });
-                backupPathInput = lastBackupInfo.path || '';
-                onNotify(`Backup exportado (${lastBackupInfo.libraryCount} obras, ${lastBackupInfo.historyCount} histórico).`, 'ok');
-              } catch (e) {
-                onNotify(typeof e === 'string' ? e : 'Erro exportando backup.', 'err');
-              } finally { backupBusy = false; }
-            }}>{backupBusy ? 'Exportando...' : 'Exportar backup agora'}</button>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input class="nox-input" style="flex:1;min-width:220px" placeholder="Caminho de backup (.noxbackup.json ou .tachibk)" bind:value={backupPathInput} />
-            <button type="button" class="btn btn-tonal btn-sm" disabled={backupBusy || !backupPathInput.trim()} onclick={async () => {
-              backupBusy = true;
-              try {
-                const res = await invoke<any>('import_full_backup', { path: backupPathInput.trim() });
-                lastBackupInfo = res;
-                onNotify(res?.kind === 'tachibk_validated' ? res.message : `Backup restaurado (${res.restoredLibrary} obras, ${res.restoredHistory} histórico).`, 'ok');
-              } catch (e) {
-                onNotify(typeof e === 'string' ? e : 'Falha restaurando backup.', 'err');
-              } finally { backupBusy = false; }
-            }}>Importar / Validar</button>
-          </div>
-          {#if lastBackupInfo}
-            <div class="setting-sub" style="word-break:break-all">
-              Último backup: {lastBackupInfo.path || lastBackupInfo.backupCopy || ''}
-              {lastBackupInfo.bytes ? ` • ${(lastBackupInfo.bytes / 1024).toFixed(1)} KB` : ''}
-            </div>
-          {/if}
-        </div>
-      </div>
+      <SettingsData
+        {t}
+        {storageStatus}
+        {indexedDownloads}
+        {onRefreshStorage}
+        {onOpenOffline}
+        {onNotify}
+      />
 
     {:else if category === 'security'}
       <SettingsSecurity {bridgeInfo} {onNotify} />
@@ -524,13 +452,33 @@
               {#if officialUpdate.notes}
                 <p class="setting-sub" style="margin:0;white-space:pre-line;max-height:180px;overflow:auto">{officialUpdate.notes}</p>
               {/if}
-              {#if officialUpdate.releaseUrl}
+              {#if officialUpdate.releaseUrl || officialUpdate.updateAvailable}
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <button type="button" class="btn btn-accent btn-sm" onclick={() => invoke('open_external_url', { url: officialUpdate.releaseUrl }).catch(() => {})}>
-                    {officialUpdate.updateAvailable ? 'Baixar na página oficial' : 'Ver versões publicadas'}
-                  </button>
+                  {#if officialUpdate.releaseUrl}
+                    <button type="button" class="btn btn-accent btn-sm" onclick={() => invoke('open_external_url', { url: officialUpdate.releaseUrl }).catch(() => {})}>
+                      {officialUpdate.updateAvailable ? 'Baixar na página oficial' : 'Ver versões publicadas'}
+                    </button>
+                  {/if}
+                  {#if officialUpdate.updateAvailable && officialUpdate.latestVersion}
+                    <button type="button" class="btn btn-ghost btn-sm" onclick={async () => {
+                      const v = String(officialUpdate.latestVersion);
+                      skippedVersion = v;
+                      await invoke('set_app_setting', { key: 'update.skippedVersion', valueJson: JSON.stringify(v) }).catch(() => {});
+                      onNotify(`Versão ${v} ignorada.`, 'ok');
+                    }}>Ignorar esta versão</button>
+                  {/if}
                 </div>
               {/if}
+            </div>
+          {/if}
+          {#if skippedVersion}
+            <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+              <span class="setting-sub">Versão ignorada: {skippedVersion}</span>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={async () => {
+                skippedVersion = '';
+                await invoke('set_app_setting', { key: 'update.skippedVersion', valueJson: JSON.stringify('') }).catch(() => {});
+                onNotify('Versão ignorada redefinida.', 'ok');
+              }}>Redefinir</button>
             </div>
           {/if}
         </div>

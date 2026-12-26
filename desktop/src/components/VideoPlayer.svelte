@@ -27,6 +27,8 @@
     episodes?: EpisodeOption[];
     currentEpisodeUrl?: string;
     immersive?: boolean;
+    resolving?: boolean;
+    onCancelLoad?: () => void;
     onClose?: () => void;
     onSelectEpisode?: (ep: EpisodeOption) => void;
     onPlaybackStarted?: (durSec: number) => void;
@@ -43,6 +45,8 @@
     episodes = [],
     currentEpisodeUrl = '',
     immersive = true,
+    resolving = false,
+    onCancelLoad,
     onClose,
     onSelectEpisode,
     onPlaybackStarted,
@@ -80,9 +84,13 @@
   let loading = $state(false);
   let showHud = $state(true);
   let showEpisodes = $state(false);
-  let hudTimer: number | undefined;
   let pollTimer: number | undefined;
+  let frameTimer: number | undefined;
   let frameActive = false;
+  let forceFrameOnce = false;
+  let openGen = 0;
+  let renderLoopGen = 0;
+  let mounted = true;
   let lastFrameSeq = 0;
   let startedNotified = false;
   let lastProgressSave = 0;
@@ -93,6 +101,7 @@
   let prefPanelOpacity = $state(60);
   let prefRememberVolume = $state(true);
   let prefAutoPlayNext = $state(true);
+  let prefAutoplayEnabled = $state(false);
   let prefProgressThreshold = $state(0.85);
   let prefTimeToDisappear = $state(4000);
   let prefSmoothSeek = $state(false);
@@ -114,7 +123,45 @@
   let prefSubBlackBars = $state(false);
   let prefMpvConf = $state('');
   let prefMpvScripts = $state(false);
+  let prefInvertDuration = $state(false);
+  let prefRememberBrightness = $state(false);
+  let prefDisplayVolPer = $state(true);
+  let prefShowLoading = $state(true);
+  let prefShowCurrentChapter = $state(true);
+  let prefShowSeekBar = $state(false);
+  let prefAllowGesturesInPanels = $state(false);
+  let prefGestureHorizontalSeek = $state(true);
+  let prefSwapVolumeBrightness = $state(false);
+  let prefLeftDoubleClick = $state('seek');
+  let prefCenterDoubleClick = $state('play_pause');
+  let prefRightDoubleClick = $state('seek');
+  let prefMediaPrevious = $state('switch');
+  let prefMediaPlayPause = $state('play_pause');
+  let prefMediaNext = $state('switch');
+  let prefAutoSkipIntro = $state(false);
+  let prefNetflixIntroSkip = $state(false);
+  let prefWaitingTimeIntroSkip = $state(5);
+  let prefAniSkipEnabled = $state(false);
+  let prefDisableAniSkipOnChapters = $state(true);
+  let prefStatsPage = $state(0);
+  let prefSpeedPresets = $state<number[]>([0.5, 0.75, 1.0, 1.25, 1.5, 2.0]);
+  let prefSubWhitelist = $state('');
+  let prefSubBlacklist = $state('');
+  let prefScreenshotSubtitles = $state(false);
+  let prefShowFailedHosters = $state(false);
+  let prefShowEmptyHosters = $state(false);
+  let prefAlwaysExternal = $state(false);
+  let prefExternalPlayer = $state('');
+  let prefMpvInput = $state('');
+  let prefSkipSeen = $state(false);
+  let prefPreservePosition = $state(true);
+  let prefSwitchOnFailure = $state(true);
+  let prefHideControls = $state(true);
+  let prefEnablePip = $state(true);
+  let prefGestureVolBright = $state(false);
   let autoAdvancedForUrl = $state('');
+  let autoIntroSkippedForUrl = $state('');
+  let thresholdMarkedForUrl = $state('');
   let aspectMode = $state('auto');
   let debandOn = $state(false);
   let subDelaySec = $state(0);
@@ -167,6 +214,43 @@
         if (g('player.mpvConf') !== undefined) prefMpvConf = String(g('player.mpvConf') || '');
         if (g('player.mpvScripts') !== undefined) prefMpvScripts = Boolean(g('player.mpvScripts'));
         if (g('player.hwdec') !== undefined) hwdecMode = g('player.hwdec') ? 'auto-copy' : 'no';
+        if (g('player.invertDuration') !== undefined) prefInvertDuration = Boolean(g('player.invertDuration'));
+        if (g('player.rememberBrightness') !== undefined) prefRememberBrightness = Boolean(g('player.rememberBrightness'));
+        if (g('player.displayVolPer') !== undefined) prefDisplayVolPer = Boolean(g('player.displayVolPer'));
+        if (g('player.showLoading') !== undefined) prefShowLoading = Boolean(g('player.showLoading'));
+        if (g('player.showCurrentChapter') !== undefined) prefShowCurrentChapter = Boolean(g('player.showCurrentChapter'));
+        if (g('player.showSeekBar') !== undefined) prefShowSeekBar = Boolean(g('player.showSeekBar'));
+        if (g('player.allowGesturesInPanels') !== undefined) prefAllowGesturesInPanels = Boolean(g('player.allowGesturesInPanels'));
+        if (g('player.gestureHorizontalSeek') !== undefined) prefGestureHorizontalSeek = Boolean(g('player.gestureHorizontalSeek'));
+        if (g('player.swapVolumeBrightness') !== undefined) prefSwapVolumeBrightness = Boolean(g('player.swapVolumeBrightness'));
+        if (g('player.leftDoubleClick') !== undefined) prefLeftDoubleClick = String(g('player.leftDoubleClick'));
+        if (g('player.centerDoubleClick') !== undefined) prefCenterDoubleClick = String(g('player.centerDoubleClick'));
+        if (g('player.rightDoubleClick') !== undefined) prefRightDoubleClick = String(g('player.rightDoubleClick'));
+        if (g('player.mediaPrevious') !== undefined) prefMediaPrevious = String(g('player.mediaPrevious'));
+        if (g('player.mediaPlayPause') !== undefined) prefMediaPlayPause = String(g('player.mediaPlayPause'));
+        if (g('player.mediaNext') !== undefined) prefMediaNext = String(g('player.mediaNext'));
+        if (g('player.autoSkipIntro') !== undefined) prefAutoSkipIntro = Boolean(g('player.autoSkipIntro'));
+        if (g('player.netflixIntroSkip') !== undefined) prefNetflixIntroSkip = Boolean(g('player.netflixIntroSkip'));
+        if (g('player.waitingTimeIntroSkip') !== undefined) prefWaitingTimeIntroSkip = Math.max(1, Number(g('player.waitingTimeIntroSkip')) || 5);
+        if (g('player.aniSkipEnabled') !== undefined) prefAniSkipEnabled = Boolean(g('player.aniSkipEnabled'));
+        if (g('player.disableAniSkipOnChapters') !== undefined) prefDisableAniSkipOnChapters = Boolean(g('player.disableAniSkipOnChapters'));
+        if (g('player.statsPage') !== undefined) prefStatsPage = Number(g('player.statsPage')) || 0;
+        if (Array.isArray(g('player.speedPresets'))) prefSpeedPresets = g('player.speedPresets').map(Number).filter((n: number) => Number.isFinite(n) && n >= 0.25 && n <= 4);
+        if (typeof g('player.subWhitelist') === 'string') prefSubWhitelist = g('player.subWhitelist');
+        if (typeof g('player.subBlacklist') === 'string') prefSubBlacklist = g('player.subBlacklist');
+        if (g('player.screenshotSubtitles') !== undefined) prefScreenshotSubtitles = Boolean(g('player.screenshotSubtitles'));
+        if (g('player.showFailedHosters') !== undefined) prefShowFailedHosters = Boolean(g('player.showFailedHosters'));
+        if (g('player.showEmptyHosters') !== undefined) prefShowEmptyHosters = Boolean(g('player.showEmptyHosters'));
+        if (g('player.alwaysExternal') !== undefined) prefAlwaysExternal = Boolean(g('player.alwaysExternal'));
+        if (typeof g('player.externalPlayer') === 'string') prefExternalPlayer = g('player.externalPlayer');
+        if (typeof g('player.mpvInput') === 'string') prefMpvInput = g('player.mpvInput');
+        if (g('player.skipSeen') !== undefined) prefSkipSeen = Boolean(g('player.skipSeen'));
+        if (g('player.preservePosition') !== undefined) prefPreservePosition = Boolean(g('player.preservePosition'));
+        if (g('player.switchOnFailure') !== undefined) prefSwitchOnFailure = Boolean(g('player.switchOnFailure'));
+        if (g('player.hideControls') !== undefined) prefHideControls = Boolean(g('player.hideControls'));
+        if (g('player.enablePip') !== undefined) prefEnablePip = Boolean(g('player.enablePip'));
+        if (g('player.gestureVolumeBrightness') !== undefined) prefGestureVolBright = Boolean(g('player.gestureVolumeBrightness'));
+        if (g('player.autoplayEnabled') !== undefined) prefAutoplayEnabled = Boolean(g('player.autoplayEnabled'));
         if (prefRememberVolume && g('player.lastVolume') !== undefined) {
           const lv = Number(g('player.lastVolume'));
           if (Number.isFinite(lv)) status = { ...status, volume: Math.max(0, Math.min(prefVolumeBoostCap, lv)) };
@@ -201,6 +285,18 @@
   });
 
   $effect(() => {
+    if (resolving && activeUrl) {
+      ++openGen;
+      ++renderLoopGen;
+      frameActive = false;
+      activeUrl = '';
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; }
+      if (frameTimer) { clearTimeout(frameTimer); frameTimer = undefined; }
+      invoke('mpv_command_action', { action: 'stop', value: '' }).catch(() => {});
+    }
+  });
+
+  $effect(() => {
     if (sourceUrl && sourceUrl !== activeUrl) {
       activeUrl = sourceUrl;
       activeHeaders = headers || {};
@@ -226,10 +322,14 @@
   });
 
   $effect(() => {
+    mounted = true;
     return () => {
+      mounted = false;
+      ++openGen;
+      ++renderLoopGen;
       frameActive = false;
-      if (pollTimer) clearInterval(pollTimer);
-      if (hudTimer) clearTimeout(hudTimer);
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; }
+      if (frameTimer) { clearTimeout(frameTimer); frameTimer = undefined; }
       invoke('mpv_command_action', { action: 'stop', value: '' }).catch(() => {});
     };
   });
@@ -244,45 +344,55 @@
     return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
   }
 
-  function scheduleHudHide() {
-    if (hudTimer) clearTimeout(hudTimer);
-    hudTimer = window.setTimeout(() => {
-      if (status.playing && !status.paused && !showEpisodes && !showExtraControls) {
-        showHud = false;
-      }
-    }, prefTimeToDisappear);
-  }
-
-  function pingHud() {
-    showHud = true;
-    scheduleHudHide();
-  }
-
   function isViewportTarget(target: EventTarget | null): boolean {
     const el = target as HTMLElement | null;
     if (!el) return false;
-    return (
-      el.classList.contains('player-viewport') ||
-      el.tagName === 'CANVAS' ||
-      el.tagName === 'VIDEO'
-    );
+    if (el.closest('button, input, select, textarea, a, .hud-top, .hud-bottom, .ep-drawer, .extra-popover, .player-err')) {
+      return false;
+    }
+    return true;
   }
 
   function onViewportClick(e: MouseEvent) {
     if (!isViewportTarget(e.target)) return;
     if (showExtraControls) {
       showExtraControls = false;
-      scheduleHudHide();
       return;
     }
+    if (showEpisodes) {
+      showEpisodes = false;
+      return;
+    }
+    // Issue 6.14: HUD visibility toggles EXCLUSIVELY on click (no hover/move/auto-hide timers!)
     showHud = !showHud;
-    if (showHud) scheduleHudHide();
-    else if (hudTimer) clearTimeout(hudTimer);
+  }
+
+  function runDblClickAction(action: string, side: 'left' | 'center' | 'right') {
+    if (action === 'none') return;
+    if (action === 'play_pause') { togglePlay(); return; }
+    if (action === 'fullscreen') { toggleFullscreen(); return; }
+    if (action === 'seek') {
+      if (side === 'left') seekDelta(-prefSkipLength);
+      else if (side === 'right') seekDelta(prefSkipLength);
+      else togglePlay();
+      return;
+    }
+    toggleFullscreen();
   }
 
   function onViewportDblClick(e: MouseEvent) {
     if (!isViewportTarget(e.target)) return;
-    toggleFullscreen();
+    const rect = playerRoot?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) { toggleFullscreen(); return; }
+    const xRatio = (e.clientX - rect.left) / rect.width;
+    if (xRatio < 0.33) runDblClickAction(prefLeftDoubleClick, 'left');
+    else if (xRatio > 0.66) runDblClickAction(prefRightDoubleClick, 'right');
+    else runDblClickAction(prefCenterDoubleClick, 'center');
+  }
+
+  function toggleInvertDuration() {
+    prefInvertDuration = !prefInvertDuration;
+    invoke('set_app_setting', { key: 'player.invertDuration', valueJson: JSON.stringify(prefInvertDuration) }).catch(() => {});
   }
 
   let cachedImgData: ImageData | null = null;
@@ -291,15 +401,24 @@
   let lastRenderW = 0;
   let lastRenderH = 0;
 
-  async function renderLoop() {
-    if (!frameActive) return;
+  async function renderLoop(myLoopGen: number) {
+    if (!frameActive || !mounted || myLoopGen !== renderLoopGen) return;
     if (!canvas) {
-      requestAnimationFrame(renderLoop);
+      requestAnimationFrame(() => renderLoop(myLoopGen));
       return;
     }
+    // Skip redundant mpv_get_frame IPC polling while paused and current frame is already drawn
+    if (status.paused && lastFrameSeq > 0 && !forceFrameOnce) {
+      frameTimer = window.setTimeout(() => {
+        frameTimer = undefined;
+        renderLoop(myLoopGen);
+      }, 150);
+      return;
+    }
+    forceFrameOnce = false;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
-      requestAnimationFrame(renderLoop);
+      requestAnimationFrame(() => renderLoop(myLoopGen));
       return;
     }
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -312,6 +431,7 @@
     }
     try {
       const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('mpv_get_frame', { lastSeq: lastFrameSeq });
+      if (!frameActive || !mounted || myLoopGen !== renderLoopGen) return;
       let bytes: Uint8Array | null = null;
       if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
       else if (raw instanceof Uint8Array) bytes = raw;
@@ -339,17 +459,21 @@
         }
       }
     } catch {}
-    if (frameActive) {
-      requestAnimationFrame(renderLoop);
+    if (frameActive && mounted && myLoopGen === renderLoopGen) {
+      requestAnimationFrame(() => renderLoop(myLoopGen));
     }
   }
 
   async function openMedia(url: string, mediaTitle: string, reqHeaders: Record<string, string>, startSec = 0) {
     if (!url.trim()) return;
+    const myGen = ++openGen;
+    ++renderLoopGen;
+    frameActive = false;
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; }
+    if (frameTimer) { clearTimeout(frameTimer); frameTimer = undefined; }
     loading = true;
     errorMsg = '';
     useHtml5Fallback = false;
-    pingHud();
     try {
       const st = await invoke<PlayerStatus>('mpv_load', {
         source: url.trim(),
@@ -358,18 +482,27 @@
         subtitlePaths: [],
         headers: reqHeaders || {},
       });
+      if (!mounted || myGen !== openGen) return;
       status = st;
       if (st.embeddedAvailable) {
         // Re-apply persisted player.* settings once libmpv runtime exists.
         void invoke('mpv_apply_prefs').catch(() => {});
         void prefsReady;
         frameActive = true;
+        forceFrameOnce = true;
+        const myLoopGen = ++renderLoopGen;
         await tick();
-        renderLoop();
+        if (!mounted || myGen !== openGen) return;
+        renderLoop(myLoopGen);
         if (pollTimer) clearInterval(pollTimer);
         pollTimer = window.setInterval(async () => {
+          if (!mounted || myGen !== openGen) {
+            if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; }
+            return;
+          }
           try {
             const next = await invoke<PlayerStatus>('mpv_get_status');
+            if (!mounted || myGen !== openGen) return;
             status = next;
             if (next.playing && (next.durationSec > 0 || next.positionSec > 0)) {
               loading = false;
@@ -381,6 +514,24 @@
               if (now - lastProgressSave > 3000) {
                 lastProgressSave = now;
                 onProgress?.(next.positionSec, next.durationSec);
+              }
+              if (
+                prefAutoSkipIntro &&
+                autoIntroSkippedForUrl !== activeUrl &&
+                next.durationSec > prefIntroLen + 30 &&
+                next.positionSec >= 1.0 &&
+                next.positionSec < Math.min(20, prefIntroLen)
+              ) {
+                autoIntroSkippedForUrl = activeUrl;
+                seekTo(prefIntroLen);
+              }
+              if (
+                next.durationSec > 10 &&
+                next.positionSec / next.durationSec >= prefProgressThreshold &&
+                thresholdMarkedForUrl !== activeUrl
+              ) {
+                thresholdMarkedForUrl = activeUrl;
+                onProgress?.(next.durationSec, next.durationSec);
               }
               if (
                 prefAutoPlayNext &&
@@ -401,6 +552,7 @@
         useHtml5Fallback = true;
       }
     } catch (e) {
+      if (!mounted || myGen !== openGen) return;
       loading = false;
       errorMsg = typeof e === 'string' ? e : 'Não foi possível iniciar o vídeo.';
       // Never record fake history when mpv fails!
@@ -419,7 +571,7 @@
   }
 
   async function togglePlay() {
-    pingHud();
+    forceFrameOnce = true;
     if (useHtml5Fallback && videoEl) {
       if (videoEl.paused) await videoEl.play();
       else videoEl.pause();
@@ -429,7 +581,7 @@
   }
 
   async function seekDelta(delta: number) {
-    pingHud();
+    forceFrameOnce = true;
     if (useHtml5Fallback && videoEl) {
       videoEl.currentTime = Math.max(0, videoEl.currentTime + delta);
       return;
@@ -438,6 +590,7 @@
   }
 
   async function seekTo(sec: number) {
+    forceFrameOnce = true;
     if (useHtml5Fallback && videoEl) {
       videoEl.currentTime = sec;
       return;
@@ -505,8 +658,17 @@
   }
 
   function handleClose() {
+    ++openGen;
+    ++renderLoopGen;
+    frameActive = false;
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; }
+    if (frameTimer) { clearTimeout(frameTimer); frameTimer = undefined; }
     if (startedNotified && status.positionSec > 0) {
       onProgress?.(status.positionSec, status.durationSec);
+    }
+    if (resolving && onCancelLoad) {
+      onCancelLoad();
+      return;
     }
     onClose?.();
   }
@@ -536,7 +698,6 @@
   class="player-root"
   class:immersive
   bind:this={playerRoot}
-  onmousemove={pingHud}
   onclick={onViewportClick}
   ondblclick={onViewportDblClick}
   role="region"
@@ -574,10 +735,24 @@
       <canvas bind:this={canvas} class="player-media"></canvas>
     {/if}
 
-    {#if loading && !errorMsg}
-      <div class="player-loading">
+    {#if (resolving || (loading && prefShowLoading)) && !errorMsg}
+      <div class="player-loading" class:interactive={resolving}>
         <div class="spinner"></div>
-        <span>Carregando vídeo...</span>
+        <span>{resolving ? 'Extraindo servidor de vídeo...' : 'Carregando vídeo...'}</span>
+        {#if resolving}
+          <button type="button" class="btn btn-tonal btn-sm" onclick={(e) => { e.stopPropagation(); handleClose(); }}>
+            Cancelar
+          </button>
+        {/if}
+      </div>
+    {/if}
+
+    {#if prefStatsPage > 0}
+      <div class="player-stats-overlay" data-testid="player-stats-overlay" onclick={(e) => e.stopPropagation()}>
+        <div><strong>Backend:</strong> {status.backendName} ({status.hwdecCurrent || hwdecMode})</div>
+        <div><strong>Vídeo:</strong> {status.width}×{status.height} • Frame #{status.frameSeq}</div>
+        <div><strong>Anime4K:</strong> {prefAnime4k} • <strong>Cache:</strong> {prefCacheSec}s</div>
+        <div><strong>Limiar assistido:</strong> {Math.round(prefProgressThreshold * 100)}% • <strong>HideHUD:</strong> {prefHideControls ? 'clique' : 'fixo'}</div>
       </div>
     {/if}
 
@@ -607,7 +782,7 @@
       {/if}
       <div class="hud-title-col">
         <span class="hud-title">{status.title || title || 'Reproduzindo'}</span>
-        {#if episodeName}
+        {#if prefShowCurrentChapter && episodeName}
           <span class="hud-sub">{episodeName}</span>
         {/if}
       </div>
@@ -738,7 +913,9 @@
               <Icon name="skipNext" />
             </button>
           {/if}
-          <span class="time-label">{fmtTime(status.positionSec)} / {fmtTime(status.durationSec)}</span>
+          <button type="button" class="time-label time-label-btn" title="Alternar tempo restante" onclick={toggleInvertDuration}>
+            {fmtTime(status.positionSec)} / {prefInvertDuration ? `-${fmtTime(Math.max(0, status.durationSec - status.positionSec))}` : fmtTime(status.durationSec)}
+          </button>
 
           <div class="hud-spacer"></div>
 
@@ -753,6 +930,9 @@
             class="vol-slider"
             oninput={(e) => setVolume(Number((e.target as HTMLInputElement).value))}
           />
+          <span class="vol-readout" data-testid="player-vol-readout">
+            {prefDisplayVolPer ? `${Math.round(status.volume)}%` : Math.round(status.volume)}
+          </span>
 
           {#if videoOptions.length > 1}
             <NoxSelect
@@ -785,14 +965,7 @@
             minWidth="74px"
             ariaLabel="Velocidade"
             value={status.speed}
-            options={[
-              { value: 0.5, label: '0.5x' },
-              { value: 0.75, label: '0.75x' },
-              { value: 1, label: '1.0x' },
-              { value: 1.25, label: '1.25x' },
-              { value: 1.5, label: '1.5x' },
-              { value: 2, label: '2.0x' },
-            ]}
+            options={(prefSpeedPresets.length > 0 ? prefSpeedPresets : [0.5, 0.75, 1, 1.25, 1.5, 2]).map((spd) => ({ value: spd, label: `${spd}x` }))}
             onchange={(v) => setSpeed(Number(v))}
           />
 
@@ -825,7 +998,7 @@
             type="button"
             class="icon-btn"
             class:active={showExtraControls}
-            onclick={() => { showExtraControls = !showExtraControls; if (showExtraControls) { if (hudTimer) clearTimeout(hudTimer); } else { scheduleHudHide(); } }}
+            onclick={() => { showExtraControls = !showExtraControls; }}
             title="Mais ajustes de vídeo e legenda"
             aria-label="Mais ajustes de vídeo e legenda"
             aria-expanded={showExtraControls}
@@ -839,6 +1012,12 @@
         </div>
       </div>
     </div>
+
+    {#if !showHud && prefShowSeekBar && status.durationSec > 0}
+      <div class="mini-seekbar" data-testid="player-mini-seekbar">
+        <div class="mini-seekbar-fill" style:width="{Math.min(100, Math.max(0, (status.positionSec / status.durationSec) * 100))}%"></div>
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -881,6 +1060,9 @@
     color: #fff;
     font-size: 0.9rem;
     pointer-events: none;
+  }
+  .player-loading.interactive {
+    pointer-events: auto;
   }
   .spinner {
     width: 34px;
@@ -1030,6 +1212,46 @@
     font-variant-numeric: tabular-nums;
     color: #fff;
     margin-inline-start: 4px;
+  }
+  .time-label-btn {
+    background: transparent;
+    border: none;
+    padding: 2px 4px;
+    cursor: pointer;
+  }
+  .vol-readout {
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: rgba(255, 255, 255, 0.85);
+    min-width: 30px;
+  }
+  .player-stats-overlay {
+    position: absolute;
+    top: 66px;
+    left: 16px;
+    z-index: 15;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: rgba(8, 5, 16, 0.82);
+    border: 1px solid rgba(147, 51, 234, 0.45);
+    color: #e9e4f5;
+    font-size: 11.5px;
+    line-height: 1.45;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    pointer-events: none;
+  }
+  .mini-seekbar {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 3px;
+    background: rgba(255, 255, 255, 0.16);
+    z-index: 8;
+    pointer-events: none;
+  }
+  .mini-seekbar-fill {
+    height: 100%;
+    background: var(--accent, #fbbf24);
   }
   .hud-spacer { flex: 1; }
 

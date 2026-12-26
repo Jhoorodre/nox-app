@@ -335,6 +335,7 @@ impl GlobalCacheManager {
     }
 
     /// Ensures a thumbnail exists for an already-cached cover key.
+    #[allow(dead_code)]
     pub fn ensure_thumb_for_key(&self, key: &str) -> bool {
         if self.has_key("thumbs", key) {
             return true;
@@ -344,6 +345,24 @@ impl GlobalCacheManager {
             return self.put_sync("thumbs", key, &tm, &tb).is_ok();
         }
         false
+    }
+
+    /// Returns a cached thumbnail for `key`, generating and persisting it lazily
+    /// from `covers/` on first `noxthumb://` request without blocking `list_library`.
+    pub fn get_or_make_thumb_sync(&self, key: &str) -> Option<CachedBlob> {
+        if !Self::is_safe_key(key) {
+            return None;
+        }
+        if let Some(blob) = self.get_sync("thumbs", key) {
+            return Some(blob);
+        }
+        let full = self.get_sync("covers", key)?;
+        let (tm, tb) = make_thumbnail(&full.bytes, &full.mime, THUMB_MAX_WIDTH);
+        let _ = self.put_sync("thumbs", key, &tm, &tb);
+        Some(CachedBlob {
+            mime: tm,
+            bytes: tb,
+        })
     }
 
     /// Saves a `data:<mime>;base64,...` URI into the covers+thumbs cache and returns `noxcover://<key>`.
@@ -768,5 +787,26 @@ mod tests {
         let (small_mime, small_out) = make_thumbnail(&small_raw, "application/octet-stream", THUMB_MAX_WIDTH);
         assert_eq!(small_mime, "image/png");
         assert_eq!(small_out, small_raw);
+    }
+
+    #[test]
+    fn get_or_make_thumb_sync_generates_and_caches_lazily() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mgr = GlobalCacheManager::new(tmp.path());
+        let img = image::RgbImage::from_fn(900, 1200, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+            .unwrap();
+        let key = "0123456789abcdef";
+        mgr.put_sync("covers", key, "image/png", &buf).unwrap();
+        assert!(!mgr.has_key("thumbs", key));
+        let thumb = mgr.get_or_make_thumb_sync(key).expect("thumb generated");
+        let decoded = image::load_from_memory(&thumb.bytes).unwrap();
+        assert!(decoded.width() <= THUMB_MAX_WIDTH);
+        assert!(mgr.has_key("thumbs", key));
+        assert!(mgr.get_or_make_thumb_sync("../bad").is_none());
     }
 }

@@ -11,6 +11,7 @@ pub const PATH_SETTING_KEYS: &[&str] = &[
     "storage.baseDir",
     "storage.backupsDir",
     "appearance.customBackground",
+    "ui.customBgPath",
     "profile.avatarPath",
     "profile.bannerPath",
     "profile.wallpaperPath",
@@ -255,6 +256,7 @@ impl AppDb {
             std::fs::create_dir_all(parent).map_err(|e| format!("Erro criando diretório DB: {e}"))?;
         }
         let conn = Connection::open(path).map_err(|e| format!("Erro abrindo SQLite: {e}"))?;
+        let _ = conn.execute_batch("PRAGMA mmap_size = 268435456;");
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
@@ -383,60 +385,70 @@ impl AppDb {
             );
             CREATE INDEX IF NOT EXISTS idx_library_type_updated ON library_items(content_type, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_library_type_cat_title ON library_items(content_type, category, title);
+            CREATE INDEX IF NOT EXISTS idx_library_type_url ON library_items(content_type, url);
+            CREATE INDEX IF NOT EXISTS idx_library_type_lower_title ON library_items(content_type, lower(title));
+            CREATE INDEX IF NOT EXISTS idx_history_type_lower_title ON reading_history(content_type, lower(manga_title));
             CREATE INDEX IF NOT EXISTS idx_work_trackers_work ON work_trackers(work_key);",
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
-        // Safe schema migrations for existing Marco 1/3/4 databases
-        let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
-        let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_url TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_path TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
-        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN is_nsfw INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN bridge_sha256 TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN converter_version INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN position_sec REAL NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN duration_sec REAL NOT NULL DEFAULT 0", []);
-        // Create index on migrated column only after ALTER TABLE succeeds on legacy DBs
-        let _ = conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_ext_media_pkg ON installed_extensions(media_type, pkg_name)",
-            [],
-        );
-        // Reclassify legacy installed extensions safely by pkg_name / repo_url / ext_class
-        let _ = conn.execute(
-            "UPDATE installed_extensions SET media_type = 'anime'
-             WHERE media_type != 'anime' AND (
-                 lower(pkg_name) LIKE '%animeextension%' OR
-                 lower(repo_url) LIKE '%anime-extensoes%' OR
-                 lower(ext_class) LIKE '%animeextension%'
-             )",
-            [],
-        );
-        let _ = conn.execute(
-            "UPDATE installed_extensions SET media_type = 'novel'
-             WHERE media_type != 'novel' AND (
-                 lower(repo_url) LIKE '%novel-extensoes%' OR
-                 lower(repo_url) LIKE '%lnreader%' OR
-                 lower(ext_class) = 'novel-js'
-             )",
-            [],
-        );
-        let _ = conn.execute(
-            "UPDATE extension_repos SET media_type = 'anime' WHERE lower(url) LIKE '%anime-extensoes%'",
-            [],
-        );
-        let _ = conn.execute(
-            "UPDATE extension_repos SET media_type = 'novel' WHERE lower(url) LIKE '%novel-extensoes%' OR lower(url) LIKE '%lnreader%'",
-            [],
-        );
-        let _ = conn.execute(
-            "UPDATE repo_catalog_cache SET media_type = 'anime' WHERE lower(repo_url) LIKE '%anime-extensoes%'",
-            [],
-        );
-        let _ = conn.execute(
-            "UPDATE repo_catalog_cache SET media_type = 'novel' WHERE lower(repo_url) LIKE '%novel-extensoes%' OR lower(repo_url) LIKE '%lnreader%'",
-            [],
-        );
+        // Gate legacy ALTER TABLE / full-table UPDATE migrations behind PRAGMA user_version.
+        const DB_SCHEMA_VERSION: i64 = 2;
+        let user_version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
+        if user_version < DB_SCHEMA_VERSION {
+            let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
+            let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_url TEXT NOT NULL DEFAULT ''", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN icon_path TEXT NOT NULL DEFAULT ''", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN is_nsfw INTEGER NOT NULL DEFAULT 0", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN bridge_sha256 TEXT NOT NULL DEFAULT ''", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN converter_version INTEGER NOT NULL DEFAULT 0", []);
+            let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN position_sec REAL NOT NULL DEFAULT 0", []);
+            let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN duration_sec REAL NOT NULL DEFAULT 0", []);
+            // Create index on migrated column only after ALTER TABLE succeeds on legacy DBs
+            let _ = conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ext_media_pkg ON installed_extensions(media_type, pkg_name)",
+                [],
+            );
+            // Reclassify legacy installed extensions safely by pkg_name / repo_url / ext_class
+            let _ = conn.execute(
+                "UPDATE installed_extensions SET media_type = 'anime'
+                 WHERE media_type != 'anime' AND (
+                     lower(pkg_name) LIKE '%animeextension%' OR
+                     lower(repo_url) LIKE '%anime-extensoes%' OR
+                     lower(ext_class) LIKE '%animeextension%'
+                 )",
+                [],
+            );
+            let _ = conn.execute(
+                "UPDATE installed_extensions SET media_type = 'novel'
+                 WHERE media_type != 'novel' AND (
+                     lower(repo_url) LIKE '%novel-extensoes%' OR
+                     lower(repo_url) LIKE '%lnreader%' OR
+                     lower(ext_class) = 'novel-js'
+                 )",
+                [],
+            );
+            let _ = conn.execute(
+                "UPDATE extension_repos SET media_type = 'anime' WHERE lower(url) LIKE '%anime-extensoes%'",
+                [],
+            );
+            let _ = conn.execute(
+                "UPDATE extension_repos SET media_type = 'novel' WHERE lower(url) LIKE '%novel-extensoes%' OR lower(url) LIKE '%lnreader%'",
+                [],
+            );
+            let _ = conn.execute(
+                "UPDATE repo_catalog_cache SET media_type = 'anime' WHERE lower(repo_url) LIKE '%anime-extensoes%'",
+                [],
+            );
+            let _ = conn.execute(
+                "UPDATE repo_catalog_cache SET media_type = 'novel' WHERE lower(repo_url) LIKE '%novel-extensoes%' OR lower(repo_url) LIKE '%lnreader%'",
+                [],
+            );
+            let _ = conn.execute_batch(&format!("PRAGMA user_version = {DB_SCHEMA_VERSION};"));
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -721,6 +733,82 @@ impl AppDb {
             )
             .ok();
         from_hist
+    }
+
+    /// Batch-resolves missing covers for multiple `(content_type, url, title)` tuples
+    /// using at most two table scans instead of N+1 per-item queries.
+    pub fn lookup_covers_for_items(&self, keys: &[(&str, &str, &str)]) -> HashMap<(String, String, String), String> {
+        let mut resolved = HashMap::new();
+        if keys.is_empty() {
+            return resolved;
+        }
+        let Ok(conn) = self.conn.lock() else {
+            return resolved;
+        };
+        let mut lib_by_url: HashMap<(String, String), String> = HashMap::new();
+        let mut lib_by_title: HashMap<(String, String), String> = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT content_type, url, lower(title), cover_url FROM library_items
+             WHERE cover_url IS NOT NULL AND trim(cover_url) != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                for r in rows.flatten() {
+                    lib_by_url.entry((r.0.clone(), r.1)).or_insert_with(|| r.3.clone());
+                    lib_by_title.entry((r.0, r.2)).or_insert(r.3);
+                }
+            }
+        }
+        let unresolved: Vec<(&str, &str, &str)> = if lib_by_url.is_empty() && lib_by_title.is_empty() {
+            keys.to_vec()
+        } else {
+            let mut missing = Vec::new();
+            for &(ct, url, title) in keys {
+                if let Some(c) = lib_by_url
+                    .get(&(ct.to_string(), url.to_string()))
+                    .or_else(|| lib_by_title.get(&(ct.to_string(), title.to_lowercase())))
+                {
+                    resolved.insert((ct.to_string(), url.to_string(), title.to_string()), c.clone());
+                } else {
+                    missing.push((ct, url, title));
+                }
+            }
+            missing
+        };
+        if !unresolved.is_empty() {
+            let mut hist_by_title: HashMap<(String, String), String> = HashMap::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT content_type, lower(manga_title), cover_url FROM reading_history
+                 WHERE cover_url IS NOT NULL AND trim(cover_url) != ''",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                }) {
+                    for r in rows.flatten() {
+                        hist_by_title.entry((r.0, r.1)).or_insert(r.2);
+                    }
+                }
+            }
+            if hist_by_title.is_empty() {
+                return resolved;
+            }
+            for (ct, url, title) in unresolved {
+                if let Some(c) = hist_by_title.get(&(ct.to_string(), title.to_lowercase())) {
+                    resolved.insert((ct.to_string(), url.to_string(), title.to_string()), c.clone());
+                }
+            }
+        }
+        resolved
     }
 
     /// Runs a conditional one-time VACUUM when freelist ratio >= 20% and free disk space >= 3x DB size.
@@ -2493,8 +2581,7 @@ pub struct WorkTrackerDto {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct LibraryItemDto {
     pub stable_id: String,
     pub content_type: String,
@@ -2508,6 +2595,112 @@ pub struct LibraryItemDto {
     pub chapters_read: i64,
     pub chapters_total: i64,
     pub updated_at: String,
+}
+
+fn default_library_category() -> String {
+    "Default".to_string()
+}
+
+fn default_library_favorite() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum I64OrString {
+    Int(i64),
+    Uint(u64),
+    Str(String),
+}
+
+impl I64OrString {
+    fn into_i64(self) -> Result<i64, String> {
+        match self {
+            I64OrString::Int(v) => Ok(v),
+            I64OrString::Uint(v) => i64::try_from(v).map_err(|_| format!("sourceId fora do intervalo i64: {v}")),
+            I64OrString::Str(s) => s.trim().parse::<i64>().map_err(|_| format!("sourceId inválido: '{s}'")),
+        }
+    }
+}
+
+impl Serialize for LibraryItemDto {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let mut st = serializer.serialize_struct("LibraryItemDto", 13)?;
+        st.serialize_field("stableId", &self.stable_id)?;
+        st.serialize_field("contentType", &self.content_type)?;
+        st.serialize_field("sourceId", &self.source_id)?;
+        st.serialize_field("sourceIdStr", &self.source_id.to_string())?;
+        st.serialize_field("url", &self.url)?;
+        st.serialize_field("title", &self.title)?;
+        st.serialize_field("author", &self.author)?;
+        st.serialize_field("coverUrl", &self.cover_url)?;
+        st.serialize_field("category", &self.category)?;
+        st.serialize_field("favorite", &self.favorite)?;
+        st.serialize_field("chaptersRead", &self.chapters_read)?;
+        st.serialize_field("chaptersTotal", &self.chapters_total)?;
+        st.serialize_field("updatedAt", &self.updated_at)?;
+        st.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for LibraryItemDto {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct LibraryItemDtoWire {
+            stable_id: String,
+            content_type: String,
+            #[serde(default)]
+            source_id: Option<I64OrString>,
+            #[serde(default)]
+            source_id_str: Option<String>,
+            url: String,
+            title: String,
+            #[serde(default)]
+            author: Option<String>,
+            #[serde(default)]
+            cover_url: Option<String>,
+            #[serde(default = "default_library_category")]
+            category: String,
+            #[serde(default = "default_library_favorite")]
+            favorite: bool,
+            #[serde(default)]
+            chapters_read: i64,
+            #[serde(default)]
+            chapters_total: i64,
+            #[serde(default)]
+            updated_at: String,
+        }
+        let wire = LibraryItemDtoWire::deserialize(deserializer)?;
+        let source_id = if let Some(s) = wire.source_id_str.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            s.parse::<i64>().map_err(serde::de::Error::custom)?
+        } else if let Some(raw) = wire.source_id {
+            raw.into_i64().map_err(serde::de::Error::custom)?
+        } else {
+            return Err(serde::de::Error::missing_field("sourceId"));
+        };
+        Ok(LibraryItemDto {
+            stable_id: wire.stable_id,
+            content_type: wire.content_type,
+            source_id,
+            url: wire.url,
+            title: wire.title,
+            author: wire.author,
+            cover_url: wire.cover_url,
+            category: wire.category,
+            favorite: wire.favorite,
+            chapters_read: wire.chapters_read,
+            chapters_total: wire.chapters_total,
+            updated_at: wire.updated_at,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3295,5 +3488,105 @@ mod tests {
         let db = AppDb::open(&db_path).unwrap();
         let ext = db.get_extension("eu.kanade.tachiyomi.animeextension.pt.demo").unwrap();
         assert_eq!(ext.media_type, "anime");
+        let uv: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(uv, 2);
+    }
+
+    #[test]
+    fn library_item_dto_preserves_64bit_source_id_and_batch_cover_lookup() {
+        let big_id: i64 = 72_057_594_037_927_937; // > 2^53 - 1
+        let json_str_id = serde_json::json!({
+            "stableId": "m1",
+            "contentType": "manga",
+            "sourceId": big_id.to_string(),
+            "url": "/m/1",
+            "title": "Big Source"
+        });
+        let parsed: LibraryItemDto = serde_json::from_value(json_str_id).unwrap();
+        assert_eq!(parsed.source_id, big_id);
+        assert_eq!(parsed.updated_at, "");
+        assert!(parsed.favorite);
+        let ser = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(ser["sourceId"], serde_json::json!(big_id));
+        assert_eq!(ser["sourceIdStr"], serde_json::json!(big_id.to_string()));
+
+        // Exact sourceIdStr overrides rounded numeric sourceId from JS
+        let rounded_js = serde_json::json!({
+            "stableId": "m2",
+            "contentType": "manga",
+            "sourceId": 72_057_594_037_927_936_i64,
+            "sourceIdStr": big_id.to_string(),
+            "url": "/m/2",
+            "title": "Exact Override"
+        });
+        let parsed2: LibraryItemDto = serde_json::from_value(rounded_js).unwrap();
+        assert_eq!(parsed2.source_id, big_id);
+
+        // Batch cover lookup resolves from library_items and falls back to reading_history
+        let tmp = TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("covers.db")).unwrap();
+        db.upsert_library_item(&LibraryItemDto {
+            stable_id: "c1".into(),
+            content_type: "manga".into(),
+            source_id: 1,
+            url: "/a".into(),
+            title: "Alpha".into(),
+            author: None,
+            cover_url: Some("noxcover://aaa".into()),
+            category: "Default".into(),
+            favorite: true,
+            chapters_read: 0,
+            chapters_total: 0,
+            updated_at: String::new(),
+        })
+        .unwrap();
+        db.record_history(&HistoryEntryDto {
+            content_type: "manga".into(),
+            manga_title: "Beta".into(),
+            manga_url: "/b".into(),
+            chapter_name: "Ch 1".into(),
+            chapter_url: "/b/1".into(),
+            source_pkg: "pkg".into(),
+            source_id: "1".into(),
+            cover_url: Some("noxcover://bbb".into()),
+            page_index: 0,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            read_at: "2026-12-25T00:00:00Z".into(),
+        })
+        .unwrap();
+        let keys = vec![
+            ("manga", "/a", "Alpha"),
+            ("manga", "/other", "beta"),
+            ("manga", "/missing", "Nope"),
+        ];
+        let map = db.lookup_covers_for_items(&keys);
+        assert_eq!(
+            map.get(&("manga".into(), "/a".into(), "Alpha".into())).map(String::as_str),
+            Some("noxcover://aaa")
+        );
+        assert_eq!(
+            map.get(&("manga".into(), "/other".into(), "beta".into())).map(String::as_str),
+            Some("noxcover://bbb")
+        );
+        assert!(!map.contains_key(&("manga".into(), "/missing".into(), "Nope".into())));
+
+        // Verify new indexes exist
+        let idx_count: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_library_type_url','idx_library_type_lower_title','idx_history_type_lower_title')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 3);
     }
 }

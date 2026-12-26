@@ -39,9 +39,17 @@
   let maxWidth = $state(740);
   let readerTheme = $state<'amoled' | 'obsidian' | 'sepia' | 'light'>('amoled');
   let controlsOpen = $state(false);
+  let hudVisible = $state(true);
+  let hideThreshold = $state<'HIGHEST' | 'HIGH' | 'LOW' | 'LOWEST'>('LOW');
   let scrollEl: HTMLElement | undefined = $state();
   let progressPct = $state(0);
   let lastSaved = 0;
+  let lastScrollTop = 0;
+  let scrollDeltaAcc = 0;
+  let clickStartX = 0;
+  let clickStartY = 0;
+  let clickStartTime = 0;
+  const HIDE_THRESHOLD_PX: Record<string, number> = { HIGHEST: 5, HIGH: 13, LOW: 31, LOWEST: 47 };
 
   let trAutoTranslateNovels = $state(true);
   let trNovelToLang = $state('pt-BR');
@@ -139,6 +147,10 @@
         if (m['novel.lineHeight']) lineHeight = Number(JSON.parse(m['novel.lineHeight']));
         if (m['novel.maxWidth']) maxWidth = Number(JSON.parse(m['novel.maxWidth']));
         if (m['novel.theme']) readerTheme = JSON.parse(m['novel.theme']);
+        if (m['reader.hideThreshold']) {
+          const ht = String(JSON.parse(m['reader.hideThreshold']) || 'LOW').toUpperCase();
+          if (ht === 'HIGHEST' || ht === 'HIGH' || ht === 'LOW' || ht === 'LOWEST') hideThreshold = ht;
+        }
         const trKeys = [
           'tr.autoTranslateNovels',
           'tr.novelTranslateToLanguage',
@@ -157,12 +169,23 @@
         }
       })
       .catch(() => {});
+    const onReaderPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'reader.hideThreshold') {
+        const ht = String(value || 'LOW').toUpperCase();
+        if (ht === 'HIGHEST' || ht === 'HIGH' || ht === 'LOW' || ht === 'LOWEST') hideThreshold = ht;
+      }
+    };
     const onTrPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
       if (typeof key === 'string') applyTranslationPref(key, value);
     };
+    window.addEventListener('nox-reader-pref-changed', onReaderPref);
     window.addEventListener('nox-translation-pref-changed', onTrPref);
-    return () => window.removeEventListener('nox-translation-pref-changed', onTrPref);
+    return () => {
+      window.removeEventListener('nox-reader-pref-changed', onReaderPref);
+      window.removeEventListener('nox-translation-pref-changed', onTrPref);
+    };
   });
 
   $effect(() => {
@@ -290,8 +313,23 @@
 
   function onScroll() {
     if (!scrollEl) return;
+    const curTop = scrollEl.scrollTop;
+    const dy = curTop - lastScrollTop;
+    lastScrollTop = curTop;
+    if (!controlsOpen && dy !== 0) {
+      const thresh = HIDE_THRESHOLD_PX[hideThreshold] ?? 31;
+      if ((dy > 0 && scrollDeltaAcc < 0) || (dy < 0 && scrollDeltaAcc > 0)) scrollDeltaAcc = 0;
+      scrollDeltaAcc += dy;
+      if (scrollDeltaAcc >= thresh && hudVisible && curTop > thresh) {
+        hudVisible = false;
+        scrollDeltaAcc = 0;
+      } else if (scrollDeltaAcc <= -thresh * 2 && !hudVisible) {
+        hudVisible = true;
+        scrollDeltaAcc = 0;
+      }
+    }
     const maxS = Math.max(1, scrollEl.scrollHeight - scrollEl.clientHeight);
-    const ratio = Math.max(0, Math.min(1, scrollEl.scrollTop / maxS));
+    const ratio = Math.max(0, Math.min(1, curTop / maxS));
     progressPct = Math.round(ratio * 100);
     const now = Date.now();
     if (now - lastSaved > 2000) {
@@ -300,10 +338,47 @@
     }
   }
 
+  function onStagePointerDown(e: PointerEvent) {
+    clickStartX = e.clientX;
+    clickStartY = e.clientY;
+    clickStartTime = Date.now();
+  }
+
+  function onStageClick(e: MouseEvent) {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, select, textarea, a, .nr-top, .nr-foot, .nr-settings, .nr-tr-banner, .nr-end-nav')) {
+      return;
+    }
+    const sel = window.getSelection?.()?.toString().trim();
+    if (sel) return;
+    const dx = Math.abs(e.clientX - clickStartX);
+    const dy = Math.abs(e.clientY - clickStartY);
+    const dt = Date.now() - clickStartTime;
+    if (dx > 8 || dy > 8 || dt > 450) return;
+    if (controlsOpen) {
+      controlsOpen = false;
+      hudVisible = true;
+    } else {
+      hudVisible = !hudVisible;
+    }
+  }
+
   function onKey(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.key === 'Escape') {
       if (controlsOpen) controlsOpen = false;
       else onBack();
+    } else if (e.key === ' ') {
+      if (tag === 'BUTTON' || tag === 'A') return;
+      e.preventDefault();
+      if (controlsOpen) {
+        controlsOpen = false;
+        hudVisible = true;
+      } else {
+        hudVisible = !hudVisible;
+      }
     } else if (e.key === 'ArrowLeft' && hasPrev) {
       onPrev?.();
     } else if (e.key === 'ArrowRight' && hasNext) {
@@ -314,7 +389,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="nr-root nr-{readerTheme}" role="region" aria-label="Leitor de Light Novel">
+<div class="nr-root nr-{readerTheme}" class:hud-hidden={!hudVisible && !controlsOpen} role="region" aria-label="Leitor de Light Novel">
   <header class="nr-top">
     <button type="button" class="icon-btn" onclick={onBack} title="Voltar (Esc)">
       <Icon name="back" size={20} />
@@ -406,7 +481,14 @@
     </div>
   {/if}
 
-  <main class="nr-scroll" bind:this={scrollEl} onscroll={onScroll}>
+  <main
+    class="nr-scroll"
+    bind:this={scrollEl}
+    onscroll={onScroll}
+    onpointerdown={onStagePointerDown}
+    onclick={onStageClick}
+    role="presentation"
+  >
     <article
       class="nr-article font-{fontFamily}"
       style={`max-width:${maxWidth}px;font-size:${fontSize}px;line-height:${lineHeight}`}
@@ -452,6 +534,11 @@
   .nr-light { background: #ffffff; color: #1b1625; }
 
   .nr-top {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 20;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -459,12 +546,18 @@
     border-bottom: 1px solid rgba(147, 51, 234, 0.25);
     background: inherit;
     flex-shrink: 0;
+    transition: transform 200ms ease, opacity 200ms ease;
   }
   .nr-titles { flex: 1; min-width: 0; }
   .nr-work { font-size: 0.85rem; opacity: 0.72; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nr-ch { font-size: 0.98rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .nr-settings {
+    position: fixed;
+    top: 58px;
+    left: 0;
+    right: 0;
+    z-index: 25;
     display: flex;
     flex-wrap: wrap;
     gap: 14px;
@@ -487,7 +580,7 @@
   .nr-scroll {
     flex: 1;
     overflow-y: auto;
-    padding: 36px 28px 80px;
+    padding: 76px 28px 80px;
     -webkit-overflow-scrolling: touch;
   }
   .nr-article { margin: 0 auto; }
@@ -507,18 +600,32 @@
     border-top: 1px solid rgba(147, 51, 234, 0.25);
   }
   .nr-foot {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 20;
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 8px 18px;
     font-size: 0.76rem;
-    opacity: 0.75;
+    opacity: 0.85;
+    background: inherit;
     border-top: 1px solid rgba(147, 51, 234, 0.2);
+    transition: transform 200ms ease, opacity 200ms ease;
   }
+  .nr-root.hud-hidden .nr-top { transform: translateY(-100%); opacity: 0; pointer-events: none; }
+  .nr-root.hud-hidden .nr-foot { transform: translateY(100%); opacity: 0; pointer-events: none; }
   .nr-bar { flex: 1; height: 4px; border-radius: 99px; background: rgba(147, 51, 234, 0.22); overflow: hidden; }
   .nr-bar-fill { height: 100%; background: var(--accent, #fbbf24); }
 
   .nr-tr-banner {
+    position: fixed;
+    top: 58px;
+    left: 0;
+    right: 0;
+    z-index: 22;
     display: flex;
     align-items: center;
     justify-content: space-between;

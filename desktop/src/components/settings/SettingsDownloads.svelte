@@ -13,20 +13,36 @@
   let prefs = $state<Record<string, any>>({
     'downloads.saveAsCbz': true,
     'downloads.splitTallImages': false,
+    'downloads.onlyOverWifi': true,
     'downloads.removeAfterRead': 'NEVER',
     'downloads.removeAfterMarkedRead': false,
+    'downloads.removeEpisodeAfterSeenSlots': -1,
+    'downloads.removeEpisodeAfterMarkedAsSeen': false,
+    'downloads.removeBookmarkedChapters': false,
     'downloads.autoDownloadNew': false,
+    'downloads.newUnreadChaptersOnly': false,
     'downloads.autoDownloadAhead': 0,
     'downloads.parallelWorkers': 2,
     'downloads.saveChapterFolder': true,
+    'downloads.folderPerAnime': true,
     'downloads.saveCoverWithDownload': true,
     'downloads.noExtensionsInQueue': true,
     'downloads.autoRemoveCompleted': true,
     'downloads.recoverOnRestart': true,
+    'downloads.useExternalDownloader': false,
+    'downloads.externalDownloaderSelection': '',
     'downloads.includeCategories': ['Default'],
     'downloads.excludeCategories': [],
   });
-  let availableCats = $state<string[]>(['Default', 'Lendo', 'Planejados', 'Concluídos']);
+  const EXTERNAL_DOWNLOADER_PRESETS = new Set(['', 'aria2c', 'wget', 'curl', 'motrix', 'fdm']);
+  let customExternalDownloader = $state('');
+  const externalSelectValue = $derived(
+    EXTERNAL_DOWNLOADER_PRESETS.has(String(prefs['downloads.externalDownloaderSelection'] ?? ''))
+      ? String(prefs['downloads.externalDownloaderSelection'] ?? '')
+      : '__custom__'
+  );
+  const LEGACY_PRESETS = ['Default', 'Padrão', 'Lendo', 'Planejados', 'Concluídos'];
+  let availableCats = $state<string[]>(['Default']);
 
   async function save(key: string, val: any) {
     prefs = { ...prefs, [key]: val };
@@ -60,10 +76,24 @@
           }
         }
         prefs = next;
+        const extSel = String(next['downloads.externalDownloaderSelection'] ?? '');
+        if (!EXTERNAL_DOWNLOADER_PRESETS.has(extSel)) {
+          customExternalDownloader = extSel;
+        }
         if (all['library.categories']) {
           try {
             const parsed = JSON.parse(all['library.categories']);
-            if (Array.isArray(parsed) && parsed.length > 0) availableCats = parsed;
+            const customized = all['library.categoriesCustomized']
+              ? Boolean(JSON.parse(all['library.categoriesCustomized']))
+              : false;
+            if (Array.isArray(parsed)) {
+              if (!customized && parsed.length > 0 && parsed.every((c) => LEGACY_PRESETS.includes(c))) {
+                availableCats = ['Default'];
+              } else {
+                const custom = parsed.filter((c) => typeof c === 'string' && c.trim() && c !== 'Default' && c !== 'Padrão');
+                availableCats = ['Default', ...custom];
+              }
+            }
           } catch {}
         }
       })
@@ -98,6 +128,13 @@
     </div>
     <div class="pref-row">
       <div class="pref-copy">
+        <span class="pref-title">Criar pasta separada por anime</span>
+        <span class="pref-sub">Agrupa episódios baixados dentro de animes/&lt;fonte&gt;/&lt;obra&gt;/</span>
+      </div>
+      <button type="button" aria-label="Criar pasta por anime" class="nox-switch" class:on={prefs['downloads.folderPerAnime']} onclick={() => save('downloads.folderPerAnime', !prefs['downloads.folderPerAnime'])}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy">
         <span class="pref-title">Dividir imagens muito altas</span>
         <span class="pref-sub">Útil para tiras Webtoon extremamente longas</span>
       </div>
@@ -113,6 +150,13 @@
         <span class="pref-sub">Equilibra velocidade e respeito aos servidores das fontes</span>
       </div>
       <input type="range" min="1" max="5" step="1" value={prefs['downloads.parallelWorkers']} oninput={(e) => save('downloads.parallelWorkers', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy">
+        <span class="pref-title">Restringir downloads em conexões limitadas (Wi-Fi)</span>
+        <span class="pref-sub">Preferência mantida para sincronização com o Android; em desktops cabeados/ilimitados os downloads não são bloqueados</span>
+      </div>
+      <button type="button" aria-label="Downloads apenas em Wi-Fi" class="nox-switch" class:on={prefs['downloads.onlyOverWifi']} onclick={() => save('downloads.onlyOverWifi', !prefs['downloads.onlyOverWifi'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy">
@@ -135,6 +179,49 @@
       </div>
       <button type="button" aria-label="Recuperar ao reiniciar" class="nox-switch" class:on={prefs['downloads.recoverOnRestart']} onclick={() => save('downloads.recoverOnRestart', !prefs['downloads.recoverOnRestart'])}></button>
     </div>
+    <div class="pref-row">
+      <div class="pref-copy">
+        <span class="pref-title">Usar gerenciador de downloads externo</span>
+        <span class="pref-sub">Padrão desktop: downloader integrado. Configure o comando preferido para sincronização e integração futura</span>
+      </div>
+      <button type="button" aria-label="Usar downloader externo" class="nox-switch" class:on={prefs['downloads.useExternalDownloader']} onclick={() => save('downloads.useExternalDownloader', !prefs['downloads.useExternalDownloader'])}></button>
+    </div>
+    {#if prefs['downloads.useExternalDownloader']}
+      <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+        <div class="pref-copy"><span class="pref-title">Downloader externo selecionado</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <NoxSelect
+            value={externalSelectValue}
+            options={[
+              { value: '', label: 'Nenhum' },
+              { value: 'aria2c', label: 'aria2c' },
+              { value: 'wget', label: 'wget' },
+              { value: 'curl', label: 'curl' },
+              { value: 'motrix', label: 'Motrix' },
+              { value: 'fdm', label: 'Free Download Manager' },
+              { value: '__custom__', label: 'Personalizado...' },
+            ]}
+            onchange={(v) => {
+              const s = String(v);
+              if (s === '__custom__') {
+                save('downloads.externalDownloaderSelection', customExternalDownloader.trim() || 'custom');
+              } else {
+                save('downloads.externalDownloaderSelection', s);
+              }
+            }}
+          />
+          {#if externalSelectValue === '__custom__'}
+            <input
+              class="nox-input"
+              style="height:34px;max-width:200px"
+              placeholder="Comando ou aplicativo..."
+              bind:value={customExternalDownloader}
+              onblur={() => save('downloads.externalDownloaderSelection', customExternalDownloader.trim())}
+            />
+          {/if}
+        </div>
+      </div>
+    {/if}
   </div>
 
   <div class="group-label">Limpeza automática</div>
@@ -157,6 +244,29 @@
       <div class="pref-copy"><span class="pref-title">Excluir quando marcado manualmente como lido</span></div>
       <button type="button" aria-label="Excluir ao marcar como lido" class="nox-switch" class:on={prefs['downloads.removeAfterMarkedRead']} onclick={() => save('downloads.removeAfterMarkedRead', !prefs['downloads.removeAfterMarkedRead'])}></button>
     </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Excluir episódios de anime após assistir</span></div>
+      <NoxSelect
+        value={Number(prefs['downloads.removeEpisodeAfterSeenSlots'] ?? -1)}
+        options={[
+          { value: -1, label: 'Desativado' },
+          { value: 0, label: 'Último assistido' },
+          { value: 1, label: 'Penúltimo assistido' },
+          { value: 2, label: '2º anterior' },
+          { value: 3, label: '3º anterior' },
+          { value: 5, label: '5º anterior' },
+        ]}
+        onchange={(v) => save('downloads.removeEpisodeAfterSeenSlots', Number(v))}
+      />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Excluir quando marcado manualmente como assistido</span></div>
+      <button type="button" aria-label="Excluir episódio ao marcar como assistido" class="nox-switch" class:on={prefs['downloads.removeEpisodeAfterMarkedAsSeen']} onclick={() => save('downloads.removeEpisodeAfterMarkedAsSeen', !prefs['downloads.removeEpisodeAfterMarkedAsSeen'])}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Permitir excluir capítulos favoritados</span><span class="pref-sub">Por padrão, capítulos marcados como favoritos são preservados</span></div>
+      <button type="button" aria-label="Excluir capítulos favoritados" class="nox-switch" class:on={prefs['downloads.removeBookmarkedChapters']} onclick={() => save('downloads.removeBookmarkedChapters', !prefs['downloads.removeBookmarkedChapters'])}></button>
+    </div>
   </div>
 
   <div class="group-label">Download automático</div>
@@ -164,6 +274,10 @@
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Baixar novos capítulos/episódios automaticamente</span></div>
       <button type="button" aria-label="Download automático" class="nox-switch" class:on={prefs['downloads.autoDownloadNew']} onclick={() => save('downloads.autoDownloadNew', !prefs['downloads.autoDownloadNew'])}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Baixar apenas novos capítulos ainda não lidos</span></div>
+      <button type="button" aria-label="Baixar apenas não lidos" class="nox-switch" class:on={prefs['downloads.newUnreadChaptersOnly']} onclick={() => save('downloads.newUnreadChaptersOnly', !prefs['downloads.newUnreadChaptersOnly'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Baixar próximos capítulos ao ler</span></div>
@@ -183,7 +297,7 @@
       <div class="pref-copy"><span class="pref-title">Categorias incluídas no download automático</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         {#each availableCats as cat}
-          <button type="button" class="chip" class:active={(prefs['downloads.includeCategories'] || []).includes(cat)} onclick={() => toggleCat('downloads.includeCategories', cat)}>{cat}</button>
+          <button type="button" class="chip" class:active={(prefs['downloads.includeCategories'] || []).includes(cat)} onclick={() => toggleCat('downloads.includeCategories', cat)}>{cat === 'Default' ? 'Padrão' : cat}</button>
         {/each}
       </div>
     </div>
@@ -191,7 +305,7 @@
       <div class="pref-copy"><span class="pref-title">Categorias excluídas</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         {#each availableCats as cat}
-          <button type="button" class="chip" class:active={(prefs['downloads.excludeCategories'] || []).includes(cat)} onclick={() => toggleCat('downloads.excludeCategories', cat)}>{cat}</button>
+          <button type="button" class="chip" class:active={(prefs['downloads.excludeCategories'] || []).includes(cat)} onclick={() => toggleCat('downloads.excludeCategories', cat)}>{cat === 'Default' ? 'Padrão' : cat}</button>
         {/each}
       </div>
     </div>

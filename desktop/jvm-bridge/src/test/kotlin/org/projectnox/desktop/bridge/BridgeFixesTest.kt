@@ -285,4 +285,172 @@ class BridgeFixesTest {
             srv.stop(0)
         }
     }
+
+    @Test
+    fun contextProvidesExternalCacheExternalFilesCodeCacheAndClassLoader() {
+        val root = java.nio.file.Files.createTempDirectory("nox_ctx_test_").toFile()
+        try {
+            val base = Context(root)
+            val wrapper = android.content.ContextWrapper(base)
+            val extCache = wrapper.externalCacheDir
+            val codeCache = wrapper.codeCacheDir
+            val extFiles = wrapper.getExternalFilesDir(null)
+            val extSub = wrapper.getExternalFilesDir("downloads")
+            assertTrue(extCache.isDirectory && extCache.parentFile.canonicalPath == root.canonicalPath)
+            assertTrue(codeCache.isDirectory && codeCache.parentFile.canonicalPath == root.canonicalPath)
+            assertTrue(extFiles.isDirectory && extFiles.parentFile.canonicalPath == root.canonicalPath)
+            assertTrue(extSub.isDirectory && extSub.canonicalPath.startsWith(extFiles.canonicalPath))
+            assertNotNull(wrapper.classLoader)
+            var rejected = false
+            try {
+                wrapper.getExternalFilesDir("../escape")
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue(rejected, "Path traversal in getExternalFilesDir must be rejected")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolveExtensionClassNameHandlesLeadingDotAndSiblingMeta() {
+        val (p1, c1) = resolveExtensionClassName("eu.kanade.tachiyomi.animeextension.pt.animesfhd", ".ExtensionGenerated", "/nonexistent.jar")
+        assertEquals("eu.kanade.tachiyomi.animeextension.pt.animesfhd", p1)
+        assertEquals("eu.kanade.tachiyomi.animeextension.pt.animesfhd.ExtensionGenerated", c1)
+
+        val dir = java.nio.file.Files.createTempDirectory("nox_meta_test_").toFile()
+        try {
+            val jar = File(dir, "sample.jar").apply { writeBytes(ByteArray(0)) }
+            File(dir, "sample.meta.json").writeText("""{"packageName":"eu.kanade.sample"}""")
+            val (p2, c2) = resolveExtensionClassName("", ".ExtensionGenerated", jar.absolutePath)
+            assertEquals("eu.kanade.sample", p2)
+            assertEquals("eu.kanade.sample.ExtensionGenerated", c2)
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        var threw = false
+        try {
+            resolveExtensionClassName("", ".ExtensionGenerated", "/no/such/file.jar")
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw, "Leading-dot class without packageName or meta.json must fail with clear IllegalArgumentException")
+    }
+
+    @Test
+    fun dexClassLoaderShimFailsCleanlyWithClassNotFoundOnRawApk() {
+        val tmpApk = File.createTempFile("nox_dex_shim_", ".apk")
+        tmpApk.deleteOnExit()
+        java.util.zip.ZipOutputStream(tmpApk.outputStream()).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("classes.dex"))
+            zos.write(byteArrayOf(0x64, 0x65, 0x78, 0x0a))
+            zos.closeEntry()
+        }
+        val dcl = dalvik.system.DexClassLoader(
+            tmpApk.absolutePath,
+            tmpApk.parent,
+            null,
+            BridgeFixesTest::class.java.classLoader
+        )
+        assertTrue(dcl is dalvik.system.BaseDexClassLoader)
+        var threwCnf = false
+        try {
+            dcl.loadClass("keiyoushi.lib.cronetruntime.CronetRuntime")
+        } catch (_: ClassNotFoundException) {
+            threwCnf = true
+        }
+        assertTrue(threwCnf, "DexClassLoader must throw ClassNotFoundException for raw DEX classes")
+    }
+
+    @Test
+    fun torrentUtilsParsesMultiFileBencodeAndRejectsMagnetCleanly() {
+        // Bencoded multi-file torrent: announce + info(files, name, piece length, pieces)
+        val infoBytes = "d5:filesld6:lengthi1024e4:pathl7:ep1.mkveed6:lengthi2048e4:pathl7:ep2.mkveee4:name4:Show12:piece lengthi16384e6:pieces20:01234567890123456789e"
+            .toByteArray(Charsets.ISO_8859_1)
+        val tr1 = "http://tracker.test/ann"
+        val tr2 = "udp://backup.test:6969"
+        val torrentBytes = ("d8:announce${tr1.length}:$tr1" +
+            "13:announce-listll${tr1.length}:$tr1" + "el${tr2.length}:$tr2" + "ee4:info").toByteArray(Charsets.ISO_8859_1) +
+            infoBytes + byteArrayOf('e'.code.toByte())
+        val expectedHash = java.security.MessageDigest.getInstance("SHA-1").digest(infoBytes).joinToString("") { "%02x".format(it) }
+
+        val info = eu.kanade.tachiyomi.torrentutils.TorrentUtils.parseTorrent(torrentBytes)
+        assertEquals(expectedHash, info.hash)
+        assertEquals(listOf("http://tracker.test/ann", "udp://backup.test:6969"), info.trackers)
+        assertEquals(2, info.files.size)
+        assertEquals("Show/ep1.mkv", info.files[0].path)
+        assertEquals(1, info.files[0].indexFile)
+        assertEquals(1024L, info.files[0].size)
+        assertEquals("Show/ep2.mkv", info.files[1].path)
+        assertEquals(2, info.files[1].indexFile)
+        assertEquals(2048L, info.files[1].size)
+
+        var unsupported = false
+        try {
+            eu.kanade.tachiyomi.torrentutils.TorrentUtils.getTorrentInfo("magnet:?xt=urn:btih:$expectedHash", "torrent")
+        } catch (_: UnsupportedDesktopApiException) {
+            unsupported = true
+        }
+        assertTrue(unsupported, "Magnet metadata lookup must throw UnsupportedDesktopApiException")
+
+        var dead = false
+        try {
+            eu.kanade.tachiyomi.torrentutils.TorrentUtils.parseTorrent("not-bencode".toByteArray())
+        } catch (_: eu.kanade.tachiyomi.torrentutils.model.DeadTorrentException) {
+            dead = true
+        }
+        assertTrue(dead, "Invalid torrent payload must throw DeadTorrentException")
+    }
+
+    @Test
+    fun resolveHostersBoundedRunsConcurrentlyAndRespectsTimeoutAndFastWin() {
+        val hSlow = eu.kanade.tachiyomi.animesource.model.Hoster(hosterUrl = "https://slow.invalid", hosterName = "Slow")
+        val hFast = eu.kanade.tachiyomi.animesource.model.Hoster(hosterUrl = "https://fast.invalid", hosterName = "Fast")
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+        try {
+            val t0 = System.currentTimeMillis()
+            val (vids, _) = resolveHostersBounded(
+                hosters = listOf(hSlow, hFast),
+                allHosters = false,
+                timeoutMs = 1_500L,
+                pool = pool,
+            ) { h ->
+                if (h.hosterName == "Slow") {
+                    Thread.sleep(5_000L)
+                    listOf(Video(url = "https://slow.invalid/v", quality = "slow", videoUrl = "https://slow.invalid/v.mp4"))
+                } else {
+                    Thread.sleep(100L)
+                    listOf(Video(url = "https://fast.invalid/v", quality = "720p", videoUrl = "https://fast.invalid/v.mp4"))
+                }
+            }
+            val elapsed = System.currentTimeMillis() - t0
+            assertEquals(1, vids.size)
+            assertEquals("720p", vids[0].videoTitle)
+            assertTrue(elapsed < 1_000L, "Fast hoster must win without waiting for slow hoster (took ${elapsed}ms)")
+
+            val t1 = System.currentTimeMillis()
+            val (allVids, errs) = resolveHostersBounded(
+                hosters = listOf(hSlow, hFast),
+                allHosters = true,
+                timeoutMs = 400L,
+                pool = pool,
+            ) { h ->
+                if (h.hosterName == "Slow") {
+                    Thread.sleep(5_000L)
+                    emptyList()
+                } else {
+                    listOf(Video(url = "https://fast.invalid/v", quality = "1080p", videoUrl = "https://fast.invalid/v.mp4"))
+                }
+            }
+            val elapsedAll = System.currentTimeMillis() - t1
+            assertEquals(1, allVids.size)
+            assertEquals("1080p", allVids[0].videoTitle)
+            assertTrue(errs.any { it is java.util.concurrent.TimeoutException }, "Slow hoster must record TimeoutException")
+            assertTrue(elapsedAll < 1_500L, "Timed-out hoster must abort near timeout (took ${elapsedAll}ms)")
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }

@@ -119,6 +119,7 @@ fn is_source_pref_key(key: &str) -> bool {
 
 fn is_sync_internal_key(key: &str) -> bool {
     key.starts_with("sync.last_outbound_")
+        || key == "sync.lastSyncTimestamp"
         || key == "sync.pending_extensions"
         || key == "extensions.reinstall_queue"
         || key == "nox_showcase_profile_v1"
@@ -1904,9 +1905,12 @@ impl DesktopSyncService {
         }
 
         let _ = self.store.mark_first_sync_done(peer_id);
+        let synced_at_ms = chrono::Utc::now().timestamp_millis();
+        let _ = app_db.set_setting("sync.lastSyncTimestamp", &synced_at_ms.to_string());
         Ok(serde_json::json!({
             "ok": true,
             "peerId": peer_id,
+            "lastSyncTimestamp": synced_at_ms,
             "snapshotId": snap.snapshot_id,
             "sentWorks": sent_works,
             "sentProgress": sent_progress,

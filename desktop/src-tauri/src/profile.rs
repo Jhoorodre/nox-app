@@ -305,11 +305,18 @@ fn ach_catalog() -> Vec<AchDef> {
 }
 
 pub fn load_profile(db: &AppDb) -> ShowcaseProfile {
-    db.get_setting("nox_showcase_profile_v1")
+    let mut profile = db
+        .get_setting("nox_showcase_profile_v1")
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str::<ShowcaseProfile>(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Ok(Some(raw)) = db.get_setting("profile.gamificationEnabled") {
+        if let Ok(v) = serde_json::from_str::<bool>(&raw) {
+            profile.gamification_enabled = v;
+        }
+    }
+    profile
 }
 
 pub fn save_profile(db: &AppDb, mut profile: ShowcaseProfile) -> Result<ShowcaseProfile, String> {
@@ -320,6 +327,12 @@ pub fn save_profile(db: &AppDb, mut profile: ShowcaseProfile) -> Result<Showcase
     profile.bio = profile.bio.chars().take(120).collect();
     let json = serde_json::to_string(&profile).map_err(|e| e.to_string())?;
     db.set_setting("nox_showcase_profile_v1", &json)?;
+    let _ = db.set_setting("profile.gamificationEnabled", &serde_json::to_string(&profile.gamification_enabled).unwrap_or_else(|_| "true".into()));
+    let g_state = serde_json::json!({
+        "enabled": profile.gamification_enabled,
+        "featuredAchievements": profile.featured_achievements,
+    });
+    let _ = db.set_setting("profile.gamificationState", &g_state.to_string());
     Ok(profile)
 }
 

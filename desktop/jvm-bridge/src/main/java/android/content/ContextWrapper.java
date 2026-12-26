@@ -22,4 +22,20 @@ public class ContextWrapper extends Context {
     public android.content.res.Resources getResources() {
         return base != null && base != this ? base.getResources() : android.content.res.Resources.getSystem();
     }
+    @Override
+    public File getCodeCacheDir() {
+        return base != null && base != this ? base.getCodeCacheDir() : super.getCodeCacheDir();
+    }
+    @Override
+    public File getExternalCacheDir() {
+        return base != null && base != this ? base.getExternalCacheDir() : super.getExternalCacheDir();
+    }
+    @Override
+    public File getExternalFilesDir(String type) {
+        return base != null && base != this ? base.getExternalFilesDir(type) : super.getExternalFilesDir(type);
+    }
+    @Override
+    public ClassLoader getClassLoader() {
+        return base != null && base != this ? base.getClassLoader() : super.getClassLoader();
+    }
 }

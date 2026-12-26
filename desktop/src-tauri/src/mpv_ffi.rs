@@ -75,6 +75,13 @@ pub struct TrackInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChapterInfo {
+    pub title: String,
+    pub time_sec: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EmbeddedPlayerStatus {
     pub embedded_available: bool,
     pub backend_name: String,
@@ -94,6 +101,23 @@ pub struct EmbeddedPlayerStatus {
     pub subtitle_tracks: Vec<TrackInfo>,
     pub active_audio: i64,
     pub active_sub: i64,
+    pub chapters: Vec<ChapterInfo>,
+    pub active_chapter: i64,
+    pub video_codec: String,
+    pub audio_codec: String,
+    pub fps: f64,
+    pub cache_duration_sec: f64,
+    pub dropped_frames: i64,
+    pub video_width: i64,
+    pub video_height: i64,
+    pub brightness: i64,
+    pub contrast: i64,
+    pub saturation: i64,
+    pub gamma: i64,
+    pub hue: i64,
+    pub audio_delay: f64,
+    pub sub_secondary_delay: f64,
+    pub last_screenshot_path: Option<String>,
     pub error: Option<String>,
 }
 
@@ -118,6 +142,23 @@ impl Default for EmbeddedPlayerStatus {
             subtitle_tracks: vec![],
             active_audio: -1,
             active_sub: -1,
+            chapters: vec![],
+            active_chapter: -1,
+            video_codec: String::new(),
+            audio_codec: String::new(),
+            fps: 0.0,
+            cache_duration_sec: 0.0,
+            dropped_frames: 0,
+            video_width: 0,
+            video_height: 0,
+            brightness: 0,
+            contrast: 0,
+            saturation: 0,
+            gamma: 0,
+            hue: 0,
+            audio_delay: 0.0,
+            sub_secondary_delay: 0.0,
+            last_screenshot_path: None,
             error: None,
         }
     }
@@ -141,11 +182,16 @@ struct MpvRuntime {
     fn_set_prop_str: FnSetPropertyString,
     fn_free: FnFree,
     fn_render: FnRender,
-    title: String,
-    playing: bool,
+    title: Mutex<String>,
+    playing: AtomicBool,
 }
 
 unsafe impl Send for MpvRuntime {}
+// Safe because `fn_render` operates solely on `render_ctx` on the single render thread,
+// control calls (`fn_command`/`fn_get_prop`/`fn_set_prop_str`) run serialized under `runtime`
+// mutex (and libmpv documents concurrent render + command thread-safety), and `Drop` runs
+// only after the last `Arc<MpvRuntime>` is released (post-render completion).
+unsafe impl Sync for MpvRuntime {}
 
 impl Drop for MpvRuntime {
     fn drop(&mut self) {
@@ -289,6 +335,48 @@ fn is_mpv_conf_key_allowed(raw_key: &str, allow_scripts: bool) -> bool {
     true
 }
 
+fn normalize_mpv_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if (trimmed.len() == 6 || trimmed.len() == 8)
+        && trimmed.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        Some(format!("#{}", trimmed.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+fn resolve_aspect_props(mode: &str) -> (&'static str, &'static str, &'static str) {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "16:9" => ("16:9", "0.0", "yes"),
+        "4:3" => ("4:3", "0.0", "yes"),
+        "21:9" => ("21:9", "0.0", "yes"),
+        "crop" | "zoom" => ("-1", "1.0", "yes"),
+        "stretch" => ("-1", "0.0", "no"),
+        _ => ("-1", "0.0", "yes"),
+    }
+}
+
+fn build_screenshot_path() -> Result<PathBuf, String> {
+    let base = std::env::var_os("XDG_PICTURES_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join("Pictures"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ProjectNox");
+    std::fs::create_dir_all(&base).map_err(|e| format!("Falha ao criar pasta de capturas: {e}"))?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    Ok(base.join(format!("nox-capture-{ts}.png")))
+}
+
 fn resolve_anime4k_shaders(mode: &str, shaders_dir: Option<&Path>) -> (Vec<PathBuf>, Option<String>) {
     let norm = mode.trim().to_ascii_uppercase();
     if norm.is_empty() || norm == "OFF" || norm == "NONE" {
@@ -394,10 +482,14 @@ pub fn is_libmpv_available() -> Option<PathBuf> {
 }
 
 pub struct EmbeddedMpvController {
-    runtime: Arc<Mutex<Option<MpvRuntime>>>,
+    runtime: Arc<Mutex<Option<Arc<MpvRuntime>>>>,
     frame: Arc<Mutex<FrameBuffer>>,
     frame_seq: Arc<AtomicU64>,
     render_running: Arc<AtomicBool>,
+    playing: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    render_wake: Arc<(Mutex<()>, std::sync::Condvar)>,
+    render_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     target_w: Arc<AtomicUsize>,
     target_h: Arc<AtomicUsize>,
     loaded_path: Arc<Mutex<Option<String>>>,
@@ -405,6 +497,7 @@ pub struct EmbeddedMpvController {
     candidate_errors: Arc<Mutex<HashMap<String, Option<String>>>>,
     shaders_dir: Arc<Mutex<Option<PathBuf>>>,
     notes: Arc<Mutex<Vec<String>>>,
+    last_screenshot_path: Arc<Mutex<Option<String>>>,
     pub backend_path: Option<String>,
 }
 
@@ -421,6 +514,10 @@ impl EmbeddedMpvController {
             })),
             frame_seq: Arc::new(AtomicU64::new(0)),
             render_running: Arc::new(AtomicBool::new(false)),
+            playing: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            render_wake: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
+            render_thread: Mutex::new(None),
             target_w: Arc::new(AtomicUsize::new(DEFAULT_FRAME_W)),
             target_h: Arc::new(AtomicUsize::new(DEFAULT_FRAME_H)),
             loaded_path: Arc::new(Mutex::new(None)),
@@ -428,6 +525,7 @@ impl EmbeddedMpvController {
             candidate_errors: Arc::new(Mutex::new(HashMap::new())),
             shaders_dir: Arc::new(Mutex::new(None)),
             notes: Arc::new(Mutex::new(Vec::new())),
+            last_screenshot_path: Arc::new(Mutex::new(None)),
             backend_path: found,
         }
     }
@@ -671,7 +769,7 @@ impl EmbeddedMpvController {
             if let Ok(mut g) = self.last_error.lock() {
                 *g = None;
             }
-            *guard = Some(MpvRuntime {
+            *guard = Some(Arc::new(MpvRuntime {
                 _lib: lib,
                 ctx,
                 render_ctx,
@@ -682,9 +780,9 @@ impl EmbeddedMpvController {
                 fn_set_prop_str,
                 fn_free,
                 fn_render,
-                title: String::new(),
-                playing: false,
-            });
+                title: Mutex::new(String::new()),
+                playing: AtomicBool::new(false),
+            }));
         }
         Ok(())
     }
@@ -878,12 +976,19 @@ impl EmbeddedMpvController {
             if let Some(cap) = get_num(&["player.volumeBoostCap", "player.volume_boost_cap"]) {
                 set_str("volume-max", &format!("{}", cap.clamp(100.0, 300.0).round() as i64));
             }
+            if let Some(delay_ms) = get_num(&["player.audioDelay", "player.audio_delay"]) {
+                let delay_s = (delay_ms / 1000.0).clamp(-60.0, 60.0);
+                set_str("audio-delay", &format!("{delay_s:.3}"));
+            }
 
             // Subtitles
             if let Some(sl) = get_str(&["player.subLang", "player.sub_lang"]) {
                 if !sl.trim().is_empty() {
                     set_str("slang", sl.trim());
                 }
+            }
+            if let Some(sys_fonts) = get_bool(&["player.subSystemFonts", "player.sub_system_fonts"]) {
+                set_str("sub-font-provider", if sys_fonts { "auto" } else { "none" });
             }
             if let Some(sf) = get_str(&["player.subFont", "player.sub_font"]) {
                 if !sf.trim().is_empty() {
@@ -899,6 +1004,42 @@ impl EmbeddedMpvController {
             if let Some(bs) = get_num(&["player.subBorderSize", "player.sub_border_size"]) {
                 set_str("sub-border-size", &format!("{:.2}", bs.clamp(0.0, 10.0)));
             }
+            if let Some(style) = get_str(&["player.subBorderStyle", "player.sub_border_style"]) {
+                let low = style.trim().to_ascii_lowercase();
+                if ["outline-and-shadow", "opaque-box", "background-box"].contains(&low.as_str()) {
+                    set_str("sub-border-style", &low);
+                }
+            }
+            if let Some(so) = get_num(&["player.subShadowOffset", "player.sub_shadow_offset"]) {
+                set_str("sub-shadow-offset", &format!("{}", so.clamp(0.0, 10.0).round() as i64));
+            }
+            if let Some(c) = get_str(&["player.subTextColor", "player.sub_text_color"])
+                .and_then(|s| normalize_mpv_color(&s))
+            {
+                set_str("sub-color", &c);
+            }
+            if let Some(c) = get_str(&["player.subBorderColor", "player.sub_border_color"])
+                .and_then(|s| normalize_mpv_color(&s))
+            {
+                set_str("sub-border-color", &c);
+            }
+            if let Some(c) = get_str(&["player.subBgColor", "player.sub_bg_color"])
+                .and_then(|s| normalize_mpv_color(&s))
+            {
+                set_str("sub-back-color", &c);
+            }
+            if let Some(j) = get_str(&["player.subJustify", "player.sub_justify"]) {
+                let low = j.trim().to_ascii_lowercase();
+                if ["auto", "left", "center", "right"].contains(&low.as_str()) {
+                    set_str("sub-justify", &low);
+                }
+            }
+            if let Some(ao) = get_str(&["player.subAssOverride", "player.sub_ass_override"]) {
+                let low = ao.trim().to_ascii_lowercase();
+                if ["no", "yes", "scale", "force", "strip"].contains(&low.as_str()) {
+                    set_str("sub-ass-override", &low);
+                }
+            }
             if let Some(sb) = get_bool(&["player.subBold", "player.sub_bold"]) {
                 set_str("sub-bold", if sb { "yes" } else { "no" });
             }
@@ -910,6 +1051,9 @@ impl EmbeddedMpvController {
             }
             if let Some(sd) = get_num(&["player.subDelay", "player.sub_delay"]) {
                 set_str("sub-delay", &format!("{:.2}", sd.clamp(-60.0, 60.0)));
+            }
+            if let Some(ssd) = get_num(&["player.subSecondaryDelay", "player.sub_secondary_delay"]) {
+                set_str("secondary-sub-delay", &format!("{:.2}", ssd.clamp(-60.0, 60.0)));
             }
             if let Some(ss) = get_num(&["player.subSpeed", "player.sub_speed"]) {
                 set_str("sub-speed", &format!("{:.2}", ss.clamp(0.25, 4.0)));
@@ -923,12 +1067,10 @@ impl EmbeddedMpvController {
                 set_str("speed", &format!("{:.2}", spd.clamp(0.25, 4.0)));
             }
             if let Some(asp) = get_str(&["player.aspect"]) {
-                let mapped = match asp.as_str() {
-                    "16:9" | "4:3" => asp.as_str(),
-                    _ => "-1",
-                };
-                set_str("video-aspect-override", mapped);
-                set_str("panscan", if asp == "zoom" { "1.0" } else { "0.0" });
+                let (override_val, panscan_val, keep_val) = resolve_aspect_props(&asp);
+                set_str("video-aspect-override", override_val);
+                set_str("panscan", panscan_val);
+                set_str("keepaspect", keep_val);
             }
             for (keys, prop) in [
                 (&["player.brightness"][..], "brightness"),
@@ -939,6 +1081,11 @@ impl EmbeddedMpvController {
             ] {
                 if let Some(val) = get_num(keys) {
                     set_str(prop, &format!("{}", val.clamp(-100.0, 100.0).round() as i64));
+                }
+            }
+            if get_bool(&["player.rememberBrightness"]).unwrap_or(false) {
+                if let Some(lb) = get_num(&["player.lastBrightness"]) {
+                    set_str("brightness", &format!("{}", lb.clamp(-100.0, 100.0).round() as i64));
                 }
             }
 
@@ -968,23 +1115,54 @@ impl EmbeddedMpvController {
         }
     }
 
+    fn wake_render_loop(&self) {
+        let (_, cvar) = &*self.render_wake;
+        cvar.notify_all();
+    }
+
+    fn stop_and_join_render_loop(&self) {
+        self.render_running.store(false, Ordering::SeqCst);
+        self.wake_render_loop();
+        let handle = self.render_thread.lock().ok().and_then(|mut g| g.take());
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
+
     fn start_render_loop(&self) {
         if self.render_running.swap(true, Ordering::SeqCst) {
+            self.wake_render_loop();
             return;
+        }
+        // Reap any previously finished thread handle before spawning a new one.
+        let prev = self.render_thread.lock().ok().and_then(|mut g| g.take());
+        if let Some(h) = prev {
+            let _ = h.join();
         }
         let runtime = self.runtime.clone();
         let frame = self.frame.clone();
         let frame_seq = self.frame_seq.clone();
         let flag = self.render_running.clone();
+        let playing = self.playing.clone();
+        let paused = self.paused.clone();
+        let wake = self.render_wake.clone();
         let tw = self.target_w.clone();
         let th = self.target_h.clone();
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             let sw_fmt = CString::new("rgb0").unwrap();
             let mut cur_w = tw.load(Ordering::Relaxed);
             let mut cur_h = th.load(Ordering::Relaxed);
             let mut scratch = vec![0u8; cur_w * cur_h * 4];
             let mut seq: u64 = frame_seq.load(Ordering::Relaxed);
             while flag.load(Ordering::SeqCst) {
+                if !playing.load(Ordering::Acquire) || paused.load(Ordering::Acquire) {
+                    if let Ok(lk) = wake.0.lock() {
+                        let _ = wake.1.wait_timeout(lk, std::time::Duration::from_millis(200));
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    continue;
+                }
                 let want_w = tw.load(Ordering::Relaxed);
                 let want_h = th.load(Ordering::Relaxed);
                 if want_w != cur_w || want_h != cur_h {
@@ -992,45 +1170,42 @@ impl EmbeddedMpvController {
                     cur_h = want_h;
                     scratch.resize(cur_w * cur_h * 4, 0);
                 }
-                let mut size = [cur_w as c_int, cur_h as c_int];
-                let mut stride: usize = cur_w * 4;
-                let rendered = {
-                    if let Ok(guard) = runtime.lock() {
-                        if let Some(rt) = guard.as_ref() {
-                            if rt.playing {
-                                let mut params = [
-                                    MpvRenderParam {
-                                        param_type: MPV_RENDER_PARAM_SW_SIZE,
-                                        data: size.as_mut_ptr() as *mut c_void,
-                                    },
-                                    MpvRenderParam {
-                                        param_type: MPV_RENDER_PARAM_SW_FORMAT,
-                                        data: sw_fmt.as_ptr() as *mut c_void,
-                                    },
-                                    MpvRenderParam {
-                                        param_type: MPV_RENDER_PARAM_SW_STRIDE,
-                                        data: (&mut stride as *mut usize) as *mut c_void,
-                                    },
-                                    MpvRenderParam {
-                                        param_type: MPV_RENDER_PARAM_SW_POINTER,
-                                        data: scratch.as_mut_ptr() as *mut c_void,
-                                    },
-                                    MpvRenderParam {
-                                        param_type: 0,
-                                        data: std::ptr::null_mut(),
-                                    },
-                                ];
-                                let rc = unsafe { (rt.fn_render)(rt.render_ctx, params.as_mut_ptr()) };
-                                rc == 0
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
+                // Briefly clone Arc<MpvRuntime> and release mutex BEFORE heavy fn_render
+                // so load()/action()/status() never block behind software rendering.
+                let rt_opt = runtime.lock().ok().and_then(|g| g.clone());
+                let rendered = if let Some(rt) = rt_opt {
+                    if rt.playing.load(Ordering::Acquire) {
+                        let mut size = [cur_w as c_int, cur_h as c_int];
+                        let mut stride: usize = cur_w * 4;
+                        let mut params = [
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_SW_SIZE,
+                                data: size.as_mut_ptr() as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_SW_FORMAT,
+                                data: sw_fmt.as_ptr() as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_SW_STRIDE,
+                                data: (&mut stride as *mut usize) as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_SW_POINTER,
+                                data: scratch.as_mut_ptr() as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: 0,
+                                data: std::ptr::null_mut(),
+                            },
+                        ];
+                        let rc = unsafe { (rt.fn_render)(rt.render_ctx, params.as_mut_ptr()) };
+                        rc == 0
                     } else {
                         false
                     }
+                } else {
+                    false
                 };
                 if rendered {
                     for px in scratch.chunks_exact_mut(4) {
@@ -1048,9 +1223,16 @@ impl EmbeddedMpvController {
                     }
                     frame_seq.store(seq, Ordering::Release);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(33));
+                if let Ok(lk) = wake.0.lock() {
+                    let _ = wake.1.wait_timeout(lk, std::time::Duration::from_millis(33));
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(33));
+                }
             }
         });
+        if let Ok(mut g) = self.render_thread.lock() {
+            *g = Some(handle);
+        }
     }
 
     pub fn load(
@@ -1109,32 +1291,47 @@ impl EmbeddedMpvController {
                     }
                 }
                 set_str("pause", "no");
-                rt.title = title.to_string();
-                rt.playing = true;
+                if let Ok(mut t) = rt.title.lock() {
+                    *t = title.to_string();
+                }
+                rt.playing.store(true, Ordering::SeqCst);
             }
         }
+        self.playing.store(true, Ordering::SeqCst);
+        self.paused.store(false, Ordering::SeqCst);
         self.start_render_loop();
+        self.wake_render_loop();
         Ok(self.status())
     }
 
     pub fn action(&self, action: &str, value: &str) -> Result<EmbeddedPlayerStatus, String> {
-        let mut guard = self.runtime.lock().map_err(|_| "MPV lock poisoned")?;
-        let Some(rt) = guard.as_mut() else {
-            return Ok(self.status_from_none());
-        };
-        unsafe {
-            let set_str = |k: &str, v: &str| {
-                if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
-                    (rt.fn_set_prop_str)(rt.ctx, ck.as_ptr(), cv.as_ptr());
-                }
+        let mut should_stop_loop = false;
+        let mut should_wake = false;
+        {
+            let guard = self.runtime.lock().map_err(|_| "MPV lock poisoned")?;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(self.status_from_none());
             };
-            match action {
-                "toggle_pause" => {
-                    let c = CString::new("cycle").unwrap();
-                    let p = CString::new("pause").unwrap();
-                    let mut argv = [c.as_ptr(), p.as_ptr(), std::ptr::null()];
-                    (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
-                }
+            unsafe {
+                let set_str = |k: &str, v: &str| {
+                    if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+                        (rt.fn_set_prop_str)(rt.ctx, ck.as_ptr(), cv.as_ptr());
+                    }
+                };
+                match action {
+                    "toggle_pause" => {
+                        let c = CString::new("cycle").unwrap();
+                        let p = CString::new("pause").unwrap();
+                        let mut argv = [c.as_ptr(), p.as_ptr(), std::ptr::null()];
+                        (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
+                        let mut pv: c_int = 0;
+                        let cn = CString::new("pause").unwrap();
+                        if (rt.fn_get_prop)(rt.ctx, cn.as_ptr(), MPV_FORMAT_FLAG, (&mut pv as *mut c_int) as *mut c_void) == 0 {
+                            let is_paused = pv != 0;
+                            self.paused.store(is_paused, Ordering::Release);
+                            should_wake = !is_paused;
+                        }
+                    }
                 "toggle_mute" => {
                     let c = CString::new("cycle").unwrap();
                     let p = CString::new("mute").unwrap();
@@ -1169,8 +1366,55 @@ impl EmbeddedMpvController {
                     }
                 }
                 "set_audio_delay" => set_str("audio-delay", value),
+                "set_pitch_correction" => set_str(
+                    "audio-pitch-correction",
+                    if value == "yes" || value == "true" || value == "1" { "yes" } else { "no" },
+                ),
                 "set_sub_delay" => set_str("sub-delay", value),
-                "set_aspect" => set_str("video-aspect-override", value),
+                "set_secondary_sub_delay" => set_str("secondary-sub-delay", value),
+                "set_sub_speed" => {
+                    if let Ok(v) = value.parse::<f64>() {
+                        set_str("sub-speed", &format!("{:.2}", v.clamp(0.25, 4.0)));
+                    }
+                }
+                "set_aspect" => {
+                    let (override_val, panscan_val, keep_val) = resolve_aspect_props(value);
+                    set_str("video-aspect-override", override_val);
+                    set_str("panscan", panscan_val);
+                    set_str("keepaspect", keep_val);
+                }
+                "set_brightness" | "set_contrast" | "set_saturation" | "set_gamma" | "set_hue" => {
+                    let prop = &action[4..];
+                    if let Ok(v) = value.parse::<f64>() {
+                        set_str(prop, &format!("{}", v.clamp(-100.0, 100.0).round() as i64));
+                    }
+                }
+                "set_chapter" => {
+                    if let Ok(idx) = value.parse::<i64>() {
+                        if idx >= 0 {
+                            set_str("chapter", &idx.to_string());
+                        }
+                    }
+                }
+                "screenshot" => {
+                    let mode = if value == "subtitles" || value == "sub" { "subtitles" } else { "video" };
+                    if let Ok(path) = build_screenshot_path() {
+                        let path_str = path.to_string_lossy().to_string();
+                        if let (Ok(cc), Ok(cp), Ok(cm)) = (
+                            CString::new("screenshot-to-file"),
+                            CString::new(path_str.as_str()),
+                            CString::new(mode),
+                        ) {
+                            let mut argv = [cc.as_ptr(), cp.as_ptr(), cm.as_ptr(), std::ptr::null()];
+                            let rc = (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
+                            if rc >= 0 {
+                                if let Ok(mut g) = self.last_screenshot_path.lock() {
+                                    *g = Some(path_str);
+                                }
+                            }
+                        }
+                    }
+                }
                 "set_deband" => set_str("deband", if value == "yes" || value == "true" || value == "1" { "yes" } else { "no" }),
                 "add_sub" => {
                     if !value.trim().is_empty() {
@@ -1183,16 +1427,24 @@ impl EmbeddedMpvController {
                     }
                 }
                 "set_zoom" => set_str("video-zoom", value),
-                "stop" => {
-                    let c = CString::new("stop").unwrap();
-                    let mut argv = [c.as_ptr(), std::ptr::null()];
-                    (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
-                    rt.playing = false;
+                    "stop" => {
+                        let c = CString::new("stop").unwrap();
+                        let mut argv = [c.as_ptr(), std::ptr::null()];
+                        (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
+                        rt.playing.store(false, Ordering::SeqCst);
+                        self.playing.store(false, Ordering::SeqCst);
+                        self.paused.store(false, Ordering::SeqCst);
+                        should_stop_loop = true;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
-        drop(guard);
+        if should_stop_loop {
+            self.stop_and_join_render_loop();
+        } else if should_wake {
+            self.wake_render_loop();
+        }
         Ok(self.status())
     }
 
@@ -1274,13 +1526,34 @@ impl EmbeddedMpvController {
                 }
             }
 
+            let mut chapters = Vec::new();
+            let cc = get_i64("chapter-list/count");
+            if cc > 0 {
+                for i in 0..cc.min(64) {
+                    let title = get_str(&format!("chapter-list/{i}/title"));
+                    let time_sec = get_f64(&format!("chapter-list/{i}/time"));
+                    chapters.push(ChapterInfo {
+                        title: if title.is_empty() { format!("Capítulo {}", i + 1) } else { title },
+                        time_sec,
+                    });
+                }
+            }
+
             let hwdec = get_str("hwdec-current");
+            let is_playing = rt.playing.load(Ordering::Acquire);
+            let is_paused = get_flag("pause");
+            let prev_paused = self.paused.swap(is_paused, Ordering::Release);
+            if is_playing && prev_paused && !is_paused {
+                self.wake_render_loop();
+            }
+            let title = rt.title.lock().map(|t| t.clone()).unwrap_or_default();
+            let last_shot = self.last_screenshot_path.lock().ok().and_then(|g| g.clone());
             EmbeddedPlayerStatus {
                 embedded_available: true,
                 backend_name: "libmpv".into(),
-                playing: rt.playing,
-                paused: get_flag("pause"),
-                title: rt.title.clone(),
+                playing: is_playing,
+                paused: is_paused,
+                title,
                 position_sec: get_f64("time-pos"),
                 duration_sec: get_f64("duration"),
                 volume: get_f64("volume"),
@@ -1297,13 +1570,32 @@ impl EmbeddedMpvController {
                 subtitle_tracks,
                 active_audio: get_i64("aid"),
                 active_sub: get_i64("sid"),
+                chapters,
+                active_chapter: get_i64("chapter"),
+                video_codec: get_str("video-codec"),
+                audio_codec: get_str("audio-codec-name"),
+                fps: get_f64("estimated-vf-fps"),
+                cache_duration_sec: get_f64("demuxer-cache-duration"),
+                dropped_frames: get_i64("frame-drop-count").max(0),
+                video_width: get_i64("video-params/w").max(0),
+                video_height: get_i64("video-params/h").max(0),
+                brightness: get_i64("brightness").clamp(-100, 100),
+                contrast: get_i64("contrast").clamp(-100, 100),
+                saturation: get_i64("saturation").clamp(-100, 100),
+                gamma: get_i64("gamma").clamp(-100, 100),
+                hue: get_i64("hue").clamp(-100, 100),
+                audio_delay: get_f64("audio-delay"),
+                sub_secondary_delay: get_f64("secondary-sub-delay"),
+                last_screenshot_path: last_shot,
                 error: None,
             }
         }
     }
 
     pub fn shutdown(&self) {
-        self.render_running.store(false, Ordering::SeqCst);
+        self.playing.store(false, Ordering::SeqCst);
+        self.paused.store(false, Ordering::SeqCst);
+        self.stop_and_join_render_loop();
         if let Ok(mut g) = self.runtime.lock() {
             *g = None;
         }
@@ -1425,5 +1717,21 @@ mod tests {
             assert!(d.get(k).is_some(), "missing diagnostics key {k}");
         }
         assert!(d["candidates"].is_array());
+    }
+
+    #[test]
+    fn color_and_aspect_helpers_validate_and_map() {
+        assert_eq!(normalize_mpv_color("#aabbcc").as_deref(), Some("#AABBCC"));
+        assert_eq!(normalize_mpv_color("80ff00aa").as_deref(), Some("#80FF00AA"));
+        assert_eq!(normalize_mpv_color("red"), None);
+        assert_eq!(normalize_mpv_color("#12345"), None);
+        assert_eq!(resolve_aspect_props("stretch"), ("-1", "0.0", "no"));
+        assert_eq!(resolve_aspect_props("crop"), ("-1", "1.0", "yes"));
+        assert_eq!(resolve_aspect_props("16:9"), ("16:9", "0.0", "yes"));
+        assert_eq!(resolve_aspect_props("fit"), ("-1", "0.0", "yes"));
+        let def = EmbeddedPlayerStatus::default();
+        assert_eq!(def.active_chapter, -1);
+        assert!(def.chapters.is_empty());
+        assert_eq!(def.brightness, 0);
     }
 }

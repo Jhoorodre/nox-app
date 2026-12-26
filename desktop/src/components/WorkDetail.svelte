@@ -76,12 +76,311 @@
   let visibleChCount = $state(80);
   let coverBroken = $state(false);
   let coverFallbackFull = $state('');
+  let shellEl: HTMLDivElement | undefined = $state();
+  let pullPx = $state(0);
+  let pullActive = false;
+  let pullStartY = 0;
+  let wheelUpAccum = 0;
+  let wheelResetTimer: number | undefined;
+
+  // Library chapter preferences (global defaults + per-work quick overrides)
+  type ChReadFilter = 'all' | 'unread' | 'read';
+  type ChDlFilter = 'all' | 'downloaded' | 'not_downloaded';
+  type ChBmFilter = 'all' | 'bookmarked' | 'not_bookmarked';
+  type ChSortMode = 'source' | 'number' | 'upload_date';
+  type ChDisplayMode = 'name' | 'number';
+  type ChQuickAction = 'toggle_read' | 'toggle_bookmark' | 'download' | 'disabled';
+
+  function normQuickAction(raw: unknown, fallback: ChQuickAction): ChQuickAction {
+    const s = String(raw ?? '').trim().toLowerCase();
+    if (s === 'toggle_read' || s === 'toggleread') return 'toggle_read';
+    if (s === 'toggle_bookmark' || s === 'togglebookmark') return 'toggle_bookmark';
+    if (s === 'download') return 'download';
+    if (s === 'disabled' || s === 'none') return 'disabled';
+    return fallback;
+  }
+
+  let prefFilterRead = $state<ChReadFilter>('all');
+  let prefFilterDl = $state<ChDlFilter>('all');
+  let prefFilterBm = $state<ChBmFilter>('all');
+  let prefSortMode = $state<ChSortMode>('source');
+  let prefDisplayMode = $state<ChDisplayMode>('name');
+  let prefSortAscLoaded = $state(false);
+  let prefSortAsc = $state(false);
+  let localSortOverride = $state<boolean | null>(null);
+  let swipeStartAction = $state<ChQuickAction>('toggle_read');
+  let swipeEndAction = $state<ChQuickAction>('toggle_bookmark');
+
+  let readMap = $state<Record<string, boolean>>({});
+  let progressMeta = $state<Record<string, any>>({});
+  let bookmarkSet = $state<string[]>([]);
+
+  const bookmarkSettingKey = $derived(
+    sourcePkg && work?.url ? `chapter.bookmarks.${sourcePkg}|${work.url}` : ''
+  );
+
+  function applyLibPrefKey(key: string, val: any) {
+    if (key === 'library.defaultChapterFilterRead' && (val === 'all' || val === 'unread' || val === 'read')) {
+      prefFilterRead = val;
+    } else if (key === 'library.defaultChapterFilterDownloaded' && (val === 'all' || val === 'downloaded' || val === 'not_downloaded')) {
+      prefFilterDl = val;
+    } else if (key === 'library.defaultChapterFilterBookmarked' && (val === 'all' || val === 'bookmarked' || val === 'not_bookmarked')) {
+      prefFilterBm = val;
+    } else if (key === 'library.defaultChapterSortMode' && (val === 'source' || val === 'number' || val === 'upload_date')) {
+      prefSortMode = val;
+    } else if (key === 'library.defaultChapterDisplayMode' && (val === 'name' || val === 'number')) {
+      prefDisplayMode = val;
+    } else if (key === 'library.defaultChapterSortAsc' && typeof val === 'boolean') {
+      prefSortAsc = val;
+      prefSortAscLoaded = true;
+      localSortOverride = null;
+    } else if (key === 'library.swipeStartAction') {
+      swipeStartAction = normQuickAction(val, 'toggle_read');
+    } else if (key === 'library.swipeEndAction') {
+      swipeEndAction = normQuickAction(val, 'toggle_bookmark');
+    }
+  }
+
+  $effect(() => {
+    invoke<Record<string, string>>('get_all_app_settings')
+      .then((all) => {
+        for (const k of [
+          'library.defaultChapterFilterRead',
+          'library.defaultChapterFilterDownloaded',
+          'library.defaultChapterFilterBookmarked',
+          'library.defaultChapterSortMode',
+          'library.defaultChapterDisplayMode',
+          'library.defaultChapterSortAsc',
+          'library.swipeStartAction',
+          'library.swipeEndAction',
+        ]) {
+          if (all[k] !== undefined) {
+            try { applyLibPrefKey(k, JSON.parse(all[k])); } catch {}
+          }
+        }
+      })
+      .catch(() => {});
+
+    const onLibPref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key) applyLibPrefKey(key, value);
+    };
+    window.addEventListener('nox-library-pref-changed', onLibPref);
+    return () => window.removeEventListener('nox-library-pref-changed', onLibPref);
+  });
+
+  $effect(() => {
+    const pkg = sourcePkg;
+    const mUrl = work?.url || '';
+    const ct = mediaTab;
+    if (!pkg || !mUrl) {
+      readMap = {};
+      progressMeta = {};
+      bookmarkSet = [];
+      return;
+    }
+    invoke<any[]>('list_chapter_progress', { contentType: ct, sourcePkg: pkg, mangaUrl: mUrl })
+      .then((rows) => {
+        const nextRead: Record<string, boolean> = {};
+        const nextMeta: Record<string, any> = {};
+        for (const r of rows || []) {
+          if (r?.chapterUrl) {
+            nextRead[r.chapterUrl] = Boolean(r.completed);
+            nextMeta[r.chapterUrl] = r;
+          }
+        }
+        readMap = nextRead;
+        progressMeta = nextMeta;
+      })
+      .catch(() => {});
+
+    invoke<string | null>('get_app_setting', { key: `chapter.bookmarks.${pkg}|${mUrl}` })
+      .then((raw) => {
+        if (!raw) { bookmarkSet = []; return; }
+        try {
+          const parsed = JSON.parse(raw);
+          bookmarkSet = Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          bookmarkSet = [];
+        }
+      })
+      .catch(() => { bookmarkSet = []; });
+  });
+
+  const effectiveSortAsc = $derived(localSortOverride ?? (prefSortAscLoaded ? prefSortAsc : chapterSortAsc));
+
+  const quickActions = $derived.by(() => {
+    const raw = [swipeStartAction, swipeEndAction].filter((a) => a !== 'disabled');
+    return Array.from(new Set(raw));
+  });
+
+  function isChapterDownloaded(ch: any): boolean {
+    return Boolean(ch?.downloaded || ch?.isDownloaded || ch?.localPath);
+  }
+
+  function isChapterRead(ch: any): boolean {
+    return Boolean(readMap[ch?.url] ?? ch?.read);
+  }
+
+  function isChapterBookmarked(ch: any): boolean {
+    return bookmarkSet.includes(String(ch?.url || '')) || Boolean(ch?.bookmark);
+  }
+
+  function formatChapterTitle(ch: any): string {
+    if (prefDisplayMode === 'number') {
+      const num = Number(ch?.chapterNumber);
+      if (Number.isFinite(num) && num >= 0) {
+        return `${mediaTab === 'anime' ? 'Episódio' : 'Capítulo'} ${num}`;
+      }
+    }
+    return ch?.name || 'Sem título';
+  }
+
+  async function toggleChapterRead(ch: any) {
+    const url = String(ch?.url || '');
+    if (!url || !sourcePkg || !work?.url) return;
+    const nextVal = !isChapterRead(ch);
+    readMap = { ...readMap, [url]: nextVal };
+    const existing = progressMeta[url];
+    const progress = {
+      contentType: mediaTab,
+      sourcePkg,
+      mangaUrl: work.url,
+      chapterUrl: url,
+      chapterName: String(ch?.name || ''),
+      pageIndex: Number(existing?.pageIndex ?? 0),
+      positionSec: Number(existing?.positionSec ?? 0),
+      durationSec: Number(existing?.durationSec ?? 0),
+      completed: nextVal,
+      readAt: new Date().toISOString(),
+    };
+    try {
+      await invoke('upsert_chapter_progress', { progress });
+      progressMeta = { ...progressMeta, [url]: progress };
+      onNotify(nextVal ? 'Marcado como lido.' : 'Marcado como não lido.', 'ok');
+    } catch (e) {
+      readMap = { ...readMap, [url]: !nextVal };
+      onNotify(typeof e === 'string' ? e : 'Erro ao atualizar leitura.', 'err');
+    }
+  }
+
+  async function toggleChapterBookmark(ch: any) {
+    const url = String(ch?.url || '');
+    if (!url || !bookmarkSettingKey) return;
+    const prev = bookmarkSet;
+    const next = prev.includes(url) ? prev.filter((x) => x !== url) : [...prev, url];
+    bookmarkSet = next;
+    try {
+      await invoke('set_app_setting', { key: bookmarkSettingKey, valueJson: JSON.stringify(next) });
+      onNotify(next.includes(url) ? 'Capítulo favoritado.' : 'Favorito removido.', 'ok');
+    } catch (e) {
+      bookmarkSet = prev;
+      onNotify(typeof e === 'string' ? e : 'Erro ao atualizar favorito.', 'err');
+    }
+  }
+
+  function toFullCoverUrl(url: string): string {
+    if (!url) return '';
+    return url
+      .replace('noxthumb://localhost/', 'noxcover://localhost/')
+      .replace('noxthumb.localhost/', 'noxcover.localhost/')
+      .replace(/^noxthumb:\/\//i, 'noxcover://');
+  }
+
   $effect(() => {
     void coverSrc;
     coverBroken = false;
     coverFallbackFull = '';
   });
-  const effectiveCoverSrc = $derived(coverFallbackFull || coverSrc);
+  const effectiveCoverSrc = $derived(coverFallbackFull || toFullCoverUrl(coverSrc));
+
+  function triggerPullRefresh() {
+    if (detailsLoading) return;
+    pullPx = 0;
+    wheelUpAccum = 0;
+    onRefresh();
+  }
+
+  $effect(() => {
+    const el = shellEl;
+    if (!el) return;
+    const scroller = el.closest('.content-scroll') as HTMLElement | null;
+    if (!scroller) return;
+    const PULL_THRESHOLD = 72;
+    const WHEEL_THRESHOLD = 220;
+
+    const isInteractive = (target: EventTarget | null) =>
+      Boolean((target as HTMLElement | null)?.closest('button, input, select, textarea, a'));
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 || isInteractive(e.target) || scroller.scrollTop > 0) return;
+      pullActive = true;
+      pullStartY = e.clientY;
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!pullActive) return;
+      if (scroller.scrollTop > 0) { pullActive = false; pullPx = 0; return; }
+      const dy = e.clientY - pullStartY;
+      if (dy > 0) pullPx = Math.min(96, dy * 0.65);
+      else pullPx = 0;
+    };
+    const onPointerEnd = () => {
+      if (!pullActive) return;
+      pullActive = false;
+      if (pullPx >= PULL_THRESHOLD) triggerPullRefresh();
+      else pullPx = 0;
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || isInteractive(e.target) || scroller.scrollTop > 0) return;
+      pullActive = true;
+      pullStartY = e.touches[0].clientY;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!pullActive || e.touches.length !== 1) return;
+      if (scroller.scrollTop > 0) { pullActive = false; pullPx = 0; return; }
+      const dy = e.touches[0].clientY - pullStartY;
+      if (dy > 0) pullPx = Math.min(96, dy * 0.65);
+      else pullPx = 0;
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (scroller.scrollTop > 0 || e.deltaY >= 0) {
+        wheelUpAccum = 0;
+        if (pullPx > 0 && !pullActive) pullPx = 0;
+        return;
+      }
+      wheelUpAccum += -e.deltaY;
+      pullPx = Math.min(96, wheelUpAccum * 0.35);
+      if (wheelResetTimer) clearTimeout(wheelResetTimer);
+      if (wheelUpAccum >= WHEEL_THRESHOLD) {
+        triggerPullRefresh();
+        return;
+      }
+      wheelResetTimer = window.setTimeout(() => {
+        wheelUpAccum = 0;
+        if (!pullActive) pullPx = 0;
+      }, 280);
+    };
+
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerEnd, { passive: true });
+    window.addEventListener('pointercancel', onPointerEnd, { passive: true });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('touchend', onPointerEnd, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
+    return () => {
+      if (wheelResetTimer) clearTimeout(wheelResetTimer);
+      el.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onPointerEnd);
+      el.removeEventListener('wheel', onWheel);
+    };
+  });
 
   const statusLabel = $derived(
     work?.status === 1 ? 'Em andamento'
@@ -117,13 +416,35 @@
 
   const filteredChapters = $derived.by(() => {
     const q = chapterFilter.trim().toLowerCase();
-    const list = chapters.filter((c) => !q || String(c.name || '').toLowerCase().includes(q));
-    return chapterSortAsc ? [...list].reverse() : list;
+    const list = chapters.filter((c) => {
+      if (q && !String(c.name || '').toLowerCase().includes(q)) return false;
+      if (prefFilterRead === 'read' && !isChapterRead(c)) return false;
+      if (prefFilterRead === 'unread' && isChapterRead(c)) return false;
+      if (prefFilterDl === 'downloaded' && !isChapterDownloaded(c)) return false;
+      if (prefFilterDl === 'not_downloaded' && isChapterDownloaded(c)) return false;
+      if (prefFilterBm === 'bookmarked' && !isChapterBookmarked(c)) return false;
+      if (prefFilterBm === 'not_bookmarked' && isChapterBookmarked(c)) return false;
+      return true;
+    });
+
+    if (prefSortMode === 'number') {
+      const sorted = [...list].sort((a, b) => {
+        const na = Number(a?.chapterNumber ?? -1);
+        const nb = Number(b?.chapterNumber ?? -1);
+        return nb - na;
+      });
+      return effectiveSortAsc ? sorted.reverse() : sorted;
+    }
+    if (prefSortMode === 'upload_date') {
+      const sorted = [...list].sort((a, b) => Number(b?.dateUpload ?? 0) - Number(a?.dateUpload ?? 0));
+      return effectiveSortAsc ? sorted.reverse() : sorted;
+    }
+    return effectiveSortAsc ? [...list].reverse() : list;
   });
 
   // MissingChapters.kt gap computation
   function missingGapAfter(idx: number): number {
-    if (hideMissingChapters || chapterSortAsc || idx >= filteredChapters.length - 1) return 0;
+    if (hideMissingChapters || effectiveSortAsc || prefSortMode === 'upload_date' || idx >= filteredChapters.length - 1) return 0;
     const cur = Number(filteredChapters[idx]?.chapterNumber ?? -1);
     const nxt = Number(filteredChapters[idx + 1]?.chapterNumber ?? -1);
     if (cur < 0 || nxt < 0) return 0;
@@ -152,7 +473,13 @@
   });
 </script>
 
-<div class="wd-shell">
+<div class="wd-shell" bind:this={shellEl}>
+  {#if pullPx > 12}
+    <div class="ptr-pill" style={`opacity:${Math.min(1, pullPx / 64)}`}>
+      <span class="ptr-spin" class:ready={pullPx >= 72}></span>
+      <span>{pullPx >= 72 ? 'Solte para atualizar' : 'Puxe para atualizar'}</span>
+    </div>
+  {/if}
   <div class="wd-topbar">
     <button class="btn btn-ghost btn-sm" onclick={onBack}>
       <Icon name="back" size={18} /> <span>Voltar</span>
@@ -287,10 +614,28 @@
         </button>
       {/if}
       <input class="nox-input" style="max-width:200px;height:34px;font-size:0.86rem" placeholder="Filtrar..." value={chapterFilter} oninput={(e) => onFilterChange((e.currentTarget as HTMLInputElement).value)} />
-      <button class="btn btn-ghost btn-sm" onclick={onToggleSort}>
-        {chapterSortAsc ? '↑ Crescente' : '↓ Recentes'}
+      <button class="btn btn-ghost btn-sm" onclick={() => { localSortOverride = !effectiveSortAsc; onToggleSort(); }}>
+        {effectiveSortAsc ? '↑ Crescente' : '↓ Recentes'}
       </button>
     </div>
+  </div>
+
+  <div class="wd-ch-controls">
+    <button type="button" class="chip" class:active={prefFilterRead !== 'all'} onclick={() => (prefFilterRead = prefFilterRead === 'all' ? 'unread' : prefFilterRead === 'unread' ? 'read' : 'all')}>
+      {prefFilterRead === 'all' ? 'Leitura: Todos' : prefFilterRead === 'unread' ? 'Não lidos' : 'Lidos'}
+    </button>
+    <button type="button" class="chip" class:active={prefFilterBm !== 'all'} onclick={() => (prefFilterBm = prefFilterBm === 'all' ? 'bookmarked' : prefFilterBm === 'bookmarked' ? 'not_bookmarked' : 'all')}>
+      {prefFilterBm === 'all' ? 'Favoritos: Todos' : prefFilterBm === 'bookmarked' ? 'Favoritos' : 'Não favoritos'}
+    </button>
+    <button type="button" class="chip" class:active={prefFilterDl !== 'all'} onclick={() => (prefFilterDl = prefFilterDl === 'all' ? 'downloaded' : prefFilterDl === 'downloaded' ? 'not_downloaded' : 'all')}>
+      {prefFilterDl === 'all' ? 'Download: Todos' : prefFilterDl === 'downloaded' ? 'Baixados' : 'Não baixados'}
+    </button>
+    <button type="button" class="chip" class:active={prefSortMode !== 'source'} onclick={() => (prefSortMode = prefSortMode === 'source' ? 'number' : prefSortMode === 'number' ? 'upload_date' : 'source')}>
+      {prefSortMode === 'source' ? 'Ordem: Fonte' : prefSortMode === 'number' ? 'Ordem: Número' : 'Ordem: Data'}
+    </button>
+    <button type="button" class="chip" class:active={prefDisplayMode !== 'name'} onclick={() => (prefDisplayMode = prefDisplayMode === 'name' ? 'number' : 'name')}>
+      {prefDisplayMode === 'name' ? 'Exibir: Nome' : 'Exibir: Número'}
+    </button>
   </div>
 
   {#if detailsLoading}
@@ -308,13 +653,33 @@
     <div class="chapter-list">
       {#each filteredChapters.slice(0, visibleChCount) as ch, idx (ch.url)}
         {@const gap = missingGapAfter(idx)}
-        <div class="chapter-row">
+        {@const read = isChapterRead(ch)}
+        {@const bookmarked = isChapterBookmarked(ch)}
+        <div class="chapter-row" class:is-read={read}>
           <button class="ch-main" onclick={() => onOpenChapter(ch)}>
-            <span class="ch-name">{ch.name}</span>
+            <span class="ch-name">
+              {#if bookmarked}<span class="ch-bm-dot" aria-label="Favorito">★</span>{/if}
+              {formatChapterTitle(ch)}
+            </span>
             <span class="ch-sub">
-              {[ch.scanlator, ch.dateUpload > 0 ? new Date(ch.dateUpload).toLocaleDateString() : ''].filter(Boolean).join(' • ') || 'Disponível'}
+              {[
+                prefDisplayMode === 'number' && ch.name ? ch.name : '',
+                ch.scanlator,
+                ch.dateUpload > 0 ? new Date(ch.dateUpload).toLocaleDateString() : '',
+                read ? 'Lido' : '',
+              ].filter(Boolean).join(' • ') || 'Disponível'}
             </span>
           </button>
+          {#if quickActions.includes('toggle_read')}
+            <button class="icon-btn" class:act-on={read} title={read ? 'Marcar como não lido' : 'Marcar como lido'} aria-label={read ? 'Marcar como não lido' : 'Marcar como lido'} onclick={(e) => { e.stopPropagation(); toggleChapterRead(ch); }}>
+              <Icon name={read ? 'eyeOff' : 'check'} size={17} />
+            </button>
+          {/if}
+          {#if quickActions.includes('toggle_bookmark')}
+            <button class="icon-btn" class:act-on={bookmarked} title={bookmarked ? 'Remover favorito' : 'Favoritar capítulo'} aria-label={bookmarked ? 'Remover favorito' : 'Favoritar capítulo'} onclick={(e) => { e.stopPropagation(); toggleChapterBookmark(ch); }}>
+              <Icon name={bookmarked ? 'heart' : 'heartOutline'} size={17} />
+            </button>
+          {/if}
           <button class="icon-btn" title="Baixar offline" aria-label="Baixar offline" onclick={(e) => { e.stopPropagation(); onDownloadChapter(ch); }}>
             <Icon name="download" size={18} />
           </button>
@@ -361,7 +726,11 @@
   .wd-ambient { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(42px) saturate(1.4) brightness(0.32); opacity: 0.65; pointer-events: none; }
   .wd-hero-inner { position: relative; z-index: 1; display: flex; gap: 26px; padding: 26px; align-items: flex-start; flex-wrap: wrap; }
   .wd-cover-frame { width: 205px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; box-shadow: 0 18px 40px rgba(0,0,0,0.65); background: #1e0f34; }
-  .wd-cover-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .wd-cover-frame img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }
+  .ptr-pill { display: inline-flex; align-items: center; gap: 8px; align-self: center; padding: 6px 14px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: var(--accent); background: rgba(147, 51, 234, 0.16); border: 1px solid rgba(147, 51, 234, 0.35); pointer-events: none; }
+  .ptr-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(147, 51, 234, 0.35); border-top-color: var(--accent); animation: wd-spin 0.7s linear infinite; }
+  .ptr-spin.ready { border-top-color: #4ade80; }
+  @keyframes wd-spin { to { transform: rotate(360deg); } }
   .wd-cover-fallback { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 3rem; font-weight: 800; color: var(--accent); }
   .wd-info { flex: 1; min-width: 280px; display: flex; flex-direction: column; gap: 12px; }
   .wd-title { margin: 0; font-size: 1.85rem; font-weight: 800; line-height: 1.2; }
@@ -379,7 +748,11 @@
   .wd-rec-card { all: unset; cursor: pointer; width: 112px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; }
   .wd-rec-cover { width: 112px; height: 158px; border-radius: 12px; background: linear-gradient(145deg,#2e1065,#120720); display: flex; align-items: center; justify-content: center; font-size: 1.6rem; font-weight: 800; color: var(--accent); border: 1px solid var(--outline-variant); }
   .wd-rec-title { font-size: 0.8rem; color: var(--text); line-height: 1.25; }
+  .wd-ch-controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .chapter-row { display: flex; align-items: center; gap: 8px; }
+  .chapter-row.is-read .ch-name { opacity: 0.62; }
+  .ch-bm-dot { color: var(--accent); margin-right: 5px; font-size: 0.9em; }
+  .icon-btn.act-on { color: var(--accent); }
   .ch-main { all: unset; cursor: pointer; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .ch-name { font-weight: 600; font-size: 0.96rem; }
   .ch-sub { font-size: 0.8rem; color: var(--text-dim); }

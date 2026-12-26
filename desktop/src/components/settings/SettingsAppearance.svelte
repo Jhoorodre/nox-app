@@ -61,9 +61,18 @@
   let bgStyle = $state('NOX_COSMIC');
   let bgAnimEnabled = $state(true);
   let customBgPath = $state('');
+  let customBgGifPath = $state('');
+  let customBgPngPath = $state('');
   let customBgPreview = $state('');
+  let perfProfile = $state('AUTO');
+  let bgAnimMode = $state('REDUCED');
+  let reducedImageCache = $state(false);
+  let lowConcurrencyMode = $state(false);
+  let lastUsedLibraryMedia = $state('Manga');
+  let lastUsedBrowseMedia = $state('Manga');
   let coverBasedTheme = $state(false);
   let tabletUiMode = $state('AUTOMATIC');
+  let displayProfile = $state('default');
   let dateFormat = $state('');
   let timeFormat = $state('FOLLOW_LANGUAGE');
   let relativeTime = $state(true);
@@ -129,6 +138,69 @@
     try {
       await invoke('set_app_setting', { key, valueJson: JSON.stringify(value) });
     } catch {}
+    window.dispatchEvent(new CustomEvent('nox-appearance-pref-changed', { detail: { key, value } }));
+  }
+
+  function applyPerfDomAttrs() {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.noxPerfProfile = perfProfile;
+      document.documentElement.dataset.noxBgAnimMode = bgAnimMode;
+    }
+  }
+
+  function setPerfProfile(p: string) {
+    perfProfile = p;
+    save('perf.profile', p);
+    window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: 'perf.profile', value: p } }));
+    if (p === 'MAX_PERFORMANCE') {
+      bgAnimMode = 'DISABLED';
+      reducedImageCache = true;
+      lowConcurrencyMode = true;
+    } else if (p === 'BALANCED') {
+      bgAnimMode = 'REDUCED';
+      reducedImageCache = false;
+      lowConcurrencyMode = false;
+    } else if (p === 'VISUAL_QUALITY') {
+      bgAnimMode = 'FULL';
+      reducedImageCache = false;
+      lowConcurrencyMode = false;
+    }
+    if (p !== 'AUTO' && p !== 'CUSTOM') {
+      bgAnimEnabled = bgAnimMode !== 'DISABLED';
+      save('perf.bgAnimMode', bgAnimMode);
+      save('perf.reducedImageCache', reducedImageCache);
+      save('perf.lowConcurrency', lowConcurrencyMode);
+      save('ui.backgroundAnimationsEnabled', bgAnimEnabled);
+      window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: 'perf.bgAnimMode', value: bgAnimMode } }));
+      window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: 'perf.reducedImageCache', value: reducedImageCache } }));
+      window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: 'perf.lowConcurrency', value: lowConcurrencyMode } }));
+      window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle, animated: bgStyle === 'CUSTOM_GIF' ? true : bgAnimEnabled } }));
+    }
+    applyPerfDomAttrs();
+  }
+
+  function setBgAnimMode(m: string) {
+    bgAnimMode = m;
+    perfProfile = 'CUSTOM';
+    bgAnimEnabled = m !== 'DISABLED';
+    save('perf.profile', 'CUSTOM');
+    save('perf.bgAnimMode', m);
+    save('ui.backgroundAnimationsEnabled', bgAnimEnabled);
+    window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: 'perf.profile', value: 'CUSTOM' } }));
+    window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: 'perf.bgAnimMode', value: m } }));
+    window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle, animated: bgStyle === 'CUSTOM_GIF' ? true : bgAnimEnabled } }));
+    applyPerfDomAttrs();
+  }
+
+  function togglePerfFlag(key: 'perf.reducedImageCache' | 'perf.lowConcurrency', next: boolean) {
+    if (key === 'perf.reducedImageCache') reducedImageCache = next;
+    else lowConcurrencyMode = next;
+    perfProfile = 'CUSTOM';
+    save('perf.profile', 'CUSTOM');
+    save(key, next);
+    window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: 'perf.profile', value: 'CUSTOM' } }));
+    window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key, value: next } }));
+    applyPerfDomAttrs();
   }
 
   async function loadPref(key: string, apply: (v: any) => void) {
@@ -143,14 +215,26 @@
     loadPref('ui.customAccentHex', (v) => { customAccent = v || ''; if (v) hexDraft = v; });
     loadPref('ui.backgroundStyle', (v) => { bgStyle = v; });
     loadPref('ui.backgroundAnimationsEnabled', (v) => { bgAnimEnabled = Boolean(v); });
+    loadPref('ui.customBgGifPath', (v) => { customBgGifPath = String(v || ''); });
+    loadPref('ui.customBgPngPath', (v) => { customBgPngPath = String(v || ''); });
     loadPref('ui.customBgPath', async (v) => {
       customBgPath = v || '';
       if (customBgPath) {
         customBgPreview = await invoke<string>('load_local_image_data_url', { path: customBgPath }).catch(() => '');
       }
     });
+    loadPref('perf.profile', (v) => { perfProfile = String(v || 'AUTO'); applyPerfDomAttrs(); });
+    loadPref('perf.bgAnimMode', (v) => { bgAnimMode = String(v || 'REDUCED'); applyPerfDomAttrs(); });
+    loadPref('perf.reducedImageCache', (v) => { reducedImageCache = Boolean(v); });
+    loadPref('perf.lowConcurrency', (v) => { lowConcurrencyMode = Boolean(v); });
+    loadPref('ui.lastUsedLibraryMedia', (v) => { lastUsedLibraryMedia = String(v || 'Manga'); });
+    loadPref('ui.lastUsedBrowseMedia', (v) => { lastUsedBrowseMedia = String(v || 'Manga'); });
     loadPref('ui.coverBasedTheme', (v) => { coverBasedTheme = Boolean(v); });
     loadPref('ui.tabletUiMode', (v) => { tabletUiMode = v; });
+    loadPref('ui.displayProfile', (v) => {
+      displayProfile = String(v || 'default');
+      if (typeof document !== 'undefined') document.documentElement.dataset.displayProfile = displayProfile;
+    });
     loadPref('ui.dateFormat', (v) => { dateFormat = v; });
     loadPref('ui.timeFormat', (v) => { timeFormat = v; });
     loadPref('ui.relativeTime', (v) => { relativeTime = Boolean(v); });
@@ -205,20 +289,59 @@
       if (!res) return;
       customBgPath = res.path;
       customBgPreview = res.dataUrl;
-      bgStyle = res.isGif ? 'CUSTOM_GIF' : 'CUSTOM_PNG';
-      if (res.isGif) { bgAnimEnabled = true; save('ui.backgroundAnimationsEnabled', true); }
+      if (res.isGif) {
+        // Issue 6.13: keep GIF animation active smoothly on its compositor layer during scroll
+        customBgGifPath = res.path;
+        bgStyle = 'CUSTOM_GIF';
+        bgAnimEnabled = true;
+        if (bgAnimMode === 'DISABLED') {
+          bgAnimMode = 'REDUCED';
+          await save('perf.bgAnimMode', 'REDUCED');
+          window.dispatchEvent(new CustomEvent('nox-perf-changed', { detail: { key: 'perf.bgAnimMode', value: 'REDUCED' } }));
+        }
+        await save('ui.customBgGifPath', customBgGifPath);
+        await save('ui.backgroundAnimationsEnabled', true);
+      } else {
+        customBgPngPath = res.path;
+        bgStyle = 'CUSTOM_PNG';
+        await save('ui.customBgPngPath', customBgPngPath);
+      }
       await save('ui.customBgPath', customBgPath);
       await save('ui.backgroundStyle', bgStyle);
-      window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle, animated: bgAnimEnabled, customDataUrl: customBgPreview } }));
-      onNotify('Imagem de fundo personalizada aplicada.', 'ok');
+      window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle, animated: res.isGif ? true : bgAnimEnabled, customDataUrl: customBgPreview } }));
+      applyPerfDomAttrs();
+      onNotify(res.isGif ? 'GIF personalizado aplicado (animação mantida durante rolagem).' : 'Imagem de fundo personalizada aplicada.', 'ok');
     } catch (e) {
       onNotify(String(e), 'err');
     }
   }
 
+  async function activateSavedBg(kind: 'gif' | 'png') {
+    const targetPath = kind === 'gif' ? customBgGifPath : customBgPngPath;
+    if (!targetPath) return;
+    const dataUrl = await invoke<string>('load_local_image_data_url', { path: targetPath }).catch(() => '');
+    if (!dataUrl) {
+      onNotify('Arquivo de fundo salvo não encontrado.', 'err');
+      return;
+    }
+    customBgPath = targetPath;
+    customBgPreview = dataUrl;
+    bgStyle = kind === 'gif' ? 'CUSTOM_GIF' : 'CUSTOM_PNG';
+    if (kind === 'gif') {
+      bgAnimEnabled = true;
+      await save('ui.backgroundAnimationsEnabled', true);
+    }
+    await save('ui.customBgPath', targetPath);
+    await save('ui.backgroundStyle', bgStyle);
+    window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle, animated: kind === 'gif' ? true : bgAnimEnabled, customDataUrl: dataUrl } }));
+    onNotify(kind === 'gif' ? 'GIF salvo reativado.' : 'Imagem estática salva reativada.', 'ok');
+  }
+
   async function removeCustomBg() {
     if (customBgPath) {
       await invoke('remove_local_image', { path: customBgPath }).catch(() => {});
+      if (customBgPath === customBgGifPath) { customBgGifPath = ''; await save('ui.customBgGifPath', ''); }
+      if (customBgPath === customBgPngPath) { customBgPngPath = ''; await save('ui.customBgPngPath', ''); }
     }
     customBgPath = '';
     customBgPreview = '';
@@ -341,14 +464,63 @@
         <span class="pref-sub">{customBgPath ? 'Imagem personalizada ativa' : 'Escolha uma imagem PNG, JPEG, WebP ou GIF (máx. 24 MB)'}</span>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-primary btn-sm" onclick={pickCustomBg}>{customBgPath ? 'Substituir' : 'Escolher imagem'}</button>
-        {#if customBgPath}<button class="btn btn-danger btn-sm" onclick={removeCustomBg}>Remover</button>{/if}
-        <button class="btn btn-ghost btn-sm" onclick={() => selectBg('NOX_COSMIC')}>Restaurar padrão</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick={pickCustomBg}>{customBgPath ? 'Substituir' : 'Escolher imagem / GIF'}</button>
+        {#if customBgGifPath && bgStyle !== 'CUSTOM_GIF'}
+          <button type="button" class="btn btn-tonal btn-sm" onclick={() => activateSavedBg('gif')}>Usar GIF salvo</button>
+        {/if}
+        {#if customBgPngPath && bgStyle !== 'CUSTOM_PNG'}
+          <button type="button" class="btn btn-tonal btn-sm" onclick={() => activateSavedBg('png')}>Usar imagem salva</button>
+        {/if}
+        {#if customBgPath}<button type="button" class="btn btn-danger btn-sm" onclick={removeCustomBg}>Remover</button>{/if}
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => selectBg('NOX_COSMIC')}>Restaurar padrão</button>
       </div>
     </div>
+    {#if customBgGifPath || customBgPngPath}
+      <div class="pref-row" style="padding-top:0">
+        <div class="pref-copy">
+          <span class="pref-sub">
+            GIF salvo: {customBgGifPath ? 'configurado' : 'nenhum'} · Imagem estática salva: {customBgPngPath ? 'configurada' : 'nenhuma'}
+          </span>
+        </div>
+      </div>
+    {/if}
     {#if customBgPreview}
       <div style="padding:0 16px 14px"><img src={customBgPreview} alt="Prévia fundo" style="width:100%;max-height:140px;object-fit:cover;border-radius:12px;border:1px solid var(--outline-variant)" /></div>
     {/if}
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Perfil de desempenho da interface</span><span class="pref-sub">Sincronizado com a aba Desempenho</span></div>
+      <NoxSelect
+        value={perfProfile}
+        options={[
+          { value: 'AUTO', label: 'Automático' },
+          { value: 'MAX_PERFORMANCE', label: 'Desempenho máximo' },
+          { value: 'BALANCED', label: 'Equilibrado' },
+          { value: 'VISUAL_QUALITY', label: 'Qualidade visual' },
+          { value: 'CUSTOM', label: 'Personalizado' },
+        ]}
+        onchange={(v) => setPerfProfile(String(v))}
+      />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Modo de animação de fundo</span><span class="pref-sub">GIFs personalizados permanecem animados suavemente durante rolagem</span></div>
+      <NoxSelect
+        value={bgAnimMode}
+        options={[
+          { value: 'DISABLED', label: 'Desativado' },
+          { value: 'REDUCED', label: 'Reduzido' },
+          { value: 'FULL', label: 'Completo' },
+        ]}
+        onchange={(v) => setBgAnimMode(String(v))}
+      />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Cache de imagens reduzido</span><span class="pref-sub">Limita o cache em memória do leitor para economizar RAM</span></div>
+      <button type="button" aria-label="Cache de imagens reduzido" class="nox-switch" class:on={reducedImageCache} onclick={() => togglePerfFlag('perf.reducedImageCache', !reducedImageCache)}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Modo de baixa concorrência</span><span class="pref-sub">Reduz pré-carregamento simultâneo de páginas no leitor</span></div>
+      <button type="button" aria-label="Modo de baixa concorrência" class="nox-switch" class:on={lowConcurrencyMode} onclick={() => togglePerfFlag('perf.lowConcurrency', !lowConcurrencyMode)}></button>
+    </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Animações e partículas do fundo</span><span class="pref-sub">Pequenos flocos 100% brancos com pausa automática quando oculto</span></div>
       <button class="nox-switch" class:on={bgAnimEnabled} onclick={() => { bgAnimEnabled = !bgAnimEnabled; save('ui.backgroundAnimationsEnabled', bgAnimEnabled); window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle, animated: bgAnimEnabled } })); }}></button>
@@ -409,6 +581,26 @@
       />
     </div>
     <div class="pref-row">
+      <div class="pref-copy">
+        <span class="pref-title">Perfil de exibição</span>
+        <span class="pref-sub">Ajusta densidade e espaçamento global do aplicativo</span>
+      </div>
+      <NoxSelect
+        value={displayProfile}
+        options={[
+          { value: 'default', label: 'Padrão' },
+          { value: 'compact', label: 'Compacto' },
+          { value: 'comfortable', label: 'Confortável' },
+          { value: 'wide', label: 'Amplo (Desktop)' },
+        ]}
+        onchange={(v) => {
+          displayProfile = String(v);
+          save('ui.displayProfile', displayProfile);
+          if (typeof document !== 'undefined') document.documentElement.dataset.displayProfile = displayProfile;
+        }}
+      />
+    </div>
+    <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Formato de data</span></div>
       <NoxSelect
         value={dateFormat}
@@ -438,7 +630,31 @@
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Tempo relativo</span><span class="pref-sub">Exibe "Hoje", "Ontem" e "Há 2 dias"</span></div><button class="nox-switch" class:on={relativeTime} onclick={() => { relativeTime = !relativeTime; save('ui.relativeTime', relativeTime); }}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Renderizar imagens na descrição</span></div><button class="nox-switch" class:on={renderDescImages} onclick={() => { renderDescImages = !renderDescImages; save('ui.renderDescImages', renderDescImages); }}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Capa panorâmica na obra</span></div><button class="nox-switch" class:on={panoramaCover} onclick={() => { panoramaCover = !panoramaCover; save('ui.panoramaCover', panoramaCover); }}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Agrupar atualizações por título</span></div><button class="nox-switch" class:on={groupUpdates} onclick={() => { groupUpdates = !groupUpdates; save('ui.groupUpdates', groupUpdates); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Agrupar atualizações por título</span></div><button type="button" aria-label="Agrupar atualizações por título" class="nox-switch" class:on={groupUpdates} onclick={() => { groupUpdates = !groupUpdates; save('ui.groupUpdates', groupUpdates); }}></button></div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Mídia padrão da Biblioteca</span><span class="pref-sub">Preferência salva localmente (integração de inicialização pendente no shell)</span></div>
+      <NoxSelect
+        value={lastUsedLibraryMedia}
+        options={[
+          { value: 'Manga', label: 'Mangá' },
+          { value: 'Anime', label: 'Anime' },
+          { value: 'Novel', label: 'Light Novel' },
+        ]}
+        onchange={(v) => { lastUsedLibraryMedia = String(v); save('ui.lastUsedLibraryMedia', lastUsedLibraryMedia); }}
+      />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Mídia padrão do Explorar</span><span class="pref-sub">Preferência salva localmente (integração de inicialização pendente no shell)</span></div>
+      <NoxSelect
+        value={lastUsedBrowseMedia}
+        options={[
+          { value: 'Manga', label: 'Mangá' },
+          { value: 'Anime', label: 'Anime' },
+          { value: 'Novel', label: 'Light Novel' },
+        ]}
+        onchange={(v) => { lastUsedBrowseMedia = String(v); save('ui.lastUsedBrowseMedia', lastUsedBrowseMedia); }}
+      />
+    </div>
   </div>
 </div>
 

@@ -13,30 +13,19 @@
   let particleDensity = $state(42);
   let customDataUrl = $state('');
 
-  // Non-reactive scroll flag so scrolling NEVER tears down/resizes the canvas $effect!
-  let isScrolling = false;
-  let resumeLoopFn: (() => void) | null = null;
-
   $effect(() => {
     invoke<Record<string, string>>('get_all_app_settings').then(async (all) => {
       try { if (all['ui.backgroundStyle']) bgStyle = JSON.parse(all['ui.backgroundStyle']); } catch {}
       try { if (all['ui.backgroundAnimationsEnabled'] !== undefined) animEnabled = Boolean(JSON.parse(all['ui.backgroundAnimationsEnabled'])); } catch {}
       try { if (all['perf.particleDensity'] !== undefined) particleDensity = Number(JSON.parse(all['perf.particleDensity'])); } catch {}
       try {
-        const p = all['ui.customBgPath'] ? JSON.parse(all['ui.customBgPath']) : '';
+        const rawPrimary = all['ui.customBgPath'] ? JSON.parse(all['ui.customBgPath']) : '';
+        const rawAlt = !rawPrimary && all['appearance.customBackground'] ? JSON.parse(all['appearance.customBackground']) : '';
+        const p = String(rawPrimary || rawAlt || '');
         if (p) customDataUrl = await invoke<string>('load_local_image_data_url', { path: p }).catch(() => '');
       } catch {}
     }).catch(() => {});
 
-    let scrollTimer: number | undefined;
-    const onScrollAny = () => {
-      isScrolling = true;
-      if (scrollTimer) clearTimeout(scrollTimer);
-      scrollTimer = window.setTimeout(() => {
-        isScrolling = false;
-        resumeLoopFn?.();
-      }, 150);
-    };
     const onBg = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
       if (typeof d.bgStyle === 'string') bgStyle = d.bgStyle;
@@ -48,14 +37,9 @@
       if (d.key === 'perf.particleDensity') particleDensity = Number(d.value);
       if (d.key === 'perf.bgAnimMode') animEnabled = d.value !== 'DISABLED';
     };
-    window.addEventListener('scroll', onScrollAny, { capture: true, passive: true });
-    window.addEventListener('wheel', onScrollAny, { passive: true });
     window.addEventListener('nox-bg-changed', onBg);
     window.addEventListener('nox-perf-changed', onPerf);
     return () => {
-      if (scrollTimer) clearTimeout(scrollTimer);
-      window.removeEventListener('scroll', onScrollAny, { capture: true } as EventListenerOptions);
-      window.removeEventListener('wheel', onScrollAny);
       window.removeEventListener('nox-bg-changed', onBg);
       window.removeEventListener('nox-perf-changed', onPerf);
     };
@@ -197,7 +181,6 @@
     const tick = (now: number) => {
       raf = 0;
       if (disposed || !useParticles || document.hidden) return;
-      if (isScrolling) return; // paused cleanly until scroll timer calls resumeLoopFn()
       if (now - lastDraw >= 33) {
         drawFrame(now);
         lastDraw = now;
@@ -205,7 +188,6 @@
       scheduleTick();
     };
 
-    resumeLoopFn = scheduleTick;
     resize();
     drawFrame(performance.now());
     scheduleTick();
@@ -213,7 +195,6 @@
     window.addEventListener('resize', onResize);
     return () => {
       disposed = true;
-      resumeLoopFn = null;
       if (raf) cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
     };
@@ -221,7 +202,13 @@
 </script>
 
 {#if isCustom}
-  <div class="nox-custom-bg" style={`background-image:url(${customDataUrl})`} aria-hidden="true"></div>
+  <img
+    src={customDataUrl}
+    alt=""
+    class="nox-custom-bg-img"
+    decoding="async"
+    aria-hidden="true"
+  />
   <div class="nox-custom-scrim" class:light={theme === 'light'} aria-hidden="true"></div>
 {:else if STATIC_GRAD[bgStyle]}
   <div class="nox-custom-bg" style={`background:${STATIC_GRAD[bgStyle]}`} aria-hidden="true"></div>
@@ -229,8 +216,9 @@
 <canvas bind:this={canvas} class="nox-cosmic-canvas" aria-hidden="true"></canvas>
 
 <style>
-  .nox-custom-bg { position: fixed; inset: 0; background-size: cover; background-position: center; pointer-events: none; z-index: 0; }
-  .nox-custom-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.30); pointer-events: none; z-index: 0; }
+  .nox-custom-bg { position: fixed; inset: 0; background-size: cover; background-position: center; pointer-events: none; z-index: 0; contain: strict; transform: translateZ(0); }
+  .nox-custom-bg-img { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; pointer-events: none; z-index: 0; contain: strict; transform: translateZ(0); will-change: transform; }
+  .nox-custom-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.30); pointer-events: none; z-index: 0; contain: strict; transform: translateZ(0); }
   .nox-custom-scrim.light { background: rgba(255, 255, 255, 0.45); }
-  .nox-cosmic-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; contain: strict; will-change: auto; }
+  .nox-cosmic-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; contain: strict; transform: translateZ(0); }
 </style>
