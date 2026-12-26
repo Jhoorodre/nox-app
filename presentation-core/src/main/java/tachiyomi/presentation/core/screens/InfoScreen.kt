@@ -70,6 +70,7 @@ fun InfoScreen(
                             strokeWidth.value,
                         )
                     }
+                    .windowInsetsPadding(NavigationBarDefaults.windowInsets)
                     .padding(
                         horizontal = MaterialTheme.padding.medium,
                         vertical = MaterialTheme.padding.small,
