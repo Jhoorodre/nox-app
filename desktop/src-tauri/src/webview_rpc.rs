@@ -33,6 +33,8 @@ use url::Url;
 
 const MAX_REQ_BYTES: usize = 2 * 1024 * 1024;
 const TITLE_PREFIX: &str = "__NOX_WV_RES__:";
+const TITLE_CHUNK_PREFIX: &str = "__NOX_WV_CHK__:";
+const EVAL_CHUNK_SIZE: usize = 700;
 const LOAD_OVERALL_BUDGET: Duration = Duration::from_secs(18);
 const INITIAL_LOAD_CAP: Duration = Duration::from_secs(10);
 const STABILIZE_MAX: Duration = Duration::from_secs(8);
@@ -54,17 +56,71 @@ struct WindowMeta {
 
 struct PendingMap {
     waiters: HashMap<String, oneshot::Sender<String>>,
+    chunk_buffers: HashMap<String, (usize, Vec<Option<String>>)>,
     load_waiters: HashMap<String, (bool, oneshot::Sender<String>)>,
     current_urls: HashMap<String, String>,
     window_meta: HashMap<String, WindowMeta>,
+    docs: HashMap<String, (String, String, Vec<u8>)>,
 }
 
 pub struct WebViewRpcServer {
     app: AppHandle,
     data_root: PathBuf,
+    port: u16,
     config: WebViewRpcConfig,
     pending: Arc<StdMutex<PendingMap>>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+fn handle_title_payload(pm: &mut PendingMap, title: &str) {
+    if let Some(rest) = title.strip_prefix(TITLE_PREFIX) {
+        if let Some((nonce, json_val)) = rest.split_once(':') {
+            if let Some(tx) = pm.waiters.remove(nonce) {
+                let _ = tx.send(json_val.to_string());
+            }
+        }
+        return;
+    }
+    if let Some(rest) = title.strip_prefix(TITLE_CHUNK_PREFIX) {
+        let mut it = rest.splitn(4, ':');
+        let (Some(nonce), Some(idx_s), Some(total_s), Some(slice)) =
+            (it.next(), it.next(), it.next(), it.next())
+        else {
+            return;
+        };
+        let (Ok(idx), Ok(total)) = (idx_s.parse::<usize>(), total_s.parse::<usize>()) else {
+            return;
+        };
+        if total == 0 || total > 512 || idx >= total {
+            return;
+        }
+        let entry = pm
+            .chunk_buffers
+            .entry(nonce.to_string())
+            .or_insert_with(|| (0, vec![None; total]));
+        if entry.1.len() != total {
+            *entry = (0, vec![None; total]);
+        }
+        if entry.1[idx].is_none() {
+            entry.1[idx] = Some(slice.to_string());
+            entry.0 += 1;
+        }
+        if entry.0 == total {
+            let full = pm
+                .chunk_buffers
+                .remove(nonce)
+                .map(|(_, parts)| {
+                    parts
+                        .into_iter()
+                        .map(|p| p.unwrap_or_default())
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            if let Some(tx) = pm.waiters.remove(nonce) {
+                let _ = tx.send(full);
+            }
+        }
+    }
 }
 
 fn random_hex(bytes_len: usize) -> String {
@@ -125,6 +181,10 @@ fn profile_key_for_request(req: &Value, target: Option<&Url>) -> String {
         }
     }
     "default".to_string()
+}
+
+fn is_origin_stub_html(data: &str) -> bool {
+    data.len() <= 512 && !data.to_ascii_lowercase().contains("<script")
 }
 
 fn js_iface_key_set(spec: Option<&Value>) -> HashSet<String> {
@@ -511,12 +571,15 @@ impl WebViewRpcServer {
         let srv = Arc::new(Self {
             app,
             data_root,
+            port,
             config,
             pending: Arc::new(StdMutex::new(PendingMap {
                 waiters: HashMap::new(),
+                chunk_buffers: HashMap::new(),
                 load_waiters: HashMap::new(),
                 current_urls: HashMap::new(),
                 window_meta: HashMap::new(),
+                docs: HashMap::new(),
             })),
             shutdown_tx: Mutex::new(Some(tx)),
         });
@@ -590,6 +653,28 @@ impl WebViewRpcServer {
         let mut parts = req_line.split_whitespace();
         let method = parts.next().unwrap_or("");
         let path = parts.next().unwrap_or("");
+        if method == "GET" {
+            if let Some(doc_id) = path.strip_prefix("/wv-doc/") {
+                if doc_id.len() == 32 && doc_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    let doc_entry = self
+                        .pending
+                        .lock()
+                        .ok()
+                        .and_then(|pm| pm.docs.get(doc_id).map(|(_, ct, bytes)| (ct.clone(), bytes.clone())));
+                    if let Some((ct, bytes)) = doc_entry {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&bytes).await;
+                        return Ok(());
+                    }
+                }
+            }
+            write_http(&mut stream, 404, "{\"error\":\"not_found\"}").await;
+            return Ok(());
+        }
         if method != "POST" || path != "/wv-rpc" {
             write_http(&mut stream, 404, "{\"error\":\"not_found\"}").await;
             return Ok(());
@@ -753,14 +838,8 @@ impl WebViewRpcServer {
                             .data_directory(profile_dir)
                             .initialization_script(&init_js)
                             .on_document_title_changed(move |_win, title| {
-                                if let Some(rest) = title.strip_prefix(TITLE_PREFIX) {
-                                    if let Some((nonce, json_val)) = rest.split_once(':') {
-                                        if let Ok(mut pm) = pending_title.lock() {
-                                            if let Some(tx) = pm.waiters.remove(nonce) {
-                                                let _ = tx.send(json_val.to_string());
-                                            }
-                                        }
-                                    }
+                                if let Ok(mut pm) = pending_title.lock() {
+                                    handle_title_payload(&mut pm, &title);
                                 }
                             })
                             .on_page_load(move |_win, payload| {
@@ -819,14 +898,8 @@ impl WebViewRpcServer {
                     .data_directory(profile_dir)
                     .initialization_script(&init_js)
                     .on_document_title_changed(move |_win, title| {
-                        if let Some(rest) = title.strip_prefix(TITLE_PREFIX) {
-                            if let Some((nonce, json_val)) = rest.split_once(':') {
-                                if let Ok(mut pm) = pending_title.lock() {
-                                    if let Some(tx) = pm.waiters.remove(nonce) {
-                                        let _ = tx.send(json_val.to_string());
-                                    }
-                                }
-                            }
+                        if let Ok(mut pm) = pending_title.lock() {
+                            handle_title_payload(&mut pm, &title);
                         }
                     })
                     .on_page_load(move |_win, payload| {
@@ -902,15 +975,26 @@ impl WebViewRpcServer {
         let wrapper = format!(
             r#"(async () => {{
   try {{
-    if (typeof document.title === 'string' && !document.title.startsWith('{TITLE_PREFIX}')) {{
+    if (typeof document.title === 'string' && !document.title.startsWith('{TITLE_PREFIX}') && !document.title.startsWith('{TITLE_CHUNK_PREFIX}')) {{
       window.__noxOrigTitle = document.title;
     }}
   }} catch (_e) {{}}
   let __r = null;
-  try {{ __r = await eval({script_lit}); }} catch (_e) {{ __r = null; }}
+  try {{ __r = await (0, eval)({script_lit}); }} catch (_e) {{ __r = null; }}
   let __enc = "null";
   try {{ __enc = JSON.stringify(__r === undefined ? null : __r); }} catch (_e) {{ __enc = JSON.stringify(String(__r)); }}
-  document.title = "{TITLE_PREFIX}{nonce}:" + __enc;
+  if (__enc.length <= {EVAL_CHUNK_SIZE}) {{
+    document.title = "{TITLE_PREFIX}{nonce}:" + __enc;
+  }} else {{
+    const __total = Math.ceil(__enc.length / {EVAL_CHUNK_SIZE});
+    for (let __i = 0; __i < __total; __i++) {{
+      const __slice = __enc.slice(__i * {EVAL_CHUNK_SIZE}, (__i + 1) * {EVAL_CHUNK_SIZE});
+      document.title = "{TITLE_CHUNK_PREFIX}{nonce}:" + __i + ":" + __total + ":" + __slice;
+      if (__i + 1 < __total) {{
+        await new Promise((res) => setTimeout(res, 8));
+      }}
+    }}
+  }}
 }})();"#
         );
         let lbl = label.to_string();
@@ -924,6 +1008,7 @@ impl WebViewRpcServer {
         if eval_res.is_err() {
             if let Ok(mut pm) = self.pending.lock() {
                 pm.waiters.remove(&nonce);
+                pm.chunk_buffers.remove(&nonce);
             }
             return "null".into();
         }
@@ -932,6 +1017,7 @@ impl WebViewRpcServer {
             _ => {
                 if let Ok(mut pm) = self.pending.lock() {
                     pm.waiters.remove(&nonce);
+                    pm.chunk_buffers.remove(&nonce);
                 }
                 "null".into()
             }
@@ -1170,20 +1256,45 @@ impl WebViewRpcServer {
                     .get("encoding")
                     .and_then(|v| v.as_str())
                     .unwrap_or("UTF-8");
-                let data_url =
-                    format!("data:{mime};charset={enc};base64,{}", B64.encode(data.as_bytes()));
-                let Ok(parsed) = Url::parse(&data_url) else {
-                    return json!({ "error": "invalid_data_url" });
+                let js_ifaces = req.get("jsInterfaces").cloned().filter(|v| v.is_object());
+                let base_url_opt = req
+                    .get("baseUrl")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|s| Url::parse(s).ok())
+                    .filter(|u| matches!(u.scheme(), "http" | "https"));
+                let use_doc_store = match base_url_opt {
+                    Some(ref _b) => !is_origin_stub_html(data),
+                    None => true,
                 };
-                let profile_key = profile_key_for_request(&req, None);
+                let target_url = if use_doc_store {
+                    let doc_id = random_hex(16);
+                    let ct = format!("{mime}; charset={enc}");
+                    if let Ok(mut pm) = self.pending.lock() {
+                        pm.docs
+                            .insert(doc_id.clone(), (label.clone(), ct, data.as_bytes().to_vec()));
+                    }
+                    let Ok(parsed) = Url::parse(&format!("http://127.0.0.1:{}/wv-doc/{doc_id}", self.port)) else {
+                        return json!({ "error": "invalid_doc_url" });
+                    };
+                    parsed
+                } else {
+                    base_url_opt.clone().unwrap()
+                };
+                let has_module = {
+                    let low = data.to_ascii_lowercase();
+                    low.contains("type=\"module\"") || low.contains("type='module'")
+                };
+                let profile_key = profile_key_for_request(&req, base_url_opt.as_ref());
                 let (ltx, lrx) = oneshot::channel::<String>();
                 match self
                     .ensure_and_navigate(
                         id,
                         &profile_key,
-                        parsed,
+                        target_url,
                         None,
-                        None,
+                        js_ifaces.clone(),
                         Vec::new(),
                         None,
                         Some((true, ltx)),
@@ -1192,7 +1303,28 @@ impl WebViewRpcServer {
                 {
                     Ok(_) => {
                         let _ = tokio::time::timeout(Duration::from_secs(8), lrx).await;
-                        json!({ "ok": true, "profileKey": profile_key })
+                        if has_module {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                        if let Some(spec) = js_ifaces {
+                            let spec_json = serde_json::to_string(&spec).unwrap_or_else(|_| "{}".into());
+                            let _ = self
+                                .eval_and_capture(
+                                    &label,
+                                    &format!("if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});true"),
+                                    Duration::from_secs(3),
+                                )
+                                .await;
+                        }
+                        let jc_raw = self
+                            .eval_and_capture(
+                                &label,
+                                "((window.__noxJsCalls || []).splice(0, 500))",
+                                Duration::from_secs(3),
+                            )
+                            .await;
+                        let js_calls: Value = serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!([]));
+                        json!({ "ok": true, "profileKey": profile_key, "jsCalls": js_calls })
                     }
                     Err(e) => {
                         if let Ok(mut pm) = self.pending.lock() {
@@ -1201,6 +1333,17 @@ impl WebViewRpcServer {
                         json!({ "error": e })
                     }
                 }
+            }
+            "poll_js_calls" => {
+                let jc_raw = self
+                    .eval_and_capture(
+                        &label,
+                        "((window.__noxJsCalls || []).splice(0, 500))",
+                        Duration::from_secs(2),
+                    )
+                    .await;
+                let js_calls: Value = serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!([]));
+                json!({ "jsCalls": js_calls })
             }
             "eval_js" => {
                 let script = req.get("script").and_then(|v| v.as_str()).unwrap_or("");
@@ -1251,6 +1394,7 @@ impl WebViewRpcServer {
                     pm.load_waiters.remove(&label);
                     pm.current_urls.remove(&label);
                     pm.window_meta.remove(&label);
+                    pm.docs.retain(|_, (owner, _, _)| owner != &label);
                 }
                 // Keep persistent webview profile directory on disk so cookies/session/localStorage
                 // survive across RPC and interactive WebView sessions.
@@ -1366,5 +1510,57 @@ mod tests {
         assert_eq!(sess.secure(), Some(true));
         assert_eq!(sess.expires_datetime().unwrap().unix_timestamp(), 1_900_000_000);
         assert!(!list.iter().any(|c| c.name() == "evil"));
+    }
+
+    #[test]
+    fn load_data_origin_stub_detection_and_base_url_profile_key() {
+        assert!(is_origin_stub_html(r#"<link rel="icon" href="data:,">"#));
+        assert!(is_origin_stub_html(""));
+        assert!(!is_origin_stub_html(r#"<div id="challenge"></div><script>onLoad()</script>"#));
+        assert!(!is_origin_stub_html(&"a".repeat(513)));
+        let base = Url::parse("https://funktoon.com/").unwrap();
+        assert_eq!(profile_key_for_request(&json!({}), Some(&base)), "funktoon_com");
+        assert_eq!(
+            profile_key_for_request(&json!({ "baseUrl": "https://funktoon.com" }), None),
+            "funktoon_com"
+        );
+    }
+
+    #[test]
+    fn chunked_title_payload_reassembles_large_eval_result() {
+        let mut pm = PendingMap {
+            waiters: HashMap::new(),
+            chunk_buffers: HashMap::new(),
+            load_waiters: HashMap::new(),
+            current_urls: HashMap::new(),
+            window_meta: HashMap::new(),
+            docs: HashMap::new(),
+        };
+        // Single-shot test
+        let (tx1, mut rx1) = oneshot::channel();
+        pm.waiters.insert("n1".into(), tx1);
+        handle_title_payload(&mut pm, "__NOX_WV_RES__:n1:\"ok\"");
+        assert_eq!(rx1.try_recv().unwrap(), "\"ok\"");
+
+        // 5000-byte chunked payload split across 4 slices
+        let large = format!("\"{}\"", "k".repeat(4998));
+        assert_eq!(large.len(), 5000);
+        let (tx2, mut rx2) = oneshot::channel();
+        pm.waiters.insert("n2".into(), tx2);
+        let chunks: Vec<&str> = large
+            .as_bytes()
+            .chunks(EVAL_CHUNK_SIZE)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        let total = chunks.len();
+        assert_eq!(total, 8);
+        for (i, sl) in chunks.iter().enumerate() {
+            handle_title_payload(&mut pm, &format!("__NOX_WV_CHK__:n2:{i}:{total}:{sl}"));
+            if i + 1 < total {
+                assert!(rx2.try_recv().is_err());
+            }
+        }
+        assert_eq!(rx2.try_recv().unwrap(), large);
+        assert!(!pm.chunk_buffers.contains_key("n2"));
     }
 }

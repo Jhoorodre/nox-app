@@ -452,6 +452,9 @@
 
   // Downloads queue (chapters/episodes ONLY — ext installs stay in extInstallTasks!)
   let downloads = $state<DownloadTask[]>([]);
+  let downloadsPaused = $state(false);
+  let downloadPumpActive = false;
+  const canceledDownloadIds = new Set<string>();
   let bulkDownloadBusy = $state(false);
   let extInstallTasks = $state<DownloadTask[]>([]);
 
@@ -1563,19 +1566,184 @@
     }
   }
 
+  function persistPendingQueue() {
+    if (downloadsRecover) {
+      saveSetting(
+        'downloads.pendingQueue',
+        downloads.filter((d) => d.status !== 'done' && d.status !== 'canceled')
+      );
+    }
+  }
+
+  function enqueueDownloadTasks(items: DownloadTask[]) {
+    if (items.length === 0) return;
+    const incomingIds = new Set<string>();
+    const toAdd: DownloadTask[] = [];
+    for (const item of items) {
+      if (!item.id || incomingIds.has(item.id)) continue;
+      if (downloads.some((d) => d.id === item.id && d.status === 'running')) continue;
+      canceledDownloadIds.delete(item.id);
+      incomingIds.add(item.id);
+      toAdd.push({
+        ...item,
+        progress: 0,
+        status: downloadsPaused ? 'paused' : 'pending',
+        error: undefined,
+      });
+    }
+    if (toAdd.length === 0) return;
+    downloads = [...toAdd, ...downloads.filter((d) => !incomingIds.has(d.id))];
+    persistPendingQueue();
+    if (!downloadsPaused) {
+      void pumpDownloadQueue();
+    }
+  }
+
+  async function pumpDownloadQueue() {
+    if (downloadPumpActive || downloadsPaused) return;
+    downloadPumpActive = true;
+    try {
+      while (!downloadsPaused) {
+        const next = downloads.find((d) => d.status === 'pending');
+        if (!next) break;
+        const taskId = next.id;
+        if (!next.pkgName || !next.sourceId || !next.chapterUrl) {
+          downloads = downloads.map((d) =>
+            d.id === taskId ? { ...d, progress: 0, status: 'error', error: 'Dados do capítulo incompletos para download.' } : d
+          );
+          persistPendingQueue();
+          continue;
+        }
+        canceledDownloadIds.delete(taskId);
+        downloads = downloads.map((d) =>
+          d.id === taskId ? { ...d, progress: 15, status: 'running', error: undefined } : d
+        );
+        persistPendingQueue();
+        try {
+          const res = await invoke<{ savedPath: string; pagesCount: number; isCbz: boolean }>('download_chapter_offline', {
+            pkgName: next.pkgName,
+            sourceId: next.sourceId,
+            sourceName: next.sourceName || 'Fonte',
+            mediaType: next.mediaType || 'manga',
+            workTitle: next.workTitle || 'Obra',
+            chapterName: next.chapterName || 'Capítulo',
+            chapterUrl: next.chapterUrl,
+            saveAsCbz: null,
+          });
+          if (canceledDownloadIds.has(taskId)) {
+            canceledDownloadIds.delete(taskId);
+            downloads = downloads.map((d) =>
+              d.id === taskId ? { ...d, progress: 0, status: 'canceled', error: 'Cancelado pelo usuário.' } : d
+            );
+            persistPendingQueue();
+            continue;
+          }
+          downloads = downloads.map((d) =>
+            d.id === taskId
+              ? { ...d, progress: 100, status: 'done', subtitle: `${res.pagesCount} pág(s) • ${res.savedPath}`, error: undefined }
+              : d
+          );
+          if (downloadsAutoRemove) {
+            setTimeout(() => {
+              downloads = downloads.filter((d) => !(d.id === taskId && d.status === 'done'));
+              persistPendingQueue();
+            }, 1800);
+          }
+          persistPendingQueue();
+          notify(`Capítulo salvo (${res.pagesCount} pág(s))!`);
+          await refreshStorage(false);
+        } catch (e) {
+          if (canceledDownloadIds.has(taskId)) {
+            canceledDownloadIds.delete(taskId);
+            downloads = downloads.map((d) =>
+              d.id === taskId ? { ...d, progress: 0, status: 'canceled', error: 'Cancelado pelo usuário.' } : d
+            );
+            persistPendingQueue();
+            continue;
+          }
+          const msg = typeof e === 'string' ? e : 'Erro no download.';
+          downloads = downloads.map((d) =>
+            d.id === taskId ? { ...d, progress: 0, status: 'error', error: msg } : d
+          );
+          persistPendingQueue();
+          notify(msg, 'err');
+        }
+      }
+    } finally {
+      downloadPumpActive = false;
+      if (!downloadsPaused && downloads.some((d) => d.status === 'pending')) {
+        void pumpDownloadQueue();
+      }
+    }
+  }
+
+  function pauseDownloadQueue() {
+    downloadsPaused = true;
+    downloads = downloads.map((d) => (d.status === 'pending' ? { ...d, status: 'paused' } : d));
+    persistPendingQueue();
+    notify('Fila de downloads pausada.');
+  }
+
+  function resumeDownloadQueue() {
+    downloadsPaused = false;
+    downloads = downloads.map((d) => (d.status === 'paused' ? { ...d, status: 'pending' } : d));
+    persistPendingQueue();
+    notify('Fila de downloads retomada.');
+    void pumpDownloadQueue();
+  }
+
+  function cancelDownloadTask(taskId: string) {
+    const target = downloads.find((d) => d.id === taskId);
+    if (!target) return;
+    if (target.status === 'running') {
+      canceledDownloadIds.add(taskId);
+      downloads = downloads.map((d) =>
+        d.id === taskId ? { ...d, progress: 0, status: 'canceled', error: 'Cancelado pelo usuário.' } : d
+      );
+    } else if (target.status === 'pending' || target.status === 'paused') {
+      downloads = downloads.map((d) =>
+        d.id === taskId ? { ...d, progress: 0, status: 'canceled', error: 'Cancelado pelo usuário.' } : d
+      );
+    } else {
+      downloads = downloads.filter((d) => d.id !== taskId);
+    }
+    persistPendingQueue();
+  }
+
+  function retryDownloadTask(taskId: string) {
+    const target = downloads.find((d) => d.id === taskId);
+    if (!target) return;
+    canceledDownloadIds.delete(taskId);
+    downloadsPaused = false;
+    downloads = downloads.map((d) =>
+      d.id === taskId
+        ? { ...d, progress: 0, status: 'pending', error: undefined }
+        : d.status === 'paused'
+          ? { ...d, status: 'pending' }
+          : d
+    );
+    persistPendingQueue();
+    void pumpDownloadQueue();
+  }
+
+  function clearDoneDownloads() {
+    downloads = downloads.filter((d) => d.status !== 'done' && d.status !== 'canceled');
+    persistPendingQueue();
+  }
+
   async function downloadChapterNow(ch: any) {
     const taskId = `${activeSourceId}:${ch.url}`;
     const existing = downloads.find((d) => d.id === taskId);
     if (existing?.status === 'running') {
       return;
     }
-    downloads = [
-      { id: taskId, title: `${selectedWork?.title || 'Obra'} — ${ch.name}`, subtitle: activeSourceName, progress: 15, status: 'running' },
-      ...downloads.filter((d) => d.id !== taskId),
-    ];
-    if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
-    try {
-      const res = await invoke<{ savedPath: string; pagesCount: number; isCbz: boolean }>('download_chapter_offline', {
+    enqueueDownloadTasks([
+      {
+        id: taskId,
+        title: `${selectedWork?.title || 'Obra'} — ${ch.name || 'Capítulo'}`,
+        subtitle: activeSourceName || 'Fonte',
+        progress: 0,
+        status: 'pending',
         pkgName: activeExtPkg,
         sourceId: activeSourceId,
         sourceName: activeSourceName || 'Fonte',
@@ -1583,26 +1751,8 @@
         workTitle: selectedWork?.title || 'Obra',
         chapterName: ch.name || 'Capítulo',
         chapterUrl: ch.url,
-        saveAsCbz: null,
-      });
-      downloads = downloads.map((d) =>
-        d.id === taskId ? { ...d, progress: 100, status: 'done', subtitle: `${res.pagesCount} pág(s) • ${res.savedPath}`, error: undefined } : d
-      );
-      if (downloadsAutoRemove) {
-        setTimeout(() => {
-          downloads = downloads.filter((d) => !(d.id === taskId && d.status === 'done'));
-          if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
-        }, 1800);
-      }
-      if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
-      notify(`Capítulo salvo (${res.pagesCount} pág(s))!`);
-      await refreshStorage(false);
-    } catch (e) {
-      const msg = typeof e === 'string' ? e : 'Erro no download.';
-      downloads = downloads.map((d) => (d.id === taskId ? { ...d, progress: 0, status: 'error', error: msg } : d));
-      if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
-      notify(msg, 'err');
-    }
+      },
+    ]);
   }
 
   function nextChaptersToDownload(limit: number): any[] {
@@ -1637,87 +1787,24 @@
     bulkDownloadBusy = true;
     const workTitle = selectedWork?.title || 'Obra';
     const srcName = activeSourceName || 'Fonte';
-    const newTasks: DownloadTask[] = unique.map((ch) => ({
-      id: `${activeSourceId}:${ch.url}`,
-      title: `${workTitle} — ${ch.name || 'Capítulo'}`,
-      subtitle: srcName,
-      progress: 10,
-      status: 'running',
-    }));
-    const newIds = new Set(newTasks.map((t) => t.id));
-    downloads = [...newTasks, ...downloads.filter((d) => !newIds.has(d.id))];
-    if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
     try {
-      const res = await invoke<{
-        total: number;
-        succeeded: number;
-        failed: number;
-        items: Array<{
-          chapterName: string;
-          chapterUrl: string;
-          ok: boolean;
-          error?: string | null;
-          savedPath?: string | null;
-          pagesCount?: number;
-        }>;
-      }>('download_chapters_bulk', {
-        pkgName: activeExtPkg,
-        sourceId: activeSourceId,
-        sourceName: srcName,
-        mediaType: mediaTab,
-        workTitle,
-        chapters: unique.map((ch) => ({
+      enqueueDownloadTasks(
+        unique.map((ch) => ({
+          id: `${activeSourceId}:${ch.url}`,
+          title: `${workTitle} — ${ch.name || 'Capítulo'}`,
+          subtitle: srcName,
+          progress: 0,
+          status: 'pending',
+          pkgName: activeExtPkg,
+          sourceId: activeSourceId,
+          sourceName: srcName,
+          mediaType: mediaTab,
+          workTitle,
           chapterName: ch.name || 'Capítulo',
           chapterUrl: ch.url,
-        })),
-        saveAsCbz: null,
-      });
-      const byUrl = new Map(res.items.map((it) => [it.chapterUrl, it]));
-      downloads = downloads.map((d) => {
-        if (!newIds.has(d.id)) return d;
-        const chUrl = d.id.slice(activeSourceId.length + 1);
-        const item = byUrl.get(chUrl);
-        if (!item) return d;
-        if (item.ok) {
-          return {
-            ...d,
-            progress: 100,
-            status: 'done',
-            subtitle: `${item.pagesCount ?? 0} pág(s) • ${item.savedPath ?? ''}`,
-            error: undefined,
-          };
-        }
-        return {
-          ...d,
-          progress: 0,
-          status: 'error',
-          error: item.error || 'Erro no download.',
-        };
-      });
-      if (downloadsAutoRemove) {
-        const doneIds = new Set(
-          res.items.filter((it) => it.ok).map((it) => `${activeSourceId}:${it.chapterUrl}`)
-        );
-        if (doneIds.size > 0) {
-          setTimeout(() => {
-            downloads = downloads.filter((d) => !(doneIds.has(d.id) && d.status === 'done'));
-            if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
-          }, 1800);
-        }
-      }
-      if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
-      notify(
-        `Baixados: ${res.succeeded} | Falhas: ${res.failed}`,
-        res.failed > 0 ? 'err' : 'ok'
+        }))
       );
-      if (res.succeeded > 0) await refreshStorage(false);
-    } catch (e) {
-      const msg = typeof e === 'string' ? e : 'Erro no download em lote.';
-      downloads = downloads.map((d) =>
-        newIds.has(d.id) ? { ...d, progress: 0, status: 'error', error: msg } : d
-      );
-      if (downloadsRecover) saveSetting('downloads.pendingQueue', downloads.filter((d) => d.status !== 'done'));
-      notify(msg, 'err');
+      notify(`${unique.length} capítulo(s) adicionado(s) à fila de downloads.`);
     } finally {
       bulkDownloadBusy = false;
     }
@@ -2470,7 +2557,7 @@
       novelChapterText = '';
       try {
         const res: any = await invoke('novel_chapter_content', {
-          pluginUrl: extObj?.repoUrl || '',
+          pluginUrl: extObj?.repoUrl || ((activeExtPkg || '').startsWith('http') ? activeExtPkg : ''),
           url: ch.url,
           path: ch.path || null,
         });
@@ -3908,14 +3995,52 @@
                 <p>Capítulos e episódios em download aparecerão aqui e serão removidos automaticamente ao concluir.</p>
               </div>
             {:else}
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+                <span class="count-pill">{downloadsPaused ? 'Fila pausada' : `${downloads.filter((d) => d.status === 'running' || d.status === 'pending').length} ativo(s)/pendente(s)`} • {downloads.length} total</span>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button
+                    id="dl-toggle-pause"
+                    type="button"
+                    class="btn {downloadsPaused ? 'btn-primary' : 'btn-tonal'} btn-sm"
+                    onclick={() => (downloadsPaused ? resumeDownloadQueue() : pauseDownloadQueue())}
+                  >
+                    {downloadsPaused ? 'Retomar fila' : 'Pausar fila'}
+                  </button>
+                  <button
+                    id="dl-clear-done"
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    onclick={clearDoneDownloads}
+                  >
+                    Limpar concluídos
+                  </button>
+                </div>
+              </div>
               <div class="chapter-list">
-                {#each downloads as d}
-                  <div class="chapter-row">
-                    <div>
+                {#each downloads as d (d.id)}
+                  <div class="chapter-row" data-dl-status={d.status} style="gap:10px;align-items:center">
+                    <div style="flex:1;min-width:0">
                       <strong>{d.title}</strong>
-                      <div style="font-size:12px;color:var(--text-dim)">{d.error || d.subtitle}</div>
+                      <div style="font-size:12px;color:{d.status === 'error' ? 'var(--danger, #f87171)' : 'var(--text-dim)'};word-break:break-word">{d.error || d.subtitle}</div>
                     </div>
-                    <span class="count-pill">{d.status === 'done' ? 'Concluído' : d.status === 'error' ? 'Erro' : `${d.progress}%`}</span>
+                    <span class="count-pill">
+                      {#if d.status === 'done'}Concluído
+                      {:else if d.status === 'error'}Erro
+                      {:else if d.status === 'paused'}Pausado
+                      {:else if d.status === 'canceled'}Cancelado
+                      {:else if d.status === 'pending'}Pendente
+                      {:else}{d.progress}%{/if}
+                    </span>
+                    <div style="display:flex;gap:6px;flex-shrink:0">
+                      {#if d.status === 'error' || d.status === 'canceled'}
+                        <button type="button" class="btn btn-tonal btn-sm" onclick={() => retryDownloadTask(d.id)}>Tentar novamente</button>
+                      {/if}
+                      {#if d.status === 'pending' || d.status === 'running' || d.status === 'paused'}
+                        <button type="button" class="btn btn-danger btn-sm" onclick={() => cancelDownloadTask(d.id)}>Cancelar</button>
+                      {:else}
+                        <button type="button" class="btn btn-ghost btn-sm" onclick={() => cancelDownloadTask(d.id)}>Remover</button>
+                      {/if}
+                    </div>
                   </div>
                 {/each}
               </div>

@@ -453,4 +453,90 @@ class BridgeFixesTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun webViewRpcBridgeLoadDataSendsJsInterfacesAndPollsAsyncCallbacks() {
+        val seenOps = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val seenLoadDataIfaces = java.util.concurrent.atomic.AtomicBoolean(false)
+        val pollHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/wv-rpc") { ex ->
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            val req = org.json.JSONObject(body)
+            val op = req.optString("op", "")
+            seenOps.add(op)
+            val resp = when (op) {
+                "load_data" -> {
+                    val ifaces = req.optJSONObject("jsInterfaces")
+                    if (ifaces != null && ifaces.has("kei")) seenLoadDataIfaces.set(true)
+                    org.json.JSONObject().put("ok", true).put("jsCalls", org.json.JSONArray())
+                }
+                "poll_js_calls" -> {
+                    val hit = pollHits.incrementAndGet()
+                    val arr = org.json.JSONArray()
+                    if (hit == 1) {
+                        arr.put(
+                            org.json.JSONObject()
+                                .put("iface", "kei")
+                                .put("method", "postMessage")
+                                .put("args", org.json.JSONArray().put("async-token-ok")),
+                        )
+                    }
+                    org.json.JSONObject().put("jsCalls", arr)
+                }
+                else -> org.json.JSONObject().put("ok", true)
+            }
+            val out = resp.toString().toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, out.size.toLong())
+            ex.responseBody.use { it.write(out) }
+        }
+        server.start()
+        val prevUrl = System.getProperty("nox.wv.rpc.url")
+        val prevTok = System.getProperty("nox.wv.rpc.token")
+        try {
+            val port = server.address.port
+            System.setProperty("nox.wv.rpc.url", "http://127.0.0.1:$port/wv-rpc")
+            System.setProperty("nox.wv.rpc.token", "test-tok")
+            val rpcCls = Class.forName("android.webkit.WebViewRpcBridge")
+            val urlField = rpcCls.getDeclaredField("RPC_URL").apply { isAccessible = true }
+            // Only assert full loopback path when RPC_URL was read from this test's property; otherwise verify class loads cleanly.
+            val currentUrl = urlField.get(null) as? String
+            if (currentUrl == "http://127.0.0.1:$port/wv-rpc") {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                val got = java.util.concurrent.atomic.AtomicReference<String>("")
+                val ctx = Context(File(System.getProperty("java.io.tmpdir")))
+                val wv = android.webkit.WebView(ctx)
+                val bridgeObj = object {
+                    @Suppress("unused")
+                    fun postMessage(msg: String) {
+                        got.set(msg)
+                        latch.countDown()
+                    }
+                }
+                wv.addJavascriptInterface(bridgeObj, "kei")
+                wv.loadDataWithBaseURL("https://example.com", "<link rel=\"icon\" href=\"data:,\">", "text/html", "UTF-8", null)
+                assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS), "Async poll_js_calls must invoke kei.postMessage")
+                assertEquals("async-token-ok", got.get())
+                assertTrue(seenLoadDataIfaces.get(), "load_data must include jsInterfaces")
+                assertTrue(seenOps.contains("poll_js_calls"), "WebViewRpcBridge must poll async jsCalls")
+                wv.destroy()
+            } else {
+                // Static final RPC_URL already initialized earlier in JVM: invoke dispatchJsCalls directly to verify reflection path.
+                val ctx = Context(File(System.getProperty("java.io.tmpdir")))
+                val wv = android.webkit.WebView(ctx)
+                val got = java.util.concurrent.atomic.AtomicReference<String>("")
+                wv.addJavascriptInterface(object { @Suppress("unused") fun postMessage(m: String) { got.set(m) } }, "kei")
+                val arr = org.json.JSONArray().put(
+                    org.json.JSONObject().put("iface", "kei").put("method", "postMessage").put("args", org.json.JSONArray().put("direct-ok")),
+                )
+                android.webkit.WebViewRpcBridge.dispatchJsCalls(wv, arr)
+                assertEquals("direct-ok", got.get())
+                wv.destroy()
+            }
+        } finally {
+            if (prevUrl != null) System.setProperty("nox.wv.rpc.url", prevUrl) else System.clearProperty("nox.wv.rpc.url")
+            if (prevTok != null) System.setProperty("nox.wv.rpc.token", prevTok) else System.clearProperty("nox.wv.rpc.token")
+            server.stop(0)
+        }
+    }
 }

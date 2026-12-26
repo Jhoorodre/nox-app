@@ -251,8 +251,15 @@ export interface DownloadTask {
   title: string;
   subtitle: string;
   progress: number;
-  status: 'pending' | 'running' | 'done' | 'error';
+  status: 'pending' | 'running' | 'paused' | 'done' | 'error' | 'canceled';
   error?: string;
+  pkgName?: string;
+  sourceId?: string;
+  sourceName?: string;
+  mediaType?: string;
+  workTitle?: string;
+  chapterName?: string;
+  chapterUrl?: string;
 }
 
 export type StorageHealthState = 'OK' | 'PERMISSION_LOST' | 'NOT_AVAILABLE';

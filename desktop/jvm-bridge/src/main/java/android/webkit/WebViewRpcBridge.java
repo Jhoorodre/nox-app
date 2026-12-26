@@ -14,6 +14,8 @@ import java.util.Map;
 public final class WebViewRpcBridge {
     private static final String RPC_URL = firstNonEmpty(System.getenv("NOX_WEBVIEW_RPC_URL"), System.getProperty("nox.wv.rpc.url"));
     private static final String RPC_TOKEN = firstNonEmpty(System.getenv("NOX_WEBVIEW_RPC_TOKEN"), System.getProperty("nox.wv.rpc.token"));
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean> ACTIVE_POLLERS =
+        new java.util.concurrent.ConcurrentHashMap<>();
 
     private static String firstNonEmpty(String a, String b) {
         if (a != null && !a.trim().isEmpty()) return a.trim();
@@ -178,6 +180,9 @@ public final class WebViewRpcBridge {
         if (resp == null) return;
         if (view != null) {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
+            if (view.describeJsInterfaces().length() > 0) {
+                startJsCallPoller(view, id, resolveProfileKey(view, profileKey, url));
+            }
         }
 
         // Sync cookies learned by real WebView back into OkHttp DesktopCookieJar (structured preferred, legacy fallback)
@@ -250,9 +255,19 @@ public final class WebViewRpcBridge {
         req.put("data", data != null ? data : "");
         req.put("mimeType", mime != null ? mime : "text/html");
         req.put("encoding", encoding != null ? encoding : "UTF-8");
-        post(req);
+        if (view != null) {
+            org.json.JSONObject ifaces = view.describeJsInterfaces();
+            if (ifaces.length() > 0) req.put("jsInterfaces", ifaces);
+        }
+        org.json.JSONObject resp = post(req);
+        if (resp != null && view != null) {
+            dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
+        }
         if (client != null) {
             try { client.onPageFinished(view, baseUrl != null ? baseUrl : "about:blank"); } catch (Throwable ignored) {}
+        }
+        if (view != null && view.describeJsInterfaces().length() > 0) {
+            startJsCallPoller(view, id, resolveProfileKey(view, profileKey, baseUrl));
         }
     }
 
@@ -328,8 +343,55 @@ public final class WebViewRpcBridge {
         if (resp == null) return "null";
         if (view != null) {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
+            if (view.describeJsInterfaces().length() > 0) {
+                startJsCallPoller(view, id, pk);
+            }
         }
         return resp.optString("value", "null");
+    }
+
+    private static void startJsCallPoller(WebView view, String id, String profileKey) {
+        if (!isAvailable() || view == null || id == null || id.isEmpty()) return;
+        java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicBoolean prev = ACTIVE_POLLERS.put(id, running);
+        if (prev != null) prev.set(false);
+        Thread t = new Thread(() -> {
+            try {
+                long deadline = System.currentTimeMillis() + 10_000L;
+                int quietAfterHit = 0;
+                boolean sawCall = false;
+                while (running.get() && System.currentTimeMillis() < deadline) {
+                    try { Thread.sleep(150L); } catch (InterruptedException ie) { break; }
+                    if (!running.get()) break;
+                    org.json.JSONObject req = new org.json.JSONObject();
+                    req.put("op", "poll_js_calls");
+                    req.put("id", id);
+                    if (profileKey != null && !profileKey.trim().isEmpty() && !"default".equals(profileKey)) {
+                        req.put("profileKey", profileKey.trim());
+                    }
+                    org.json.JSONObject resp = post(req);
+                    if (resp == null || resp.has("error")) break;
+                    org.json.JSONArray calls = resp.optJSONArray("jsCalls");
+                    if (calls != null && calls.length() > 0) {
+                        sawCall = true;
+                        quietAfterHit = 0;
+                        dispatchJsCalls(view, calls);
+                    } else if (sawCall && ++quietAfterHit >= 3) {
+                        break;
+                    }
+                }
+            } finally {
+                ACTIVE_POLLERS.remove(id, running);
+            }
+        }, "nox-wv-poll-" + id);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void stopJsCallPoller(String id) {
+        if (id == null) return;
+        java.util.concurrent.atomic.AtomicBoolean running = ACTIVE_POLLERS.remove(id);
+        if (running != null) running.set(false);
     }
 
     public static void stop(String id) {
@@ -337,6 +399,7 @@ public final class WebViewRpcBridge {
     }
 
     public static void stop(String id, String profileKey) {
+        stopJsCallPoller(id);
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "stop");
         req.put("id", id);
@@ -351,6 +414,7 @@ public final class WebViewRpcBridge {
     }
 
     public static void destroy(String id, String profileKey) {
+        stopJsCallPoller(id);
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "destroy");
         req.put("id", id);
