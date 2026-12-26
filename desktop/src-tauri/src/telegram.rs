@@ -136,7 +136,7 @@ pub fn plan_cloud_upload_with_topic(
 }
 
 /// Builds a TDLib `sendMessage` JSON payload for uploading a document, routing into
-/// a Telegram forum topic when `message_thread_id > 0`.
+/// a Telegram forum topic when `message_thread_id > 0` (TDLib 1.8.56+ `topic_id: messageTopicForum`).
 pub fn build_send_document_request(
     chat_id: i64,
     message_thread_id: Option<i64>,
@@ -159,7 +159,10 @@ pub fn build_send_document_request(
         }
     });
     if let Some(tid) = message_thread_id.filter(|&id| id > 0) {
-        req["message_thread_id"] = json!(tid);
+        req["topic_id"] = json!({
+            "@type": "messageTopicForum",
+            "forum_topic_id": tid
+        });
     }
     req
 }
@@ -313,34 +316,93 @@ impl TdlibClient {
     pub fn start_session(&self, api_id: i32, api_hash: &str) -> Result<Value, String> {
         self.ensure_loaded()?;
         let _ = std::fs::create_dir_all(&self.session_dir);
-        let guard = self.ffi.lock().map_err(|_| "TDLib lock poisoned")?;
-        let ffi = guard.as_ref().ok_or("TDLib não carregada")?;
-        let mut cid_guard = self.client_id.lock().unwrap();
-        let cid = match *cid_guard {
-            Some(existing) => existing,
-            None => {
-                let c = unsafe { (ffi.create_client_id)() };
-                *cid_guard = Some(c);
-                c
-            }
-        };
-        ffi.send_json(
-            cid,
-            &json!({
+        let cid = {
+            let guard = self.ffi.lock().map_err(|_| "TDLib lock poisoned")?;
+            let ffi = guard.as_ref().ok_or("TDLib não carregada")?;
+            let mut cid_guard = self.client_id.lock().unwrap();
+            let c = match *cid_guard {
+                Some(existing) => existing,
+                None => {
+                    let created = unsafe { (ffi.create_client_id)() };
+                    *cid_guard = Some(created);
+                    created
+                }
+            };
+            let params = json!({
                 "@type": "setTdlibParameters",
                 "database_directory": self.session_dir.to_string_lossy(),
                 "files_directory": self.session_dir.join("files").to_string_lossy(),
+                "database_encryption_key": "",
+                "use_file_database": true,
+                "use_chat_info_database": true,
                 "use_message_database": true,
                 "use_secret_chats": false,
                 "api_id": api_id,
                 "api_hash": api_hash,
                 "system_language_code": "pt-BR",
                 "device_model": "Project Nox Desktop",
+                "system_version": std::env::consts::OS,
                 "application_version": "0.4.1-Preview"
-            }),
-        )?;
-        *self.auth_state.lock().unwrap() = "initializing".into();
-        Ok(json!({ "clientId": cid, "state": "initializing" }))
+            });
+            ffi.send_json(c, &params)?;
+            c
+        };
+        let mut cur_state = self.auth_state.lock().unwrap().clone();
+        if cur_state == "disconnected" {
+            *self.auth_state.lock().unwrap() = "initializing".into();
+            cur_state = "initializing".into();
+        }
+        // Drain initial updateAuthorizationState events so an authorized td.binlog reports Ready immediately.
+        let mut resent_params = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        while std::time::Instant::now() < deadline {
+            if let Some(ev) = self.poll(0.15) {
+                let t = ev.get("@type").and_then(|v| v.as_str()).unwrap_or("");
+                if t == "updateAuthorizationState" {
+                    let st = ev.pointer("/authorization_state/@type").and_then(|v| v.as_str()).unwrap_or("");
+                    if !st.is_empty() {
+                        cur_state = st.to_string();
+                    }
+                    if st == "authorizationStateWaitTdlibParameters" && !resent_params {
+                        resent_params = true;
+                        let params = json!({
+                            "@type": "setTdlibParameters",
+                            "database_directory": self.session_dir.to_string_lossy(),
+                            "files_directory": self.session_dir.join("files").to_string_lossy(),
+                            "database_encryption_key": "",
+                            "use_file_database": true,
+                            "use_chat_info_database": true,
+                            "use_message_database": true,
+                            "use_secret_chats": false,
+                            "api_id": api_id,
+                            "api_hash": api_hash,
+                            "system_language_code": "pt-BR",
+                            "device_model": "Project Nox Desktop",
+                            "system_version": std::env::consts::OS,
+                            "application_version": "0.4.1-Preview"
+                        });
+                        let _ = self.send(params);
+                    }
+                    if matches!(
+                        st,
+                        "authorizationStateReady"
+                            | "authorizationStateWaitPhoneNumber"
+                            | "authorizationStateWaitCode"
+                            | "authorizationStateWaitPassword"
+                            | "authorizationStateClosed"
+                    ) {
+                        break;
+                    }
+                }
+            } else if cur_state == "authorizationStateReady" {
+                break;
+            }
+        }
+        Ok(json!({
+            "clientId": cid,
+            "state": cur_state,
+            "authenticated": cur_state == "authorizationStateReady"
+        }))
     }
 
     pub fn send(&self, request: Value) -> Result<(), String> {
@@ -360,13 +422,133 @@ impl TdlibClient {
         Some(ev)
     }
 
+    pub fn send_and_wait(&self, mut request: Value, timeout_sec: f64) -> Result<Value, String> {
+        static EXTRA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let extra = format!(
+            "nox-{}",
+            EXTRA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        request["@extra"] = json!(extra);
+        self.send(request)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout_sec.max(1.0));
+        while std::time::Instant::now() < deadline {
+            if let Some(ev) = self.poll(0.15) {
+                if ev.get("@extra").and_then(|v| v.as_str()) == Some(extra.as_str()) {
+                    return Ok(ev);
+                }
+            }
+        }
+        Err("Tempo limite aguardando resposta da TDLib.".into())
+    }
+
+    pub fn ensure_chat_loaded(&self, chat_id: i64) -> Result<Value, String> {
+        let direct = self.send_and_wait(json!({ "@type": "getChat", "chat_id": chat_id }), 8.0)?;
+        if direct.get("@type").and_then(|v| v.as_str()) == Some("chat") {
+            return Ok(direct);
+        }
+        let _ = self.send_and_wait(
+            json!({ "@type": "loadChats", "chat_list": { "@type": "chatListMain" }, "limit": 100 }),
+            8.0,
+        );
+        let _ = self.send_and_wait(
+            json!({ "@type": "loadChats", "chat_list": { "@type": "chatListArchive" }, "limit": 100 }),
+            6.0,
+        );
+        let after = self.send_and_wait(json!({ "@type": "getChat", "chat_id": chat_id }), 8.0)?;
+        if after.get("@type").and_then(|v| v.as_str()) == Some("chat") {
+            return Ok(after);
+        }
+        if chat_id < -1_000_000_000_000 {
+            let sg_id = (-chat_id) - 1_000_000_000_000;
+            let _ = self.send_and_wait(json!({ "@type": "getSupergroup", "supergroup_id": sg_id }), 8.0);
+            let created = self.send_and_wait(
+                json!({ "@type": "createSupergroupChat", "supergroup_id": sg_id, "force": false }),
+                8.0,
+            )?;
+            if created.get("@type").and_then(|v| v.as_str()) == Some("chat") {
+                return Ok(created);
+            }
+        }
+        let msg = after.get("message").and_then(|v| v.as_str()).unwrap_or("chat indisponível");
+        Err(format!("Falha ao resolver chat {chat_id} na TDLib: {msg}"))
+    }
+
+    pub fn create_forum_topic(&self, chat_id: i64, name: &str) -> Result<i64, String> {
+        self.ensure_chat_loaded(chat_id)?;
+        let clean_name: String = name.trim().chars().take(128).collect();
+        if clean_name.is_empty() {
+            return Err("Nome do tópico vazio.".into());
+        }
+        let resp = self.send_and_wait(
+            json!({
+                "@type": "createForumTopic",
+                "chat_id": chat_id,
+                "name": clean_name,
+                "is_name_implicit": false
+            }),
+            15.0,
+        )?;
+        match resp.get("@type").and_then(|v| v.as_str()).unwrap_or("") {
+            "forumTopicInfo" => resp
+                .get("forum_topic_id")
+                .or_else(|| resp.get("message_thread_id"))
+                .and_then(|v| v.as_i64())
+                .filter(|&id| id > 0)
+                .ok_or_else(|| "TDLib retornou forumTopicInfo sem forum_topic_id válido.".into()),
+            "error" => Err(format!(
+                "TDLib createForumTopic falhou: {}",
+                resp.get("message").and_then(|v| v.as_str()).unwrap_or("erro")
+            )),
+            other => Err(format!("Resposta inesperada de createForumTopic: {other}")),
+        }
+    }
+
+    pub fn get_message_document_file(&self, chat_id: i64, message_id: i64) -> Result<(i64, String), String> {
+        self.ensure_chat_loaded(chat_id)?;
+        let resp = self.send_and_wait(
+            json!({
+                "@type": "getMessage",
+                "chat_id": chat_id,
+                "message_id": message_id
+            }),
+            15.0,
+        )?;
+        if resp.get("@type").and_then(|v| v.as_str()) != Some("message") {
+            return Err("Mensagem não encontrada na TDLib.".into());
+        }
+        let fid = resp
+            .pointer("/content/document/document/id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let remote = resp
+            .pointer("/content/document/document/remote/id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if fid <= 0 && remote.is_empty() {
+            return Err("Mensagem não contém documento válido.".into());
+        }
+        Ok((fid, remote))
+    }
+
     pub fn is_premium(&self) -> bool {
-        let Ok(guard) = self.ffi.lock() else { return false; };
-        let Some(ffi) = guard.as_ref() else { return false; };
-        ffi.execute_json(&json!({ "@type": "getOption", "name": "is_premium" }))
-            .ok()
-            .and_then(|v| v.get("value").and_then(|b| b.as_bool()))
-            .unwrap_or(false)
+        let opt_prem = {
+            let Ok(guard) = self.ffi.lock() else { return false; };
+            let Some(ffi) = guard.as_ref() else { return false; };
+            ffi.execute_json(&json!({ "@type": "getOption", "name": "is_premium" }))
+                .ok()
+                .and_then(|v| v.get("value").and_then(|b| b.as_bool()))
+        };
+        if let Some(p) = opt_prem {
+            return p;
+        }
+        let is_ready = self.auth_state.lock().map(|s| s.as_str() == "authorizationStateReady").unwrap_or(false);
+        if is_ready {
+            if let Ok(me) = self.send_and_wait(json!({ "@type": "getMe" }), 6.0) {
+                return me.get("is_premium").and_then(|b| b.as_bool()).unwrap_or(false);
+            }
+        }
+        false
     }
 
     pub fn probe(&self) -> TdlibProbe {
@@ -500,8 +682,10 @@ mod tests {
         assert_eq!(p_manual.topic_routing, "MAIN_CHAT");
 
         let req = build_send_document_request(-100123456, Some(77), "/tmp/ch1.cbz", "Cap 1");
-        assert_eq!(req["message_thread_id"], 77);
+        assert_eq!(req["topic_id"]["@type"], "messageTopicForum");
+        assert_eq!(req["topic_id"]["forum_topic_id"], 77);
+        assert!(req.get("message_thread_id").is_none());
         let req_main = build_send_document_request(-100123456, None, "/tmp/ch1.cbz", "Cap 1");
-        assert!(req_main.get("message_thread_id").is_none());
+        assert!(req_main.get("topic_id").is_none());
     }
 }

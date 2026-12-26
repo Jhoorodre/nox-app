@@ -134,31 +134,130 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
+    const backdropCache = new Map<string, HTMLCanvasElement>();
+
+    function getCosmicBackdrop(themeMode: 'obsidian' | 'amoled' | 'light', dither: CanvasPattern | null): HTMLCanvasElement {
+      const cached = backdropCache.get(themeMode);
+      if (cached) return cached;
+      const w = 256;
+      const h = 512;
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const octx = off.getContext('2d');
+      if (!octx) return off;
+
+      const d = themeMode !== 'light';
+      const a = themeMode === 'amoled';
+
+      const baseGrad = octx.createLinearGradient(0, 0, w, h);
+      if (d) {
+        if (a) {
+          baseGrad.addColorStop(0, '#000000');
+          baseGrad.addColorStop(0.5, '#080312');
+          baseGrad.addColorStop(1, '#020005');
+        } else {
+          baseGrad.addColorStop(0, '#080412');
+          baseGrad.addColorStop(0.5, '#100720');
+          baseGrad.addColorStop(1, '#090414');
+        }
+      } else {
+        baseGrad.addColorStop(0, '#FAF8FF');
+        baseGrad.addColorStop(0.5, '#F3ECFF');
+        baseGrad.addColorStop(1, '#FAF8FF');
+      }
+      octx.fillStyle = baseGrad;
+      octx.fillRect(0, 0, w, h);
+
+      const maxDim = h;
+      const minDim = w;
+
+      const gTop = octx.createRadialGradient(w * 0.5, h * 0.04, 0, w * 0.5, h * 0.04, maxDim * 0.56);
+      if (d) {
+        if (a) {
+          gTop.addColorStop(0, 'rgba(88, 28, 135, 0.157)');
+          gTop.addColorStop(0.5, 'rgba(59, 7, 100, 0.078)');
+          gTop.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        } else {
+          gTop.addColorStop(0, 'rgba(124, 58, 237, 0.243)');
+          gTop.addColorStop(0.5, 'rgba(76, 29, 149, 0.110)');
+          gTop.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        }
+      } else {
+        gTop.addColorStop(0, 'rgba(147, 51, 234, 0.078)');
+        gTop.addColorStop(0.5, 'rgba(196, 181, 253, 0.024)');
+        gTop.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      }
+      octx.fillStyle = gTop;
+      octx.fillRect(0, 0, w, h);
+
+      const gRight = octx.createRadialGradient(w * 0.94, h * 0.42, 0, w * 0.94, h * 0.42, minDim * 0.62);
+      if (d) {
+        if (a) {
+          gRight.addColorStop(0, 'rgba(107, 33, 168, 0.133)');
+          gRight.addColorStop(0.5, 'rgba(59, 7, 100, 0.063)');
+          gRight.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        } else {
+          gRight.addColorStop(0, 'rgba(147, 51, 234, 0.212)');
+          gRight.addColorStop(0.5, 'rgba(88, 28, 135, 0.094)');
+          gRight.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        }
+      } else {
+        gRight.addColorStop(0, 'rgba(124, 58, 237, 0.055)');
+        gRight.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      }
+      octx.fillStyle = gRight;
+      octx.fillRect(0, 0, w, h);
+
+      const gBot = octx.createRadialGradient(w * 0.08, h * 0.88, 0, w * 0.08, h * 0.88, minDim * 0.62);
+      if (d) {
+        if (a) {
+          gBot.addColorStop(0, 'rgba(88, 28, 135, 0.133)');
+          gBot.addColorStop(0.5, 'rgba(46, 16, 101, 0.063)');
+          gBot.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        } else {
+          gBot.addColorStop(0, 'rgba(124, 58, 237, 0.196)');
+          gBot.addColorStop(0.5, 'rgba(59, 7, 100, 0.086)');
+          gBot.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        }
+      } else {
+        gBot.addColorStop(0, 'rgba(251, 191, 36, 0.047)');
+        gBot.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      }
+      octx.fillStyle = gBot;
+      octx.fillRect(0, 0, w, h);
+
+      if (d && !a) {
+        const vig = octx.createRadialGradient(w * 0.5, h * 0.45, 0, w * 0.5, h * 0.45, maxDim * 0.78);
+        vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        vig.addColorStop(1, 'rgba(4, 3, 9, 0.376)');
+        octx.fillStyle = vig;
+        octx.fillRect(0, 0, w, h);
+      }
+
+      if (dither) {
+        octx.fillStyle = dither;
+        octx.fillRect(0, 0, w, h);
+      }
+
+      backdropCache.set(themeMode, off);
+      return off;
+    }
+
     const drawFrame = (nowMs: number) => {
       const w = el.clientWidth || window.innerWidth;
       const h = el.clientHeight || window.innerHeight;
       ctx.clearRect(0, 0, w, h);
       if (!isCustom && !STATIC_GRAD[bgStyle]) {
-        if (isDark && isAmoled) {
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(0, 0, w, h);
-        } else {
-          const grad = ctx.createRadialGradient(w * 0.5, h * 0.35, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
-          if (isDark) { grad.addColorStop(0, '#130926'); grad.addColorStop(0.55, '#0b0518'); grad.addColorStop(1, '#07030f'); }
-          else { grad.addColorStop(0, '#FFFFFF'); grad.addColorStop(0.55, '#F5F0FF'); grad.addColorStop(1, '#EDE5FF'); }
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, w, h);
-          if (ditherPat) {
-            ctx.fillStyle = ditherPat;
-            ctx.fillRect(0, 0, w, h);
-          }
-        }
+        const backdrop = getCosmicBackdrop(theme, ditherPat);
+        ctx.drawImage(backdrop, 0, 0, w, h);
       }
       const count = bgStyle === 'NONE' || bgStyle.startsWith('PNG_') ? 0 : Math.max(0, Math.min(90, particleDensity));
       if (count === 0) return;
       const tSec = !useParticles ? 8.5 : (nowMs - startMs) * 0.001;
       const rgb = isDark ? '255,255,255' : '107,33,168';
       const alphaScale = isDark ? 1 : 0.25;
+      let halosDrawn = 0;
       for (let i = 0; i < count; i++) {
         const p = maxParticles[i];
         const y = (((p.sy + tSec * p.spY) % 1.06) - 0.03) * h;
@@ -166,6 +265,13 @@
         if (rawX < 0) rawX += 1;
         const x = rawX * w + Math.sin(tSec * p.ang + p.phase) * p.sway;
         const a = Math.min(1, p.alpha * (0.84 + 0.16 * Math.sin(tSec * p.ang * 1.4 + p.phase)) * alphaScale);
+        if (p.layer === 2 && halosDrawn < 6) {
+          halosDrawn++;
+          ctx.fillStyle = `rgba(${rgb},${(a * 0.18).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(x, y, p.rad * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.fillStyle = `rgba(${rgb},${a.toFixed(3)})`;
         ctx.beginPath();
         ctx.arc(x, y, p.rad, 0, Math.PI * 2);

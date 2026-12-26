@@ -3068,10 +3068,34 @@ fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> R
     send_discord_ipc_if_available(&app_id, &payload)
 }
 
+fn ensure_tdlib_ready_if_session_exists(state: &AppState) -> crate::telegram::TdlibProbe {
+    let mut probe = state.tdlib.probe();
+    if probe.library_loaded && probe.session_db_present && !probe.authenticated {
+        let vault = state.data_root.join("vault");
+        let api_id = state
+            .db
+            .get_setting("tg.apiId")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<String>(&v).ok())
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .filter(|&id| id > 0)
+            .unwrap_or(2040);
+        let api_hash = load_local_secret(&vault, "telegram_api_hash")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "b18441a1ff607e10a989891a5462e627".to_string());
+        let _ = state.tdlib.start_session(api_id, &api_hash);
+        probe = state.tdlib.probe();
+    }
+    probe
+}
+
 #[tauri::command]
 fn telegram_status(state: State<'_, AppState>) -> crate::telegram::TdlibProbe {
     let _ = crate::telegram::load_persisted_state_summary(&state.db);
-    state.tdlib.probe()
+    ensure_tdlib_ready_if_session_exists(&state)
 }
 
 #[tauri::command]
@@ -3109,11 +3133,12 @@ fn telegram_plan_upload(
 
 #[tauri::command]
 fn telegram_cloud_account_limits(state: State<'_, AppState>) -> crate::telegram_cloud::AccountLimitsDto {
-    let probe = state.tdlib.probe();
+    let probe = ensure_tdlib_ready_if_session_exists(&state);
     let is_prem = if probe.authenticated { state.tdlib.is_premium() } else { false };
-    let has_bot = load_local_secret(&state.data_root, "telegram_bot_token")
+    let has_bot = load_local_secret(&state.data_root.join("vault"), "telegram_bot_token")
         .ok()
         .flatten()
+        .or_else(|| load_local_secret(&state.data_root, "telegram_bot_token").ok().flatten())
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
     crate::telegram_cloud::resolve_account_limits(probe.authenticated, is_prem, has_bot)
@@ -3187,11 +3212,12 @@ async fn telegram_cloud_enqueue_upload(
         .await
         .map_err(|e| format!("Arquivo local não encontrado: {e}"))?;
     let total_bytes = file_meta.len();
-    let bot_token = load_local_secret(&state.data_root, "telegram_bot_token")
+    let bot_token = load_local_secret(&state.data_root.join("vault"), "telegram_bot_token")
         .ok()
         .flatten()
+        .or_else(|| load_local_secret(&state.data_root, "telegram_bot_token").ok().flatten())
         .unwrap_or_default();
-    let td_probe = state.tdlib.probe();
+    let td_probe = ensure_tdlib_ready_if_session_exists(&state);
     let is_prem = if td_probe.authenticated { state.tdlib.is_premium() } else { false };
     let limits = resolve_account_limits(td_probe.authenticated, is_prem, !bot_token.trim().is_empty());
     let file_ext = validate_single_file_upload(media, &path, total_bytes, &limits)?;
@@ -3283,19 +3309,30 @@ async fn telegram_cloud_enqueue_upload(
             .ok().flatten()
             .and_then(|v| serde_json::from_str::<String>(&v).ok())
             .unwrap_or_default();
-        if eff_topic_id.is_none() && is_forum && topic_mode != "MANUAL" && !bot_token.trim().is_empty() {
+        if eff_topic_id.is_none() && is_forum && topic_mode != "MANUAL" {
             let desired = if topic_mode == "AUTO_BY_MEDIA" {
                 media.media_topic_name(var_norm == "TRANSLATED").to_string()
             } else {
                 topic_label.clone()
             };
-            if let Ok(Some(created_tid)) = crate::telegram_cloud::create_forum_topic_bot_api(
-                &state.http_client,
-                "https://api.telegram.org",
-                &bot_token,
-                eff_chat,
-                &desired,
-            ).await {
+            let mut created_tid_opt: Option<i64> = None;
+            if !bot_token.trim().is_empty() {
+                if let Ok(Some(tid)) = crate::telegram_cloud::create_forum_topic_bot_api(
+                    &state.http_client,
+                    "https://api.telegram.org",
+                    &bot_token,
+                    eff_chat,
+                    &desired,
+                ).await {
+                    created_tid_opt = Some(tid);
+                }
+            }
+            if created_tid_opt.is_none() && td_probe.authenticated {
+                if let Ok(tid) = state.tdlib.create_forum_topic(eff_chat, &desired) {
+                    created_tid_opt = Some(tid);
+                }
+            }
+            if let Some(created_tid) = created_tid_opt {
                 eff_topic_id = Some(created_tid);
                 let entry = json!({ "topicId": created_tid, "title": desired, "isClosed": false });
                 match known_map.get_mut(&chat_key).and_then(|v| v.as_array_mut()) {
@@ -3332,6 +3369,8 @@ async fn telegram_cloud_enqueue_upload(
         )
         .await
     } else if td_probe.authenticated {
+        // Ensure supergroup/forum chat is loaded in TDLib before dispatching sendMessage.
+        state.tdlib.ensure_chat_loaded(eff_chat)?;
         // Dispatch single local file directly via TDLib inputFileLocal (zero RAM load, zero splitting).
         let req = crate::telegram::build_send_document_request(
             eff_chat,
@@ -3339,13 +3378,42 @@ async fn telegram_cloud_enqueue_upload(
             &local_path,
             &caption,
         );
-        state.tdlib.send(req)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let init_msg = state.tdlib.send_and_wait(req, 30.0)?;
+        let old_msg_id = init_msg.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let init_type = init_msg.get("@type").and_then(|v| v.as_str()).unwrap_or("");
+        if init_type == "error" {
+            let em = init_msg.get("message").and_then(|v| v.as_str()).unwrap_or("falha TDLib");
+            return Err(format!("Falha TDLib: {em}"));
+        }
         let mut msg_id = 0i64;
         let mut remote_fid = String::new();
         let mut remote_size = 0u64;
-        loop {
+        if init_type == "message" && init_msg.get("sending_state").map(|v| v.is_null()).unwrap_or(true) {
+            msg_id = old_msg_id;
+            remote_fid = init_msg
+                .pointer("/content/document/document/remote/id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            remote_size = init_msg
+                .pointer("/content/document/document/size")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+        }
+        let timeout_secs = (total_bytes / (64 * 1024)).max(900).min(5400);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+        let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        while msg_id == 0 {
+            tokio::task::yield_now().await;
             if cancel_flag.load(Ordering::SeqCst) {
+                if old_msg_id > 0 {
+                    let _ = state.tdlib.send(json!({
+                        "@type": "deleteMessages",
+                        "chat_id": eff_chat,
+                        "message_ids": [old_msg_id],
+                        "revoke": true
+                    }));
+                }
                 break;
             }
             if std::time::Instant::now() >= deadline {
@@ -3356,32 +3424,48 @@ async fn telegram_cloud_enqueue_upload(
                     "updateFile" => {
                         if let Some(up) = ev.pointer("/file/remote/uploaded_size").and_then(|v| v.as_u64()) {
                             job.progress_bytes = up.min(total_bytes);
-                            job.updated_at = chrono::Utc::now().to_rfc3339();
-                            let _ = app.emit("telegram-cloud-progress", &job);
+                            if last_emit.elapsed() >= std::time::Duration::from_millis(400) || up >= total_bytes {
+                                last_emit = std::time::Instant::now();
+                                job.updated_at = chrono::Utc::now().to_rfc3339();
+                                let _ = app.emit("telegram-cloud-progress", &job);
+                            }
                         }
                     }
                     "updateMessageSendSucceeded" => {
-                        msg_id = ev.pointer("/message/id").and_then(|v| v.as_i64()).unwrap_or(0);
-                        remote_fid = ev
-                            .pointer("/message/content/document/document/remote/id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        remote_size = ev
-                            .pointer("/message/content/document/document/size")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        break;
+                        let ev_old = ev.get("old_message_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let ev_chat = ev.pointer("/message/chat_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if (old_msg_id > 0 && ev_old == old_msg_id) || (old_msg_id == 0 && ev_chat == eff_chat) {
+                            msg_id = ev.pointer("/message/id").and_then(|v| v.as_i64()).unwrap_or(0);
+                            remote_fid = ev
+                                .pointer("/message/content/document/document/remote/id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let sz = ev
+                                .pointer("/message/content/document/document/size")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let exp_sz = ev
+                                .pointer("/message/content/document/document/expected_size")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            remote_size = sz.max(exp_sz);
+                            break;
+                        }
                     }
                     "updateMessageSendFailed" => {
-                        let em = ev.get("error_message").and_then(|v| v.as_str()).unwrap_or("falha TDLib");
-                        state.tg_cloud_rt.finish(&job_id);
-                        job.status = "FAILED".into();
-                        job.error_msg = em.to_string();
-                        job.updated_at = chrono::Utc::now().to_rfc3339();
-                        let _ = state.db.upsert_tg_cloud_job(&job);
-                        let _ = app.emit("telegram-cloud-progress", &job);
-                        return Err(format!("Falha TDLib: {em}"));
+                        let ev_old = ev.get("old_message_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let ev_chat = ev.pointer("/message/chat_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if (old_msg_id > 0 && ev_old == old_msg_id) || (old_msg_id == 0 && ev_chat == eff_chat) {
+                            let em = ev.get("error_message").and_then(|v| v.as_str()).unwrap_or("falha TDLib");
+                            state.tg_cloud_rt.finish(&job_id);
+                            job.status = "FAILED".into();
+                            job.error_msg = em.to_string();
+                            job.updated_at = chrono::Utc::now().to_rfc3339();
+                            let _ = state.db.upsert_tg_cloud_job(&job);
+                            let _ = app.emit("telegram-cloud-progress", &job);
+                            return Err(format!("Falha TDLib: {em}"));
+                        }
                     }
                     _ => {}
                 }
@@ -3471,57 +3555,69 @@ async fn telegram_cloud_restore_item(
     let safe_file: String = item.file_name.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
     let dest = dl_root.join(sub).join("telegram-cloud").join(safe_work).join(safe_file);
 
-    let bot_token = load_local_secret(&state.data_root, "telegram_bot_token")
+    let bot_token = load_local_secret(&state.data_root.join("vault"), "telegram_bot_token")
         .ok()
         .flatten()
+        .or_else(|| load_local_secret(&state.data_root, "telegram_bot_token").ok().flatten())
         .unwrap_or_default();
-    let td_probe = state.tdlib.probe();
-    if td_probe.authenticated && !item.remote_file_id.trim().is_empty() {
+    let td_probe = ensure_tdlib_ready_if_session_exists(&state);
+    if td_probe.authenticated && (!item.remote_file_id.trim().is_empty() || (item.chat_id != 0 && item.message_id > 0)) {
         // Real TDLib restore (supports >20 MB up to 2 GB / 4 GB Premium single files, zero RAM load).
-        state.tdlib.send(json!({
-            "@type": "getRemoteFile",
-            "remote_file_id": item.remote_file_id,
-            "file_type": { "@type": "fileTypeDocument" }
-        }))?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
-        let mut local_dl_path = String::new();
         let mut requested_dl_id: Option<i64> = None;
-        while std::time::Instant::now() < deadline {
-            if let Some(ev) = state.tdlib.poll(0.25) {
-                match ev.get("@type").and_then(|v| v.as_str()).unwrap_or("") {
-                    "file" => {
-                        if requested_dl_id.is_none() {
-                            if let Some(fid) = ev.get("id").and_then(|v| v.as_i64()) {
-                                requested_dl_id = Some(fid);
-                                let _ = state.tdlib.send(json!({
-                                    "@type": "downloadFile",
-                                    "file_id": fid,
-                                    "priority": 32,
-                                    "offset": 0,
-                                    "limit": 0,
-                                    "synchronous": false
-                                }));
-                            }
+        let mut local_dl_path = String::new();
+        if !item.remote_file_id.trim().is_empty() {
+            if let Ok(rf) = state.tdlib.send_and_wait(
+                json!({
+                    "@type": "getRemoteFile",
+                    "remote_file_id": item.remote_file_id,
+                    "file_type": { "@type": "fileTypeDocument" }
+                }),
+                15.0,
+            ) {
+                if rf.get("@type").and_then(|v| v.as_str()) == Some("file") {
+                    if let Some(fid) = rf.get("id").and_then(|v| v.as_i64()).filter(|&id| id > 0) {
+                        requested_dl_id = Some(fid);
+                        if rf.pointer("/local/is_downloading_completed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            local_dl_path = rf.pointer("/local/path").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         }
-                        if ev.pointer("/local/is_downloading_completed").and_then(|v| v.as_bool()).unwrap_or(false) {
-                            if let Some(lp) = ev.pointer("/local/path").and_then(|v| v.as_str()) {
+                    }
+                }
+            }
+        }
+        // Cross-platform fallback via getMessage(chat_id, message_id)
+        if requested_dl_id.is_none() && item.chat_id != 0 && item.message_id > 0 {
+            if let Ok((fid, _)) = state.tdlib.get_message_document_file(item.chat_id, item.message_id) {
+                if fid > 0 {
+                    requested_dl_id = Some(fid);
+                }
+            }
+        }
+        let fid = requested_dl_id.ok_or_else(|| "Não foi possível resolver o arquivo remoto via TDLib.".to_string())?;
+        if local_dl_path.is_empty() {
+            let _ = state.tdlib.send(json!({
+                "@type": "downloadFile",
+                "file_id": fid,
+                "priority": 32,
+                "offset": 0,
+                "limit": 0,
+                "synchronous": false
+            }));
+            let timeout_secs = (item.size_bytes / (64 * 1024)).max(900).min(5400);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+            while std::time::Instant::now() < deadline {
+                tokio::task::yield_now().await;
+                if let Some(ev) = state.tdlib.poll(0.25) {
+                    if ev.get("@type").and_then(|v| v.as_str()) == Some("updateFile") {
+                        let ev_fid = ev.pointer("/file/id").and_then(|v| v.as_i64());
+                        if ev_fid == Some(fid)
+                            && ev.pointer("/file/local/is_downloading_completed").and_then(|v| v.as_bool()).unwrap_or(false)
+                        {
+                            if let Some(lp) = ev.pointer("/file/local/path").and_then(|v| v.as_str()) {
                                 local_dl_path = lp.to_string();
                                 break;
                             }
                         }
                     }
-                    "updateFile" => {
-                        let ev_fid = ev.pointer("/file/id").and_then(|v| v.as_i64());
-                        if requested_dl_id.is_none() || ev_fid == requested_dl_id {
-                            if ev.pointer("/file/local/is_downloading_completed").and_then(|v| v.as_bool()).unwrap_or(false) {
-                                if let Some(lp) = ev.pointer("/file/local/path").and_then(|v| v.as_str()) {
-                                    local_dl_path = lp.to_string();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
                 }
             }
         }

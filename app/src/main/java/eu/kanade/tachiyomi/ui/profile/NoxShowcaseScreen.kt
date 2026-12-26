@@ -89,6 +89,10 @@ import coil3.request.crossfade
 import eu.kanade.domain.gamification.AchievementCategory
 import eu.kanade.domain.gamification.AchievementDef
 import eu.kanade.domain.gamification.NoxGamificationManager
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.domain.ui.model.AppBackgroundStyle
+import eu.kanade.presentation.theme.background.LocalNoxBackgroundActive
+import eu.kanade.presentation.theme.background.NoxAppBackground
 import eu.kanade.presentation.more.profile.LocalProfileClock
 import eu.kanade.presentation.more.profile.aura
 import eu.kanade.presentation.more.profile.avatarRing
@@ -243,10 +247,21 @@ class NoxShowcaseScreen : Screen() {
         val exportSuccessMsg = stringResource(MR.strings.showcase_export_success)
         val exportErrorMsg = stringResource(MR.strings.showcase_export_error)
         val shareTitle = stringResource(MR.strings.showcase_share)
+        val uiPreferences = remember { Injekt.get<UiPreferences>() }
+        val showcaseBgStyle by with(uiPreferences.appBackgroundStyle) {
+            changes().collectAsState(initial = get())
+        }
+        val showcaseBgActive = LocalNoxBackgroundActive.current || showcaseBgStyle != AppBackgroundStyle.NONE
 
+        CompositionLocalProvider(LocalNoxBackgroundActive provides showcaseBgActive) {
+            NoxAppBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            containerColor = if (showcaseBgActive) Color.Transparent else MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
+                    colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+                        containerColor = if (showcaseBgActive) Color.Transparent else MaterialTheme.colorScheme.surface,
+                    ),
                     title = { Text(stringResource(MR.strings.label_showcase)) },
                     navigationIcon = {
                         IconButton(onClick = { navigator.pop() }) {
@@ -1274,6 +1289,8 @@ class NoxShowcaseScreen : Screen() {
                     }
                 },
             )
+        }
+            }
         }
     }
 }

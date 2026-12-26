@@ -136,7 +136,7 @@
   let perfReduceMotion = $state(false);
   let perfPauseMinimized = $state(true);
   let perfPreloadPages = $state(4);
-  let glassEnabled = $state(true);
+  let glassEnabled = $state(false);
   let ambientEffect = $state(0);
   let ambientIntensity = $state(2);
   let profileEffects = $state(true);

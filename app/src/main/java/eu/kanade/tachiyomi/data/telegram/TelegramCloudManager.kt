@@ -2007,6 +2007,21 @@ class TelegramCloudManager(
                 }
             }
         }
+        // TDLib user session fallback (or primary when bot token is empty) for automatic forum topic creation.
+        val sharedExt = runCatching { Injekt.get<TelegramExtensionManager>() }.getOrNull()
+        if (sharedExt != null && sharedExt.ensureReadyIfSessionExists()) {
+            val createdTid = sharedExt.createForumTopicForCloud(base.chatId, desiredTitle).getOrNull()
+            if (createdTid != null && createdTid > 0L) {
+                TelegramCloudDestination.recordKnownTopic(
+                    preferences = preferences,
+                    chatId = chatStr,
+                    topicId = createdTid,
+                    title = desiredTitle,
+                    isClosed = false,
+                )
+                return base.copy(topicId = createdTid, topicTitle = desiredTitle)
+            }
+        }
         // Auto-organization on a forum MUST NOT silently dump chapters into General if no valid topic resolved.
         logcat(LogPriority.WARN) {
             "Organização automática em fórum não resolveu tópico para '${manga.title}'; envio suspenso sem fallback para Geral."
@@ -3651,14 +3666,20 @@ class TelegramCloudManager(
     ) {
         withContext(Dispatchers.IO) {
             if ((!manualOverride && !preferences.enableTelegramCloud.get()) || txtFile.length() == 0L) return@withContext
-            if (tdClient == null) initializeTdlib()
 
-            val ready = withTimeoutOrNull(10000) {
-                isAuthReady.first { it }
-                true
-            } ?: false
+            val sharedExtManager = runCatching { Injekt.get<TelegramExtensionManager>() }.getOrNull()
+            val sharedReady = sharedExtManager?.ensureReadyIfSessionExists() == true
+            val ownReady = if (!sharedReady) {
+                if (tdClient == null) initializeTdlib()
+                withTimeoutOrNull(10000) {
+                    isAuthReady.first { it }
+                    true
+                } ?: false
+            } else {
+                false
+            }
 
-            if (!ready) {
+            if (!sharedReady && !ownReady) {
                 showNotification("Nuvem Telegram", "Novel salva no aparelho. Verifique a conexão com o Telegram.", autoDismiss = true)
                 return@withContext
             }
@@ -3668,6 +3689,7 @@ class TelegramCloudManager(
                 isNovel = true,
                 isTranslated = isTranslated,
                 overrideTopicId = overrideTopicId,
+                mediaType = TelegramCloudMediaType.NOVEL,
             )
             if (destination == null) {
                 showNotification("Nuvem Telegram", "Novel salva no aparelho. Configure o destino no Telegram.", autoDismiss = true)
@@ -3681,11 +3703,12 @@ class TelegramCloudManager(
                 var dispatched = false
                 try {
                     val suffix = if (isTranslated) " [Traduzido]" else ""
+                    val ext = txtFile.extension.ifBlank { "txt" }.lowercase()
                     val cleanFilename = buildSuffixedCleanFilename(
                         originalName = txtFile.name,
                         mangaTitle = manga.title,
                         chapterName = chapter.name,
-                        fallbackExtension = txtFile.extension.ifBlank { "txt" },
+                        fallbackExtension = ext,
                         suffix = suffix,
                     )
                     val uploadFile = if (txtFile.name == cleanFilename) {
@@ -3698,10 +3721,63 @@ class TelegramCloudManager(
                     }
 
                     val textCaption = buildUploadCaption(manga.title, chapter.name + suffix)
-                    val caption = TdApi.FormattedText(textCaption, emptyArray())
-
                     val coverCache = Injekt.get<eu.kanade.tachiyomi.data.cache.CoverCache>()
                     val coverFile = coverCache.getCoverFile(manga.thumbnailUrl)
+                    val sha = computeFileSha256Streaming(uploadFile)
+
+                    if (sharedReady && sharedExtManager != null) {
+                        showNotification("Nuvem Telegram", "Enviando Novel: ${manga.title}...", progress = 0, max = 100, ongoing = true)
+                        val tdRes = sharedExtManager.sendDocumentForCloud(
+                            chatId = targetChatId,
+                            topicId = targetTopicId,
+                            file = uploadFile,
+                            cleanFilename = cleanFilename,
+                            caption = textCaption,
+                            coverFile = coverFile,
+                        )
+                        if (tdRes.isSuccess) {
+                            val sent = tdRes.getOrThrow()
+                            val docSize = sent.sizeBytes.takeIf { it > 0L } ?: uploadFile.length()
+                            registerInIndex(
+                                mangaTitle = manga.title,
+                                description = manga.description ?: "",
+                                coverUrl = manga.thumbnailUrl ?: "",
+                                chapterName = if (isTranslated) "${chapter.name} [Traduzido]" else chapter.name,
+                                messageId = sent.messageId,
+                                fileId = sent.fileId,
+                                remoteFileId = sent.remoteFileId,
+                                isNovel = true,
+                                chatId = sent.chatId,
+                                mediaType = "NOVEL",
+                                fileName = cleanFilename,
+                                fileExt = ext,
+                                fileSizeBytes = docSize,
+                                sha256 = sha,
+                                isTranslated = isTranslated,
+                                topicId = targetTopicId ?: 0L,
+                            )
+                            val verified = sent.messageId > 0L && docSize == uploadFile.length() && sha.isNotBlank()
+                            if (canSafelyDeleteMediaLocal(
+                                    userOptIn = allowDeleteLocal && preferences.deleteLocalAfterUpload.get(),
+                                    uploadCompleted = true,
+                                    remoteConfirmed = sent.messageId > 0L,
+                                    integrityVerified = verified,
+                                    translationPending = false,
+                                )
+                            ) {
+                                runCatching { txtFile.delete() }
+                                runCatching { onVerifiedDeleteExtraFile?.delete() }
+                            }
+                            showNotification("Nuvem Telegram", "Novel enviada: ${manga.title} - ${chapter.name}$suffix", autoDismiss = true)
+                        } else {
+                            val safeMsg = redactSecrets(tdRes.exceptionOrNull()?.message)
+                            logcat(LogPriority.ERROR) { "Erro ao enviar novel via TDLib compartilhada: $safeMsg" }
+                            showNotification("Nuvem Telegram", "Falha ao enviar novel: $safeMsg", autoDismiss = true)
+                        }
+                        return@withLock
+                    }
+
+                    val caption = TdApi.FormattedText(textCaption, emptyArray())
                     val thumbnail = if (coverFile != null && coverFile.exists()) {
                         TdApi.InputThumbnail(TdApi.InputFileLocal(coverFile.absolutePath), 0, 0)
                     } else null
@@ -3723,12 +3799,17 @@ class TelegramCloudManager(
                                     chapter = chapter,
                                     tempFile = stagedNovelFile,
                                     isNovel = true,
+                                    expectedSha256 = sha,
                                     topicId = targetTopicId,
                                     allowDeleteLocal = allowDeleteLocal,
                                     isTranslated = isTranslated,
                                     onVerifiedDeleteExtraFile = onVerifiedDeleteExtraFile,
                                     chatId = result.chatId,
                                     topicTitle = destination.topicTitle.orEmpty(),
+                                    mediaType = "NOVEL",
+                                    fileName = cleanFilename,
+                                    fileExt = ext,
+                                    fileSizeBytes = uploadFile.length(),
                                 )
                             } else {
                                 cleanupStagedFile(stagedNovelFile)
@@ -3747,6 +3828,13 @@ class TelegramCloudManager(
                                     remoteFileId = remoteId,
                                     isNovel = true,
                                     chatId = result.chatId,
+                                    mediaType = "NOVEL",
+                                    fileName = cleanFilename,
+                                    fileExt = ext,
+                                    fileSizeBytes = uploadFile.length(),
+                                    sha256 = sha,
+                                    isTranslated = isTranslated,
+                                    topicId = targetTopicId ?: 0L,
                                 )
                             }
                         } else if (result is TdApi.Error) {
@@ -3816,9 +3904,12 @@ class TelegramCloudManager(
             mediaType = TelegramCloudMediaType.ANIME,
         ) ?: return@withContext false
         val botTok = normalizedBotToken()
+        val sharedExtManager = runCatching { Injekt.get<TelegramExtensionManager>() }.getOrNull()
+        val sharedReady = sharedExtManager?.ensureReadyIfSessionExists() == true
         val ownReady = tdClient != null && isAuthReady.value
+        val isPrem = if (sharedReady) sharedExtManager?.isUserAccountPremium() == true else false
         val maxBytes = when {
-            ownReady -> TDLIB_STANDARD_MAX_BYTES
+            sharedReady || ownReady -> if (isPrem) TDLIB_PREMIUM_MAX_BYTES else TDLIB_STANDARD_MAX_BYTES
             botTok.isNotBlank() -> BOT_API_MAX_GETFILE_BYTES
             else -> 0L
         }
@@ -3841,7 +3932,50 @@ class TelegramCloudManager(
             val topicTitle = dest.topicTitle?.takeIf { it.isNotBlank() }
                 ?: TelegramCloudDestination.workTopicTitle(TelegramCloudMediaType.ANIME, animeTitle)
             val caption = "$ANIME_TAG\n🎬 Anime: ${animeTitle.trim()}\n🎞 Episódio: ${episodeName.trim()}\nTópico: $topicTitle"
-            if (ownReady) {
+            if (sharedReady && sharedExtManager != null) {
+                val tdRes = sharedExtManager.sendDocumentForCloud(
+                    chatId = dest.chatId,
+                    topicId = dest.topicId,
+                    file = localFile,
+                    cleanFilename = fname,
+                    caption = caption,
+                    coverFile = null,
+                )
+                if (tdRes.isSuccess) {
+                    val sent = tdRes.getOrThrow()
+                    val docSize = sent.sizeBytes.takeIf { it > 0L } ?: size
+                    registerInIndex(
+                        mangaTitle = animeTitle,
+                        description = "",
+                        coverUrl = "",
+                        chapterName = episodeName,
+                        messageId = sent.messageId,
+                        fileId = sent.fileId,
+                        remoteFileId = sent.remoteFileId,
+                        isNovel = false,
+                        chatId = sent.chatId,
+                        mediaType = "ANIME",
+                        fileName = fname,
+                        fileExt = ext,
+                        fileSizeBytes = docSize,
+                        sha256 = sha,
+                        isTranslated = false,
+                        topicId = dest.topicId ?: 0L,
+                    )
+                    if (canSafelyDeleteMediaLocal(
+                            userOptIn = preferences.deleteLocalAfterUpload.get(),
+                            uploadCompleted = true,
+                            remoteConfirmed = sent.messageId > 0L,
+                            integrityVerified = docSize == size && sha.isNotEmpty(),
+                            translationPending = false,
+                        )
+                    ) {
+                        runCatching { videoUniFile.delete() }
+                    }
+                    return@withContext true
+                }
+                return@withContext false
+            } else if (ownReady) {
                 val client = tdClient ?: return@withContext false
                 val tdTopic = dest.topicId?.takeIf { it > 0L }?.let { TdApi.MessageTopicForum(it.toInt()) }
                 val syntheticChapter = Chapter.create().copy(name = episodeName)
@@ -3959,7 +4093,24 @@ class TelegramCloudManager(
         val targetChatId = indexedItem.chatId.takeIf { it != 0L }
             ?: preferences.chatIdForMedia("ANIME").toLongOrNull()
             ?: return@withContext false
-        val downloadedPath = downloadChapterFile(animeTitle, indexedItem, targetChatId) ?: return@withContext false
+        val sharedExt = runCatching { Injekt.get<TelegramExtensionManager>() }.getOrNull()
+        var downloadedPath: String? = null
+        if (sharedExt != null && sharedExt.ensureReadyIfSessionExists()) {
+            var f = sharedExt.downloadFileForCloud(indexedItem.fileId, indexedItem.remoteFileId)
+            if (f == null && indexedItem.messageId > 0L) {
+                val pair = sharedExt.getMessageDocumentForCloud(targetChatId, indexedItem.messageId)
+                if (pair != null) {
+                    f = sharedExt.downloadFileForCloud(pair.first, pair.second)
+                }
+            }
+            if (f != null && f.exists() && f.length() > 0L) {
+                downloadedPath = f.absolutePath
+            }
+        }
+        if (downloadedPath == null) {
+            downloadedPath = downloadChapterFile(animeTitle, indexedItem, targetChatId)
+        }
+        downloadedPath ?: return@withContext false
         val src = File(downloadedPath)
         if (!src.isFile || src.length() == 0L) return@withContext false
         if (indexedItem.fileSizeBytes > 0L && src.length() != indexedItem.fileSizeBytes) {
@@ -3987,30 +4138,55 @@ class TelegramCloudManager(
     suspend fun restoreNovelChapter(mangaTitle: String, chapterName: String, localTargetFile: File): Boolean {
         if (!preferences.enableTelegramCloud.get()) return false
         return withContext(Dispatchers.IO) {
-            if (tdClient == null) initializeTdlib()
-            val ready = withTimeoutOrNull(10000) { isAuthReady.first { it }; true } ?: false
-            if (!ready) return@withContext false
-
-            val chatIdString = preferences.chatId.get()
-            val targetChatId = chatIdString.toLongOrNull() ?: return@withContext false
+            val sharedExt = runCatching { Injekt.get<TelegramExtensionManager>() }.getOrNull()
+            val sharedReady = sharedExt?.ensureReadyIfSessionExists() == true
+            val chatIdString = preferences.chatIdForMedia("NOVEL").ifBlank { preferences.chatId.get() }
+            val fallbackChatId = chatIdString.toLongOrNull()
 
             // 1. Tenta localizar instantaneamente via índice local em cache
             val indexedChapter = getCloudIndex()
-                .firstOrNull { it.title.equals(mangaTitle, ignoreCase = true) }
+                .firstOrNull {
+                    it.title.equals(mangaTitle, ignoreCase = true) &&
+                        (it.isNovel || it.mediaType.equals("NOVEL", ignoreCase = true))
+                }
                 ?.chapters
                 ?.firstOrNull { it.name.equals(chapterName, ignoreCase = true) }
 
-            if (indexedChapter != null && (indexedChapter.fileId != 0 || indexedChapter.remoteFileId.isNotBlank())) {
-                val indexedPath = downloadFileFromTelegram(indexedChapter.fileId, indexedChapter.remoteFileId)
+            if (indexedChapter != null) {
+                val effChat = indexedChapter.chatId.takeIf { it != 0L } ?: fallbackChatId ?: 0L
+                var resolvedFile: File? = null
+                if (sharedReady && sharedExt != null) {
+                    resolvedFile = sharedExt.downloadFileForCloud(indexedChapter.fileId, indexedChapter.remoteFileId)
+                    if (resolvedFile == null && effChat != 0L && indexedChapter.messageId > 0L) {
+                        val pair = sharedExt.getMessageDocumentForCloud(effChat, indexedChapter.messageId)
+                        if (pair != null) {
+                            resolvedFile = sharedExt.downloadFileForCloud(pair.first, pair.second)
+                        }
+                    }
+                }
+                val indexedPath = resolvedFile?.absolutePath ?: downloadFileFromTelegram(indexedChapter.fileId, indexedChapter.remoteFileId)
                 if (indexedPath != null) {
                     val sFile = File(indexedPath)
-                    if (sFile.exists()) {
-                        sFile.copyTo(localTargetFile, overwrite = true)
+                    if (sFile.exists() && sFile.length() > 0L) {
+                        val sizeOk = indexedChapter.fileSizeBytes <= 0L || sFile.length() == indexedChapter.fileSizeBytes
+                        val shaOk = indexedChapter.sha256.isBlank() ||
+                            computeFileSha256Streaming(sFile).equals(indexedChapter.sha256, ignoreCase = true)
+                        if (sizeOk && shaOk) {
+                            localTargetFile.parentFile?.mkdirs()
+                            sFile.copyTo(localTargetFile, overwrite = true)
+                            releaseDownloadedFile(indexedPath, indexedChapter.fileId)
+                            return@withContext true
+                        }
                         releaseDownloadedFile(indexedPath, indexedChapter.fileId)
-                        return@withContext true
+                        return@withContext false
                     }
                 }
             }
+
+            val targetChatId = fallbackChatId ?: return@withContext false
+            if (tdClient == null) initializeTdlib()
+            val ready = withTimeoutOrNull(10000) { isAuthReady.first { it }; true } ?: false
+            if (!ready) return@withContext false
 
             // 2. Fallback: escaneia o histórico recente do canal se não estiver no índice
             var fromMessageId = 0L

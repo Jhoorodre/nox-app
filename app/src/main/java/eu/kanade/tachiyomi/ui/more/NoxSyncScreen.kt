@@ -32,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,8 +51,10 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.gamification.NoxGamificationManager
 import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.domain.ui.model.AppBackgroundStyle
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.theme.background.LocalNoxBackgroundActive
+import eu.kanade.presentation.theme.background.NoxAppBackground
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.sync.BilateralSyncOutcome
 import eu.kanade.tachiyomi.data.sync.CategoryRecordDto
@@ -184,7 +187,12 @@ class NoxSyncScreen : Screen() {
         val navigator = LocalNavigator.currentOrThrow
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
-        val bgActive = LocalNoxBackgroundActive.current
+        val uiPreferences = remember { Injekt.get<UiPreferences>() }
+        val parentBgActive = LocalNoxBackgroundActive.current
+        val backgroundStyle by with(uiPreferences.appBackgroundStyle) {
+            changes().collectAsState(initial = get())
+        }
+        val isBackgroundActive = parentBgActive || backgroundStyle != AppBackgroundStyle.NONE
 
         val store = remember { NoxSyncStore(context) }
         val getFavorites = remember { Injekt.get<GetFavorites>() }
@@ -205,7 +213,6 @@ class NoxSyncScreen : Screen() {
         val extensionManager = remember { Injekt.get<ExtensionManager>() }
         val novelExtensionManager = remember { Injekt.get<NovelExtensionManager>() }
         val sourceManager = remember { Injekt.get<SourceManager>() }
-        val uiPreferences = remember { Injekt.get<UiPreferences>() }
         val readerPreferences = remember { Injekt.get<ReaderPreferences>() }
         val playerPreferences = remember { Injekt.get<PlayerPreferences>() }
         val translationPreferences = remember { Injekt.get<TranslationPreferences>() }
@@ -900,6 +907,9 @@ class NoxSyncScreen : Screen() {
             NoxSyncUiStatus.ERROR -> lastError ?: stringResource(MR.strings.nox_sync_status_error)
         }
 
+        val bgActive = isBackgroundActive
+        CompositionLocalProvider(LocalNoxBackgroundActive provides isBackgroundActive) {
+            NoxAppBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = if (bgActive) Color.Transparent else MaterialTheme.colorScheme.background,
             topBar = {
@@ -1203,6 +1213,8 @@ class NoxSyncScreen : Screen() {
                     }
                 },
             )
+        }
+            }
         }
     }
 }

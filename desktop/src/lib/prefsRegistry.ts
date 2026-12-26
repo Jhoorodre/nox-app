@@ -6258,7 +6258,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "categoria": "UiPreferences",
     "androidKey": "glass_enabled",
     "androidFn": "glassEnabled",
-    "defaultValue": "true",
+    "defaultValue": "false",
     "desktopKey": "ui.glassEnabled",
     "uiRef": "ui.glassEnabled@src/components/settings/SettingsAppearance.svelte",
     "runtimeRef": "ui.glassEnabled@src/App.svelte; ui.glassEnabled@src-tauri/src/sync_service.rs",

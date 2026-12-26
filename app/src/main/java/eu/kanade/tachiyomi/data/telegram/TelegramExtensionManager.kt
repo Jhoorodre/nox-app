@@ -1207,6 +1207,42 @@ class TelegramExtensionManager(
         res is TdApi.Ok
     }
 
+    @Volatile
+    private var cachedIsPremium: Boolean? = null
+
+    suspend fun isUserAccountPremium(): Boolean = withContext(Dispatchers.IO) {
+        cachedIsPremium?.let { return@withContext it }
+        if (!ensureReadyIfSessionExists()) return@withContext false
+        val me = sendTdObject(TdApi.GetMe()) as? TdApi.User ?: return@withContext false
+        me.isPremium.also { cachedIsPremium = it }
+    }
+
+    suspend fun createForumTopicForCloud(chatId: Long, name: String): Result<Long> = withContext(Dispatchers.IO) {
+        if (!ensureReadyIfSessionExists()) {
+            return@withContext Result.failure(IllegalStateException("NEEDS_USER_AUTH"))
+        }
+        val cleanName = name.trim().take(128)
+        if (cleanName.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("EMPTY_TOPIC_NAME"))
+        }
+        val chat = resolveChatForCloud(chatId).getOrElse { return@withContext Result.failure(it) }
+        val res = sendTdObject(TdApi.CreateForumTopic(chat.id, cleanName, false, null))
+        when (res) {
+            is TdApi.ForumTopicInfo -> Result.success(res.forumTopicId.toLong())
+            is TdApi.Error -> Result.failure(Exception("${res.code}:${res.message}"))
+            else -> Result.failure(Exception("Unexpected TDLib CreateForumTopic response"))
+        }
+    }
+
+    suspend fun getMessageDocumentForCloud(chatId: Long, messageId: Long): Pair<Int, String>? = withContext(Dispatchers.IO) {
+        if (!ensureReadyIfSessionExists()) return@withContext null
+        if (chatId == 0L || messageId == 0L) return@withContext null
+        val chat = resolveChatForCloud(chatId).getOrNull() ?: return@withContext null
+        val msg = sendTdObject(TdApi.GetMessage(chat.id, messageId)) as? TdApi.Message ?: return@withContext null
+        val doc = (msg.content as? TdApi.MessageDocument)?.document?.document ?: return@withContext null
+        doc.id to doc.remote.id.orEmpty()
+    }
+
     /**
      * Read-only forum topic discovery for Telegram Cloud using the active user TDLib session
      * when already authenticated. Bots cannot execute `GetForumTopics` on Telegram MTProto.

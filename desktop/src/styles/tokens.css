@@ -230,6 +230,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   overflow: hidden;
   color: var(--text);
   background: var(--bg);
+  isolation: isolate;
+}
+.app > .main-col {
+  background: transparent;
 }
 
 /* === Adaptive Navigation Rail (matches Android tablet/desktop rail) === */

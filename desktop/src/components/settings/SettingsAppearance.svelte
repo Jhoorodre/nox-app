@@ -81,7 +81,7 @@
   let panoramaCover = $state(false);
   let groupUpdates = $state(true);
   let pureAmoled = $state(true);
-  let glassEnabled = $state(true);
+  let glassEnabled = $state(false);
   let profileEffects = $state(true);
   let ambientEffect = $state(0);
   let ambientIntensity = $state(2);
@@ -380,6 +380,12 @@
     save('ui.pureAmoled', true);
     bgAnimEnabled = true;
     save('ui.backgroundAnimationsEnabled', true);
+    glassEnabled = false;
+    save('ui.glassEnabled', false);
+    ambientEffect = 0;
+    save('ui.ambientEffect', 0);
+    ambientIntensity = 2;
+    save('ui.ambientIntensity', 2);
     await removeCustomBg();
   }
 </script>
