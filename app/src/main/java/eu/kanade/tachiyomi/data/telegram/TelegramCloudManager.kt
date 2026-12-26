@@ -2634,7 +2634,7 @@ class TelegramCloudManager(
                         null
                     }
                     val inputFile = TdApi.InputFileLocal(fileToUpload.absolutePath)
-                    val document = TdApi.InputMessageDocument(inputFile, thumbnail, false, caption)
+                    val document = TdApi.InputMessageDocument(inputFile, thumbnail, true, caption)
                     val tdTopic = targetTopicId?.let { TdApi.MessageTopicForum(it.toInt()) }
                     val sendMessageRequest = TdApi.SendMessage(targetChatId, tdTopic, null, null, null, document)
 
@@ -3783,7 +3783,7 @@ class TelegramCloudManager(
                     } else null
 
                     val inputFile = TdApi.InputFileLocal(uploadFile.absolutePath)
-                    val document = TdApi.InputMessageDocument(inputFile, thumbnail, false, caption)
+                    val document = TdApi.InputMessageDocument(inputFile, thumbnail, true, caption)
                     val tdTopic = targetTopicId?.let { TdApi.MessageTopicForum(it.toInt()) }
                     val sendMessageRequest = TdApi.SendMessage(targetChatId, tdTopic, null, null, null, document)
 

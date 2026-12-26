@@ -673,6 +673,7 @@ class TelegramExtensionManager(
                 val key = update.message.chatId to update.oldMessageId
                 pendingCloudUploads.remove(key)?.let { deferred ->
                     val doc = (update.message.content as? TdApi.MessageDocument)?.document?.document
+                        ?: (update.message.content as? TdApi.MessageVideo)?.video?.video
                     deferred.complete(
                         Result.success(
                             CloudTdUploadResult(
@@ -1060,7 +1061,7 @@ class TelegramExtensionManager(
             val doc = TdApi.InputMessageDocument(
                 inputFile,
                 thumbnail,
-                false,
+                true,
                 TdApi.FormattedText(caption, emptyArray()),
             )
             val tdTopic = topicId?.let { TdApi.MessageTopicForum(it.toInt()) }
@@ -1072,6 +1073,7 @@ class TelegramExtensionManager(
                     pendingKey = key
                     pendingCloudUploads[key] = deferred
                     val tdDoc = (sendRes.content as? TdApi.MessageDocument)?.document?.document
+                        ?: (sendRes.content as? TdApi.MessageVideo)?.video?.video
                     trackedFileId = tdDoc?.id ?: 0
                     if (trackedFileId != 0) {
                         pendingCloudUploadProgress[trackedFileId] = onProgress
@@ -1239,7 +1241,9 @@ class TelegramExtensionManager(
         if (chatId == 0L || messageId == 0L) return@withContext null
         val chat = resolveChatForCloud(chatId).getOrNull() ?: return@withContext null
         val msg = sendTdObject(TdApi.GetMessage(chat.id, messageId)) as? TdApi.Message ?: return@withContext null
-        val doc = (msg.content as? TdApi.MessageDocument)?.document?.document ?: return@withContext null
+        val doc = (msg.content as? TdApi.MessageDocument)?.document?.document
+            ?: (msg.content as? TdApi.MessageVideo)?.video?.video
+            ?: return@withContext null
         doc.id to doc.remote.id.orEmpty()
     }
 

@@ -154,7 +154,7 @@ pub fn build_send_document_request(
                     "@type": "inputFileLocal",
                     "path": file_path,
                 },
-                "disable_content_type_detection": false,
+                "disable_content_type_detection": true,
             },
             "caption": {
                 "@type": "formattedText",
@@ -568,10 +568,12 @@ impl TdlibClient {
         }
         let fid = resp
             .pointer("/content/document/document/id")
+            .or_else(|| resp.pointer("/content/video/video/id"))
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
         let remote = resp
             .pointer("/content/document/document/remote/id")
+            .or_else(|| resp.pointer("/content/video/video/remote/id"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
@@ -733,6 +735,7 @@ mod tests {
 
         let req = build_send_document_request(-100123456, Some(77), "/tmp/ch1.cbz", "Cap 1");
         assert_eq!(req["input_message_content"]["document"]["@type"], "inputDocument");
+        assert_eq!(req["input_message_content"]["document"]["disable_content_type_detection"], true);
         assert_eq!(req["input_message_content"]["document"]["document"]["@type"], "inputFileLocal");
         assert_eq!(req["input_message_content"]["document"]["document"]["path"], "/tmp/ch1.cbz");
         assert_eq!(req["topic_id"]["@type"], "messageTopicForum");

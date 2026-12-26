@@ -3430,11 +3430,13 @@ async fn telegram_cloud_enqueue_upload(
             msg_id = old_msg_id;
             remote_fid = init_msg
                 .pointer("/content/document/document/remote/id")
+                .or_else(|| init_msg.pointer("/content/video/video/remote/id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
             remote_size = init_msg
                 .pointer("/content/document/document/size")
+                .or_else(|| init_msg.pointer("/content/video/video/size"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
         }
@@ -3476,15 +3478,18 @@ async fn telegram_cloud_enqueue_upload(
                             msg_id = ev.pointer("/message/id").and_then(|v| v.as_i64()).unwrap_or(0);
                             remote_fid = ev
                                 .pointer("/message/content/document/document/remote/id")
+                                .or_else(|| ev.pointer("/message/content/video/video/remote/id"))
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
                             let sz = ev
                                 .pointer("/message/content/document/document/size")
+                                .or_else(|| ev.pointer("/message/content/video/video/size"))
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0);
                             let exp_sz = ev
                                 .pointer("/message/content/document/document/expected_size")
+                                .or_else(|| ev.pointer("/message/content/video/video/expected_size"))
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0);
                             remote_size = sz.max(exp_sz);
