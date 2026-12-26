@@ -772,9 +772,9 @@
   .mini-top.banner { width: 100%; height: 14px; background: linear-gradient(90deg, rgba(147,51,234,0.75), rgba(251,191,36,0.35)); }
   .mini-body-row { flex: 1; display: flex; gap: 5px; min-height: 0; }
   .mini-rail { width: 12px; border-radius: 5px; background: rgba(251,191,36,0.5); }
-  .mini-tadami { flex: 1; display: flex; gap: 6px; align-items: center; min-height: 0; }
-  .mini-hero-cover { width: 32%; height: 100%; border-radius: 4px; background: linear-gradient(145deg,#6b21a8,#2e1065); }
-  .mini-lines { flex: 1; display: flex; flex-direction: column; gap: 5px; }
+  .mini-tadami { flex: 1; display: flex; gap: 6px; align-items: stretch; min-height: 0; }
+  .mini-hero-cover { width: 32%; min-height: 100%; border-radius: 4px; background: linear-gradient(145deg,#7e22ce,#3b136c); }
+  .mini-lines { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 5px; }
   .mini-lines span { height: 6px; border-radius: 3px; background: rgba(196,181,253,0.42); }
   .mini-lines span:last-child { width: 65%; }
   .mini-grid { flex: 1; display: grid; gap: 4px; }

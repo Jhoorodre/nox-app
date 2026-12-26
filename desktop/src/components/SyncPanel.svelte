@@ -596,10 +596,18 @@
     gap: 14px;
   }
   .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
+    background: var(--glass-bg, var(--surface-high));
+    border: 1px solid var(--glass-border, var(--outline-variant));
+    backdrop-filter: blur(var(--glass-blur, 0px));
+    -webkit-backdrop-filter: blur(var(--glass-blur, 0px));
     border-radius: 16px;
     padding: 16px 18px;
+  }
+  :global(.app[data-glass-enabled="false"]) .card {
+    background: var(--surface-high);
+    border-color: var(--outline-variant);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
   .sync-hero {
     display: flex;
@@ -674,7 +682,7 @@
     align-items: center;
     gap: 10px;
     padding: 8px 0;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--outline-variant);
   }
   .sync-adv-toggle {
     width: 100%;
@@ -691,7 +699,7 @@
   .sync-adv-body {
     margin-top: 12px;
     padding-top: 12px;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--outline-variant);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -717,8 +725,8 @@
     text-align: left;
     padding: 12px 14px;
     border-radius: 12px;
-    background: var(--surface-2);
-    border: 1.5px solid var(--border);
+    background: var(--surface-highest);
+    border: 1.5px solid var(--outline-variant);
     color: var(--text);
     cursor: pointer;
     display: flex;
@@ -742,7 +750,7 @@
   }
   .sync-mode.active {
     border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface-highest));
   }
   .sync-mode span {
     font-size: 12.5px;
@@ -770,6 +778,6 @@
     color: var(--accent);
     padding: 8px 12px;
     border-radius: 10px;
-    background: var(--surface-2);
+    background: var(--surface-highest);
   }
 </style>

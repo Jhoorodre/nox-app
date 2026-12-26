@@ -4815,9 +4815,9 @@
   {/if}
 
   {#if showShowcaseModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;z-index:120;background:#090512">
-      <div class="modal-card" style="width:min(1160px,96%);max-height:92%;padding:0;overflow:hidden;border-radius:22px;background:#110a1e;display:flex;flex-direction:column">
-        <div style="overflow-y:auto;padding:20px 22px;flex:1;min-height:0">
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;z-index:120;background:rgba(4,2,10,0.48)">
+      <div class="modal-card" style="width:min(1160px,96%);max-height:92%;padding:0;overflow:hidden;border-radius:22px;background:var(--surface-glass);border:1px solid var(--outline-variant);display:flex;flex-direction:column">
+        <div style="overflow-y:auto;margin:10px 6px 10px 0;padding:10px 16px 10px 22px;flex:1;min-height:0">
           <ProfileShowcaseView
             onBack={() => (showShowcaseModal = false)}
             onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}

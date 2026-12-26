@@ -3315,33 +3315,71 @@ async fn telegram_cloud_enqueue_upload(
             } else {
                 topic_label.clone()
             };
-            let mut created_tid_opt: Option<i64> = None;
-            if !bot_token.trim().is_empty() {
-                if let Ok(Some(tid)) = crate::telegram_cloud::create_forum_topic_bot_api(
-                    &state.http_client,
-                    "https://api.telegram.org",
-                    &bot_token,
-                    eff_chat,
-                    &desired,
-                ).await {
-                    created_tid_opt = Some(tid);
+            let normalized_desired = crate::telegram_cloud::normalize_title_key(&desired);
+            let mut matched_existing_tid: Option<i64> = None;
+            if td_probe.authenticated {
+                if let Ok(remote_topics) = state.tdlib.get_forum_topics(eff_chat) {
+                    if !remote_topics.is_empty() {
+                        let arr = known_map
+                            .entry(chat_key.clone())
+                            .or_insert_with(|| json!([]));
+                        if let Some(list) = arr.as_array_mut() {
+                            for (tid, title) in &remote_topics {
+                                let exists = list
+                                    .iter()
+                                    .any(|e| e.get("topicId").and_then(|v| v.as_i64()) == Some(*tid));
+                                if !exists {
+                                    list.push(json!({ "topicId": tid, "title": title, "isClosed": false }));
+                                }
+                                let nt = crate::telegram_cloud::normalize_title_key(title);
+                                if matched_existing_tid.is_none()
+                                    && *tid > 0
+                                    && (nt == normalized_desired
+                                        || (media == CloudMediaType::Manga && nt == normalized_legacy))
+                                {
+                                    matched_existing_tid = Some(*tid);
+                                }
+                            }
+                        }
+                        if let Ok(serialized) = serde_json::to_string(&Value::Object(known_map.clone())) {
+                            if let Ok(val_json) = serde_json::to_string(&serialized) {
+                                let _ = state.db.set_setting("tg.cloudKnownTopicsJson", &val_json);
+                            }
+                        }
+                    }
                 }
             }
-            if created_tid_opt.is_none() && td_probe.authenticated {
-                if let Ok(tid) = state.tdlib.create_forum_topic(eff_chat, &desired) {
-                    created_tid_opt = Some(tid);
+            if let Some(existing_tid) = matched_existing_tid {
+                eff_topic_id = Some(existing_tid);
+            } else {
+                let mut created_tid_opt: Option<i64> = None;
+                if !bot_token.trim().is_empty() {
+                    if let Ok(Some(tid)) = crate::telegram_cloud::create_forum_topic_bot_api(
+                        &state.http_client,
+                        "https://api.telegram.org",
+                        &bot_token,
+                        eff_chat,
+                        &desired,
+                    ).await {
+                        created_tid_opt = Some(tid);
+                    }
                 }
-            }
-            if let Some(created_tid) = created_tid_opt {
-                eff_topic_id = Some(created_tid);
-                let entry = json!({ "topicId": created_tid, "title": desired, "isClosed": false });
-                match known_map.get_mut(&chat_key).and_then(|v| v.as_array_mut()) {
-                    Some(arr) => arr.push(entry),
-                    None => { known_map.insert(chat_key, json!([entry])); }
+                if created_tid_opt.is_none() && td_probe.authenticated {
+                    if let Ok(tid) = state.tdlib.create_forum_topic(eff_chat, &desired) {
+                        created_tid_opt = Some(tid);
+                    }
                 }
-                if let Ok(serialized) = serde_json::to_string(&Value::Object(known_map)) {
-                    if let Ok(val_json) = serde_json::to_string(&serialized) {
-                        let _ = state.db.set_setting("tg.cloudKnownTopicsJson", &val_json);
+                if let Some(created_tid) = created_tid_opt {
+                    eff_topic_id = Some(created_tid);
+                    let entry = json!({ "topicId": created_tid, "title": desired, "isClosed": false });
+                    match known_map.get_mut(&chat_key).and_then(|v| v.as_array_mut()) {
+                        Some(arr) => arr.push(entry),
+                        None => { known_map.insert(chat_key, json!([entry])); }
+                    }
+                    if let Ok(serialized) = serde_json::to_string(&Value::Object(known_map)) {
+                        if let Ok(val_json) = serde_json::to_string(&serialized) {
+                            let _ = state.db.set_setting("tg.cloudKnownTopicsJson", &val_json);
+                        }
                     }
                 }
             }

@@ -149,8 +149,12 @@ pub fn build_send_document_request(
         "input_message_content": {
             "@type": "inputMessageDocument",
             "document": {
-                "@type": "inputFileLocal",
-                "path": file_path,
+                "@type": "inputDocument",
+                "document": {
+                    "@type": "inputFileLocal",
+                    "path": file_path,
+                },
+                "disable_content_type_detection": false,
             },
             "caption": {
                 "@type": "formattedText",
@@ -503,6 +507,52 @@ impl TdlibClient {
         }
     }
 
+    pub fn get_forum_topics(&self, chat_id: i64) -> Result<Vec<(i64, String)>, String> {
+        self.ensure_chat_loaded(chat_id)?;
+        let resp = self.send_and_wait(
+            json!({
+                "@type": "getForumTopics",
+                "chat_id": chat_id,
+                "query": "",
+                "offset_date": 0,
+                "offset_message_id": 0,
+                "offset_forum_topic_id": 0,
+                "limit": 100
+            }),
+            15.0,
+        )?;
+        match resp.get("@type").and_then(|v| v.as_str()).unwrap_or("") {
+            "forumTopics" => {
+                let mut out = Vec::new();
+                if let Some(arr) = resp.get("topics").and_then(|v| v.as_array()) {
+                    for topic in arr {
+                        let info = topic.get("info").unwrap_or(topic);
+                        let id = info
+                            .get("forum_topic_id")
+                            .or_else(|| info.get("message_thread_id"))
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        let name = info
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if id > 0 && !name.is_empty() {
+                            out.push((id, name));
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            "error" => Err(format!(
+                "TDLib getForumTopics falhou: {}",
+                resp.get("message").and_then(|v| v.as_str()).unwrap_or("erro")
+            )),
+            other => Err(format!("Resposta inesperada de getForumTopics: {other}")),
+        }
+    }
+
     pub fn get_message_document_file(&self, chat_id: i64, message_id: i64) -> Result<(i64, String), String> {
         self.ensure_chat_loaded(chat_id)?;
         let resp = self.send_and_wait(
@@ -682,6 +732,9 @@ mod tests {
         assert_eq!(p_manual.topic_routing, "MAIN_CHAT");
 
         let req = build_send_document_request(-100123456, Some(77), "/tmp/ch1.cbz", "Cap 1");
+        assert_eq!(req["input_message_content"]["document"]["@type"], "inputDocument");
+        assert_eq!(req["input_message_content"]["document"]["document"]["@type"], "inputFileLocal");
+        assert_eq!(req["input_message_content"]["document"]["document"]["path"], "/tmp/ch1.cbz");
         assert_eq!(req["topic_id"]["@type"], "messageTopicForum");
         assert_eq!(req["topic_id"]["forum_topic_id"], 77);
         assert!(req.get("message_thread_id").is_none());
