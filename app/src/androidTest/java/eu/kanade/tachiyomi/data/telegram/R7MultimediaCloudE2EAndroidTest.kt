@@ -214,7 +214,7 @@ class R7MultimediaCloudE2EAndroidTest {
                 Triple("NOVEL", "Cap 01", "R7_Novel_Original_Cap01.html"),
                 Triple("ANIME", "Ep 01", "R7_Anime_Ep01.mp4"),
             )
-            val tmpRestoreDir = File(fixDir, "restored").apply { mkdirs() }
+            val tmpRestoreDir = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "r7_tg_restored").apply { mkdirs() }
             for ((mt, epName, expectedFn) in restoreTargets) {
                 val cm = cloudManager.getCloudIndex().firstOrNull {
                     it.title.equals("Nox Homonimo R7", true) && it.mediaType.equals(mt, true)
