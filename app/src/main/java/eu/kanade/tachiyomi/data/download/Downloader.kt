@@ -807,9 +807,9 @@ class Downloader(
             }
 
             // When the page is ready, set page path, progress (just in case) and status
-            splitTallImageIfNeeded(page, tmpDir, tmpDirMutex, digitCount)
+            val resolvedFile = splitTallImageIfNeeded(page, file, tmpDir, tmpDirMutex, digitCount)
 
-            page.uri = file.uri
+            page.uri = resolvedFile.uri
             page.progress = 100
             page.status = Page.State.Ready
         } catch (e: Throwable) {
@@ -987,25 +987,33 @@ class Downloader(
 
     private suspend fun splitTallImageIfNeeded(
         page: Page,
+        downloadedFile: UniFile,
         tmpDir: UniFile,
         tmpDirMutex: Mutex,
         digitCount: Int,
-    ) {
-        if (!downloadPreferences.splitTallImages.get()) return
+    ): UniFile {
+        if (!downloadPreferences.splitTallImages.get()) return downloadedFile
 
-        try {
+        return try {
             val filenamePrefix = "%0${digitCount}d".format(Locale.ENGLISH, page.number)
             tmpDirMutex.withLock {
-                val imageFile = tmpDir.listFiles()?.firstOrNull { it.name.orEmpty().startsWith(filenamePrefix) }
+                // Prefer the already-resolved UniFile directly to avoid redundant SAF listFiles() IPC
+                // (Android 16 ExternalStorageProvider can return empty/hidden cursors on queryChildDocuments).
+                val imageFile = downloadedFile.takeIf { it.exists() }
+                    ?: tmpDir.listFiles()?.firstOrNull { it.name.orEmpty().startsWith(filenamePrefix) }
                     ?: error(context.stringResource(MR.strings.download_notifier_split_page_not_found, page.number))
 
                 // If the original page was previously split, then skip
-                if (imageFile.name.orEmpty().startsWith("${filenamePrefix}__")) return@withLock
+                if (imageFile.name.orEmpty().startsWith("${filenamePrefix}__")) return@withLock imageFile
 
                 ImageUtil.splitTallImage(tmpDir, imageFile, filenamePrefix)
+                tmpDir.findFile("${filenamePrefix}__001.jpg")
+                    ?: imageFile.takeIf { it.exists() }
+                    ?: downloadedFile
             }
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Failed to split downloaded image" }
+            downloadedFile
         }
     }
 
@@ -1028,7 +1036,8 @@ class Downloader(
         }
 
         // Ensure that the chapter folder has all the pages
-        val downloadedImagesCount = tmpDir.listFiles().orEmpty().count {
+        val files = tmpDir.listFiles().orEmpty()
+        val downloadedImagesCount = files.count {
             val fileName = it.name.orEmpty()
             when {
                 fileName in listOf(COMIC_INFO_FILE, NOMEDIA_FILE) -> false
@@ -1038,7 +1047,17 @@ class Downloader(
                 else -> true
             }
         }
-        return downloadedImagesCount == downloadPageCount
+        if (downloadedImagesCount == downloadPageCount) {
+            return true
+        }
+        // Fallback when SAF queryChildDocuments returns an empty/hidden cursor on Android 16:
+        // verify every downloaded page URI directly.
+        if (files.isEmpty() && downloadPageCount > 0) {
+            return download.pages.orEmpty().all { p ->
+                p.uri?.let { UniFile.fromUri(context, it)?.exists() == true } == true
+            }
+        }
+        return false
     }
 
     /**
