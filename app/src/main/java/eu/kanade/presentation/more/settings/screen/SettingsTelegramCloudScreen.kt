@@ -41,6 +41,8 @@ import eu.kanade.tachiyomi.data.telegram.TelegramExtensionManager
 import eu.kanade.tachiyomi.data.telegram.TelegramTopicOrganizeMode
 import eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode
 import eu.kanade.tachiyomi.data.telegram.TelegramUploadNaming
+import eu.kanade.tachiyomi.data.telegram.TelegramCloudMediaType
+import eu.kanade.tachiyomi.data.telegram.TelegramUploadFormatter
 import eu.kanade.tachiyomi.data.telegram.TelegramUploadNamingMode
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
@@ -118,16 +120,27 @@ object SettingsTelegramCloudScreen : SearchableSettings {
         }
         val sampleChapterName = stringResource(MR.strings.tg_cloud_sample_filename)
         val previewFilename = remember(namingModeRaw, namingTemplate, sampleChapterName) {
-            TelegramUploadNaming.buildCleanFilename(
-                mode = TelegramUploadNamingMode.fromPref(namingModeRaw),
-                customTemplate = namingTemplate,
-                originalName = sampleChapterName,
-                mangaTitle = "Solo Leveling: Arise",
-                chapterName = "12",
-                volume = "Vol. 02",
-                lang = "en",
-                fallbackExtension = "cbz",
-            )
+            val mode = TelegramUploadNamingMode.fromPref(namingModeRaw)
+            if (mode == TelegramUploadNamingMode.AUTO_ORGANIZED) {
+                TelegramUploadFormatter.formatFilename(
+                    mediaType = TelegramCloudMediaType.MANGA,
+                    workTitle = "Solo Leveling: Arise",
+                    rawItem = "Capítulo 12",
+                    ext = "cbz",
+                    isTranslated = false,
+                )
+            } else {
+                TelegramUploadNaming.buildCleanFilename(
+                    mode = mode,
+                    customTemplate = namingTemplate,
+                    originalName = sampleChapterName,
+                    mangaTitle = "Solo Leveling: Arise",
+                    chapterName = "12",
+                    volume = "Vol. 02",
+                    lang = "en",
+                    fallbackExtension = "cbz",
+                )
+            }
         }
 
         val coreItems = listOf(

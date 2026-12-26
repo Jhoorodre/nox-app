@@ -491,6 +491,283 @@ class R7MultimediaCloudE2EAndroidTest {
         }
     }
 
+    @Test
+    fun runR7StandardizedUploadAndCrossRestore(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        val chatIdStr = args.getString("chat_id").orEmpty().trim()
+        val fixDir = File(args.getString("fixtures_dir") ?: "/data/local/tmp/r7_tg_std_fix")
+        val sharedIdxFile = File(args.getString("shared_index") ?: "/data/local/tmp/r7_tg_shared_index.json")
+        val linuxStdJson = File(args.getString("linux_std_json") ?: "/data/local/tmp/tg_std_e2e_linux.json")
+        val outFile = File(args.getString("out_json") ?: "/sdcard/Download/tg_e2e_android_std_results.json")
+        val chatId = chatIdStr.toLongOrNull() ?: error("Missing valid chat_id instrumentation arg")
+
+        val extManager = Injekt.get<TelegramExtensionManager>()
+        val cloudManager = Injekt.get<TelegramCloudManager>()
+        val prefs = Injekt.get<TelegramPreferences>()
+
+        prefs.enableTelegramCloud.set(true)
+        prefs.cloudEnableManga.set(true)
+        prefs.cloudEnableAnime.set(true)
+        prefs.cloudEnableNovel.set(true)
+        prefs.chatId.set(chatIdStr)
+        prefs.cloudMangaChatId.set(chatIdStr)
+        prefs.cloudAnimeChatId.set(chatIdStr)
+        prefs.cloudNovelChatId.set(chatIdStr)
+        prefs.cloudChatIsForum.set(true)
+        prefs.cloudTopicOrganizeMode.set(TelegramTopicOrganizeMode.AUTO_BY_WORK.name)
+        prefs.cloudUploadNamingMode.set(TelegramUploadNamingMode.AUTO_ORGANIZED.name)
+        prefs.deleteLocalAfterUpload.set(false)
+
+        val ready = extManager.ensureReadyIfSessionExists()
+        assertTrue("TDLib user session failed to authenticate", ready)
+
+        val rawSlManga = File(fixDir, "raw_sl_12.cbz")
+        val rawRzNovel = File(fixDir, "raw_rz_v1c5.html")
+        val rawSlAnime = File(fixDir, "raw_sl_ep12.mp4")
+        assertTrue("Missing raw_sl_12.cbz", rawSlManga.isFile)
+        assertTrue("Missing raw_rz_v1c5.html", rawRzNovel.isFile)
+        assertTrue("Missing raw_sl_ep12.mp4", rawSlAnime.isFile)
+        val rawSlMangaSha = sha256(rawSlManga)
+        val rawRzNovelSha = sha256(rawRzNovel)
+        val rawSlAnimeSha = sha256(rawSlAnime)
+
+        val uploadsArr = JSONArray()
+
+        // 1. Standardized Mangá: Solo Leveling / Cap. 12 -> clean topic 'Solo Leveling'
+        val mObj = Manga.create().copy(id = 998001L, title = "Solo Leveling")
+        val mCh = Chapter.create().copy(id = 998011L, name = "Cap. 12", url = "/r7/std/sl12")
+        val t0m = System.currentTimeMillis()
+        cloudManager.uploadChapter(
+            manga = mObj,
+            chapter = mCh,
+            cbzFile = UniFile.fromFile(rawSlManga)!!,
+            allowDeleteLocal = false,
+            isTranslated = false,
+            manualOverride = true,
+        )
+        val mEntry = waitForIndexEntry(cloudManager, "MANGA", "Solo Leveling", "Cap. 12")
+        assertTrue("Android STD Manga missing from index", mEntry != null)
+        assertTrue("Expected topicId > 0 in local Android Manga index (n-2 fix), got ${mEntry!!.topicId}", mEntry.topicId > 0L)
+        assertEquals("Solo Leveling - Capítulo 12.cbz", mEntry.fileName)
+        assertTrue("Original local raw_sl_12.cbz mutated!", rawSlManga.isFile && sha256(rawSlManga) == rawSlMangaSha)
+        uploadsArr.put(JSONObject().apply {
+            put("media_type", "MANGA")
+            put("work_title", "Solo Leveling")
+            put("item_name", "Cap. 12")
+            put("variant", "ORIGINAL")
+            put("raw_local_name", rawSlManga.name)
+            put("file_name", mEntry.fileName)
+            put("size_bytes", rawSlManga.length())
+            put("sha256", rawSlMangaSha)
+            put("topic_id", mEntry.topicId)
+            put("message_id", mEntry.messageId)
+            put("elapsed_sec", (System.currentTimeMillis() - t0m) / 1000.0)
+            put("status", "DONE")
+        })
+
+        // 2. Standardized Translated Light Novel: Re:Zero / Vol. 1 - Cap. 5 -> clean topic 'Re:Zero'
+        val nObj = Manga.create().copy(id = 998002L, title = "Re:Zero")
+        val nCh = Chapter.create().copy(id = 998012L, name = "Vol. 1 - Cap. 5", url = "/r7/std/rz_v1c5")
+        val t0n = System.currentTimeMillis()
+        cloudManager.uploadNovelChapter(
+            manga = nObj,
+            chapter = nCh,
+            txtFile = rawRzNovel,
+            allowDeleteLocal = false,
+            isTranslated = true,
+            manualOverride = true,
+        )
+        val nEntry = waitForIndexEntry(cloudManager, "NOVEL", "Re:Zero", "Vol. 1 - Cap. 5 [Traduzido]")
+        assertTrue("Android STD Novel missing from index", nEntry != null)
+        assertTrue("Expected topicId > 0 in local Android Novel index", nEntry!!.topicId > 0L)
+        assertEquals("Re Zero - Volume 01 - Capítulo 05 - Traduzido.html", nEntry.fileName)
+        assertTrue("Original local raw_rz_v1c5.html mutated!", rawRzNovel.isFile && sha256(rawRzNovel) == rawRzNovelSha)
+        uploadsArr.put(JSONObject().apply {
+            put("media_type", "NOVEL")
+            put("work_title", "Re:Zero")
+            put("item_name", "Vol. 1 - Cap. 5")
+            put("variant", "TRANSLATED")
+            put("raw_local_name", rawRzNovel.name)
+            put("file_name", nEntry.fileName)
+            put("size_bytes", rawRzNovel.length())
+            put("sha256", rawRzNovelSha)
+            put("topic_id", nEntry.topicId)
+            put("message_id", nEntry.messageId)
+            put("elapsed_sec", (System.currentTimeMillis() - t0n) / 1000.0)
+            put("status", "DONE")
+        })
+
+        // 3. Standardized Homonymous Anime: Solo Leveling / Episódio 12 -> independent topic 'Solo Leveling (Anime)'
+        val t0a = System.currentTimeMillis()
+        val animeOk = cloudManager.uploadAnimeEpisode(
+            animeTitle = "Solo Leveling",
+            animeId = 998003L,
+            episodeName = "Episódio 12",
+            videoUniFile = UniFile.fromFile(rawSlAnime)!!,
+            manualTrigger = true,
+        )
+        assertTrue("Android STD Anime upload failed", animeOk)
+        val aEntry = waitForIndexEntry(cloudManager, "ANIME", "Solo Leveling", "Episódio 12")
+        assertTrue("Android STD Anime missing from index", aEntry != null)
+        assertTrue("Expected topicId > 0 in local Android Anime index", aEntry!!.topicId > 0L)
+        assertTrue("Homonymous collision on Android! anime=${aEntry.topicId} == manga=${mEntry.topicId}", aEntry.topicId != mEntry.topicId)
+        assertEquals("Solo Leveling - Episódio 12.mp4", aEntry.fileName)
+        assertTrue("Original local raw_sl_ep12.mp4 mutated!", rawSlAnime.isFile && sha256(rawSlAnime) == rawSlAnimeSha)
+        uploadsArr.put(JSONObject().apply {
+            put("media_type", "ANIME")
+            put("work_title", "Solo Leveling")
+            put("item_name", "Episódio 12")
+            put("variant", "ORIGINAL")
+            put("raw_local_name", rawSlAnime.name)
+            put("file_name", aEntry.fileName)
+            put("size_bytes", rawSlAnime.length())
+            put("sha256", rawSlAnimeSha)
+            put("topic_id", aEntry.topicId)
+            put("message_id", aEntry.messageId)
+            put("elapsed_sec", (System.currentTimeMillis() - t0a) / 1000.0)
+            put("status", "DONE")
+        })
+
+        // 4. Import merged Linux shared index and cross-restore standardized real works + legacy R7_Anime_Ep01.mp4!
+        val restoresArr = JSONArray()
+        if (sharedIdxFile.isFile) {
+            val arr = JSONArray(sharedIdxFile.readText(Charsets.UTF_8))
+            val merged = cloudManager.getCloudIndex().toMutableList()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val title = obj.optString("title")
+                val mType = obj.optString("mediaType", if (obj.optBoolean("isNovel")) "NOVEL" else "MANGA")
+                val isNov = obj.optBoolean("isNovel", mType == "NOVEL")
+                val chsArr = obj.optJSONArray("chapters") ?: JSONArray()
+                val chapters = mutableListOf<CloudChapter>()
+                for (j in 0 until chsArr.length()) {
+                    val c = chsArr.getJSONObject(j)
+                    chapters += CloudChapter(
+                        name = c.optString("name"),
+                        messageId = c.optLong("messageId"),
+                        fileId = c.optInt("fileId"),
+                        remoteFileId = c.optString("remoteFileId"),
+                        date = c.optLong("date"),
+                        chatId = c.optLong("chatId", chatId),
+                        fileName = c.optString("fileName"),
+                        fileExt = c.optString("fileExt"),
+                        fileSizeBytes = c.optLong("fileSizeBytes"),
+                        sha256 = c.optString("sha256"),
+                        isTranslated = c.optBoolean("isTranslated"),
+                        topicId = c.optLong("topicId"),
+                    )
+                }
+                val idx = merged.indexOfFirst { it.title.equals(title, true) && it.mediaType.equals(mType, true) }
+                if (idx >= 0) {
+                    val existing = merged[idx].chapters.toMutableList()
+                    chapters.forEach { ch -> if (existing.none { it.fileName == ch.fileName }) existing += ch }
+                    merged[idx] = merged[idx].copy(chapters = existing)
+                } else {
+                    merged += CloudManga(
+                        title = title,
+                        description = obj.optString("description"),
+                        coverUrl = obj.optString("coverUrl"),
+                        chapters = chapters,
+                        isNovel = isNov,
+                        mediaType = mType,
+                    )
+                }
+            }
+            cloudManager.saveCloudIndex(merged, syncRemote = false)
+
+            val targets = mutableListOf(
+                StrictRestoreTarget("ANIME", "Nox Homonimo R7", "R7_Anime_Ep01.mp4", 124401L, "033e54dd60a80c3f705c41d14bd754f66fa8f10643f373662cec7dabd3b0b96b", false),
+            )
+            if (linuxStdJson.isFile) {
+                val lObj = JSONObject(linuxStdJson.readText(Charsets.UTF_8))
+                val lUps = lObj.optJSONArray("uploads") ?: JSONArray()
+                for (i in 0 until lUps.length()) {
+                    val u = lUps.getJSONObject(i)
+                    targets += StrictRestoreTarget(
+                        mediaType = u.getString("media_type"),
+                        workTitle = u.getString("work_title"),
+                        fileName = u.getString("file_name"),
+                        expectedSize = u.getLong("size_bytes"),
+                        expectedSha = u.getString("sha256"),
+                        isReal = u.optBoolean("is_real", false),
+                    )
+                }
+            }
+            val tmpRestoreDir = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "r7_tg_std_restored").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+            for (tgt in targets) {
+                val cm = cloudManager.getCloudIndex().firstOrNull {
+                    it.title.equals(tgt.workTitle, ignoreCase = true) && it.mediaType.equals(tgt.mediaType, ignoreCase = true)
+                }
+                val ch = cm?.chapters?.firstOrNull { it.fileName.equals(tgt.fileName, ignoreCase = true) }
+                assertTrue("Missing index entry for ${tgt.mediaType} / ${tgt.workTitle} / ${tgt.fileName}", ch != null)
+                val safeOut = File(tmpRestoreDir, "s_${restoresArr.length()}.bin")
+                val ok = restoreExactChapterViaTdlib(extManager, chatId, ch!!, safeOut)
+                val actualSize = if (safeOut.isFile) safeOut.length() else 0L
+                val actualSha = if (safeOut.isFile) sha256(safeOut) else ""
+                val okAll = ok && actualSize == tgt.expectedSize && actualSha.equals(tgt.expectedSha, ignoreCase = true)
+                restoresArr.put(JSONObject().apply {
+                    put("media_type", tgt.mediaType)
+                    put("file_name", ch.fileName)
+                    put("is_real_work", tgt.isReal)
+                    put("size_bytes", actualSize)
+                    put("sha_match", actualSha.equals(tgt.expectedSha, ignoreCase = true))
+                    put("ok", okAll)
+                })
+                safeOut.delete()
+                assertTrue("Cross-restore failed for ${tgt.fileName}", okAll)
+            }
+            tmpRestoreDir.deleteRecursively()
+
+            // Export merged index JSON for Windows 11
+            val exportArr = JSONArray()
+            for (m in cloudManager.getCloudIndex()) {
+                val cArr = JSONArray()
+                for (c in m.chapters) {
+                    cArr.put(JSONObject().apply {
+                        put("name", c.name)
+                        put("messageId", c.messageId)
+                        put("fileId", c.fileId)
+                        put("remoteFileId", c.remoteFileId)
+                        put("date", c.date)
+                        put("chatId", c.chatId)
+                        put("fileName", c.fileName)
+                        put("fileExt", c.fileExt)
+                        put("fileSizeBytes", c.fileSizeBytes)
+                        put("sha256", c.sha256)
+                        put("isTranslated", c.isTranslated)
+                        put("topicId", c.topicId)
+                    })
+                }
+                exportArr.put(JSONObject().apply {
+                    put("title", m.title)
+                    put("description", m.description)
+                    put("coverUrl", m.coverUrl)
+                    put("chapters", cArr)
+                    put("isNovel", m.isNovel)
+                    put("mediaType", m.mediaType)
+                })
+            }
+            File(outFile.parentFile, "tg_shared_index_android_std_out.json").writeText(exportArr.toString(2), Charsets.UTF_8)
+        }
+
+        val result = JSONObject().apply {
+            put("platform", "android_api36_std")
+            put("chat_id_suffix", chatIdStr.takeLast(4))
+            put("tdlib_ready", ready)
+            put("local_originals_preserved", true)
+            put("uploads", uploadsArr)
+            put("restores", restoresArr)
+            put("all_ok", uploadsArr.length() == 3)
+        }
+        outFile.parentFile?.mkdirs()
+        outFile.writeText(result.toString(2), Charsets.UTF_8)
+        Log.i("R7TgE2E", "ANDROID_STD_E2E_DONE uploads=${uploadsArr.length()} restores=${restoresArr.length()}")
+        assertEquals(3, uploadsArr.length())
+    }
+
     private suspend fun waitForIndexEntry(
         cloudManager: TelegramCloudManager,
         mediaType: String,

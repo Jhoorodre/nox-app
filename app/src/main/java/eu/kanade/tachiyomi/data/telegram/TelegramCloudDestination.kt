@@ -23,10 +23,10 @@ data class TelegramWorkDestination(
     val mediaType: String = "MANGA",
 )
 
-enum class TelegramCloudMediaType(val topicPrefix: String) {
-    MANGA("[Mangá] "),
-    ANIME("[Anime] "),
-    NOVEL("[Light Novel] "),
+enum class TelegramCloudMediaType(val disambiguationLabel: String) {
+    MANGA("Mangá"),
+    ANIME("Anime"),
+    NOVEL("Light Novel"),
     ;
 
     companion object {
@@ -121,15 +121,32 @@ object TelegramCloudDestination {
         preferences.cloudWorkDestinationsJson.set(json.encodeToString(items))
     }
 
-    fun workTopicTitle(mediaType: TelegramCloudMediaType, workTitle: String): String {
-        val clean = workTitle.trim()
-        val alreadyPrefixed = clean.startsWith("[Mangá] ") ||
-            clean.startsWith("[Manga] ") ||
-            clean.startsWith("[Anime] ") ||
-            clean.startsWith("[Light Novel] ") ||
-            clean.startsWith("[Novel] ")
-        val raw = if (alreadyPrefixed) clean else "${mediaType.topicPrefix}$clean"
-        return raw.take(128)
+    /**
+     * Standardized minimalist Telegram forum topic title: clean work name ONLY (zero `[Anime]`/`[Mangá]`/`[Light Novel]` prefix).
+     * When a real homonymous collision occurs in the same forum chat, use [homonymousTopicTitle].
+     */
+    fun workTopicTitle(@Suppress("UNUSED_PARAMETER") mediaType: TelegramCloudMediaType, workTitle: String): String {
+        return TelegramUploadFormatter.workTopicTitle(workTitle)
+    }
+
+    fun homonymousTopicTitle(mediaType: TelegramCloudMediaType, workTitle: String): String {
+        return TelegramUploadFormatter.homonymousTopicTitle(mediaType, workTitle)
+    }
+
+    fun isTopicOwnedByOtherMedia(
+        preferences: TelegramPreferences,
+        chatId: String,
+        topicId: Long,
+        mediaType: TelegramCloudMediaType,
+    ): Boolean {
+        if (topicId <= 0L) return false
+        val cleanChat = chatId.trim()
+        return loadWorkDestinations(preferences).any { dest ->
+            val destChat = dest.chatId.trim().ifBlank { preferences.chatIdForMedia(dest.mediaType).trim() }
+            destChat == cleanChat &&
+                dest.topicId == topicId &&
+                TelegramCloudMediaType.fromRaw(dest.mediaType) != mediaType
+        }
     }
 
     fun upsertWorkDestination(

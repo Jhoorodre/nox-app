@@ -3194,8 +3194,10 @@ async fn telegram_cloud_enqueue_upload(
 ) -> Result<crate::telegram_cloud::CloudQueueJobDto, String> {
     use crate::telegram_cloud::{
         can_delete_local_after_upload, compute_file_sha256_streaming,
-        resolve_account_limits, send_document_bot_api_streaming, validate_single_file_upload,
-        work_topic_title, CloudItemDto, CloudMediaType, CloudQueueJobDto,
+        format_upload_caption, format_upload_filename, homonymous_topic_title,
+        normalize_title_key, resolve_account_limits, send_document_bot_api_streaming,
+        validate_single_file_upload, work_topic_title, CloudItemDto, CloudMediaType,
+        CloudQueueJobDto, StagedUploadFile,
     };
 
     let media = CloudMediaType::from_str_lossy(&media_type);
@@ -3277,10 +3279,116 @@ async fn telegram_cloud_enqueue_upload(
     let cancel_flag = state.tg_cloud_rt.register(&job_id);
     let _ = app.emit("telegram-cloud-progress", &job);
 
-    let topic_label = work_topic_title(media, &work_title);
+    let naming_mode = state
+        .db
+        .get_setting("tg.namingMode")
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str::<String>(&v).ok())
+        .unwrap_or_else(|| "AUTO_ORGANIZED".into());
+    let raw_fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("arquivo").to_string();
+    let is_tr = var_norm == "TRANSLATED";
+    let upload_filename = if naming_mode == "PRESERVE_ORIGINAL" {
+        if is_tr {
+            let dot = raw_fname.rfind('.').unwrap_or(raw_fname.len());
+            format!("{} - Traduzido{}", &raw_fname[..dot], &raw_fname[dot..])
+        } else {
+            raw_fname.clone()
+        }
+    } else if naming_mode == "CUSTOM_TEMPLATE" {
+        let tpl = state
+            .db
+            .get_setting("tg.namingTemplate")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<String>(&v).ok())
+            .unwrap_or_else(|| "{title} - {chapter}.{ext}".into());
+        let expanded = tpl
+            .replace("{title}", &crate::telegram_cloud::fs_safe_component(&work_title))
+            .replace("{chapter}", &crate::telegram_cloud::fs_safe_component(&item_name))
+            .replace("{ext}", &file_ext);
+        let safe = crate::telegram_cloud::fs_safe_component(&expanded);
+        let base_fn = if safe.to_ascii_lowercase().ends_with(&format!(".{file_ext}")) {
+            safe
+        } else {
+            format!("{safe}.{file_ext}")
+        };
+        if is_tr {
+            let dot = base_fn.rfind('.').unwrap_or(base_fn.len());
+            format!("{} - Traduzido{}", &base_fn[..dot], &base_fn[dot..])
+        } else {
+            base_fn
+        }
+    } else {
+        format_upload_filename(media, &work_title, &item_name, &file_ext, is_tr)
+    };
+    let clean_topic_label = work_topic_title(media, &work_title);
+    let homonymous_topic_label = homonymous_topic_title(media, &work_title);
+    let normalized_clean = normalize_title_key(&clean_topic_label);
+    let normalized_homonymous = normalize_title_key(&homonymous_topic_label);
+    let normalized_work = normalize_title_key(&work_title);
+
+    // Load media-scoped ownership from DB items and persisted work destinations so legacy topics
+    // are reused cleanly and real homonymous collisions never mix media.
+    let existing_items = state.db.list_tg_cloud_items(None).unwrap_or_default();
+    let dest_raw = state.db.get_setting("tg.cloudWorkDestinationsJson").ok().flatten().unwrap_or_default();
+    let mut work_dests: Vec<Value> = serde_json::from_str::<String>(&dest_raw)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .or_else(|| serde_json::from_str(&dest_raw).ok())
+        .unwrap_or_default();
+    let topic_claimed_by_other = |tid: i64| -> bool {
+        if tid <= 0 {
+            return false;
+        }
+        let by_item = existing_items.iter().any(|it| {
+            it.chat_id == eff_chat
+                && it.topic_id == tid
+                && CloudMediaType::from_str_lossy(&it.media_type) != media
+        });
+        let by_dest = work_dests.iter().any(|d| {
+            let dc = d.get("chatId").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            let dt = d.get("topicId").and_then(|v| v.as_i64()).unwrap_or(0);
+            let dm = d.get("mediaType").and_then(|v| v.as_str()).unwrap_or("MANGA");
+            dc == eff_chat && dt == tid && CloudMediaType::from_str_lossy(dm) != media
+        });
+        by_item || by_dest
+    };
+
     let mut eff_topic_id = topic_id.filter(|&t| t > 0);
+    // 1. Reuse existing topic bound to this exact (chat, mediaType, workTitle) first (preserves legacy topics!).
     if eff_topic_id.is_none() {
-        // Check cached known forum topics (reuses legacy plain Manga title first to prevent duplicates)
+        if let Some(tid) = existing_items.iter().find_map(|it| {
+            if it.chat_id == eff_chat
+                && it.topic_id > 0
+                && CloudMediaType::from_str_lossy(&it.media_type) == media
+                && normalize_title_key(&it.work_title) == normalized_work
+            {
+                Some(it.topic_id)
+            } else {
+                None
+            }
+        }) {
+            eff_topic_id = Some(tid);
+        }
+    }
+    if eff_topic_id.is_none() {
+        if let Some(tid) = work_dests.iter().find_map(|d| {
+            let dc = d.get("chatId").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            let dt = d.get("topicId").and_then(|v| v.as_i64()).unwrap_or(0);
+            let dm = d.get("mediaType").and_then(|v| v.as_str()).unwrap_or("MANGA");
+            let dtitle = d.get("mangaTitle").and_then(|v| v.as_str()).unwrap_or("");
+            if dc == eff_chat && dt > 0 && CloudMediaType::from_str_lossy(dm) == media && normalize_title_key(dtitle) == normalized_work {
+                Some(dt)
+            } else {
+                None
+            }
+        }) {
+            eff_topic_id = Some(tid);
+        }
+    }
+    let mut resolved_topic_title = clean_topic_label.clone();
+    if eff_topic_id.is_none() {
         let known_raw = state.db.get_setting("tg.cloudKnownTopicsJson").ok().flatten().unwrap_or_default();
         let mut known_map: serde_json::Map<String, Value> = serde_json::from_str::<String>(&known_raw)
             .ok()
@@ -3288,16 +3396,31 @@ async fn telegram_cloud_enqueue_upload(
             .or_else(|| serde_json::from_str(&known_raw).ok())
             .unwrap_or_default();
         let chat_key = eff_chat.to_string();
-        let normalized_prefixed = crate::telegram_cloud::normalize_title_key(&topic_label);
-        let normalized_legacy = crate::telegram_cloud::normalize_title_key(&work_title);
+        let mut clean_collision = false;
         if let Some(arr) = known_map.get(&chat_key).and_then(|v| v.as_array()) {
             for entry in arr {
                 let t = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
                 let tid = entry.get("topicId").and_then(|v| v.as_i64()).unwrap_or(0);
-                let nt = crate::telegram_cloud::normalize_title_key(t);
-                if tid > 0 && (nt == normalized_prefixed || (media == CloudMediaType::Manga && nt == normalized_legacy)) {
-                    eff_topic_id = Some(tid);
-                    break;
+                let nt = normalize_title_key(t);
+                if tid > 0 && nt == normalized_clean {
+                    if topic_claimed_by_other(tid) {
+                        clean_collision = true;
+                    } else {
+                        eff_topic_id = Some(tid);
+                        resolved_topic_title = t.to_string();
+                        break;
+                    }
+                }
+            }
+            if eff_topic_id.is_none() && clean_collision {
+                for entry in arr {
+                    let t = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    let tid = entry.get("topicId").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if tid > 0 && normalize_title_key(t) == normalized_homonymous && !topic_claimed_by_other(tid) {
+                        eff_topic_id = Some(tid);
+                        resolved_topic_title = t.to_string();
+                        break;
+                    }
                 }
             }
         }
@@ -3310,12 +3433,13 @@ async fn telegram_cloud_enqueue_upload(
             .and_then(|v| serde_json::from_str::<String>(&v).ok())
             .unwrap_or_default();
         if eff_topic_id.is_none() && is_forum && topic_mode != "MANUAL" {
-            let desired = if topic_mode == "AUTO_BY_MEDIA" {
-                media.media_topic_name(var_norm == "TRANSLATED").to_string()
+            let mut desired = if topic_mode == "AUTO_BY_MEDIA" {
+                media.media_topic_name(is_tr).to_string()
+            } else if clean_collision {
+                homonymous_topic_label.clone()
             } else {
-                topic_label.clone()
+                clean_topic_label.clone()
             };
-            let normalized_desired = crate::telegram_cloud::normalize_title_key(&desired);
             let mut matched_existing_tid: Option<i64> = None;
             if td_probe.authenticated {
                 if let Ok(remote_topics) = state.tdlib.get_forum_topics(eff_chat) {
@@ -3331,13 +3455,27 @@ async fn telegram_cloud_enqueue_upload(
                                 if !exists {
                                     list.push(json!({ "topicId": tid, "title": title, "isClosed": false }));
                                 }
-                                let nt = crate::telegram_cloud::normalize_title_key(title);
-                                if matched_existing_tid.is_none()
-                                    && *tid > 0
-                                    && (nt == normalized_desired
-                                        || (media == CloudMediaType::Manga && nt == normalized_legacy))
-                                {
+                            }
+                        }
+                        let norm_desired = normalize_title_key(&desired);
+                        for (tid, title) in &remote_topics {
+                            if *tid > 0 && normalize_title_key(title) == norm_desired {
+                                if topic_mode == "AUTO_BY_WORK" && topic_claimed_by_other(*tid) {
+                                    clean_collision = true;
+                                } else {
                                     matched_existing_tid = Some(*tid);
+                                    resolved_topic_title = title.clone();
+                                    break;
+                                }
+                            }
+                        }
+                        if matched_existing_tid.is_none() && clean_collision && topic_mode == "AUTO_BY_WORK" {
+                            desired = homonymous_topic_label.clone();
+                            for (tid, title) in &remote_topics {
+                                if *tid > 0 && normalize_title_key(title) == normalized_homonymous && !topic_claimed_by_other(*tid) {
+                                    matched_existing_tid = Some(*tid);
+                                    resolved_topic_title = title.clone();
+                                    break;
                                 }
                             }
                         }
@@ -3371,6 +3509,7 @@ async fn telegram_cloud_enqueue_upload(
                 }
                 if let Some(created_tid) = created_tid_opt {
                     eff_topic_id = Some(created_tid);
+                    resolved_topic_title = desired.clone();
                     let entry = json!({ "topicId": created_tid, "title": desired, "isClosed": false });
                     match known_map.get_mut(&chat_key).and_then(|v| v.as_array_mut()) {
                         Some(arr) => arr.push(entry),
@@ -3386,11 +3525,10 @@ async fn telegram_cloud_enqueue_upload(
         }
     }
     job.topic_id = eff_topic_id.unwrap_or(0);
-    let caption = if var_norm == "TRANSLATED" {
-        format!("{topic_label} — {item_name} [Traduzido]")
-    } else {
-        format!("{topic_label} — {item_name}")
-    };
+    let _ = resolved_topic_title;
+    let formatted_caption = format_upload_caption(media, &work_title, &item_name, is_tr);
+    let staged_upload = StagedUploadFile::stage(&path, &upload_filename, &state.data_root.join("tmp_tg_stage"))?;
+    let staged_path_str = staged_upload.path.to_string_lossy().to_string();
 
     let result: Result<(i64, String, u64), String> = if cancel_flag.load(Ordering::SeqCst) {
         Err("Cancelado pelo usuário.".into())
@@ -3401,20 +3539,22 @@ async fn telegram_cloud_enqueue_upload(
             &bot_token,
             eff_chat,
             eff_topic_id,
-            &path,
-            &fname,
-            &caption,
+            &staged_upload.path,
+            &upload_filename,
+            &formatted_caption.text,
+            formatted_caption.bold_len_utf16,
         )
         .await
     } else if td_probe.authenticated {
         // Ensure supergroup/forum chat is loaded in TDLib before dispatching sendMessage.
         state.tdlib.ensure_chat_loaded(eff_chat)?;
-        // Dispatch single local file directly via TDLib inputFileLocal (zero RAM load, zero splitting).
+        // Dispatch single local file directly via TDLib inputFileLocal (zero RAM load, zero splitting, native bold entity).
         let req = crate::telegram::build_send_document_request(
             eff_chat,
             eff_topic_id,
-            &local_path,
-            &caption,
+            &staged_path_str,
+            &formatted_caption.text,
+            formatted_caption.bold_len_utf16,
         );
         let init_msg = state.tdlib.send_and_wait(req, 30.0)?;
         let old_msg_id = init_msg.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -3535,7 +3675,7 @@ async fn telegram_cloud_enqueue_upload(
                 work_title,
                 item_name,
                 variant: var_norm,
-                file_name: fname,
+                file_name: upload_filename,
                 file_ext,
                 size_bytes: confirmed_size,
                 sha256,

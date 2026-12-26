@@ -1025,6 +1025,7 @@ class TelegramExtensionManager(
         cleanFilename: String,
         caption: String,
         coverFile: File?,
+        boldLengthUtf16: Int = 0,
         onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Result<CloudTdUploadResult> = withContext(Dispatchers.IO) {
         if (!file.exists() || !file.isFile || file.length() <= 0L) {
@@ -1058,11 +1059,16 @@ class TelegramExtensionManager(
                 null
             }
             val inputFile = TdApi.InputFileLocal(stagedFile.absolutePath)
+            val entities = if (boldLengthUtf16 > 0 && boldLengthUtf16 <= caption.length) {
+                arrayOf(TdApi.TextEntity(0, boldLengthUtf16, TdApi.TextEntityTypeBold()))
+            } else {
+                emptyArray()
+            }
             val doc = TdApi.InputMessageDocument(
                 inputFile,
                 thumbnail,
                 true,
-                TdApi.FormattedText(caption, emptyArray()),
+                TdApi.FormattedText(caption, entities),
             )
             val tdTopic = topicId?.let { TdApi.MessageTopicForum(it.toInt()) }
             val deferred = kotlinx.coroutines.CompletableDeferred<Result<CloudTdUploadResult>>()

@@ -407,6 +407,7 @@ class TelegramCloudManager(
         caption: String,
         botToken: String = normalizedBotToken(),
         baseUrl: String = botBaseUrl,
+        boldLengthUtf16: Int = 0,
         onProgress: ((bytesWritten: Long, totalBytes: Long) -> Unit)? = null,
     ): BotSendDocumentResult = withContext(Dispatchers.IO) {
         val cleanTok = botToken.trim()
@@ -422,6 +423,9 @@ class TelegramCloudManager(
                 .addFormDataPart("chat_id", chatId.toString())
                 .addFormDataPart("disable_notification", "true")
                 .addFormDataPart("caption", caption)
+            buildCaptionEntitiesJson(boldLengthUtf16, caption.length)?.let { entJson ->
+                bodyBuilder.addFormDataPart("caption_entities", entJson)
+            }
             if (topicId != null && topicId > 1L) {
                 bodyBuilder.addFormDataPart("message_thread_id", topicId.toString())
             }
@@ -496,12 +500,16 @@ class TelegramCloudManager(
         caption: String,
         contentType: String = "application/octet-stream",
         baseUrl: String = botBaseUrl,
+        boldLengthUtf16: Int = 0,
     ): Request {
         val bodyBuilder = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("chat_id", chatId.toString())
             .addFormDataPart("disable_notification", "true")
             .addFormDataPart("caption", caption)
+        buildCaptionEntitiesJson(boldLengthUtf16, caption.length)?.let { entJson ->
+            bodyBuilder.addFormDataPart("caption_entities", entJson)
+        }
         if (topicId != null && topicId > 1L) {
             bodyBuilder.addFormDataPart("message_thread_id", topicId.toString())
         }
@@ -1851,7 +1859,19 @@ class TelegramCloudManager(
         chapterName: String,
         fallbackExtension: String,
         suffix: String,
+        mediaType: TelegramCloudMediaType = TelegramCloudMediaType.MANGA,
+        isTranslated: Boolean = false,
     ): String {
+        val namingMode = TelegramUploadNamingMode.fromPref(preferences.cloudUploadNamingMode.get())
+        if (namingMode == TelegramUploadNamingMode.AUTO_ORGANIZED) {
+            return TelegramUploadFormatter.formatFilename(
+                mediaType = mediaType,
+                workTitle = mangaTitle,
+                rawItem = chapterName,
+                ext = fallbackExtension,
+                isTranslated = isTranslated,
+            )
+        }
         val base = TelegramUploadNaming.buildCleanFilename(
             preferences = preferences,
             originalName = originalName,
@@ -1866,6 +1886,26 @@ class TelegramCloudManager(
         } else {
             base + suffix
         }
+    }
+
+    private fun isTopicClaimedByOtherMedia(
+        chatId: Long,
+        topicId: Long,
+        mediaType: TelegramCloudMediaType,
+    ): Boolean {
+        if (topicId <= 0L) return false
+        if (TelegramCloudDestination.isTopicOwnedByOtherMedia(preferences, chatId.toString(), topicId, mediaType)) {
+            return true
+        }
+        return runCatching {
+            getCloudIndex().any { work ->
+                val workMedia = TelegramCloudMediaType.fromRaw(work.mediaType.ifBlank { if (work.isNovel) "NOVEL" else "MANGA" })
+                workMedia != mediaType && work.chapters.any { ch ->
+                    val chChat = ch.chatId.takeIf { it != 0L } ?: chatId
+                    chChat == chatId && ch.topicId == topicId
+                }
+            }
+        }.getOrDefault(false)
     }
 
     suspend fun resolveOrEnsureDestinationForUpload(
@@ -1914,16 +1954,37 @@ class TelegramCloudManager(
             return null
         }
 
+        // Reuse existing topic bound in cloud index for this exact (mediaType, workTitle) to preserve legacy backups.
+        runCatching {
+            val indexedTopic = getCloudIndex()
+                .firstOrNull { work ->
+                    val wm = TelegramCloudMediaType.fromRaw(work.mediaType.ifBlank { if (work.isNovel) "NOVEL" else "MANGA" })
+                    wm == mediaType && work.title.equals(manga.title, ignoreCase = true)
+                }
+                ?.chapters
+                ?.firstOrNull { ch ->
+                    val chChat = ch.chatId.takeIf { it != 0L } ?: base.chatId
+                    chChat == base.chatId && ch.topicId > 0L
+                }
+                ?.topicId
+            if (indexedTopic != null && indexedTopic > 0L && !TelegramCloudDestination.isTopicClosed(preferences, chatStr, indexedTopic)) {
+                val knownTitle = TelegramCloudDestination.loadKnownTopicsForChat(preferences, chatStr)
+                    .firstOrNull { it.topicId == indexedTopic }
+                    ?.title ?: TelegramCloudDestination.workTopicTitle(mediaType, manga.title)
+                return base.copy(topicId = indexedTopic, topicTitle = knownTitle)
+            }
+        }
+
         val desiredTitle = when (mode) {
             TelegramTopicOrganizeMode.AUTO_BY_WORK -> {
-                val legacyPlain = manga.title.trim().take(128).ifBlank { "Obras" }
-                if (mediaType == TelegramCloudMediaType.MANGA &&
-                    TelegramCloudDestination.findUniqueTopicByNormalizedTitle(preferences, chatStr, legacyPlain)
-                        is TelegramCloudDestination.TopicTitleMatchResult.Matched
+                val cleanTitle = TelegramCloudDestination.workTopicTitle(mediaType, manga.title)
+                val existingClean = TelegramCloudDestination.findUniqueTopicByNormalizedTitle(preferences, chatStr, cleanTitle)
+                if (existingClean is TelegramCloudDestination.TopicTitleMatchResult.Matched &&
+                    isTopicClaimedByOtherMedia(base.chatId, existingClean.topic.topicId, mediaType)
                 ) {
-                    legacyPlain
+                    TelegramCloudDestination.homonymousTopicTitle(mediaType, manga.title)
                 } else {
-                    TelegramCloudDestination.workTopicTitle(mediaType, manga.title)
+                    cleanTitle
                 }
             }
             TelegramTopicOrganizeMode.AUTO_BY_MEDIA -> when (mediaType) {
@@ -1937,7 +1998,8 @@ class TelegramCloudManager(
             TelegramTopicOrganizeMode.MANUAL -> return base
         }
 
-        when (val match = TelegramCloudDestination.findUniqueTopicByNormalizedTitle(preferences, chatStr, desiredTitle)) {
+        var effectiveDesiredTitle = desiredTitle
+        when (val match = TelegramCloudDestination.findUniqueTopicByNormalizedTitle(preferences, chatStr, effectiveDesiredTitle)) {
             is TelegramCloudDestination.TopicTitleMatchResult.Matched -> {
                 if (match.topic.isClosed) {
                     logcat(LogPriority.WARN) {
@@ -1945,11 +2007,17 @@ class TelegramCloudManager(
                     }
                     return null
                 }
-                return base.copy(topicId = match.topic.topicId, topicTitle = match.topic.title)
+                if (mode == TelegramTopicOrganizeMode.AUTO_BY_WORK &&
+                    isTopicClaimedByOtherMedia(base.chatId, match.topic.topicId, mediaType)
+                ) {
+                    effectiveDesiredTitle = TelegramCloudDestination.homonymousTopicTitle(mediaType, manga.title)
+                } else {
+                    return base.copy(topicId = match.topic.topicId, topicTitle = match.topic.title)
+                }
             }
             is TelegramCloudDestination.TopicTitleMatchResult.Ambiguous -> {
                 logcat(LogPriority.WARN) {
-                    "Associação automática ambígua para '$desiredTitle' (${match.candidates.size} tópicos candidatos); pause sem fallback para Geral."
+                    "Associação automática ambígua para '$effectiveDesiredTitle' (${match.candidates.size} tópicos candidatos); pause sem fallback para Geral."
                 }
                 return null
             }
@@ -1970,7 +2038,7 @@ class TelegramCloudManager(
                     isClosed = ft.isClosed,
                 )
             }
-            when (val match = TelegramCloudDestination.findUniqueTopicByNormalizedTitle(preferences, chatStr, desiredTitle)) {
+            when (val match = TelegramCloudDestination.findUniqueTopicByNormalizedTitle(preferences, chatStr, effectiveDesiredTitle)) {
                 is TelegramCloudDestination.TopicTitleMatchResult.Matched -> {
                     if (match.topic.isClosed) {
                         logcat(LogPriority.WARN) {
@@ -1978,11 +2046,21 @@ class TelegramCloudManager(
                         }
                         return null
                     }
-                    return base.copy(topicId = match.topic.topicId, topicTitle = match.topic.title)
+                    if (mode == TelegramTopicOrganizeMode.AUTO_BY_WORK &&
+                        isTopicClaimedByOtherMedia(base.chatId, match.topic.topicId, mediaType)
+                    ) {
+                        effectiveDesiredTitle = TelegramCloudDestination.homonymousTopicTitle(mediaType, manga.title)
+                        val disambMatch = TelegramCloudDestination.findUniqueTopicByNormalizedTitle(preferences, chatStr, effectiveDesiredTitle)
+                        if (disambMatch is TelegramCloudDestination.TopicTitleMatchResult.Matched && !disambMatch.topic.isClosed) {
+                            return base.copy(topicId = disambMatch.topic.topicId, topicTitle = disambMatch.topic.title)
+                        }
+                    } else {
+                        return base.copy(topicId = match.topic.topicId, topicTitle = match.topic.title)
+                    }
                 }
                 is TelegramCloudDestination.TopicTitleMatchResult.Ambiguous -> {
                     logcat(LogPriority.WARN) {
-                        "Associação automática ambígua após atualizar tópicos para '$desiredTitle'; pause sem fallback."
+                        "Associação automática ambígua após atualizar tópicos para '$effectiveDesiredTitle'; pause sem fallback."
                     }
                     return null
                 }
@@ -1998,7 +2076,7 @@ class TelegramCloudManager(
                     client = client,
                     botToken = token,
                     chatId = base.chatId,
-                    name = desiredTitle,
+                    name = effectiveDesiredTitle,
                     preferences = preferences,
                     baseUrl = botBaseUrl,
                 ).getOrNull()
@@ -2010,16 +2088,16 @@ class TelegramCloudManager(
         // TDLib user session fallback (or primary when bot token is empty) for automatic forum topic creation.
         val sharedExt = runCatching { Injekt.get<TelegramExtensionManager>() }.getOrNull()
         if (sharedExt != null && sharedExt.ensureReadyIfSessionExists()) {
-            val createdTid = sharedExt.createForumTopicForCloud(base.chatId, desiredTitle).getOrNull()
+            val createdTid = sharedExt.createForumTopicForCloud(base.chatId, effectiveDesiredTitle).getOrNull()
             if (createdTid != null && createdTid > 0L) {
                 TelegramCloudDestination.recordKnownTopic(
                     preferences = preferences,
                     chatId = chatStr,
                     topicId = createdTid,
-                    title = desiredTitle,
+                    title = effectiveDesiredTitle,
                     isClosed = false,
                 )
-                return base.copy(topicId = createdTid, topicTitle = desiredTitle)
+                return base.copy(topicId = createdTid, topicTitle = effectiveDesiredTitle)
             }
         }
         // Auto-organization on a forum MUST NOT silently dump chapters into General if no valid topic resolved.
@@ -2071,13 +2149,15 @@ class TelegramCloudManager(
                     } else {
                         detectChapterExtension(cbzFile.name.orEmpty(), chapter.url).trimStart('.')
                     }
-                    val suffix = if (isTranslated) " [Traduzido]" else ""
+                    val suffix = if (isTranslated) " - Traduzido" else ""
                     val cleanFilename = buildSuffixedCleanFilename(
                         originalName = cbzFile.name,
                         mangaTitle = manga.title,
                         chapterName = chapter.name,
                         fallbackExtension = fallbackExt,
                         suffix = suffix,
+                        mediaType = TelegramCloudMediaType.MANGA,
+                        isTranslated = isTranslated,
                     )
                     fileToUpload = if (stagedOwnedFile != null && stagedOwnedFile.exists()) {
                         isTemp = true
@@ -2121,7 +2201,13 @@ class TelegramCloudManager(
                     val notifTitle = runCatching { context.ctxStringResource(MR.strings.tg_cloud_notif_title) }
                         .getOrDefault("Telegram Cloud")
                     showNotification(notifTitle, "${manga.title} - ${chapter.name}$suffix...", progress = 0, max = 100, ongoing = true)
-                    val textCaption = buildUploadCaption(manga.title, chapter.name + suffix)
+                    val formattedCaption = TelegramUploadFormatter.formatCaption(
+                        mediaType = TelegramCloudMediaType.MANGA,
+                        workTitle = manga.title,
+                        rawItem = chapter.name,
+                        isTranslated = isTranslated,
+                    )
+                    val textCaption = formattedCaption.text
                     val expectedSha = computeFileSha256OrEmpty(fileToUpload)
                     val effectiveChapterName = if (isTranslated) "${chapter.name} [Traduzido]" else chapter.name
                     val queueId = "chap_${manga.id}_${chapter.id}"
@@ -2152,6 +2238,7 @@ class TelegramCloudManager(
                             cleanFilename = cleanFilename,
                             caption = textCaption,
                             coverFile = coverFile,
+                            boldLengthUtf16 = formattedCaption.boldLengthUtf16,
                             onProgress = { uploaded, total ->
                                 val pct = ((uploaded * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
                                 if (pct != lastPct && (pct - lastPct >= 2 || pct == 100)) {
@@ -2191,6 +2278,13 @@ class TelegramCloudManager(
                                 fileId = sent.fileId,
                                 remoteFileId = sent.remoteFileId,
                                 chatId = sent.chatId,
+                                mediaType = "MANGA",
+                                fileName = cleanFilename,
+                                fileExt = fallbackExt,
+                                fileSizeBytes = docSize,
+                                sha256 = expectedSha,
+                                isTranslated = isTranslated,
+                                topicId = targetTopicId ?: 0L,
                             )
                             recordLocalSyncedHash(
                                 LocalSyncedHashRecord(
@@ -2385,6 +2479,7 @@ class TelegramCloudManager(
                                 cleanFilename = partFilename,
                                 caption = partCaption,
                                 botToken = botToken,
+                                boldLengthUtf16 = formattedCaption.boldLengthUtf16,
                                 onProgress = { written, _ ->
                                     val cumulative = (priorBytes + written).coerceAtMost(totalChapterBytes)
                                     val pct = ((cumulative * 100L) / totalChapterBytes).toInt().coerceIn(0, 100)
@@ -2441,6 +2536,13 @@ class TelegramCloudManager(
                                     fileId = botRes.fileId,
                                     remoteFileId = botRes.remoteFileId,
                                     chatId = targetChatId,
+                                    mediaType = "MANGA",
+                                    fileName = partFilename,
+                                    fileExt = fallbackExt,
+                                    fileSizeBytes = partSize,
+                                    sha256 = expectedSha,
+                                    isTranslated = isTranslated,
+                                    topicId = targetTopicId ?: 0L,
                                 )
                                 val partSha = computeFileSha256OrEmpty(partFile).ifBlank { expectedSha }
                                 recordLocalSyncedHash(
@@ -2625,7 +2727,7 @@ class TelegramCloudManager(
                     }
                     ensureTdlibChatPrimed(targetChatId)
 
-                    val caption = TdApi.FormattedText(textCaption, emptyArray())
+                    val caption = toTdFormattedText(formattedCaption)
                     val coverCache = Injekt.get<eu.kanade.tachiyomi.data.cache.CoverCache>()
                     val coverFile = coverCache.getCoverFile(manga.thumbnailUrl)
                     val thumbnail = if (coverFile != null && coverFile.exists()) {
@@ -2652,6 +2754,10 @@ class TelegramCloudManager(
                                 onVerifiedDeleteExtraFile = onVerifiedDeleteExtraFile,
                                 chatId = result.chatId,
                                 topicTitle = destination.topicTitle.orEmpty(),
+                                mediaType = "MANGA",
+                                fileName = cleanFilename,
+                                fileExt = fallbackExt,
+                                fileSizeBytes = totalChapterBytes,
                             )
                             val doc = (result.content as? TdApi.MessageDocument)?.document?.document
                             val fileId = doc?.id ?: 0
@@ -2666,6 +2772,13 @@ class TelegramCloudManager(
                                     fileId = fileId,
                                     remoteFileId = remoteId,
                                     chatId = result.chatId,
+                                    mediaType = "MANGA",
+                                    fileName = cleanFilename,
+                                    fileExt = fallbackExt,
+                                    fileSizeBytes = totalChapterBytes,
+                                    sha256 = expectedSha,
+                                    isTranslated = isTranslated,
+                                    topicId = targetTopicId ?: 0L,
                                 )
                             }
                             logcat(LogPriority.INFO) { "Mensagem despachada pro TDLib. ID = ${result.id}" }
@@ -3702,7 +3815,7 @@ class TelegramCloudManager(
                 var stagedNovelFile: File? = null
                 var dispatched = false
                 try {
-                    val suffix = if (isTranslated) " [Traduzido]" else ""
+                    val suffix = if (isTranslated) " - Traduzido" else ""
                     val ext = txtFile.extension.ifBlank { "txt" }.lowercase()
                     val cleanFilename = buildSuffixedCleanFilename(
                         originalName = txtFile.name,
@@ -3710,6 +3823,8 @@ class TelegramCloudManager(
                         chapterName = chapter.name,
                         fallbackExtension = ext,
                         suffix = suffix,
+                        mediaType = TelegramCloudMediaType.NOVEL,
+                        isTranslated = isTranslated,
                     )
                     val uploadFile = if (txtFile.name == cleanFilename) {
                         txtFile
@@ -3720,7 +3835,13 @@ class TelegramCloudManager(
                         }
                     }
 
-                    val textCaption = buildUploadCaption(manga.title, chapter.name + suffix)
+                    val formattedCaption = TelegramUploadFormatter.formatCaption(
+                        mediaType = TelegramCloudMediaType.NOVEL,
+                        workTitle = manga.title,
+                        rawItem = chapter.name,
+                        isTranslated = isTranslated,
+                    )
+                    val textCaption = formattedCaption.text
                     val coverCache = Injekt.get<eu.kanade.tachiyomi.data.cache.CoverCache>()
                     val coverFile = coverCache.getCoverFile(manga.thumbnailUrl)
                     val sha = computeFileSha256Streaming(uploadFile)
@@ -3734,6 +3855,7 @@ class TelegramCloudManager(
                             cleanFilename = cleanFilename,
                             caption = textCaption,
                             coverFile = coverFile,
+                            boldLengthUtf16 = formattedCaption.boldLengthUtf16,
                         )
                         if (tdRes.isSuccess) {
                             val sent = tdRes.getOrThrow()
@@ -3777,7 +3899,7 @@ class TelegramCloudManager(
                         return@withLock
                     }
 
-                    val caption = TdApi.FormattedText(textCaption, emptyArray())
+                    val caption = toTdFormattedText(formattedCaption)
                     val thumbnail = if (coverFile != null && coverFile.exists()) {
                         TdApi.InputThumbnail(TdApi.InputFileLocal(coverFile.absolutePath), 0, 0)
                     } else null
@@ -3931,15 +4053,31 @@ class TelegramCloudManager(
             val sha = computeFileSha256Streaming(localFile)
             val topicTitle = dest.topicTitle?.takeIf { it.isNotBlank() }
                 ?: TelegramCloudDestination.workTopicTitle(TelegramCloudMediaType.ANIME, animeTitle)
-            val caption = "$ANIME_TAG\n🎬 Anime: ${animeTitle.trim()}\n🎞 Episódio: ${episodeName.trim()}\nTópico: $topicTitle"
+            val cleanFilename = buildSuffixedCleanFilename(
+                originalName = fname,
+                mangaTitle = animeTitle,
+                chapterName = episodeName,
+                fallbackExtension = ext,
+                suffix = "",
+                mediaType = TelegramCloudMediaType.ANIME,
+                isTranslated = false,
+            )
+            val formattedCaption = TelegramUploadFormatter.formatCaption(
+                mediaType = TelegramCloudMediaType.ANIME,
+                workTitle = animeTitle,
+                rawItem = episodeName,
+                isTranslated = false,
+            )
+            val caption = formattedCaption.text
             if (sharedReady && sharedExtManager != null) {
                 val tdRes = sharedExtManager.sendDocumentForCloud(
                     chatId = dest.chatId,
                     topicId = dest.topicId,
                     file = localFile,
-                    cleanFilename = fname,
+                    cleanFilename = cleanFilename,
                     caption = caption,
                     coverFile = null,
+                    boldLengthUtf16 = formattedCaption.boldLengthUtf16,
                 )
                 if (tdRes.isSuccess) {
                     val sent = tdRes.getOrThrow()
@@ -3955,7 +4093,7 @@ class TelegramCloudManager(
                         isNovel = false,
                         chatId = sent.chatId,
                         mediaType = "ANIME",
-                        fileName = fname,
+                        fileName = cleanFilename,
                         fileExt = ext,
                         fileSizeBytes = docSize,
                         sha256 = sha,
@@ -3984,7 +4122,7 @@ class TelegramCloudManager(
                         TdApi.InputFileLocal(localFile.absolutePath),
                         null,
                         true,
-                        TdApi.FormattedText(caption, emptyArray()),
+                        toTdFormattedText(formattedCaption),
                     )
                     val req = TdApi.SendMessage(dest.chatId, tdTopic, null, null, null, content)
                     client.send(req) { res ->
@@ -4005,7 +4143,7 @@ class TelegramCloudManager(
                     chatId = dispatched.chatId,
                     topicTitle = topicTitle,
                     mediaType = "ANIME",
-                    fileName = fname,
+                    fileName = cleanFilename,
                     fileExt = ext,
                     fileSizeBytes = size,
                 )
@@ -4020,7 +4158,7 @@ class TelegramCloudManager(
                     isNovel = false,
                     chatId = dispatched.chatId,
                     mediaType = "ANIME",
-                    fileName = fname,
+                    fileName = cleanFilename,
                     fileExt = ext,
                     fileSizeBytes = size,
                     sha256 = sha,
@@ -4034,8 +4172,9 @@ class TelegramCloudManager(
                     chatId = dest.chatId,
                     topicId = dest.topicId,
                     file = localFile,
-                    cleanFilename = fname,
+                    cleanFilename = cleanFilename,
                     caption = caption,
+                    boldLengthUtf16 = formattedCaption.boldLengthUtf16,
                 )
                 if (!botRes.ok || botRes.messageId <= 0L || (botRes.fileSize > 0L && botRes.fileSize != size)) {
                     return@withContext false
@@ -4051,7 +4190,7 @@ class TelegramCloudManager(
                     isNovel = false,
                     chatId = dest.chatId,
                     mediaType = "ANIME",
-                    fileName = fname,
+                    fileName = cleanFilename,
                     fileExt = ext,
                     fileSizeBytes = size,
                     sha256 = sha,
@@ -5967,8 +6106,18 @@ class TelegramCloudManager(
         }
         val sha = computeFileSha256OrEmpty(fileToUpload).ifBlank { baseSha }
         updateLocalQueueItemStatus(item.id, "UPLOADING", contentHash = sha, sizeBytes = totalChapterBytes)
-        val isNovelFile = fileToUpload.extension.equals("epub", true) || fileToUpload.extension.equals("txt", true)
-        val textCaption = buildUploadCaption(item.mangaTitle, captionChapterName)
+        val isNovelFile = fileToUpload.extension.equals("epub", true) ||
+            fileToUpload.extension.equals("txt", true) ||
+            fileToUpload.extension.equals("html", true) ||
+            fileToUpload.extension.equals("htm", true)
+        val queueMediaType = if (isNovelFile) TelegramCloudMediaType.NOVEL else TelegramCloudMediaType.MANGA
+        val formattedCaption = TelegramUploadFormatter.formatCaption(
+            mediaType = queueMediaType,
+            workTitle = item.mangaTitle,
+            rawItem = captionChapterName,
+            isTranslated = isTranslatedVariant,
+        )
+        val textCaption = formattedCaption.text
         val notifTitle = runCatching { context.ctxStringResource(MR.strings.tg_cloud_notif_title) }
             .getOrDefault("Telegram Cloud")
 
@@ -5990,6 +6139,7 @@ class TelegramCloudManager(
                 cleanFilename = cleanFilename,
                 caption = textCaption,
                 coverFile = null,
+                boldLengthUtf16 = formattedCaption.boldLengthUtf16,
                 onProgress = { uploaded, total ->
                     val pct = ((uploaded * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
                     if (pct != lastUiPct && (pct - lastUiPct >= 2 || pct == 100)) {
@@ -6081,6 +6231,7 @@ class TelegramCloudManager(
                 cleanFilename = cleanFilename,
                 caption = textCaption,
                 botToken = botToken,
+                boldLengthUtf16 = formattedCaption.boldLengthUtf16,
                 onProgress = { written, _ ->
                     val cumulative = written.coerceAtMost(safeTotal)
                     val pct = ((cumulative * 100L) / safeTotal).toInt().coerceIn(0, 100)
@@ -6165,7 +6316,7 @@ class TelegramCloudManager(
             TdApi.InputFileLocal(fileToUpload.absolutePath),
             null,
             false,
-            TdApi.FormattedText(textCaption, emptyArray()),
+            toTdFormattedText(formattedCaption),
         )
         val tdTopic = targetTopicId?.let { TdApi.MessageTopicForum(it.toInt()) }
         val sendReq = TdApi.SendMessage(targetChatId, tdTopic, null, null, null, docInput)
@@ -6288,15 +6439,57 @@ class TelegramCloudManager(
             translationPending: Boolean,
         ): Boolean = userOptIn && uploadCompleted && remoteConfirmed && integrityVerified && !translationPending
 
-        fun buildUploadCaption(mangaTitle: String, chapterName: String): String {
-            return "📖 Obra: ${mangaTitle.trim()}\n📄 Capítulo: ${chapterName.trim()}"
+        fun toTdFormattedText(formatted: FormattedTelegramCaption): TdApi.FormattedText {
+            val entities = if (formatted.boldLengthUtf16 > 0 && formatted.boldLengthUtf16 <= formatted.text.length) {
+                arrayOf(TdApi.TextEntity(0, formatted.boldLengthUtf16, TdApi.TextEntityTypeBold()))
+            } else {
+                emptyArray()
+            }
+            return TdApi.FormattedText(formatted.text, entities)
+        }
+
+        fun buildCaptionEntitiesJson(boldLengthUtf16: Int, captionLengthUtf16: Int): String? {
+            if (boldLengthUtf16 <= 0 || boldLengthUtf16 > captionLengthUtf16) return null
+            return org.json.JSONArray()
+                .put(
+                    org.json.JSONObject()
+                        .put("type", "bold")
+                        .put("offset", 0)
+                        .put("length", boldLengthUtf16),
+                )
+                .toString()
+        }
+
+        fun buildFormattedUploadCaption(
+            mangaTitle: String,
+            chapterName: String,
+            mediaType: TelegramCloudMediaType = TelegramCloudMediaType.MANGA,
+            isTranslated: Boolean = false,
+        ): FormattedTelegramCaption {
+            return TelegramUploadFormatter.formatCaption(
+                mediaType = mediaType,
+                workTitle = mangaTitle,
+                rawItem = chapterName,
+                isTranslated = isTranslated,
+            )
+        }
+
+        fun buildUploadCaption(
+            mangaTitle: String,
+            chapterName: String,
+            mediaType: TelegramCloudMediaType = TelegramCloudMediaType.MANGA,
+            isTranslated: Boolean = false,
+        ): String {
+            return buildFormattedUploadCaption(mangaTitle, chapterName, mediaType, isTranslated).text
         }
 
         fun isLegacyOrCurrentNovelMessage(caption: String, fileName: String): Boolean {
             return caption.contains(NOVEL_TAG, ignoreCase = true) ||
                 caption.contains(LEGACY_NOVEL_TAG, ignoreCase = true) ||
                 fileName.endsWith(".txt", ignoreCase = true) ||
-                fileName.endsWith(".epub", ignoreCase = true)
+                fileName.endsWith(".epub", ignoreCase = true) ||
+                fileName.endsWith(".html", ignoreCase = true) ||
+                fileName.endsWith(".htm", ignoreCase = true)
         }
 
         fun isIndexSnapshotMessage(caption: String, fileName: String): Boolean {

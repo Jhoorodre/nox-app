@@ -53,7 +53,7 @@ class TelegramPreferences(
 
     val cloudKnownTopicsJson: Preference<String> = preferenceStore.getString("pref_telegram_cloud_known_topics_v1", "[]")
 
-    val cloudUploadNamingMode: Preference<String> = preferenceStore.getString("pref_telegram_cloud_naming_mode", "PRESERVE_ORIGINAL")
+    val cloudUploadNamingMode: Preference<String> = preferenceStore.getString("pref_telegram_cloud_naming_mode", "AUTO_ORGANIZED")
 
     val cloudUploadNamingTemplate: Preference<String> = preferenceStore.getString("pref_telegram_cloud_naming_template", "{title} - {chapter}.{ext}")
 

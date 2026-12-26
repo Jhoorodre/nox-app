@@ -38,7 +38,7 @@
   let deleteLocalSafe = $state(false);
   let autoSyncLocal = $state(false);
   let restoreToLocal = $state(true);
-  let namingMode = $state('PRESERVE_ORIGINAL');
+  let namingMode = $state('AUTO_ORGANIZED');
   let namingTemplate = $state('{title} - {chapter}.{ext}');
   let botToken = $state('');
   let chatId = $state('');
@@ -156,7 +156,7 @@
     namingMode === 'PRESERVE_ORIGINAL'
       ? 'Cap 12.cbz'
       : namingMode === 'AUTO_ORGANIZED'
-        ? 'Solo Leveling - Cap 12.cbz'
+        ? 'Solo Leveling - Capítulo 12.cbz'
         : namingTemplate.replace('{title}', 'Solo Leveling').replace('{chapter}', '12').replace('{ext}', 'cbz')
   );
 
@@ -335,7 +335,7 @@
         />
       </div>
       <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Organização em tópicos</span><span class="pref-sub">Separa obras homônimas como [Mangá], [Anime] e [Light Novel]</span></div>
+        <div class="pref-copy"><span class="pref-title">Organização em tópicos</span><span class="pref-sub">Cria um tópico limpo por obra (mantém tópicos independentes em obras homônimas)</span></div>
         <NoxSelect
           value={topicMode}
           options={[

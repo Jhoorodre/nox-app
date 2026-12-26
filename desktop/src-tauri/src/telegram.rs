@@ -136,13 +136,28 @@ pub fn plan_cloud_upload_with_topic(
 }
 
 /// Builds a TDLib `sendMessage` JSON payload for uploading a document, routing into
-/// a Telegram forum topic when `message_thread_id > 0` (TDLib 1.8.56+ `topic_id: messageTopicForum`).
+/// a Telegram forum topic when `message_thread_id > 0` (TDLib 1.8.56+ `topic_id: messageTopicForum`),
+/// and attaching native `textEntityTypeBold` on line 1 (`offset = 0`, `length = bold_len_utf16`).
 pub fn build_send_document_request(
     chat_id: i64,
     message_thread_id: Option<i64>,
     file_path: &str,
     caption: &str,
+    bold_len_utf16: usize,
 ) -> Value {
+    let mut formatted_text = json!({
+        "@type": "formattedText",
+        "text": caption,
+    });
+    let cap_utf16_len = caption.encode_utf16().count();
+    if bold_len_utf16 > 0 && bold_len_utf16 <= cap_utf16_len {
+        formatted_text["entities"] = json!([{
+            "@type": "textEntity",
+            "offset": 0,
+            "length": bold_len_utf16,
+            "type": { "@type": "textEntityTypeBold" }
+        }]);
+    }
     let mut req = json!({
         "@type": "sendMessage",
         "chat_id": chat_id,
@@ -156,10 +171,7 @@ pub fn build_send_document_request(
                 },
                 "disable_content_type_detection": true,
             },
-            "caption": {
-                "@type": "formattedText",
-                "text": caption,
-            }
+            "caption": formatted_text
         }
     });
     if let Some(tid) = message_thread_id.filter(|&id| id > 0) {
@@ -733,15 +745,20 @@ mod tests {
         assert_eq!(p_manual.message_thread_id, None);
         assert_eq!(p_manual.topic_routing, "MAIN_CHAT");
 
-        let req = build_send_document_request(-100123456, Some(77), "/tmp/ch1.cbz", "Cap 1");
+        let req = build_send_document_request(-100123456, Some(77), "/tmp/ch1.cbz", "One Piece\nCapítulo 01", 9);
         assert_eq!(req["input_message_content"]["document"]["@type"], "inputDocument");
         assert_eq!(req["input_message_content"]["document"]["disable_content_type_detection"], true);
         assert_eq!(req["input_message_content"]["document"]["document"]["@type"], "inputFileLocal");
         assert_eq!(req["input_message_content"]["document"]["document"]["path"], "/tmp/ch1.cbz");
+        assert_eq!(req["input_message_content"]["caption"]["entities"][0]["@type"], "textEntity");
+        assert_eq!(req["input_message_content"]["caption"]["entities"][0]["offset"], 0);
+        assert_eq!(req["input_message_content"]["caption"]["entities"][0]["length"], 9);
+        assert_eq!(req["input_message_content"]["caption"]["entities"][0]["type"]["@type"], "textEntityTypeBold");
         assert_eq!(req["topic_id"]["@type"], "messageTopicForum");
         assert_eq!(req["topic_id"]["forum_topic_id"], 77);
         assert!(req.get("message_thread_id").is_none());
-        let req_main = build_send_document_request(-100123456, None, "/tmp/ch1.cbz", "Cap 1");
+        let req_main = build_send_document_request(-100123456, None, "/tmp/ch1.cbz", "Cap 1", 0);
         assert!(req_main.get("topic_id").is_none());
+        assert!(req_main["input_message_content"]["caption"].get("entities").is_none());
     }
 }

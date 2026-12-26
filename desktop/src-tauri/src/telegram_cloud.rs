@@ -9,8 +9,11 @@
 //! 3. Zero full-file RAM loads: SHA-256 and HTTP multipart uploads stream from disk with fixed
 //!    64 KB buffers; TDLib uses `inputFileLocal` directly.
 //! 4. Local deletion requires ALL 5 safety conditions to hold simultaneously.
-//! 5. Topic naming separates homonymous works across media:
-//!    `[Mangá] <Title>`, `[Anime] <Title>`, `[Light Novel] <Title>`.
+//! 5. Standardized minimalist visual formatting shared identically with Android:
+//!    - Clean work-only forum topic title (`<Title>`); homonymous disambiguation uses
+//!      `<Title> (Mangá)`, `<Title> (Anime)`, `<Title> (Light Novel)` ONLY on real collision.
+//!    - Caption: line 1 = bold clean work title (UTF-16 entity), line 2 = standardized unit.
+//!    - Zero hashtags, zero bracket prefixes, zero decorative emojis, zero redundant labels.
 //! 6. Fully compatible with Android's `nox_cloud_index.json` (`CloudManga` / `CloudChapter`).
 
 use reqwest::multipart::{Form, Part};
@@ -54,11 +57,11 @@ impl CloudMediaType {
         }
     }
 
-    pub fn topic_prefix(self) -> &'static str {
+    pub fn disambiguation_label(self) -> &'static str {
         match self {
-            CloudMediaType::Manga => "[Mangá] ",
-            CloudMediaType::Anime => "[Anime] ",
-            CloudMediaType::Novel => "[Light Novel] ",
+            CloudMediaType::Manga => "Mangá",
+            CloudMediaType::Anime => "Anime",
+            CloudMediaType::Novel => "Light Novel",
         }
     }
 
@@ -186,22 +189,635 @@ pub fn normalize_title_key(raw: &str) -> String {
         .join(" ")
 }
 
-/// Builds collision-free Telegram forum topic name for a work + media type.
-/// Example: `[Mangá] One Piece`, `[Anime] One Piece`, `[Light Novel] One Piece`.
-pub fn work_topic_title(media: CloudMediaType, work_title: &str) -> String {
-    let clean = work_title.trim();
-    let prefix = media.topic_prefix();
-    let already_prefixed = clean.starts_with("[Mangá] ")
-        || clean.starts_with("[Manga] ")
-        || clean.starts_with("[Anime] ")
-        || clean.starts_with("[Light Novel] ")
-        || clean.starts_with("[Novel] ");
-    let base = if already_prefixed {
-        clean.to_string()
-    } else {
-        format!("{prefix}{clean}")
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormattedTelegramCaption {
+    pub text: String,
+    pub bold_len_utf16: usize,
+}
+
+fn is_decorative_emoji(c: char) -> bool {
+    let cp = c as u32;
+    (0x1F000..=0x1FAFF).contains(&cp)
+        || (0x2600..=0x27BF).contains(&cp)
+        || (0xFE00..=0xFE0F).contains(&cp)
+        || cp == 0x200D
+}
+
+fn strip_decorative_emojis(raw: &str) -> String {
+    raw.chars().filter(|&c| !is_decorative_emoji(c)).collect()
+}
+
+fn collapse_spaces(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_brand_hashtags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '#' {
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                j += 1;
+            }
+            let tag: String = chars[i + 1..j].iter().collect();
+            let low = tag.to_ascii_lowercase();
+            if low.starts_with("nox") || low.starts_with("yomotsu") {
+                out.push(' ');
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn strip_media_brackets_anywhere(raw: &str) -> String {
+    let mut s = raw.to_string();
+    loop {
+        let low = s.to_lowercase();
+        let mut matched_span: Option<(usize, usize)> = None;
+        for pat in ["[mangá]", "[manga]", "[anime]", "[light novel]", "[novel]"] {
+            if let Some(pos) = low.find(pat) {
+                matched_span = Some((pos, pos + pat.len()));
+                break;
+            }
+        }
+        if let Some((start, end)) = matched_span {
+            s.replace_range(start..end, " ");
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn strip_topic_tail(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    for needle in ["tópico:", "topico:"] {
+        if let Some(pos) = low.find(needle) {
+            let prev_ok = pos == 0 || !raw[..pos].chars().last().unwrap_or(' ').is_alphanumeric();
+            if prev_ok {
+                return raw[..pos].to_string();
+            }
+        }
+    }
+    // Also handle whitespace before ':' like "Tópico : Foo"
+    for needle in ["tópico", "topico"] {
+        let mut start = 0;
+        while let Some(rel) = low[start..].find(needle) {
+            let pos = start + rel;
+            let after = pos + needle.len();
+            let prev_ok = pos == 0 || !raw[..pos].chars().last().unwrap_or(' ').is_alphanumeric();
+            if prev_ok && raw[after..].trim_start().starts_with(':') {
+                return raw[..pos].to_string();
+            }
+            start = after;
+        }
+    }
+    raw.to_string()
+}
+
+fn strip_leading_bracket_prefix(raw: &str) -> String {
+    let s = raw.trim_start();
+    let low = s.to_lowercase();
+    for pat in ["[mangá]", "[manga]", "[anime]", "[light novel]", "[novel]", "[traduzido]"] {
+        if low.starts_with(pat) {
+            return s[pat.len()..].trim_start().to_string();
+        }
+    }
+    raw.to_string()
+}
+
+fn strip_leading_label(raw: &str, labels: &[&str]) -> String {
+    let s = raw.trim_start();
+    let low = s.to_lowercase();
+    for lbl in labels {
+        if low.starts_with(lbl) {
+            let after = s[lbl.len()..].trim_start();
+            if let Some(rest) = after.strip_prefix(':') {
+                return rest.trim_start().to_string();
+            }
+        }
+    }
+    raw.to_string()
+}
+
+fn strip_translated_markers(raw: &str) -> (String, bool) {
+    let mut s = raw.to_string();
+    let mut found = false;
+    loop {
+        let low = s.to_lowercase();
+        let mut hit: Option<(usize, usize)> = None;
+        for pat in ["[traduzido]", "(traduzido)"] {
+            if let Some(pos) = low.find(pat) {
+                hit = Some((pos, pos + pat.len()));
+                break;
+            }
+        }
+        if hit.is_none() {
+            for sep in ['•', '-', '—', '–'] {
+                let mut search_from = 0;
+                while let Some(rel) = low[search_from..].find(sep) {
+                    let pos = search_from + rel;
+                    let after_sep = pos + sep.len_utf8();
+                    let rest = low[after_sep..].trim_start();
+                    if rest.starts_with("traduzido") {
+                        let ws = low[after_sep..].len() - rest.len();
+                        let end = after_sep + ws + "traduzido".len();
+                        let after_ok = end == low.len()
+                            || !low[end..].chars().next().unwrap_or(' ').is_alphanumeric();
+                        if after_ok {
+                            hit = Some((pos, end));
+                            break;
+                        }
+                    }
+                    search_from = after_sep;
+                }
+                if hit.is_some() {
+                    break;
+                }
+            }
+        }
+        if let Some((start, end)) = hit {
+            found = true;
+            s.replace_range(start..end, " ");
+        } else {
+            break;
+        }
+    }
+    (s, found)
+}
+
+fn strip_leading_work_title(raw: &str, clean_title: &str) -> String {
+    let s = raw.trim();
+    if clean_title.is_empty() {
+        return s.to_string();
+    }
+    let s_low = s.to_lowercase();
+    let t_low = clean_title.to_lowercase();
+    if s_low.starts_with(&t_low) {
+        let after = &s[t_low.len()..];
+        for sep in [" - ", " — ", " – ", ": "] {
+            if let Some(rest) = after.strip_prefix(sep) {
+                if !rest.trim().is_empty() {
+                    return rest.trim().to_string();
+                }
+            }
+        }
+    }
+    s.to_string()
+}
+
+pub fn pad2(num_str: &str) -> String {
+    let clean = num_str.trim();
+    let (int_part, frac_part) = match clean.find('.') {
+        Some(idx) => (&clean[..idx], &clean[idx..]),
+        None => (clean, ""),
     };
-    base.chars().take(128).collect()
+    let padded = if let Ok(n) = int_part.parse::<u64>() {
+        if n < 10 {
+            format!("0{n}")
+        } else {
+            n.to_string()
+        }
+    } else {
+        int_part.to_string()
+    };
+    format!("{padded}{frac_part}")
+}
+
+fn take_number(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    if end + 1 < bytes.len() && bytes[end] == b'.' && bytes[end + 1].is_ascii_digit() {
+        end += 1;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+    }
+    Some((&s[..end], &s[end..]))
+}
+
+fn take_int(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    Some((&s[..end], &s[end..]))
+}
+
+fn consume_prefix_token<'a>(s: &'a str, tokens: &[&str]) -> Option<&'a str> {
+    let low = s.to_lowercase();
+    for tok in tokens {
+        if low.starts_with(tok) {
+            let after = &s[tok.len()..];
+            let next_ok = if tok.ends_with('.') {
+                true
+            } else {
+                after.is_empty()
+                    || after.starts_with(|c: char| c.is_whitespace() || c.is_ascii_digit() || matches!(c, '-' | '—' | '–' | '_' | '.'))
+            };
+            if next_ok {
+                return Some(after);
+            }
+        }
+    }
+    None
+}
+
+fn consume_repeated_tokens<'a>(mut s: &'a str, tokens: &[&str]) -> Option<&'a str> {
+    let mut count = 0;
+    while let Some(rest) = consume_prefix_token(s, tokens) {
+        count += 1;
+        s = rest.trim_start();
+    }
+    if count > 0 { Some(s) } else { None }
+}
+
+fn skip_separators(s: &str) -> &str {
+    s.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '—' | '–' | ':' | '•' | '|' | ','))
+}
+
+fn clean_subtitle(raw: &str, clean_title: &str, caption_unit: &str) -> String {
+    let s = collapse_spaces(raw.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '-' | '—' | '–' | ':' | '|' | '•')
+    }));
+    if s.is_empty()
+        || s.eq_ignore_ascii_case(clean_title)
+        || s.to_lowercase() == clean_title.to_lowercase()
+        || s.to_lowercase() == caption_unit.to_lowercase()
+    {
+        return String::new();
+    }
+    s
+}
+
+/// Cleans a work title for minimalist Telegram display (zero hashtags, zero brackets, zero emojis, zero redundant labels).
+pub fn clean_work_title(raw: &str) -> String {
+    let mut s = strip_decorative_emojis(raw);
+    s = strip_brand_hashtags(&s);
+    s = strip_media_brackets_anywhere(&s);
+    s = strip_topic_tail(&s);
+    s = collapse_spaces(&s);
+    loop {
+        let prev = s.clone();
+        s = strip_leading_bracket_prefix(&s);
+        s = strip_leading_label(&s, &["obra", "anime", "mangá", "manga", "light novel", "novel", "tópico", "topico", "título", "titulo"]);
+        s = s.trim().to_string();
+        if s == prev {
+            break;
+        }
+    }
+    let out = collapse_spaces(&s);
+    if out.is_empty() { "Obra".into() } else { out }
+}
+
+/// Standardized minimalist forum topic name: clean work name ONLY (no `[Mangá]`/`[Anime]`/`[Light Novel]` prefix).
+pub fn work_topic_title(_media: CloudMediaType, work_title: &str) -> String {
+    let out: String = clean_work_title(work_title).chars().take(128).collect();
+    let trimmed = out.trim();
+    if trimmed.is_empty() { "Obra".into() } else { trimmed.to_string() }
+}
+
+/// Fallback forum topic name used ONLY when a real homonymous collision exists in the same chat.
+pub fn homonymous_topic_title(media: CloudMediaType, work_title: &str) -> String {
+    let clean = clean_work_title(work_title);
+    let suffix = format!(" ({})", media.disambiguation_label());
+    let base_max = 128usize.saturating_sub(suffix.chars().count()).max(16);
+    let base: String = clean.chars().take(base_max).collect();
+    format!("{}{}", base.trim_end(), suffix)
+}
+
+struct ParsedItem {
+    caption_unit: String,
+    file_unit: String,
+    subtitle: String,
+    effective_translated: bool,
+}
+
+fn parse_item(media: CloudMediaType, clean_title: &str, raw_item: &str, is_translated: bool) -> ParsedItem {
+    let mut s = strip_decorative_emojis(raw_item);
+    s = strip_brand_hashtags(&s);
+    s = strip_media_brackets_anywhere(&s);
+    s = strip_topic_tail(&s);
+    let (s_no_tr, had_tr) = strip_translated_markers(&s);
+    s = collapse_spaces(&s_no_tr);
+    loop {
+        let prev = s.clone();
+        s = strip_leading_bracket_prefix(&s);
+        s = strip_leading_label(
+            &s,
+            &["episódio", "episodio", "episode", "capítulo", "capitulo", "chapter", "obra", "anime", "mangá", "manga", "light novel", "novel", "tópico", "topico"],
+        );
+        s = strip_leading_work_title(&s, clean_title);
+        s = s.trim().to_string();
+        if s == prev {
+            break;
+        }
+    }
+    s = collapse_spaces(&s);
+    let eff_tr = (is_translated || had_tr) && media != CloudMediaType::Anime;
+
+    // 1a. Compact S02E05
+    if s.starts_with(['S', 's']) {
+        if let Some((sn_raw, rest1)) = take_int(&s[1..]) {
+            let rest2 = rest1.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'));
+            if rest2.starts_with(['E', 'e']) {
+                if let Some((en_raw, tail)) = take_number(&rest2[1..]) {
+                    let sn = pad2(sn_raw);
+                    let en = pad2(en_raw);
+                    let cu = format!("Temporada {sn} — Episódio {en}");
+                    let fu = format!("Temporada {sn} - Episódio {en}");
+                    return ParsedItem {
+                        subtitle: clean_subtitle(tail, clean_title, &cu),
+                        caption_unit: cu,
+                        file_unit: fu,
+                        effective_translated: eff_tr,
+                    };
+                }
+            }
+        }
+    }
+
+    // 1b. Long Temporada X - Episódio Y
+    if let Some(after_t) = consume_prefix_token(&s, &["temporada", "temp.", "temp", "season", "t"]) {
+        if let Some((sn_raw, rest1)) = take_int(after_t.trim_start()) {
+            let after_sep = skip_separators(rest1);
+            if let Some(after_ep) = consume_repeated_tokens(after_sep, &["episódio", "episodio", "episode", "ep.", "ep", "e"]) {
+                if let Some((en_raw, tail)) = take_number(after_ep) {
+                    let sn = pad2(sn_raw);
+                    let en = pad2(en_raw);
+                    let cu = format!("Temporada {sn} — Episódio {en}");
+                    let fu = format!("Temporada {sn} - Episódio {en}");
+                    return ParsedItem {
+                        subtitle: clean_subtitle(tail, clean_title, &cu),
+                        caption_unit: cu,
+                        file_unit: fu,
+                        effective_translated: eff_tr,
+                    };
+                }
+            }
+        }
+    }
+
+    // 2. Volume X - Capítulo Y
+    if let Some(after_v) = consume_prefix_token(&s, &["volume", "vol.", "vol", "v"]) {
+        if let Some((vn_raw, rest1)) = take_number(after_v.trim_start()) {
+            let after_sep = skip_separators(rest1);
+            if let Some(after_c) = consume_repeated_tokens(after_sep, &["capítulo", "capitulo", "chapter", "cap.", "cap", "ch.", "ch"]) {
+                if let Some((cn_raw, tail)) = take_number(after_c) {
+                    let vn = pad2(vn_raw);
+                    let cn = pad2(cn_raw);
+                    let cu = format!("Volume {vn} — Capítulo {cn}");
+                    let fu = format!("Volume {vn} - Capítulo {cn}");
+                    return ParsedItem {
+                        subtitle: clean_subtitle(tail, clean_title, &cu),
+                        caption_unit: cu,
+                        file_unit: fu,
+                        effective_translated: eff_tr,
+                    };
+                }
+            }
+        }
+    }
+
+    // 3. Single Episode
+    if let Some(after_ep) = consume_repeated_tokens(&s, &["episódio", "episodio", "episode", "ep.", "ep"]) {
+        if let Some((en_raw, tail)) = take_number(after_ep) {
+            let unit = format!("Episódio {}", pad2(en_raw));
+            return ParsedItem {
+                subtitle: clean_subtitle(tail, clean_title, &unit),
+                file_unit: unit.clone(),
+                caption_unit: unit,
+                effective_translated: eff_tr,
+            };
+        }
+    }
+
+    // 4. Single Chapter
+    if let Some(after_c) = consume_repeated_tokens(&s, &["capítulo", "capitulo", "chapter", "cap.", "cap", "ch.", "ch"]) {
+        if let Some((cn_raw, tail)) = take_number(after_c) {
+            let unit = format!("Capítulo {}", pad2(cn_raw));
+            return ParsedItem {
+                subtitle: clean_subtitle(tail, clean_title, &unit),
+                file_unit: unit.clone(),
+                caption_unit: unit,
+                effective_translated: eff_tr,
+            };
+        }
+    }
+
+    // 5. Single Volume
+    if let Some(after_v) = consume_repeated_tokens(&s, &["volume", "vol.", "vol"]) {
+        if let Some((vn_raw, tail)) = take_number(after_v) {
+            let unit = format!("Volume {}", pad2(vn_raw));
+            return ParsedItem {
+                subtitle: clean_subtitle(tail, clean_title, &unit),
+                file_unit: unit.clone(),
+                caption_unit: unit,
+                effective_translated: eff_tr,
+            };
+        }
+    }
+
+    // 6. Bare number
+    if let Some((n_raw, rest)) = take_number(&s) {
+        let rest_t = rest.trim_start();
+        if rest_t.is_empty() || rest_t.starts_with(['-', '—', '–', ':', '|']) {
+            let num = pad2(n_raw);
+            let unit = if media == CloudMediaType::Anime {
+                format!("Episódio {num}")
+            } else {
+                format!("Capítulo {num}")
+            };
+            let rem = if rest_t.is_empty() {
+                ""
+            } else {
+                let first_len = rest_t.chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+                &rest_t[first_len..]
+            };
+            return ParsedItem {
+                subtitle: clean_subtitle(rem, clean_title, &unit),
+                file_unit: unit.clone(),
+                caption_unit: unit,
+                effective_translated: eff_tr,
+            };
+        }
+    }
+
+    // 7. Named / unnumbered item
+    let fallback = if media == CloudMediaType::Anime { "Episódio" } else { "Capítulo" };
+    let named = if s.is_empty() { fallback } else { s.as_str() };
+    let cap_named = collapse_spaces(&named.replace(" - ", " — ").replace(" – ", " — "));
+    let mut file_named = collapse_spaces(&named.replace(" — ", " - ").replace(" – ", " - "));
+    if file_named.chars().count() > 64 {
+        let cut: String = file_named.chars().take(64).collect();
+        let trimmed = match cut.rfind(' ') {
+            Some(sp) if cut[..sp].chars().count() > 24 => &cut[..sp],
+            _ => cut.as_str(),
+        };
+        file_named = trimmed.trim_end_matches(|c: char| matches!(c, '-' | '.' | ' ')).to_string();
+    }
+    ParsedItem {
+        caption_unit: cap_named,
+        file_unit: file_named,
+        subtitle: String::new(),
+        effective_translated: eff_tr,
+    }
+}
+
+pub fn format_upload_caption(
+    media: CloudMediaType,
+    work_title: &str,
+    raw_item: &str,
+    is_translated: bool,
+) -> FormattedTelegramCaption {
+    let clean_title = clean_work_title(work_title);
+    let parsed = parse_item(media, &clean_title, raw_item, is_translated);
+    let mut line2 = parsed.caption_unit;
+    if !parsed.subtitle.is_empty() {
+        line2.push_str(" — ");
+        line2.push_str(&parsed.subtitle);
+    }
+    if parsed.effective_translated {
+        line2.push_str(" • Traduzido");
+    }
+    let combined = format!("{clean_title}\n{}", line2.trim());
+    let clipped: String = if combined.chars().count() > 1024 {
+        combined.chars().take(1024).collect::<String>().trim_end().to_string()
+    } else {
+        combined
+    };
+    let bold_len = clean_title.encode_utf16().count().min(clipped.encode_utf16().count());
+    FormattedTelegramCaption {
+        text: clipped,
+        bold_len_utf16: bold_len,
+    }
+}
+
+pub fn fs_safe_component(raw: &str) -> String {
+    let no_dots = raw.replace("..", " ");
+    let cleaned: String = no_dots
+        .chars()
+        .map(|c| {
+            let cp = c as u32;
+            if cp <= 0x1F || cp == 0x7F || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    collapse_spaces(&cleaned)
+        .trim_matches(|c: char| matches!(c, '.' | '-' | ' '))
+        .to_string()
+}
+
+pub fn format_upload_filename(
+    media: CloudMediaType,
+    work_title: &str,
+    raw_item: &str,
+    ext: &str,
+    is_translated: bool,
+) -> String {
+    let clean_title = clean_work_title(work_title);
+    let parsed = parse_item(media, &clean_title, raw_item, is_translated);
+    let default_ext = match media {
+        CloudMediaType::Anime => "mp4",
+        CloudMediaType::Novel => "html",
+        CloudMediaType::Manga => "cbz",
+    };
+    let clean_ext_cand = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let clean_ext = if (2..=6).contains(&clean_ext_cand.len()) && clean_ext_cand.chars().all(|c| c.is_ascii_alphanumeric()) {
+        clean_ext_cand.as_str()
+    } else {
+        default_ext
+    };
+    let safe_title = {
+        let t = fs_safe_component(&clean_title);
+        if t.is_empty() { "Obra".into() } else { t }
+    };
+    let safe_unit = {
+        let u = fs_safe_component(&parsed.file_unit);
+        if u.is_empty() {
+            if media == CloudMediaType::Anime { "Episódio".into() } else { "Capítulo".into() }
+        } else {
+            u
+        }
+    };
+    let tr_suffix = if parsed.effective_translated { " - Traduzido" } else { "" };
+    let stem_raw = format!("{safe_title} - {safe_unit}{tr_suffix}");
+    let max_stem = 180usize.saturating_sub(clean_ext.len() + 1).max(16);
+    let final_stem = if stem_raw.chars().count() <= max_stem {
+        stem_raw
+    } else {
+        stem_raw
+            .chars()
+            .take(max_stem)
+            .collect::<String>()
+            .trim_end_matches(|c: char| matches!(c, '.' | '-' | ' '))
+            .to_string()
+    };
+    format!("{final_stem}.{clean_ext}")
+}
+
+/// RAII staging handle so Telegram receives the standardized filename without ever renaming
+/// or modifying the user's original local file on disk. Uses hardlink first, 64 KB copy fallback.
+pub struct StagedUploadFile {
+    pub path: PathBuf,
+    temp_dir: Option<PathBuf>,
+}
+
+impl StagedUploadFile {
+    pub fn stage(src: &Path, upload_filename: &str, stage_root: &Path) -> Result<Self, String> {
+        let src_name = src.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if src_name == upload_filename {
+            return Ok(Self { path: src.to_path_buf(), temp_dir: None });
+        }
+        let stamp = format!(
+            "tg_{}_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+            rand::random::<u32>()
+        );
+        let dir = stage_root.join(stamp);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Falha criando staging temporário: {e}"))?;
+        let dst = dir.join(upload_filename);
+        if std::fs::hard_link(src, &dst).is_err() {
+            let mut inp = std::fs::File::open(src).map_err(|e| format!("Falha lendo arquivo para staging: {e}"))?;
+            let mut out = std::fs::File::create(&dst).map_err(|e| format!("Falha gravando staging temporário: {e}"))?;
+            let mut buf = vec![0u8; STREAM_BUF_BYTES];
+            loop {
+                let n = inp.read(&mut buf).map_err(|e| format!("Erro lendo arquivo: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut out, &buf[..n]).map_err(|e| format!("Erro gravando staging: {e}"))?;
+            }
+        }
+        Ok(Self { path: dst, temp_dir: Some(dir) })
+    }
+}
+
+impl Drop for StagedUploadFile {
+    fn drop(&mut self) {
+        if let Some(dir) = self.temp_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// Strict anti-splitting check: rejects any filename shaped like `.part1`, `_part2`, `.z01`, etc.
@@ -459,6 +1075,7 @@ pub async fn send_document_bot_api_streaming(
     file_path: &Path,
     upload_filename: &str,
     caption: &str,
+    bold_len_utf16: usize,
 ) -> Result<(i64, String, u64), String> {
     let meta = tokio::fs::metadata(file_path)
         .await
@@ -482,10 +1099,21 @@ pub async fn send_document_bot_api_streaming(
     let stream = ReaderStream::with_capacity(f, STREAM_BUF_BYTES);
     let body = reqwest::Body::wrap_stream(stream);
     let part = Part::stream_with_length(body, total_bytes).file_name(upload_filename.to_string());
+    let capped_caption: String = caption.chars().take(1024).collect();
+    let cap_utf16 = capped_caption.encode_utf16().count();
     let mut form = Form::new()
         .text("chat_id", chat_id.to_string())
-        .text("caption", caption.chars().take(1024).collect::<String>())
+        .text("caption", capped_caption)
         .part("document", part);
+    if bold_len_utf16 > 0 && bold_len_utf16 <= cap_utf16 {
+        let entities = json!([{
+            "type": "bold",
+            "offset": 0,
+            "length": bold_len_utf16
+        }])
+        .to_string();
+        form = form.text("caption_entities", entities);
+    }
     if let Some(tid) = topic_id.filter(|&id| id > 0) {
         form = form.text("message_thread_id", tid.to_string());
     }
@@ -681,16 +1309,68 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn homonymous_topics_never_collide_across_3_media() {
+    fn clean_topics_have_zero_brackets_and_homonymous_fallback_never_collides() {
         let m = work_topic_title(CloudMediaType::Manga, "One Piece");
         let a = work_topic_title(CloudMediaType::Anime, "One Piece");
         let n = work_topic_title(CloudMediaType::Novel, "One Piece");
-        assert_eq!(m, "[Mangá] One Piece");
-        assert_eq!(a, "[Anime] One Piece");
-        assert_eq!(n, "[Light Novel] One Piece");
-        assert_ne!(m, a);
-        assert_ne!(a, n);
-        assert_ne!(m, n);
+        assert_eq!(m, "One Piece");
+        assert_eq!(a, "One Piece");
+        assert_eq!(n, "One Piece");
+        assert!(!m.contains('['));
+
+        let hm = homonymous_topic_title(CloudMediaType::Manga, "One Piece");
+        let ha = homonymous_topic_title(CloudMediaType::Anime, "One Piece");
+        let hn = homonymous_topic_title(CloudMediaType::Novel, "One Piece");
+        assert_eq!(hm, "One Piece (Mangá)");
+        assert_eq!(ha, "One Piece (Anime)");
+        assert_eq!(hn, "One Piece (Light Novel)");
+        assert_ne!(hm, ha);
+        assert_ne!(ha, hn);
+        assert_ne!(hm, hn);
+    }
+
+    #[test]
+    fn shared_fixtures_parity_matches_android_contract() {
+        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../shared/telegram_upload_format_fixtures.json");
+        let raw = std::fs::read_to_string(&fixture_path)
+            .unwrap_or_else(|e| panic!("Missing {}: {e}", fixture_path.display()));
+        let arr: Vec<Value> = serde_json::from_str(&raw).unwrap();
+        assert!(arr.len() >= 15);
+        for obj in arr {
+            let id = obj["id"].as_str().unwrap();
+            let media = CloudMediaType::from_str_lossy(obj["mediaType"].as_str().unwrap());
+            let work_title = obj["workTitle"].as_str().unwrap();
+            let raw_item = obj["rawItem"].as_str().unwrap();
+            let ext = obj["ext"].as_str().unwrap();
+            let is_tr = obj["isTranslated"].as_bool().unwrap();
+
+            assert_eq!(work_topic_title(media, work_title), obj["expectedTopic"].as_str().unwrap(), "[{id}] topic");
+            assert_eq!(homonymous_topic_title(media, work_title), obj["expectedHomonymousTopic"].as_str().unwrap(), "[{id}] homonymous topic");
+            let cap = format_upload_caption(media, work_title, raw_item, is_tr);
+            assert_eq!(cap.text, obj["expectedCaption"].as_str().unwrap(), "[{id}] caption");
+            assert_eq!(cap.bold_len_utf16 as u64, obj["expectedBoldUtf16Len"].as_u64().unwrap(), "[{id}] bold utf16 len");
+            let fname = format_upload_filename(media, work_title, raw_item, ext, is_tr);
+            assert_eq!(fname, obj["expectedFilename"].as_str().unwrap(), "[{id}] filename");
+        }
+    }
+
+    #[test]
+    fn staged_upload_preserves_original_file_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let orig = dir.path().join("raw_ugly_123.mp4");
+        let stage_root = dir.path().join("stage");
+        std::fs::write(&orig, b"real video bytes").unwrap();
+        let staged_path;
+        {
+            let staged = StagedUploadFile::stage(&orig, "Bleach - Episódio 01.mp4", &stage_root).unwrap();
+            staged_path = staged.path.clone();
+            assert_eq!(staged_path.file_name().unwrap().to_str().unwrap(), "Bleach - Episódio 01.mp4");
+            assert_eq!(std::fs::read(&staged_path).unwrap(), b"real video bytes");
+            assert!(orig.exists());
+        }
+        assert!(orig.exists());
+        assert!(!staged_path.exists());
     }
 
     #[test]
@@ -803,7 +1483,7 @@ mod tests {
         let client = reqwest::Client::new();
         let base = format!("http://{addr}");
         let (msg_id, fid, rsize) = send_document_bot_api_streaming(
-            &client, &base, "TEST_TOK", -100123456, Some(42), &src, "cap1.cbz", "Test caption"
+            &client, &base, "TEST_TOK", -100123456, Some(42), &src, "cap1.cbz", "Test\nCapítulo 01", 4
         ).await.unwrap();
         assert_eq!(msg_id, 777);
         assert_eq!(fid, "FID_R7");

@@ -10,16 +10,26 @@ import java.io.File
 class TelegramCloudMultimediaTest {
 
     @Test
-    fun homonymousWorkTopicTitlesDoNotCollide() {
+    fun cleanTopicTitlesHaveZeroBracketsAndHomonymousFallbackNeverCollides() {
         val m = TelegramCloudDestination.workTopicTitle(TelegramCloudMediaType.MANGA, "One Piece")
         val a = TelegramCloudDestination.workTopicTitle(TelegramCloudMediaType.ANIME, "One Piece")
         val n = TelegramCloudDestination.workTopicTitle(TelegramCloudMediaType.NOVEL, "One Piece")
-        assertEquals("[Mangá] One Piece", m)
-        assertEquals("[Anime] One Piece", a)
-        assertEquals("[Light Novel] One Piece", n)
-        assertNotEquals(m, a)
-        assertNotEquals(a, n)
-        assertNotEquals(m, n)
+        assertEquals("One Piece", m)
+        assertEquals("One Piece", a)
+        assertEquals("One Piece", n)
+        assertFalse(m.contains("["))
+        assertFalse(a.contains("["))
+        assertFalse(n.contains("["))
+
+        val hm = TelegramCloudDestination.homonymousTopicTitle(TelegramCloudMediaType.MANGA, "One Piece")
+        val ha = TelegramCloudDestination.homonymousTopicTitle(TelegramCloudMediaType.ANIME, "One Piece")
+        val hn = TelegramCloudDestination.homonymousTopicTitle(TelegramCloudMediaType.NOVEL, "One Piece")
+        assertEquals("One Piece (Mangá)", hm)
+        assertEquals("One Piece (Anime)", ha)
+        assertEquals("One Piece (Light Novel)", hn)
+        assertNotEquals(hm, ha)
+        assertNotEquals(ha, hn)
+        assertNotEquals(hm, hn)
     }
 
     @Test
