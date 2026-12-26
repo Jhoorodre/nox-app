@@ -521,7 +521,11 @@ object NovelRuntime {
               toArray: function() { return arr.map(__noxWrapDomNode); },
               text: function() {
                 var s = '';
-                for (var i = 0; i < arr.length; i++) s += String(arr[i].text());
+                for (var i = 0; i < arr.length; i++) {
+                  var el = arr[i];
+                  var tn = el.tagName ? String(el.tagName()).toLowerCase() : '';
+                  s += (tn === 'script' || tn === 'style') && el.data ? String(el.data()) : String(el.text());
+                }
                 return s;
               },
               html: function() { return arr.length > 0 ? String(arr[0].html()) : null; },

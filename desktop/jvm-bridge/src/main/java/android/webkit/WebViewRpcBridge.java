@@ -185,7 +185,7 @@ public final class WebViewRpcBridge {
         }
         if (view != null) {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
-            if (view.describeJsInterfaces().length() > 0) {
+            if (view.describeJsInterfaces().length() > 0 || client != null) {
                 startJsCallPoller(view, id, resolveProfileKey(view, profileKey, url));
             }
         }

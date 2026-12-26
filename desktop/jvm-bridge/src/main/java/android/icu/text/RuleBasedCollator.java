@@ -1,20 +1,51 @@
 package android.icu.text;
 
-import java.util.Locale;
-
 public class RuleBasedCollator extends Collator {
-    public RuleBasedCollator(String rules) throws java.text.ParseException {
-        super(java.text.Collator.getInstance(Locale.ROOT));
+    final java.text.Collator delegate;
+    private boolean caseLevel = false;
+
+    public RuleBasedCollator(java.text.Collator delegate) {
+        this.delegate = delegate;
     }
 
-    RuleBasedCollator(java.text.Collator delegate) {
-        super(delegate != null ? delegate : java.text.Collator.getInstance(Locale.ROOT));
+    public void setCaseLevel(boolean flag) {
+        this.caseLevel = flag;
     }
 
-    private boolean numericCollation = false;
+    public boolean isCaseLevel() {
+        return this.caseLevel;
+    }
 
-    public void setNumericCollation(boolean b) { this.numericCollation = b; }
-    public boolean isNumericCollation() { return numericCollation; }
-    public Collator freeze() { return this; }
-    public boolean isFrozen() { return false; }
+    @Override
+    public int compare(String source, String target) {
+        return delegate.compare(source, target);
+    }
+
+    @Override
+    public void setStrength(int newStrength) {
+        int mapped = switch (newStrength) {
+            case PRIMARY -> java.text.Collator.PRIMARY;
+            case SECONDARY -> java.text.Collator.SECONDARY;
+            case TERTIARY -> java.text.Collator.TERTIARY;
+            default -> java.text.Collator.IDENTICAL;
+        };
+        delegate.setStrength(mapped);
+    }
+
+    @Override
+    public int getStrength() {
+        return delegate.getStrength();
+    }
+
+    @Override
+    public void setDecomposition(int decompositionMode) {
+        delegate.setDecomposition(decompositionMode == NO_DECOMPOSITION
+                ? java.text.Collator.NO_DECOMPOSITION
+                : java.text.Collator.CANONICAL_DECOMPOSITION);
+    }
+
+    @Override
+    public int getDecomposition() {
+        return delegate.getDecomposition();
+    }
 }

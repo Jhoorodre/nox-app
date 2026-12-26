@@ -760,4 +760,41 @@ class BridgeFixesTest {
         assertTrue(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
         assertTrue(out.size() > 64)
     }
+
+    @Test
+    fun icuTextShimsAndCheerioScriptTextWork() {
+        val col = android.icu.text.Collator.getInstance() as android.icu.text.RuleBasedCollator
+        col.setStrength(android.icu.text.Collator.PRIMARY)
+        val ss = android.icu.text.StringSearch("cafe", java.text.StringCharacterIterator("A Café house and cafe"), col)
+        ss.setOverlapping(false)
+        val first = ss.first()
+        assertEquals(2, first)
+        assertEquals("Café", ss.matchedText)
+        val second = ss.next()
+        assertEquals(17, second)
+        assertEquals("nfkc", android.icu.text.Normalizer2.getNFKCCasefoldInstance().normalize("ｎｆｋｃ"))
+        val bi = android.icu.text.BreakIterator.getWordInstance()
+        bi.setText(java.text.StringCharacterIterator("hello 123"))
+        assertEquals(0, bi.first())
+        assertTrue(bi.next() > 0)
+        assertEquals(android.icu.text.BreakIterator.WORD_LETTER, bi.ruleStatus)
+
+        val tmpJs = File.createTempFile("nox_script_text_", ".js")
+        tmpJs.deleteOnExit()
+        tmpJs.writeText(
+            """
+            var cheerio = require('cheerio');
+            exports.default = {
+              id: 'st', name: 'ST', site: 'https://novel.invalid',
+              popularNovels: function() {
+                var ${'$'} = cheerio.load('<div id="wrap"><script id="clwd">clwd.run(\'my-label\')</script></div>');
+                var raw = ${'$'}('#clwd').text();
+                return Promise.resolve([{ name: raw, path: '/1', cover: '' }]);
+              }
+            };
+            """.trimIndent()
+        )
+        val pop = NovelRuntime.popular(buildJsonObject { put("jsPath", tmpJs.absolutePath); put("page", 1) })
+        assertTrue(pop["novels"].toString().contains("my-label"), "Expected script body text, got ${pop["novels"]}")
+    }
 }
