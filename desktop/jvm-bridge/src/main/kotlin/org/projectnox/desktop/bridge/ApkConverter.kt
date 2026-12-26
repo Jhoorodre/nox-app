@@ -117,6 +117,26 @@ object ApkConverter {
                     if (name == "AndroidManifest.xml") {
                         val bytes = readBounded(zip, entry)
                         manifestMeta = AxmlParser.parse(bytes)
+                    } else if (name == "manifest.json" && manifestMeta.packageName.isBlank()) {
+                        val rawJson = readBounded(zip, entry).toString(Charsets.UTF_8)
+                        runCatching {
+                            val obj = com.google.gson.JsonParser.parseString(rawJson).asJsonObject
+                            val pluginCls = obj.get("pluginClassName")?.asString.orEmpty()
+                            val pkg = obj.get("packageName")?.asString?.takeIf { it.isNotBlank() }
+                                ?: pluginCls.substringBeforeLast('.', "").ifBlank { apkFile.nameWithoutExtension }
+                            val ver = obj.get("version")?.asLong ?: 1L
+                            val appName = obj.get("name")?.asString?.takeIf { it.isNotBlank() } ?: pkg
+                            if (pluginCls.isNotBlank()) {
+                                manifestMeta = AxmlMetadata(
+                                    packageName = pkg,
+                                    versionCode = ver,
+                                    versionName = ver.toString(),
+                                    appLabel = appName,
+                                    extensionClass = pluginCls,
+                                    extensionLib = "cloudstream-cs3",
+                                )
+                            }
+                        }
                     } else if (name.matches(Regex("^classes\\d*\\.dex$"))) {
                         dexFiles.add(name to readBounded(zip, entry))
                     } else if (name.startsWith("assets/")) {

@@ -28,10 +28,12 @@ object NovelRuntime {
         OkHttpClient.Builder()
             .dns(eu.kanade.tachiyomi.network.NoxDns)
             .cookieJar(eu.kanade.tachiyomi.network.DesktopCookieJar)
+            .addInterceptor(eu.kanade.tachiyomi.network.UserAgentInterceptor { DEFAULT_UA })
+            .addInterceptor(eu.kanade.tachiyomi.network.CloudflareInterceptor())
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .build()
     }
 
@@ -369,9 +371,9 @@ object NovelRuntime {
         function TextEncoder() {}
         TextEncoder.prototype.encode = function(str) {
           var utf8 = unescape(encodeURIComponent(String(str == null ? '' : str)));
-          var arr = [];
-          for (var i = 0; i < utf8.length; i++) arr.push(utf8.charCodeAt(i));
-          return arr;
+          var bytes = new Uint8Array(utf8.length);
+          for (var i = 0; i < utf8.length; i++) bytes[i] = utf8.charCodeAt(i);
+          return bytes;
         };
         function TextDecoder() {}
         TextDecoder.prototype.decode = function(arr) {
@@ -709,6 +711,46 @@ object NovelRuntime {
                 }
                 return wrap(out, obj);
               },
+              nextUntil: function(sel, filter) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var cur = arr[i].nextElementSibling();
+                  while (cur && (!sel || !cur.is(String(sel)))) {
+                    if (!filter || cur.is(String(filter))) out.push(cur);
+                    cur = cur.nextElementSibling();
+                  }
+                }
+                return wrap(out, obj);
+              },
+              prevUntil: function(sel, filter) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  var cur = arr[i].previousElementSibling();
+                  while (cur && (!sel || !cur.is(String(sel)))) {
+                    if (!filter || cur.is(String(filter))) out.push(cur);
+                    cur = cur.previousElementSibling();
+                  }
+                }
+                return wrap(out, obj);
+              },
+              has: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  if (arr[i].select(String(sel)).size() > 0) out.push(arr[i]);
+                }
+                return wrap(out, obj);
+              },
+              not: function(sel) {
+                var out = [];
+                for (var i = 0; i < arr.length; i++) {
+                  if (!sel || !arr[i].is(String(sel))) out.push(arr[i]);
+                }
+                return wrap(out, obj);
+              },
+              index: function() {
+                if (!arr.length) return -1;
+                return arr[0].elementSiblingIndex();
+              },
               children: function(sel) {
                 var out = [];
                 for (var i = 0; i < arr.length; i++) {
@@ -877,6 +919,33 @@ object NovelRuntime {
           };
           if (name === 'dayjs' || String(name).indexOf('dayjs/') === 0) return __makeDayjs;
           if (name === 'urlencode') return { encode: __noxJava.encodeUriSafe, decode: __noxJava.decodeUriSafe };
+          if (name === 'qs') return {
+            parse: function(s) {
+              var out = {};
+              var raw = String(s || '').replace(/^\?/, '');
+              if (!raw) return out;
+              var parts = raw.split('&');
+              for (var i = 0; i < parts.length; i++) {
+                var kv = parts[i].split('=');
+                if (!kv[0]) continue;
+                var k = decodeURIComponent(kv[0].replace(/\+/g, ' '));
+                var v = kv.length > 1 ? decodeURIComponent(kv.slice(1).join('=').replace(/\+/g, ' ')) : '';
+                out[k] = v;
+              }
+              return out;
+            },
+            stringify: function(obj) {
+              if (!obj || typeof obj !== 'object') return '';
+              var parts = [];
+              var keys = Object.keys(obj);
+              for (var i = 0; i < keys.length; i++) {
+                var k = keys[i], v = obj[k];
+                if (v === undefined || v === null) continue;
+                parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(v)));
+              }
+              return parts.join('&');
+            }
+          };
           if (name === 'htmlparser2') {
             return {
               Parser: function(cbs) {

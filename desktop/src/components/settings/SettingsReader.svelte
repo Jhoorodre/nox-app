@@ -172,10 +172,9 @@
         options={[
           { value: 'rtl', label: 'Paginado (Direita → Esquerda)' },
           { value: 'ltr', label: 'Paginado (Esquerda → Direita)' },
-          { value: 'vertical', label: 'Vertical paginado' },
+          { value: 'vertical_paged', label: 'Vertical paginado' },
           { value: 'webtoon', label: 'Webtoon contínuo' },
-          { value: 'continuous_vertical', label: 'Vertical contínuo' },
-          { value: 'double', label: 'Página dupla' },
+          { value: 'double_page', label: 'Página dupla' },
         ]}
         onchange={(v) => save('reader.mode', String(v))}
       />

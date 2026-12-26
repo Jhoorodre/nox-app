@@ -1848,6 +1848,9 @@ impl EmbeddedMpvController {
                         (rt.fn_set_prop_str)(rt.ctx, ck.as_ptr(), cv.as_ptr());
                     }
                 };
+                // Reset per-source HTTP headers so previous episode/host values never leak.
+                set_str("referrer", "");
+                set_str("user-agent", "");
                 let mut extra_headers = Vec::new();
                 for (k, v) in headers {
                     let kl = k.to_ascii_lowercase();

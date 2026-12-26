@@ -308,6 +308,9 @@ object DesktopCookieJar : CookieJar {
                 val d = sc.domain.lowercase().removePrefix(".")
                 host == d || host.endsWith(".$d")
             }
+            agents.keys.removeIf { d ->
+                host == d || host.endsWith(".$d")
+            }
             persistLocked()
         }
     }
@@ -316,6 +319,7 @@ object DesktopCookieJar : CookieJar {
     fun clearAll() {
         synchronized(this) {
             cookies.clear()
+            agents.clear()
             persistLocked()
         }
     }

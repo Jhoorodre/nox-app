@@ -2403,7 +2403,8 @@ pub async fn tracker_push_progress(
                 "progress_chapter": progress,
             });
             if let Some(sc) = score.filter(|&x| x > 0.0) {
-                payload["rating"] = json!((sc.round() as i64).clamp(0, 100));
+                let scaled = if sc <= 10.0 { sc * 10.0 } else { sc };
+                payload["rating"] = json!((scaled.round() as i64).clamp(0, 100));
             }
             let url = format!("{MANGABAKA_API_URL}/v1/my/library/{rid}");
             let put_resp = client

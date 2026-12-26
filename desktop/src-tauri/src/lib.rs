@@ -3375,6 +3375,20 @@ async fn download_and_apply_update(
     } else {
         manifest_url
     };
+    fn is_allowed_update_url(raw: &str) -> bool {
+        let Ok(parsed) = url::Url::parse(raw.trim()) else { return false };
+        match parsed.scheme() {
+            "https" => true,
+            "http" => matches!(parsed.host_str(), Some("127.0.0.1") | Some("localhost") | Some("::1")),
+            _ => false,
+        }
+    }
+    if !is_allowed_update_url(&url) {
+        return Err("URL do manifesto de atualização deve usar HTTPS (ou localhost em testes locais).".into());
+    }
+    if pubkey_b64.trim().is_empty() {
+        return Err("Chave pública Ed25519 obrigatória para aplicar atualização.".into());
+    }
     let client = &state.http_client;
     let resp = client
         .get(&url)
@@ -3395,6 +3409,9 @@ async fn download_and_apply_update(
         return Err(check.status);
     }
     let asset = check.asset.ok_or("Sem pacote compatível para esta plataforma")?;
+    if !is_allowed_update_url(&asset.url) {
+        return Err("URL do pacote de atualização deve usar HTTPS (ou localhost em testes locais).".into());
+    }
     let mut bin_resp = client
         .get(&asset.url)
         .timeout(std::time::Duration::from_secs(120))

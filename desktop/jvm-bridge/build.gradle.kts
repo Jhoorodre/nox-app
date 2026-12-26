@@ -45,6 +45,7 @@ tasks.register<Jar>("fatJar") {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes["Main-Class"] = "org.projectnox.desktop.bridge.MainKt"
+        attributes["Multi-Release"] = "true"
     }
     from(sourceSets.main.get().output)
     dependsOn(configurations.runtimeClasspath)

@@ -163,6 +163,10 @@
     continueButton: false,
   });
   let libShowCategoryTabs = $state(true);
+  let libHideMissingChapters = $state(false);
+  let browseHideInLibrary = $state(false);
+  let browseSearchPinnedOnly = $state(false);
+  let browseShowRepoBadges = $state(true);
   let libShowItemCount = $state(true);
   let libShowUnreadBadge = $state(true);
   let newCatName = $state('');
@@ -341,6 +345,7 @@
   let playerCoverUrl = $state('');
   let playerStartSec = $state(0);
   let playerHeaders = $state<Record<string, string>>({});
+  let playerSubtitlePaths = $state<string[]>([]);
   let playerVideoOptions = $state<Array<{ url: string; quality?: string; headers?: Record<string, string> }>>([]);
   let playerEpisodes = $state<Array<{ url: string; name: string; episodeNumber?: number }>>([]);
 
@@ -1420,6 +1425,18 @@
           libFilters = { ...libFilters, [fk]: fv };
         }
       }
+      const vFiltComp = get('library.filterCompleted');
+      if (vFiltComp === 'DISABLED' || vFiltComp === 'INCLUDE' || vFiltComp === 'EXCLUDE') {
+        libFilters = { ...libFilters, completed: vFiltComp };
+      }
+      const vHideMissing = get('library.hideMissingChapters');
+      if (typeof vHideMissing === 'boolean') libHideMissingChapters = vHideMissing;
+      const vBrowseHideLib = get('browse.hideInLibrary');
+      if (typeof vBrowseHideLib === 'boolean') browseHideInLibrary = vBrowseHideLib;
+      const vBrowsePinOnly = get('browse.searchPinnedOnly');
+      if (typeof vBrowsePinOnly === 'boolean') browseSearchPinnedOnly = vBrowsePinOnly;
+      const vBrowseBadges = get('browse.showRepoBadges');
+      if (typeof vBrowseBadges === 'boolean') browseShowRepoBadges = vBrowseBadges;
       const vOverlays = get('library.overlays');
       if (vOverlays && typeof vOverlays === 'object') { libOverlays = { ...libOverlays, ...vOverlays }; libShowUnreadBadge = libOverlays.unreadBadge; }
       const vShowTabs = get('library.showCategoryTabs');
@@ -1580,6 +1597,10 @@
           libFilters = { ...libFilters, [fk]: value };
         }
       }
+      else if (key === 'library.filterCompleted' && (value === 'DISABLED' || value === 'INCLUDE' || value === 'EXCLUDE')) {
+        libFilters = { ...libFilters, completed: value };
+      }
+      else if (key === 'library.hideMissingChapters') libHideMissingChapters = Boolean(value);
       else if (key === 'library.sortMode') libSortMode = String(value) as LibrarySortKey;
       else if (key === 'library.showCategoryTabs') libShowCategoryTabs = Boolean(value);
       else if (key === 'library.showItemCount') libShowItemCount = Boolean(value);
@@ -1668,8 +1689,15 @@
         applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
       }
     };
+    const onBrowsePref = (e: Event) => {
+      const { key, value } = (e as CustomEvent).detail || {};
+      if (key === 'browse.hideInLibrary') browseHideInLibrary = Boolean(value);
+      else if (key === 'browse.searchPinnedOnly') browseSearchPinnedOnly = Boolean(value);
+      else if (key === 'browse.showRepoBadges') browseShowRepoBadges = Boolean(value);
+    };
     window.addEventListener('nox-library-pref-changed', onLibPref);
     window.addEventListener('nox-ext-prefs-changed', onExtPref);
+    window.addEventListener('nox-browse-pref-changed', onBrowsePref);
     window.addEventListener('nox-perf-changed', onPerfPref);
     window.addEventListener('nox-downloads-pref-changed', onDlPref);
     window.addEventListener('nox-tracking-pref-changed', onTrackPref);
@@ -1695,6 +1723,7 @@
       clearInterval(lockTimer);
       window.removeEventListener('nox-library-pref-changed', onLibPref);
       window.removeEventListener('nox-ext-prefs-changed', onExtPref);
+      window.removeEventListener('nox-browse-pref-changed', onBrowsePref);
       window.removeEventListener('nox-perf-changed', onPerfPref);
       window.removeEventListener('nox-downloads-pref-changed', onDlPref);
       window.removeEventListener('nox-tracking-pref-changed', onTrackPref);
@@ -2359,7 +2388,9 @@
     } else {
       enabledExtLangs = [...enabledExtLangs, code];
     }
+    enabledExtLangsByMedia = { ...enabledExtLangsByMedia, [mediaTab]: enabledExtLangs };
     saveSetting('ext.enabledLangs', enabledExtLangs);
+    saveSetting(`ext.enabledLangs.${mediaTab}`, enabledExtLangs);
   }
 
   async function openSource(pkgName: string, sourceId: string, name: string) {
@@ -3030,6 +3061,7 @@
       playerCoverUrl = coverRefForDb(selectedWork?.thumbnailUrl || selectedWork?.coverUrl) || '';
       playerStartSec = resumePosSec;
       playerHeaders = {};
+      playerSubtitlePaths = [];
       playerVideoOptions = [];
       playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
       busy = true;
@@ -3085,6 +3117,9 @@
         }
         playerStartSec = startSec;
         playerHeaders = playable.headers || {};
+        playerSubtitlePaths = Array.isArray(playable.subtitleTracks)
+          ? playable.subtitleTracks.map((t: any) => String(t?.url || '').trim()).filter(Boolean)
+          : [];
         playerVideoOptions = vids.map((v: any) => ({ url: v.url, quality: v.quality, headers: v.headers || {} }));
         playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
         playerResolving = false;
@@ -3131,6 +3166,9 @@
             const playable = vids[0];
             if (playable) {
               playerHeaders = playable.headers || {};
+              playerSubtitlePaths = Array.isArray(playable.subtitleTracks)
+                ? playable.subtitleTracks.map((t: any) => String(t?.url || '').trim()).filter(Boolean)
+                : [];
               playerVideoOptions = vids.map((v: any) => ({ url: v.url, quality: v.quality, headers: v.headers || {} }));
               playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
               playerResolving = false;
@@ -3600,6 +3638,7 @@
           {chaptersError}
           {chapterFilter}
           {chapterSortAsc}
+          hideMissingChapters={libHideMissingChapters}
           lastReadChapterUrl={historyItems.find((h) => h.mangaUrl === selectedWork.url)?.chapterUrl || ''}
           onBack={navigateBackContextual}
           onToggleLibrary={() => toggleFavorite(selectedWork)}
@@ -4766,6 +4805,13 @@
                       </div>
                       {#if item.format === 'mp4' || item.format === 'mkv' || item.format === 'webm'}
                         <button class="btn btn-accent btn-sm" onclick={() => {
+                          playerModalOpen = true;
+                          playerResolving = false;
+                          playerEpisodeName = '';
+                          playerEpisodeUrl = '';
+                          playerHeaders = {};
+                          playerSubtitlePaths = [];
+                          playerVideoOptions = [];
                           playerOpenUrl = item.path;
                           playerOpenTitle = item.title;
                         }}>
@@ -5015,6 +5061,7 @@
       episodeName={playerEpisodeName}
       initialPositionSec={playerStartSec}
       headers={playerHeaders}
+      subtitlePaths={playerSubtitlePaths}
       videoOptions={playerVideoOptions}
       episodes={playerEpisodes}
       currentEpisodeUrl={playerEpisodeUrl}

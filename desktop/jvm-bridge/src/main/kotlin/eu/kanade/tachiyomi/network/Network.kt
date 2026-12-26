@@ -111,7 +111,8 @@ class UserAgentInterceptor(private val defaultUserAgentProvider: () -> String) :
         val hostUa = DesktopCookieJar.getUserAgent(req.url.host)
         val reqUa = req.header("User-Agent")
         val defaultUa = defaultUserAgentProvider()
-        return if (!hostUa.isNullOrBlank() && (reqUa == null || reqUa == defaultUa)) {
+        val hasCfClearance = DesktopCookieJar.getCookieHeader(req.url.toString()).contains("cf_clearance=")
+        return if (!hostUa.isNullOrBlank() && (hasCfClearance || reqUa == null || reqUa == defaultUa)) {
             chain.proceed(req.newBuilder().header("User-Agent", hostUa).build())
         } else if (reqUa == null) {
             chain.proceed(req.newBuilder().header("User-Agent", defaultUa).build())
@@ -122,6 +123,8 @@ class UserAgentInterceptor(private val defaultUserAgentProvider: () -> String) :
 }
 
 class CloudflareInterceptor : okhttp3.Interceptor {
+    private object CfRetryTag
+
     companion object {
         private val CF_MARKERS = listOf(
             "just a moment",
@@ -137,17 +140,32 @@ class CloudflareInterceptor : okhttp3.Interceptor {
             "g-recaptcha",
             "verify you are human",
         )
+        private val NON_NAV_EXTS = listOf(
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".svg", ".ico",
+            ".json", ".xml", ".css", ".js", ".woff", ".woff2", ".mp4", ".m3u8", ".ts", ".vtt",
+        )
         private val cfLockMap = ConcurrentHashMap<String, Any>()
 
         fun looksLikeCloudflareChallenge(resp: Response): Boolean {
-            if (resp.code != 403 && resp.code != 503 && resp.code != 429) return false
-            val server = resp.header("Server").orEmpty().lowercase()
-            val hasCfServer = server.contains("cloudflare") || resp.header("cf-ray") != null
             val hasMitigated = resp.header("cf-mitigated")?.equals("challenge", ignoreCase = true) == true
             if (hasMitigated) return true
-            if (!hasCfServer && resp.code != 503) return false
-            val peeked = runCatching { resp.peekBody(16_384L).string().lowercase() }.getOrDefault("")
+            if (resp.code != 403 && resp.code != 503) return false
+            val server = resp.header("Server").orEmpty().lowercase()
+            val hasCfServer = server.contains("cloudflare") || resp.header("cf-ray") != null
+            if (!hasCfServer) return false
+            val peeked = runCatching { resp.peekBody(65_536L).string().lowercase() }.getOrDefault("")
             return CF_MARKERS.any { peeked.contains(it) }
+        }
+
+        private fun isNavigableDocumentRequest(req: okhttp3.Request): Boolean {
+            if (!req.method.equals("GET", ignoreCase = true)) return false
+            val path = req.url.encodedPath.lowercase()
+            if (NON_NAV_EXTS.any { path.endsWith(it) }) return false
+            val accept = req.header("Accept").orEmpty().lowercase()
+            if (accept.contains("application/json") || accept.startsWith("image/") || accept.startsWith("video/")) {
+                return false
+            }
+            return true
         }
 
         private fun hasInteractiveChallenge(html: String): Boolean {
@@ -158,7 +176,7 @@ class CloudflareInterceptor : okhttp3.Interceptor {
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): Response {
         val originalReq = chain.request()
-        if (originalReq.header("X-Nox-Cf-Retry") == "1") {
+        if (originalReq.tag(CfRetryTag::class.java) != null) {
             return chain.proceed(originalReq)
         }
         val firstResp = chain.proceed(originalReq)
@@ -168,47 +186,60 @@ class CloudflareInterceptor : okhttp3.Interceptor {
         val firstBody = runCatching { firstResp.peekBody(32_768L).string() }.getOrDefault("")
         firstResp.close()
 
-        // Passo 1: 1 retry leve com cabeçalhos de navegação Sec-Fetch-*
-        val navBuilder = originalReq.newBuilder()
-            .header("X-Nox-Cf-Retry", "1")
-        if (originalReq.header("Sec-Fetch-Dest") == null) navBuilder.header("Sec-Fetch-Dest", "document")
-        if (originalReq.header("Sec-Fetch-Mode") == null) navBuilder.header("Sec-Fetch-Mode", "navigate")
-        if (originalReq.header("Sec-Fetch-Site") == null) navBuilder.header("Sec-Fetch-Site", "none")
-        if (originalReq.header("Sec-Fetch-User") == null) navBuilder.header("Sec-Fetch-User", "?1")
-        if (originalReq.header("Upgrade-Insecure-Requests") == null) navBuilder.header("Upgrade-Insecure-Requests", "1")
-        val retryReq = navBuilder.build()
-        val retryResp = chain.proceed(retryReq)
-        if (!looksLikeCloudflareChallenge(retryResp)) {
-            return retryResp
+        // Passo 1: 1 retry leve com cabeçalhos de navegação Sec-Fetch-* apenas para GET de documento HTML
+        var retryBody = firstBody
+        if (isNavigableDocumentRequest(originalReq)) {
+            val navBuilder = originalReq.newBuilder()
+                .tag(CfRetryTag::class.java, CfRetryTag)
+            if (originalReq.header("Sec-Fetch-Dest") == null) navBuilder.header("Sec-Fetch-Dest", "document")
+            if (originalReq.header("Sec-Fetch-Mode") == null) navBuilder.header("Sec-Fetch-Mode", "navigate")
+            if (originalReq.header("Sec-Fetch-Site") == null) navBuilder.header("Sec-Fetch-Site", "none")
+            if (originalReq.header("Sec-Fetch-User") == null) navBuilder.header("Sec-Fetch-User", "?1")
+            if (originalReq.header("Upgrade-Insecure-Requests") == null) navBuilder.header("Upgrade-Insecure-Requests", "1")
+            val retryResp = chain.proceed(navBuilder.build())
+            if (!looksLikeCloudflareChallenge(retryResp)) {
+                return retryResp
+            }
+            retryBody = runCatching { retryResp.peekBody(32_768L).string() }.getOrDefault(firstBody)
+            retryResp.close()
         }
-        val retryBody = runCatching { retryResp.peekBody(32_768L).string() }.getOrDefault(firstBody)
-        retryResp.close()
 
         val urlStr = originalReq.url.toString()
         val host = originalReq.url.host.lowercase()
         // Passo 2: WebView headless real (se disponível) para coletar cookies + User-Agent pareados
         if (android.webkit.WebViewRpcBridge.isAvailable()) {
+            val prevCookie = DesktopCookieJar.getCookieHeader(urlStr)
+            val prevUa = DesktopCookieJar.getUserAgent(host).orEmpty()
             val hostLock = cfLockMap.computeIfAbsent(host) { Any() }
             val resolvedHtml = synchronized(hostLock) {
-                runCatching {
-                    val wv = android.webkit.WebView(null)
-                    try {
-                        val pk = android.webkit.WebViewRpcBridge.deriveProfileKey(urlStr)
-                        wv.setProfileKey(pk)
-                        val ua = DesktopCookieJar.getUserAgent(host) ?: originalReq.header("User-Agent") ?: ""
-                        val headersMap = mutableMapOf<String, String>()
-                        originalReq.header("Referer")?.let { headersMap["Referer"] = it }
-                        android.webkit.WebViewRpcBridge.loadUrl(wv, null, null, "cf-$host", pk, urlStr, ua, headersMap)
-                        android.webkit.WebViewRpcBridge.evalJs(wv, "cf-$host", "document.documentElement ? document.documentElement.outerHTML.slice(0,32768) : ''")
-                    } finally {
-                        wv.destroy()
-                    }
-                }.getOrNull().orEmpty()
+                val curCookie = DesktopCookieJar.getCookieHeader(urlStr)
+                val curUa = DesktopCookieJar.getUserAgent(host).orEmpty()
+                val alreadySolved = (curCookie != prevCookie && curCookie.contains("cf_clearance=")) ||
+                    (curUa.isNotBlank() && curUa != prevUa && curCookie.contains("cf_clearance="))
+                if (alreadySolved) {
+                    ""
+                } else {
+                    runCatching {
+                        val wv = android.webkit.WebView(null)
+                        val wvId = wv.instanceId
+                        try {
+                            val pk = android.webkit.WebViewRpcBridge.deriveProfileKey(urlStr)
+                            wv.setProfileKey(pk)
+                            val ua = DesktopCookieJar.getUserAgent(host) ?: originalReq.header("User-Agent") ?: ""
+                            val headersMap = mutableMapOf<String, String>()
+                            originalReq.header("Referer")?.let { headersMap["Referer"] = it }
+                            android.webkit.WebViewRpcBridge.loadUrl(wv, null, null, wvId, pk, urlStr, ua, headersMap)
+                            android.webkit.WebViewRpcBridge.evalJs(wv, wvId, "document.documentElement ? document.documentElement.outerHTML.slice(0,32768) : ''")
+                        } finally {
+                            wv.destroy()
+                        }
+                    }.getOrNull().orEmpty()
+                }
             }
             val refreshedUa = DesktopCookieJar.getUserAgent(host)
             val refreshedCookie = DesktopCookieJar.getCookieHeader(urlStr)
             val finalBuilder = originalReq.newBuilder()
-                .header("X-Nox-Cf-Retry", "1")
+                .tag(CfRetryTag::class.java, CfRetryTag)
             if (!refreshedUa.isNullOrBlank()) finalBuilder.header("User-Agent", refreshedUa)
             if (refreshedCookie.isNotBlank()) finalBuilder.header("Cookie", refreshedCookie)
             val afterWvResp = chain.proceed(finalBuilder.build())
@@ -249,9 +280,9 @@ open class NetworkHelper(
             .dispatcher(dispatcher)
             .dns(NoxDns)
             .cookieJar(DesktopCookieJar)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor(UncaughtExceptionInterceptor())

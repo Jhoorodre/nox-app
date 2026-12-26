@@ -318,7 +318,36 @@ pub fn collect_cookies_and_ua_for_url(
             });
             return slot.lock().ok().and_then(|g| g.clone());
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            use std::sync::{Arc, Mutex};
+            let slot = Arc::new(Mutex::new(None::<String>));
+            let s2 = slot.clone();
+            let _ = win.with_webview(move |wv| {
+                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
+                use webview2_com::windows::core::{Interface, PWSTR};
+                unsafe {
+                    if let Ok(core) = wv.controller().CoreWebView2() {
+                        if let Ok(settings) = core.Settings() {
+                            if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
+                                let mut ptr = PWSTR::null();
+                                if settings2.UserAgent(&mut ptr).is_ok() && !ptr.is_null() {
+                                    let ua_str = webview2_com::take_pwstr(ptr);
+                                    let trimmed = ua_str.trim().to_string();
+                                    if !trimmed.is_empty() {
+                                        if let Ok(mut g) = s2.lock() {
+                                            *g = Some(trimmed);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            return slot.lock().ok().and_then(|g| g.clone());
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = win;
             None

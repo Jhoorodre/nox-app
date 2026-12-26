@@ -17,7 +17,6 @@
 //! in `unappliedHeaders` without adding platform crate dependencies or unsafe code.
 
 use crate::webview::sanitize_profile_key;
-use base64::engine::general_purpose::STANDARD as B64;
 use rand::RngCore;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};

@@ -82,8 +82,8 @@ internal class PermissionStep : OnboardingStep {
                     } else {
                         true
                     }
-                    batteryGranted = context.getSystemService<PowerManager>()!!
-                        .isIgnoringBatteryOptimizations(context.packageName)
+                    batteryGranted = context.getSystemService<PowerManager>()
+                        ?.isIgnoringBatteryOptimizations(context.packageName) == true
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -105,8 +105,8 @@ internal class PermissionStep : OnboardingStep {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val permissionRequester = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),
-                    onResult = {
-                        // no-op. resulting checks is being done on resume
+                    onResult = { granted ->
+                        notificationGranted = granted
                     },
                 )
                 PermissionCheckbox(

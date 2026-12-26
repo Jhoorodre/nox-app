@@ -23,6 +23,7 @@
     episodeName?: string;
     initialPositionSec?: number;
     headers?: Record<string, string>;
+    subtitlePaths?: string[];
     videoOptions?: VideoSourceOption[];
     episodes?: EpisodeOption[];
     currentEpisodeUrl?: string;
@@ -47,6 +48,7 @@
     episodeName = '',
     initialPositionSec = 0,
     headers = {},
+    subtitlePaths = [],
     videoOptions = [],
     episodes = [],
     currentEpisodeUrl = '',
@@ -629,7 +631,7 @@
         source: url.trim(),
         title: mediaTitle,
         startSeconds: Math.max(0, startSec || 0),
-        subtitlePaths: [],
+        subtitlePaths: (subtitlePaths || []).filter((p) => typeof p === 'string' && p.trim().length > 0),
         headers: reqHeaders || {},
       });
       if (!mounted || myGen !== openGen) return;
@@ -1098,7 +1100,7 @@
             <Icon name={status.paused ? 'play' : 'pause'} size={22} />
           </button>
           <button type="button" class="icon-btn" onclick={() => seekDelta(prefSkipLength)} title="+{prefSkipLength}s">+{prefSkipLength}</button>
-          {#if prefSkipIntro}
+          {#if prefSkipIntro && !(status.playing && status.positionSec < prefIntroLen + 30)}
             <button type="button" class="btn btn-tonal btn-sm" onclick={() => seekDelta(prefIntroLen)} title="Pular abertura">
               +{prefIntroLen}s
             </button>
@@ -1489,9 +1491,24 @@
     z-index: 5;
   }
   .vol-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.3);
     accent-color: var(--accent);
     cursor: pointer;
     width: 80px;
+  }
+  .vol-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid rgba(10, 6, 18, 0.85);
+    cursor: pointer;
   }
   .time-label {
     font-size: 12.5px;

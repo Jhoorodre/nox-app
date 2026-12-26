@@ -24,6 +24,12 @@ mkdir -p "$APPDIR/usr/bin" \
 cp -f "$WT/desktop/target/release/project-nox-desktop" "$APPDIR/usr/bin/project-nox-desktop"
 cp -a "$WT/desktop/src-tauri/resources/jre" "$APPDIR/usr/share/project-nox-desktop/resources/"
 cp -a "$WT/desktop/src-tauri/resources/bridge" "$APPDIR/usr/share/project-nox-desktop/resources/"
+for opt_dir in ocr tdlib fonts; do
+  if [ -d "$WT/desktop/src-tauri/resources/$opt_dir" ]; then
+    cp -a "$WT/desktop/src-tauri/resources/$opt_dir" "$APPDIR/usr/share/project-nox-desktop/resources/"
+    echo "Bundled optional resource: $opt_dir/"
+  fi
+done
 
 # Bundle isolated baseline x86_64 libmpv.so.2 + codecs under usr/lib/mpv/ (never flat in usr/lib/)
 # excluding host-conflicting graphics/GTK/WebKit/crypto/TLS/system libraries.

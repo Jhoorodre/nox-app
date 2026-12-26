@@ -109,6 +109,7 @@ private fun classifyBridgeError(t: Throwable): Pair<String, String> {
     if (t is UnsupportedDesktopApiException) {
         return when {
             t.code.startsWith("SOURCE_") -> t.code to (t.message ?: t.code)
+            t.code == "LATEST_NOT_SUPPORTED" || t.code == "AUTH_OR_CHALLENGE_REQUIRED" -> t.code to (t.message ?: t.code)
             else -> "UNSUPPORTED_API" to (t.message ?: "Unsupported desktop API")
         }
     }
@@ -945,6 +946,7 @@ private fun resolveVideosParallelBounded(
     val startedAt = Array(pending.size) { AtomicLong(0L) }
     val futures = arrayOfNulls<java.util.concurrent.CompletableFuture<Void>>(pending.size)
     val results = mutableListOf<eu.kanade.tachiyomi.animesource.model.Video>()
+    val firstSourceError = java.util.concurrent.atomic.AtomicReference<UnsupportedDesktopApiException?>(null)
     results.addAll(ready)
 
     fun hasPendingPreferred(): Boolean {
@@ -968,7 +970,7 @@ private fun resolveVideosParallelBounded(
                     acquired = videoResolveSem.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)
                     if (acquired) {
                         resolved = runBlocking {
-                            runCatching {
+                            try {
                                 val r = (source as AnimeHttpSource).resolveVideo(v) ?: v
                                 if (r.videoUrl == "null") r.videoUrl = ""
                                 if (r.videoUrl.isBlank()) {
@@ -976,7 +978,12 @@ private fun resolveVideosParallelBounded(
                                     if (!u.isNullOrBlank() && u != "null") r.videoUrl = u
                                 }
                                 r
-                            }.getOrDefault(v)
+                            } catch (t: Throwable) {
+                                if (t is UnsupportedDesktopApiException && t.code.startsWith("SOURCE_")) {
+                                    firstSourceError.compareAndSet(null, t)
+                                }
+                                v
+                            }
                         }
                     }
                 } finally {
@@ -989,6 +996,7 @@ private fun resolveVideosParallelBounded(
                 }
             }, videoResolvePool)
             futures[idx] = cf
+            active?.children?.add(cf)
         }
 
         var remaining = pending.size
@@ -1026,8 +1034,14 @@ private fun resolveVideosParallelBounded(
         }
     } finally {
         for (cf in futures) {
-            if (cf != null && !cf.isDone) cf.cancel(true)
+            if (cf != null) {
+                if (!cf.isDone) cf.cancel(true)
+                active?.children?.remove(cf)
+            }
         }
+    }
+    if (results.none(::isVideoPlayable)) {
+        firstSourceError.get()?.let { throw it }
     }
     return results.sortedByDescending { it.preferred }
 }
@@ -1171,9 +1185,9 @@ private fun computeAnimeVideos(source: AnimeSource, url: String, allHosters: Boo
     return buildJsonObject {
         put("hosters", buildJsonArray { for (hm in hostersMeta) add(hm) })
         put("videos", buildJsonArray {
-            for (v in resolvedVideos) {
+            for (v in resolvedVideos.filter { isVideoPlayable(it) && !it.videoUrl.lowercase().endsWith("no-video.mp4") }) {
                 add(buildJsonObject {
-                    val finalUrl = v.videoUrl.takeIf { it.isNotBlank() && it != "null" } ?: v.url
+                    val finalUrl = v.videoUrl.trim()
                     put("url", finalUrl)
                     put("quality", v.videoTitle.ifBlank { v.quality })
                     if (v.resolution != null) put("resolution", v.resolution)
@@ -1734,10 +1748,10 @@ private fun resolveSourceByMedia(params: JsonObject): Any {
     val rawId = params["sourceId"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing sourceId")
     val sid = rawId.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId: $rawId")
     val mediaType = params["mediaType"]?.jsonPrimitive?.content?.lowercase().orEmpty()
-    val preferred = if (mediaType == "anime") {
-        loadedAnimeSources[sid] ?: loadedSources[sid]
-    } else {
-        loadedSources[sid] ?: loadedAnimeSources[sid]
+    val preferred = when (mediaType) {
+        "anime" -> loadedAnimeSources[sid]
+        "manga" -> loadedSources[sid]
+        else -> loadedSources[sid] ?: loadedAnimeSources[sid]
     }
     return preferred ?: throw IllegalStateException("Source $sid ($mediaType) not loaded")
 }
@@ -1753,7 +1767,10 @@ internal fun fetchCover(params: JsonObject): JsonObject {
         animeSource = null
     } else if (mediaType == "anime") {
         animeSource = loadedAnimeSources[sid]
-        mangaSource = if (animeSource == null) loadedSources[sid] else null
+        mangaSource = null
+    } else if (mediaType == "manga") {
+        mangaSource = loadedSources[sid]
+        animeSource = null
     } else {
         mangaSource = loadedSources[sid]
         animeSource = if (mangaSource == null) loadedAnimeSources[sid] else null

@@ -125,14 +125,31 @@
   function mapEngineOrdinalToProvider(engine: number): string {
     switch (engine) {
       case 0: return 'offline';
+      case 1: return 'google_free';
+      case 2: return 'gemini';
       case 3: return 'groq';
+      case 4: return 'deepl';
+      case 5: return 'azure';
       case 6: return 'deepseek';
+      case 7: return 'libretranslate';
       case 8: return 'custom';
       case 9: return 'mymemory';
+      case 10: return 'google_free';
       case 11: return 'grok';
       case 12: return 'openrouter';
       case 13: return 'openai';
+      case 14: return 'anthropic';
       default: return 'google_free';
+    }
+  }
+
+  function mapFallbackOrdinalToProvider(engine: number): string {
+    switch (engine) {
+      case 0: return 'none';
+      case 1: return 'offline';
+      case 2: return 'google_free';
+      case 3: return 'mymemory';
+      default: return 'offline';
     }
   }
 
@@ -227,7 +244,7 @@
         prefs: {
           temperature: Number(ocrTemperature) || 0.3,
           maxOutputTokens: Number(ocrMaxOutputTokens) || 8192,
-          fallbackEngine: mapEngineOrdinalToProvider(ocrFallbackEngine),
+          fallbackEngine: mapFallbackOrdinalToProvider(ocrFallbackEngine),
           strictOfflineMode: ocrStrictOfflineMode,
           allowPaidKeyFallback: ocrAllowPaidKeyFallback,
           glossary: parseGlossaryJson(ocrGlossaryJson),

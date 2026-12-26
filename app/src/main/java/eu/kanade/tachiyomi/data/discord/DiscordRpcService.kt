@@ -82,6 +82,12 @@ class DiscordRpcService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        logcat(LogPriority.WARN) { "[$TAG] Foreground service timeout reached (fgsType=$fgsType); stopping cleanly" }
+        closeClient()
+        stopSelf(startId)
+    }
+
     private fun startForegroundNotification() {
         val stopIntent = NotificationReceiver.stopDiscordRpcPendingBroadcast(this)
         val builder = notificationBuilder(Notifications.CHANNEL_DISCORD_RPC) {

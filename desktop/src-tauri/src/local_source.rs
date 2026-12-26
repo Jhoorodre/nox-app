@@ -164,10 +164,79 @@ pub fn sanitize_novel_html(raw: &str) -> String {
             }
         }
     }
-    // Strip inline event handlers (`onload=`, `onerror=`, `onclick=`, `javascript:`)
-    let lower = out.to_lowercase();
-    if lower.contains("javascript:") {
-        out = out.replace("javascript:", "").replace("JAVASCRIPT:", "");
+    // Strip inline event handlers (`onload=`, `onerror=`, `onclick=`, etc.) and dangerous URI schemes
+    let bytes = out.as_bytes();
+    let mut cleaned = String::with_capacity(out.len());
+    let mut i = 0;
+    let mut in_tag = false;
+    while i < bytes.len() {
+        let ch = out[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if ch == '<' {
+            in_tag = true;
+            cleaned.push(ch);
+            i += ch_len;
+            continue;
+        }
+        if ch == '>' {
+            in_tag = false;
+            cleaned.push(ch);
+            i += ch_len;
+            continue;
+        }
+        if in_tag && ch.is_ascii_whitespace() {
+            // Look ahead for `on<alpha...>=` attribute name
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j + 3 <= bytes.len()
+                && bytes[j].eq_ignore_ascii_case(&b'o')
+                && bytes[j + 1].eq_ignore_ascii_case(&b'n')
+                && bytes[j + 2].is_ascii_alphabetic()
+            {
+                let mut k = j + 2;
+                while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_' || bytes[k] == b'-') {
+                    k += 1;
+                }
+                let mut m = k;
+                while m < bytes.len() && bytes[m].is_ascii_whitespace() {
+                    m += 1;
+                }
+                if m < bytes.len() && bytes[m] == b'=' {
+                    m += 1;
+                    while m < bytes.len() && bytes[m].is_ascii_whitespace() {
+                        m += 1;
+                    }
+                    if m < bytes.len() && (bytes[m] == b'"' || bytes[m] == b'\'') {
+                        let quote = bytes[m];
+                        m += 1;
+                        while m < bytes.len() && bytes[m] != quote {
+                            m += 1;
+                        }
+                        if m < bytes.len() {
+                            m += 1;
+                        }
+                    } else {
+                        while m < bytes.len() && !bytes[m].is_ascii_whitespace() && bytes[m] != b'>' {
+                            m += 1;
+                        }
+                    }
+                    i = m;
+                    continue;
+                }
+            }
+        }
+        cleaned.push(ch);
+        i += ch_len;
+    }
+    let mut out = cleaned;
+    for scheme in ["javascript:", "vbscript:", "data:text/html"] {
+        loop {
+            let lower = out.to_lowercase();
+            let Some(pos) = lower.find(scheme) else { break };
+            out.replace_range(pos..pos + scheme.len(), "");
+        }
     }
     out
 }
@@ -213,10 +282,13 @@ mod tests {
         assert!(validate_zip_entry_name("/etc/passwd").is_err());
         assert!(validate_zip_entry_name("C:\\evil").is_err());
 
-        let dirty = "<p>Hello</p><script>alert(1)</script><iframe src='x'></iframe><p>World</p>";
+        let dirty = "<p>Hello</p><script>alert(1)</script><iframe src='x'></iframe><img src=x onerror=alert(1)><a href=\"JaVaScRiPt:alert(2)\" ONCLICK='evil()'>Link</a><p>World</p>";
         let clean = sanitize_novel_html(dirty);
         assert!(!clean.to_lowercase().contains("<script"));
         assert!(!clean.to_lowercase().contains("<iframe"));
-        assert!(clean.contains("Hello") && clean.contains("World"));
+        assert!(!clean.to_lowercase().contains("onerror="));
+        assert!(!clean.to_lowercase().contains("onclick="));
+        assert!(!clean.to_lowercase().contains("javascript:"));
+        assert!(clean.contains("Hello") && clean.contains("World") && clean.contains("Link"));
     }
 }

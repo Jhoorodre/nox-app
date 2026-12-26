@@ -54,7 +54,7 @@ interface AnimeSourceFactory {
 interface ConfigurableAnimeSource : AnimeSource {
     fun getSourcePreferences(): android.content.SharedPreferences {
         val app = uy.kohesive.injekt.InjektRegistry.get<android.app.Application>(android.app.Application::class.java)
-        return app.getSharedPreferences("source_$id", 0)
+        return app.getSharedPreferences("anime_source_$id", 0)
     }
 
     fun setupPreferenceScreen(screen: PreferenceScreen)
