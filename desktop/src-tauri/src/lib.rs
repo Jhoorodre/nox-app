@@ -851,6 +851,12 @@ fn list_installed_extensions(
     state.db.list_extensions_by_media(media_type.as_deref())
 }
 
+fn is_novel_js_extension(entry: &RepoExtension) -> bool {
+    entry.media_type.eq_ignore_ascii_case("novel")
+        || entry.apk_url.to_ascii_lowercase().ends_with(".js")
+        || entry.pkg_name.starts_with("lnreader.")
+}
+
 #[tauri::command]
 async fn install_extension(
     state: State<'_, AppState>,
@@ -874,13 +880,10 @@ async fn install_extension(
     let tmp_dir = state.data_root.join("tmp").join(&origin_hash);
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Erro criando tmp: {e}"))?;
 
-    let apk_path = tmp_dir.join("input.apk");
     let timeout = std::env::var("NOX_HTTP_TIMEOUT_SEC")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(45);
-    let apk_sha = download_apk_to_file(&entry.apk_url, &apk_path, timeout).await?;
-
     let ext_dir = state.bridge.ext_jars_dir(&origin_hash);
     std::fs::create_dir_all(&ext_dir).map_err(|e| format!("Erro criando dir ext: {e}"))?;
     let safe_pkg = entry
@@ -888,6 +891,90 @@ async fn install_extension(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
         .collect::<String>();
+
+    // LNReader Light Novel plugins are JS scripts (not Android APKs). Persist directly with repo_url = plugin URL.
+    if is_novel_js_extension(&entry) {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(timeout))
+            .user_agent("ProjectNox-Desktop/0.4.1")
+            .build()
+            .map_err(|e| format!("Erro criando cliente HTTP para plugin JS: {e}"))?;
+        let resp = client
+            .get(&entry.apk_url)
+            .send()
+            .await
+            .map_err(|e| format!("Falha ao baixar plugin de novel: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Falha ao baixar plugin de novel: HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Erro lendo corpo do plugin JS: {e}"))?;
+        if bytes.len() < 64 {
+            return Err(format!(
+                "Plugin de novel inválido/vazio ({} bytes).",
+                bytes.len()
+            ));
+        }
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(64)])
+            .trim_start()
+            .to_ascii_lowercase();
+        if head.starts_with("<!doctype") || head.starts_with("<html") {
+            return Err("Plugin de novel inválido (resposta HTML recebida em vez de JS).".into());
+        }
+        use sha2::{Digest, Sha256};
+        let js_sha = hex::encode(Sha256::digest(&bytes));
+        let js_path = ext_dir.join(format!("{safe_pkg}.js"));
+        std::fs::write(&js_path, &bytes)
+            .map_err(|e| format!("Erro salvando plugin JS em disco: {e}"))?;
+
+        let icons_dir = state.data_root.join("icons");
+        let _ = std::fs::create_dir_all(&icons_dir);
+        let mut persisted_icon_path = String::new();
+        if !entry.icon_url.is_empty() {
+            let cache_dir = state.data_root.join("cache").join("icons");
+            if let Ok(data_url) = fetch_icon_data_url_cached(&entry.icon_url, Some(&cache_dir), 15).await {
+                if let Some((header, b64)) = data_url.split_once(",") {
+                    use base64::Engine;
+                    if let Ok(raw_bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                        let ext_suffix = if header.contains("webp") { "webp" } else { "png" };
+                        let dest = icons_dir.join(format!("{safe_pkg}.{ext_suffix}"));
+                        if std::fs::write(&dest, raw_bytes).is_ok() {
+                            persisted_icon_path = dest.to_string_lossy().to_string();
+                        }
+                    }
+                }
+            }
+        }
+        let installed = InstalledExtension {
+            pkg_name: entry.pkg_name,
+            name: entry.name,
+            version_name: entry.version_name,
+            version_code: entry.version_code.max(1),
+            apk_sha256: js_sha,
+            trust_origin,
+            jar_path: js_path.to_string_lossy().to_string(),
+            ext_class: "novel-js".to_string(),
+            repo_url: entry.apk_url.clone(),
+            icon_url: entry.icon_url,
+            icon_path: persisted_icon_path,
+            media_type: "novel".to_string(),
+            is_nsfw: entry.is_nsfw,
+            bridge_sha256: state.bridge.bridge_sha256.clone(),
+            converter_version: 2,
+            sources: entry.sources,
+            installed_at: chrono::Utc::now().to_rfc3339(),
+        };
+        state.db.upsert_extension(&installed)?;
+        return Ok(installed);
+    }
+
+    let apk_path = tmp_dir.join("input.apk");
+    let apk_sha = download_apk_to_file(&entry.apk_url, &apk_path, timeout).await?;
     let jar_name = format!("{safe_pkg}.jar");
     let meta_name = format!("{safe_pkg}.meta.json");
 
@@ -5412,5 +5499,29 @@ mod download_tests {
         assert!(cache.clear_category("translations") > 0);
         assert_eq!(cache.stats(0).translations_count, 0);
         assert_eq!(cache.stats(0).pages_count, 1, "clearing translations must preserve pages");
+    }
+
+    #[test]
+    fn detects_novel_js_extension_entries_without_affecting_apks() {
+        let mk = |pkg: &str, url: &str, mt: &str| RepoExtension {
+            name: "Test".into(),
+            pkg_name: pkg.into(),
+            apk_url: url.into(),
+            icon_url: String::new(),
+            version_name: "1.0.0".into(),
+            version_code: 1,
+            lang: "pt-BR".into(),
+            is_nsfw: false,
+            is_private: false,
+            repo_url: String::new(),
+            repo_name: String::new(),
+            media_type: mt.into(),
+            sources: vec![],
+        };
+        assert!(is_novel_js_extension(&mk("lnreader.centralnovel", "https://example.com/a.js", "novel")));
+        assert!(is_novel_js_extension(&mk("custom.novel", "https://example.com/plugin.JS", "manga")));
+        assert!(is_novel_js_extension(&mk("lnreader.illusia", "https://example.com/bundle", "manga")));
+        assert!(!is_novel_js_extension(&mk("eu.kanade.tachiyomi.extension.pt.mangadex", "https://example.com/m.apk", "manga")));
+        assert!(!is_novel_js_extension(&mk("eu.kanade.tachiyomi.animeextension.pt.animesfhd", "https://example.com/a.apk", "anime")));
     }
 }
