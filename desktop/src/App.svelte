@@ -545,9 +545,11 @@
     return Number((raw / Math.max(1, dpr)).toFixed(2));
   }
 
+  let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
   const effectiveUiScale = $derived(
     uiScaleMode === 'auto' ? autoScaleFactor : Number(uiScaleMode) / 100
   );
+  const isCompactViewport = $derived((viewportW / Math.max(0.5, effectiveUiScale)) <= 820);
 
   $effect(() => {
     document.documentElement.style.setProperty('--ui-scale', String(effectiveUiScale));
@@ -555,7 +557,10 @@
   });
 
   $effect(() => {
-    const upd = () => { autoScaleFactor = computeAutoScale(); };
+    const upd = () => {
+      viewportW = window.innerWidth || 1280;
+      autoScaleFactor = computeAutoScale();
+    };
     upd();
     window.addEventListener('resize', upd);
     return () => window.removeEventListener('resize', upd);
@@ -3095,7 +3100,7 @@
   {/if}
 
   <!-- Main column -->
-  <main class="main-col">
+  <main class="main-col" class:compact-ui={isCompactViewport}>
     <!-- Transparent cosmic top bar (aligned with centered content shell!) -->
     <header class="topbar">
       <div class="topbar-inner">
