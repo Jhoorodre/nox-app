@@ -3761,7 +3761,16 @@ async fn telegram_cloud_restore_item(
                     if let Some(fid) = rf.get("id").and_then(|v| v.as_i64()).filter(|&id| id > 0) {
                         requested_dl_id = Some(fid);
                         if rf.pointer("/local/is_downloading_completed").and_then(|v| v.as_bool()).unwrap_or(false) {
-                            local_dl_path = rf.pointer("/local/path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let lp = rf.pointer("/local/path").and_then(|v| v.as_str()).unwrap_or("");
+                            if !lp.is_empty() && std::path::Path::new(lp).is_file() {
+                                local_dl_path = lp.to_string();
+                            } else {
+                                // Evict stale/deleted temp staging path cached by TDLib after upload.
+                                let _ = state.tdlib.send_and_wait(
+                                    json!({ "@type": "deleteFile", "file_id": fid }),
+                                    5.0,
+                                );
+                            }
                         }
                     }
                 }
@@ -3796,8 +3805,10 @@ async fn telegram_cloud_restore_item(
                             && ev.pointer("/file/local/is_downloading_completed").and_then(|v| v.as_bool()).unwrap_or(false)
                         {
                             if let Some(lp) = ev.pointer("/file/local/path").and_then(|v| v.as_str()) {
-                                local_dl_path = lp.to_string();
-                                break;
+                                if !lp.is_empty() && std::path::Path::new(lp).is_file() {
+                                    local_dl_path = lp.to_string();
+                                    break;
+                                }
                             }
                         }
                     }

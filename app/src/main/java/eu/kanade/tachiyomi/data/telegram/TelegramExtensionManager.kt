@@ -1135,7 +1135,7 @@ class TelegramExtensionManager(
             return@withContext null
         }
 
-        suspend fun attemptDownload(targetFileId: Int): Pair<Boolean, File?> {
+        suspend fun attemptDownload(targetFileId: Int, allowStaleEvictRetry: Boolean = true): Pair<Boolean, File?> {
             if (targetFileId <= 0) return false to null
             var completed = false
             val downloadedPath = try {
@@ -1175,6 +1175,11 @@ class TelegramExtensionManager(
             if (file.exists() && file.length() > 0L) {
                 completed = true
                 return true to file
+            }
+            if (allowStaleEvictRetry) {
+                // Evict stale deleted staging path cached by TDLib after upload and retry once cleanly.
+                runCatching { sendTdObject(TdApi.DeleteFile(targetFileId)) }
+                return attemptDownload(targetFileId, allowStaleEvictRetry = false)
             }
             return completed to null
         }
