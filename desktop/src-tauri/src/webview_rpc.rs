@@ -503,12 +503,42 @@ fn capture_init_script() -> &'static str {
     try { this.__noxM = method; this.__noxU = String(url); push(this.__noxU, String(method || 'GET').toUpperCase(), {}); } catch (_) {}
     return origOpen.apply(this, arguments);
   };
+  const scanMediaAndFrames = () => {
+    try {
+      const nodes = document.querySelectorAll('video[src], video source[src], audio[src], iframe[src]');
+      for (const el of nodes) {
+        const u = el.currentSrc || el.src || el.getAttribute('src') || '';
+        if (u && !u.startsWith('data:') && !u.startsWith('blob:') && !u.startsWith('javascript:')) {
+          push(u, 'GET', {});
+        }
+      }
+    } catch (_) {}
+  };
+  try {
+    const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+    if (desc && typeof desc.set === 'function') {
+      Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: desc.get,
+        set: function(v) {
+          try { if (typeof v === 'string') push(v, 'GET', {}); } catch (_) {}
+          return desc.set.call(this, v);
+        }
+      });
+    }
+  } catch (_) {}
+  try {
+    const mo = new MutationObserver(() => scanMediaAndFrames());
+    if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+  } catch (_) {}
   try {
     const po = new PerformanceObserver((list) => {
       for (const e of list.getEntries()) push(e.name, 'GET', {});
     });
     po.observe({ type: 'resource', buffered: true });
   } catch (_) {}
+  window.__noxScanMedia = scanMediaAndFrames;
 })();"#
 }
 
@@ -1209,7 +1239,7 @@ impl WebViewRpcServer {
                 let reqs_raw = self
                     .eval_and_capture(
                         &label,
-                        "((() => { const jc = (window.__noxJsCalls || []).splice(0, 500); return { reqs: (window.__noxWvReqs || []).slice(0, 200), console: (window.__noxWvConsole || []).slice(0, 200), jsCalls: jc }; })())",
+                        "((() => { if (window.__noxScanMedia) window.__noxScanMedia(); const jc = (window.__noxJsCalls || []).splice(0, 500); return { reqs: (window.__noxWvReqs || []).splice(0, 200), console: (window.__noxWvConsole || []).splice(0, 200), jsCalls: jc }; })())",
                         eval_budget,
                     )
                     .await;
@@ -1319,12 +1349,16 @@ impl WebViewRpcServer {
                         let jc_raw = self
                             .eval_and_capture(
                                 &label,
-                                "((window.__noxJsCalls || []).splice(0, 500))",
+                                "((() => { if (window.__noxScanMedia) window.__noxScanMedia(); return { reqs: (window.__noxWvReqs || []).splice(0, 200), console: (window.__noxWvConsole || []).splice(0, 200), jsCalls: (window.__noxJsCalls || []).splice(0, 500) }; })())",
                                 Duration::from_secs(3),
                             )
                             .await;
-                        let js_calls: Value = serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!([]));
-                        json!({ "ok": true, "profileKey": profile_key, "jsCalls": js_calls })
+                        let captured: Value =
+                            serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!({}));
+                        let requests = captured.get("reqs").cloned().unwrap_or_else(|| json!([]));
+                        let console = captured.get("console").cloned().unwrap_or_else(|| json!([]));
+                        let js_calls = captured.get("jsCalls").cloned().unwrap_or_else(|| json!([]));
+                        json!({ "ok": true, "profileKey": profile_key, "jsCalls": js_calls, "requests": requests, "console": console })
                     }
                     Err(e) => {
                         if let Ok(mut pm) = self.pending.lock() {
@@ -1338,12 +1372,16 @@ impl WebViewRpcServer {
                 let jc_raw = self
                     .eval_and_capture(
                         &label,
-                        "((window.__noxJsCalls || []).splice(0, 500))",
+                        "((() => { if (window.__noxScanMedia) window.__noxScanMedia(); return { reqs: (window.__noxWvReqs || []).splice(0, 200), console: (window.__noxWvConsole || []).splice(0, 200), jsCalls: (window.__noxJsCalls || []).splice(0, 500) }; })())",
                         Duration::from_secs(2),
                     )
                     .await;
-                let js_calls: Value = serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!([]));
-                json!({ "jsCalls": js_calls })
+                let captured: Value =
+                    serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!({}));
+                let requests = captured.get("reqs").cloned().unwrap_or_else(|| json!([]));
+                let console = captured.get("console").cloned().unwrap_or_else(|| json!([]));
+                let js_calls = captured.get("jsCalls").cloned().unwrap_or_else(|| json!([]));
+                json!({ "jsCalls": js_calls, "requests": requests, "console": console })
             }
             "eval_js" => {
                 let script = req.get("script").and_then(|v| v.as_str()).unwrap_or("");
@@ -1363,12 +1401,16 @@ impl WebViewRpcServer {
                 let jc_raw = self
                     .eval_and_capture(
                         &label,
-                        "((window.__noxJsCalls || []).splice(0, 500))",
+                        "((() => { if (window.__noxScanMedia) window.__noxScanMedia(); return { reqs: (window.__noxWvReqs || []).splice(0, 200), console: (window.__noxWvConsole || []).splice(0, 200), jsCalls: (window.__noxJsCalls || []).splice(0, 500) }; })())",
                         Duration::from_secs(3),
                     )
                     .await;
-                let js_calls: Value = serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!([]));
-                json!({ "value": val, "jsCalls": js_calls })
+                let captured: Value =
+                    serde_json::from_str(&jc_raw).unwrap_or_else(|_| json!({}));
+                let requests = captured.get("reqs").cloned().unwrap_or_else(|| json!([]));
+                let console = captured.get("console").cloned().unwrap_or_else(|| json!([]));
+                let js_calls = captured.get("jsCalls").cloned().unwrap_or_else(|| json!([]));
+                json!({ "value": val, "jsCalls": js_calls, "requests": requests, "console": console })
             }
             "stop" => {
                 let lbl = label.clone();

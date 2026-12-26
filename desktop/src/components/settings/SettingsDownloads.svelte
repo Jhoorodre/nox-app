@@ -23,6 +23,8 @@
     'downloads.newUnreadChaptersOnly': false,
     'downloads.autoDownloadAhead': 0,
     'downloads.parallelWorkers': 2,
+    'downloads.parallelSourceLimit': 2,
+    'downloads.parallelPageLimit': 4,
     'downloads.saveChapterFolder': true,
     'downloads.folderPerAnime': true,
     'downloads.saveCoverWithDownload': true,
@@ -33,6 +35,8 @@
     'downloads.externalDownloaderSelection': '',
     'downloads.includeCategories': ['Default'],
     'downloads.excludeCategories': [],
+    'downloads.removeExcludeCategories': [],
+    'downloads.newExcludeCategories': [],
   });
   const EXTERNAL_DOWNLOADER_PRESETS = new Set(['', 'aria2c', 'wget', 'curl', 'motrix', 'fdm']);
   let customExternalDownloader = $state('');
@@ -57,7 +61,7 @@
     window.dispatchEvent(new CustomEvent('nox-downloads-pref-changed', { detail: { key, value: val } }));
   }
 
-  function toggleCat(listKey: 'downloads.includeCategories' | 'downloads.excludeCategories', cat: string) {
+  function toggleCat(listKey: 'downloads.includeCategories' | 'downloads.excludeCategories' | 'downloads.removeExcludeCategories' | 'downloads.newExcludeCategories', cat: string) {
     const cur: string[] = Array.isArray(prefs[listKey]) ? prefs[listKey] : [];
     const next = cur.includes(cat) ? cur.filter((c) => c !== cat) : [...cur, cat];
     save(listKey, next);
@@ -146,10 +150,17 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy">
-        <span class="pref-title">Downloads simultâneos ({prefs['downloads.parallelWorkers']})</span>
-        <span class="pref-sub">Equilibra velocidade e respeito aos servidores das fontes</span>
+        <span class="pref-title">Fontes simultâneas ({prefs['downloads.parallelSourceLimit']})</span>
+        <span class="pref-sub">Quantas fontes diferentes podem baixar ao mesmo tempo</span>
       </div>
-      <input type="range" min="1" max="5" step="1" value={prefs['downloads.parallelWorkers']} oninput={(e) => save('downloads.parallelWorkers', Number((e.currentTarget as HTMLInputElement).value))} />
+      <input type="range" min="1" max="5" step="1" value={prefs['downloads.parallelSourceLimit']} oninput={(e) => { const v = Number((e.currentTarget as HTMLInputElement).value); save('downloads.parallelSourceLimit', v); save('downloads.parallelWorkers', v); }} />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy">
+        <span class="pref-title">Páginas simultâneas por capítulo ({prefs['downloads.parallelPageLimit']})</span>
+        <span class="pref-sub">Equilibra velocidade e estabilidade em cada capítulo</span>
+      </div>
+      <input type="range" min="1" max="10" step="1" value={prefs['downloads.parallelPageLimit']} oninput={(e) => save('downloads.parallelPageLimit', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
     <div class="pref-row">
       <div class="pref-copy">
@@ -302,10 +313,18 @@
       </div>
     </div>
     <div class="pref-row" style="flex-direction:column;align-items:flex-start;gap:8px">
-      <div class="pref-copy"><span class="pref-title">Categorias excluídas</span></div>
+      <div class="pref-copy"><span class="pref-title">Categorias excluídas da limpeza automática</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         {#each availableCats as cat}
-          <button type="button" class="chip" class:active={(prefs['downloads.excludeCategories'] || []).includes(cat)} onclick={() => toggleCat('downloads.excludeCategories', cat)}>{cat === 'Default' ? 'Padrão' : cat}</button>
+          <button type="button" class="chip" class:active={(prefs['downloads.removeExcludeCategories'] || []).includes(cat)} onclick={() => toggleCat('downloads.removeExcludeCategories', cat)}>{cat === 'Default' ? 'Padrão' : cat}</button>
+        {/each}
+      </div>
+    </div>
+    <div class="pref-row" style="flex-direction:column;align-items:flex-start;gap:8px">
+      <div class="pref-copy"><span class="pref-title">Categorias excluídas do download automático</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        {#each availableCats as cat}
+          <button type="button" class="chip" class:active={(prefs['downloads.newExcludeCategories'] || []).includes(cat)} onclick={() => toggleCat('downloads.newExcludeCategories', cat)}>{cat === 'Default' ? 'Padrão' : cat}</button>
         {/each}
       </div>
     </div>

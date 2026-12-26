@@ -72,6 +72,10 @@
     'reader.verticalNavigator': ['rtl', 'ltr', 'vertical_paged', 'webtoon', 'double_page'],
     'reader.verticalNavOnLeft': false,
     'reader.verticalNavHeight': 100,
+    'reader.webtoonVerticalNav': true,
+    'reader.webtoonVerticalNavOnLeft': false,
+    'perf.hardwareBitmapThreshold': 16000,
+    'reader.alwaysDecodeLongStripWithSSIV': false,
     'reader.volumeKeys': false,
     'reader.volumeKeysInverted': false,
     'reader.longTap': true,
@@ -469,6 +473,16 @@
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Altura do navegador vertical ({stateMap['reader.verticalNavHeight']}%)</span></div>
       <input type="range" min="40" max="100" step="5" value={stateMap['reader.verticalNavHeight']} oninput={(e) => save('reader.verticalNavHeight', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical no modo Webtoon</span></div><button type="button" aria-label="Navegador vertical no modo Webtoon" class="nox-switch" class:on={stateMap['reader.webtoonVerticalNav']} onclick={() => save('reader.webtoonVerticalNav', !stateMap['reader.webtoonVerticalNav'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Webtoon: navegador vertical à esquerda</span></div><button type="button" aria-label="Webtoon navegador à esquerda" class="nox-switch" class:on={stateMap['reader.webtoonVerticalNavOnLeft']} onclick={() => save('reader.webtoonVerticalNavOnLeft', !stateMap['reader.webtoonVerticalNavOnLeft'])}></button></div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Decodificação segmentada para tiras longas</span><span class="pref-sub">Evita travamentos em páginas webtoon muito altas</span></div>
+      <button type="button" aria-label="Decodificação segmentada para tiras longas" class="nox-switch" class:on={stateMap['reader.alwaysDecodeLongStripWithSSIV']} onclick={() => save('reader.alwaysDecodeLongStripWithSSIV', !stateMap['reader.alwaysDecodeLongStripWithSSIV'])}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Limite de textura acelerada ({stateMap['perf.hardwareBitmapThreshold']} px)</span></div>
+      <input type="range" min="4096" max="32768" step="2048" value={stateMap['perf.hardwareBitmapThreshold']} oninput={(e) => save('perf.hardwareBitmapThreshold', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Toque/clique longo para opções</span><span class="pref-sub">Segurar o botão esquerdo por 0,5s em área livre abre as opções do leitor</span></div><button type="button" aria-label="Clique longo para opções" class="nox-switch" class:on={stateMap['reader.longTap']} onclick={() => save('reader.longTap', !stateMap['reader.longTap'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegar com teclas de página / volume</span><span class="pref-sub">Desktop: mapeado para PageUp / PageDown e teclas de volume quando repassadas pelo SO (setas ←/→ sempre funcionam)</span></div><button type="button" aria-label="Navegar com teclas de página ou volume" class="nox-switch" class:on={stateMap['reader.volumeKeys']} onclick={() => save('reader.volumeKeys', !stateMap['reader.volumeKeys'])}></button></div>

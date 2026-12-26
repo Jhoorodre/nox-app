@@ -182,9 +182,34 @@ object SettingsTelegramCloudScreen : SearchableSettings {
                 title = stringResource(MR.strings.pref_enable_telegram_cloud),
                 subtitle = stringResource(MR.strings.pref_enable_telegram_cloud_summary),
             ),
+            Preference.PreferenceItem.SwitchPreference(
+                preference = preferences.cloudEnableManga,
+                title = "Mangás",
+                subtitle = "Enviar capítulos em CBZ preservando OCR e tradução quando ativados",
+            ),
+            Preference.PreferenceItem.SwitchPreference(
+                preference = preferences.cloudEnableAnime,
+                title = "Animes",
+                subtitle = "Enviar episódios no formato original (MP4, MKV, WebM, M4V, TS) sem recompressão",
+            ),
+            Preference.PreferenceItem.SwitchPreference(
+                preference = preferences.cloudEnableNovel,
+                title = "Light Novels",
+                subtitle = "Preservar EPUB, HTML ou TXT e integrar com a tradução de Light Novels",
+            ),
             Preference.PreferenceItem.ListPreference(
                 preference = preferences.cloudTranslationUploadMode,
-                title = stringResource(MR.strings.tg_cloud_translate_upload_mode_title),
+                title = "Mangás — " + stringResource(MR.strings.tg_cloud_translate_upload_mode_title),
+                entries = persistentMapOf(
+                    TelegramTranslationUploadMode.TRANSLATED_WHEN_AUTO.name to stringResource(MR.strings.tg_cloud_translate_mode_auto),
+                    TelegramTranslationUploadMode.TRANSLATED.name to stringResource(MR.strings.tg_cloud_translate_mode_translated),
+                    TelegramTranslationUploadMode.ORIGINAL.name to stringResource(MR.strings.tg_cloud_translate_mode_original),
+                    TelegramTranslationUploadMode.BOTH.name to stringResource(MR.strings.tg_cloud_translate_mode_both),
+                ),
+            ),
+            Preference.PreferenceItem.ListPreference(
+                preference = preferences.cloudNovelTranslationUploadMode,
+                title = "Light Novels — o que enviar após tradução",
                 entries = persistentMapOf(
                     TelegramTranslationUploadMode.TRANSLATED_WHEN_AUTO.name to stringResource(MR.strings.tg_cloud_translate_mode_auto),
                     TelegramTranslationUploadMode.TRANSLATED.name to stringResource(MR.strings.tg_cloud_translate_mode_translated),
@@ -271,6 +296,21 @@ object SettingsTelegramCloudScreen : SearchableSettings {
                         preference = preferences.chatId,
                         title = stringResource(MR.strings.pref_telegram_chat_id),
                         subtitle = stringResource(MR.strings.pref_telegram_chat_id_summary),
+                    ),
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = preferences.cloudMangaChatId,
+                        title = "Grupo específico para Mangás (opcional)",
+                        subtitle = "Deixe em branco para usar o grupo padrão",
+                    ),
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = preferences.cloudAnimeChatId,
+                        title = "Grupo específico para Animes (opcional)",
+                        subtitle = "Deixe em branco para usar o grupo padrão",
+                    ),
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = preferences.cloudNovelChatId,
+                        title = "Grupo específico para Light Novels (opcional)",
+                        subtitle = "Deixe em branco para usar o grupo padrão",
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = preferences.autoSyncLocalSourceToCloud,

@@ -28,6 +28,9 @@
   --transition-med: 220ms cubic-bezier(0.2, 0, 0, 1);
   --active-color: #ffeb3b;
   --nav-bg: rgba(18, 11, 32, 0.94);
+  /* R7-W2B: Unified centered layout shells across 720p..4K & ultrawide */
+  --page-max-w: 1440px;
+  --page-reading-max-w: 1040px;
   /* Yōmotsu v0.24.0 (Apache-2.0): Liquid Glass design tokens */
   --glass-blur: 16px;
   --glass-bg: rgba(18, 10, 31, 0.72);
@@ -384,15 +387,32 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   overflow: hidden;
 }
 
-/* Transparent cosmic topbar — 3-col CSS Grid guarantees ZERO horizontal shift on media-switch! */
+/* Transparent cosmic topbar — aligned with centered .nox-page-shell across 720p..4K! */
 .topbar {
+  width: 100%;
+  padding: 16px clamp(16px, 2.2vw, 36px);
+  flex-shrink: 0;
+  background: transparent;
+}
+.topbar-inner {
+  width: 100%;
+  max-width: var(--page-max-w);
+  margin: 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 14px;
-  padding: 16px 28px;
-  flex-shrink: 0;
-  background: transparent;
+}
+.topbar-inner.narrow {
+  max-width: var(--page-reading-max-w);
+}
+.nox-page-shell {
+  width: 100%;
+  max-width: var(--page-max-w);
+  margin: 0 auto;
+}
+.nox-page-shell.narrow {
+  max-width: var(--page-reading-max-w);
 }
 .app.navpos-top .topbar {
   padding-top: 98px;
@@ -503,8 +523,98 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 6px clamp(16px, 2.2vw, 36px) clamp(132px, 15vh, 176px);
 }
 input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.24);
   accent-color: var(--primary);
   cursor: pointer;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--primary);
+  border: 2px solid var(--bg-base, #0b0714);
+  box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.35);
+  cursor: pointer;
+}
+input[type="range"]::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--primary);
+  border: 2px solid var(--bg-base, #0b0714);
+  box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.35);
+  cursor: pointer;
+}
+input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.24);
+}
+/* R7-W2B: Branded Project Nox checkboxes & radios (zero generic gray controls!) */
+input[type="checkbox"]:not(.nox-switch input),
+input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin: 0;
+  border: 1.5px solid rgba(168, 85, 247, 0.58);
+  background: var(--surface-container);
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  vertical-align: middle;
+  transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+input[type="checkbox"]:not(.nox-switch input) {
+  border-radius: 5px;
+}
+input[type="radio"] {
+  border-radius: 999px;
+}
+input[type="checkbox"]:not(.nox-switch input):hover,
+input[type="radio"]:hover {
+  border-color: var(--accent);
+  background: var(--surface-high);
+}
+input[type="checkbox"]:not(.nox-switch input)::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  transform: scale(0);
+  transition: transform 110ms ease-in-out;
+  box-shadow: inset 1em 1em #ffffff;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+}
+input[type="radio"]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  transform: scale(0);
+  transition: transform 110ms ease-in-out;
+  background: var(--accent);
+}
+input[type="checkbox"]:not(.nox-switch input):checked {
+  background: var(--primary);
+  border-color: var(--primary-hover);
+  box-shadow: 0 0 0 2px rgba(147, 51, 234, 0.25);
+}
+input[type="radio"]:checked {
+  border-color: var(--accent);
+  background: rgba(147, 51, 234, 0.26);
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.18);
+}
+input[type="checkbox"]:not(.nox-switch input):checked::before,
+input[type="radio"]:checked::before {
+  transform: scale(1);
 }
 .app.reduce-motion *,
 .app.reduce-motion *::before,
@@ -914,7 +1024,8 @@ input[type="range"] {
 
 /* === More Screen (Android 1:1 list + emblem header) === */
 .more-wrap {
-  max-width: 820px;
+  width: 100%;
+  max-width: var(--page-reading-max-w);
   margin: 0 auto;
 }
 .more-header {

@@ -608,7 +608,7 @@
 <style>
   .settings-shell {
     width: 100%;
-    max-width: min(1120px, 100%);
+    max-width: var(--page-reading-max-w);
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -627,7 +627,7 @@
     font-weight: 700;
     letter-spacing: 0.04em;
     color: var(--text-dim);
-    padding: 8px 10px 0;
+    padding: 8px 6px 0;
   }
   .settings-grouped-card {
     border-radius: 20px;

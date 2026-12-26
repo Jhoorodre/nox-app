@@ -486,48 +486,51 @@ object NovelDownloadManager {
             // so deleteLocalAfterUpload cannot delete `file` mid-read.
             if (!restored) {
                 val tgPrefs = runCatching { Injekt.get<tachiyomi.domain.telegram.TelegramPreferences>() }.getOrNull()
-                val uploadMode = eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.fromPref(
-                    tgPrefs?.cloudTranslationUploadMode?.get().orEmpty(),
-                )
-                val cleanTranslated = translatedText?.takeIf { it.isNotBlank() }
-                if (cleanTranslated != null && uploadMode != eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.ORIGINAL) {
-                    val translatedFile = File(file.parentFile, "${file.nameWithoutExtension}_traduzido.txt")
-                    translatedFile.writeText("\uFEFF" + cleanTranslated, Charsets.UTF_8)
-                    val extraOriginal = UniFile.fromFile(file)
-                    when (uploadMode) {
-                        eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.BOTH -> {
-                            telegramCloudManager.uploadNovelChapter(
-                                manga = manga,
-                                chapter = chapter,
-                                txtFile = file,
-                                allowDeleteLocal = false,
-                                isTranslated = false,
-                            )
-                            telegramCloudManager.uploadNovelChapter(
-                                manga = manga,
-                                chapter = chapter,
-                                txtFile = translatedFile,
-                                allowDeleteLocal = true,
-                                isTranslated = true,
-                                onVerifiedDeleteExtraFile = extraOriginal,
-                            )
-                        }
-                        eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.TRANSLATED,
-                        eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.TRANSLATED_WHEN_AUTO,
-                        -> {
-                            telegramCloudManager.uploadNovelChapter(
-                                manga = manga,
-                                chapter = chapter,
-                                txtFile = translatedFile,
-                                allowDeleteLocal = true,
-                                isTranslated = true,
-                                onVerifiedDeleteExtraFile = extraOriginal,
-                            )
-                        }
-                        eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.ORIGINAL -> Unit
+                if (tgPrefs?.isMediaAutoSyncEnabled("NOVEL", manga.id) == true) {
+                    val modePref = tgPrefs.cloudNovelTranslationUploadMode.get().ifBlank {
+                        tgPrefs.cloudTranslationUploadMode.get()
                     }
-                } else {
-                    telegramCloudManager.uploadNovelChapter(manga, chapter, file)
+                    val uploadMode = eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.fromPref(modePref)
+                    val cleanTranslated = translatedText?.takeIf { it.isNotBlank() }
+                    if (cleanTranslated != null && uploadMode != eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.ORIGINAL) {
+                        val translatedFile = File(file.parentFile, "${file.nameWithoutExtension}_traduzido.txt")
+                        translatedFile.writeText("\uFEFF" + cleanTranslated, Charsets.UTF_8)
+                        val extraOriginal = UniFile.fromFile(file)
+                        when (uploadMode) {
+                            eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.BOTH -> {
+                                telegramCloudManager.uploadNovelChapter(
+                                    manga = manga,
+                                    chapter = chapter,
+                                    txtFile = file,
+                                    allowDeleteLocal = false,
+                                    isTranslated = false,
+                                )
+                                telegramCloudManager.uploadNovelChapter(
+                                    manga = manga,
+                                    chapter = chapter,
+                                    txtFile = translatedFile,
+                                    allowDeleteLocal = true,
+                                    isTranslated = true,
+                                    onVerifiedDeleteExtraFile = extraOriginal,
+                                )
+                            }
+                            eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.TRANSLATED,
+                            eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.TRANSLATED_WHEN_AUTO,
+                            -> {
+                                telegramCloudManager.uploadNovelChapter(
+                                    manga = manga,
+                                    chapter = chapter,
+                                    txtFile = translatedFile,
+                                    allowDeleteLocal = true,
+                                    isTranslated = true,
+                                    onVerifiedDeleteExtraFile = extraOriginal,
+                                )
+                            }
+                            eu.kanade.tachiyomi.data.telegram.TelegramTranslationUploadMode.ORIGINAL -> Unit
+                        }
+                    } else {
+                        telegramCloudManager.uploadNovelChapter(manga, chapter, file)
+                    }
                 }
             }
 

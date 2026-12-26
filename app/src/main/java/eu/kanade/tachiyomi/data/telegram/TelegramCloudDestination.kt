@@ -20,7 +20,23 @@ data class TelegramWorkDestination(
     val topicId: Long? = null,
     val topicTitle: String? = null,
     val updatedAtEpochMs: Long = System.currentTimeMillis(),
+    val mediaType: String = "MANGA",
 )
+
+enum class TelegramCloudMediaType(val topicPrefix: String) {
+    MANGA("[Mangá] "),
+    ANIME("[Anime] "),
+    NOVEL("[Light Novel] "),
+    ;
+
+    companion object {
+        fun fromRaw(raw: String?): TelegramCloudMediaType = when (raw?.trim()?.uppercase(Locale.ROOT)) {
+            "ANIME" -> ANIME
+            "NOVEL", "LIGHT_NOVEL", "LIGHT NOVEL" -> NOVEL
+            else -> MANGA
+        }
+    }
+}
 
 @Serializable
 data class TelegramKnownTopic(
@@ -105,24 +121,38 @@ object TelegramCloudDestination {
         preferences.cloudWorkDestinationsJson.set(json.encodeToString(items))
     }
 
+    fun workTopicTitle(mediaType: TelegramCloudMediaType, workTitle: String): String {
+        val clean = workTitle.trim()
+        val alreadyPrefixed = clean.startsWith("[Mangá] ") ||
+            clean.startsWith("[Manga] ") ||
+            clean.startsWith("[Anime] ") ||
+            clean.startsWith("[Light Novel] ") ||
+            clean.startsWith("[Novel] ")
+        val raw = if (alreadyPrefixed) clean else "${mediaType.topicPrefix}$clean"
+        return raw.take(128)
+    }
+
     fun upsertWorkDestination(
         preferences: TelegramPreferences,
         destination: TelegramWorkDestination,
     ): List<TelegramWorkDestination> {
         val current = loadWorkDestinations(preferences).toMutableList()
         val norm = normTitle(destination.mangaTitle)
+        val mt = TelegramCloudMediaType.fromRaw(destination.mediaType).name
         current.removeAll {
-            (destination.mangaId > 0L && it.mangaId == destination.mangaId) ||
-                (norm.isNotEmpty() && normTitle(it.mangaTitle) == norm)
+            TelegramCloudMediaType.fromRaw(it.mediaType).name == mt &&
+                ((destination.mangaId > 0L && it.mangaId == destination.mangaId) ||
+                    (norm.isNotEmpty() && normTitle(it.mangaTitle) == norm))
         }
         val clean = destination.copy(
             chatId = destination.chatId.trim(),
             topicTitle = destination.topicTitle?.trim()?.takeIf { it.isNotEmpty() },
             updatedAtEpochMs = System.currentTimeMillis(),
+            mediaType = mt,
         )
         current.add(clean)
         saveWorkDestinations(preferences, current)
-        val effectiveChat = clean.chatId.ifBlank { preferences.chatId.get().trim() }
+        val effectiveChat = clean.chatId.ifBlank { preferences.chatIdForMedia(mt) }
         val tid = clean.topicId
         if (effectiveChat.isNotBlank() && tid != null && tid > 0L) {
             recordKnownTopic(
@@ -139,11 +169,14 @@ object TelegramCloudDestination {
         preferences: TelegramPreferences,
         mangaId: Long = 0L,
         mangaTitle: String = "",
+        mediaType: String = "MANGA",
     ): List<TelegramWorkDestination> {
         val norm = normTitle(mangaTitle)
+        val mt = TelegramCloudMediaType.fromRaw(mediaType).name
         val updated = loadWorkDestinations(preferences).filterNot {
-            (mangaId > 0L && it.mangaId == mangaId) ||
-                (norm.isNotEmpty() && normTitle(it.mangaTitle) == norm)
+            TelegramCloudMediaType.fromRaw(it.mediaType).name == mt &&
+                ((mangaId > 0L && it.mangaId == mangaId) ||
+                    (norm.isNotEmpty() && normTitle(it.mangaTitle) == norm))
         }
         saveWorkDestinations(preferences, updated)
         return updated
@@ -153,14 +186,20 @@ object TelegramCloudDestination {
         preferences: TelegramPreferences,
         mangaId: Long = 0L,
         mangaTitle: String = "",
+        mediaType: String = "MANGA",
     ): TelegramWorkDestination? {
         val all = loadWorkDestinations(preferences)
+        val mt = TelegramCloudMediaType.fromRaw(mediaType).name
         if (mangaId > 0L) {
-            all.firstOrNull { it.mangaId == mangaId }?.let { return it }
+            all.firstOrNull {
+                TelegramCloudMediaType.fromRaw(it.mediaType).name == mt && it.mangaId == mangaId
+            }?.let { return it }
         }
         val norm = normTitle(mangaTitle)
         if (norm.isNotEmpty()) {
-            all.firstOrNull { normTitle(it.mangaTitle) == norm }?.let { return it }
+            all.firstOrNull {
+                TelegramCloudMediaType.fromRaw(it.mediaType).name == mt && normTitle(it.mangaTitle) == norm
+            }?.let { return it }
         }
         return null
     }
@@ -169,10 +208,12 @@ object TelegramCloudDestination {
         preferences: TelegramPreferences,
         mangaId: Long = 0L,
         mangaTitle: String = "",
+        mediaType: String = "MANGA",
     ): ResolvedTelegramDestination? {
-        val override = findWorkDestination(preferences, mangaId, mangaTitle)
-        val globalChat = preferences.chatId.get().trim()
-        val chosenChatStr = override?.chatId?.trim()?.takeIf { it.isNotEmpty() } ?: globalChat
+        val mt = TelegramCloudMediaType.fromRaw(mediaType).name
+        val override = findWorkDestination(preferences, mangaId, mangaTitle, mt)
+        val fallbackChat = preferences.chatIdForMedia(mt)
+        val chosenChatStr = override?.chatId?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackChat
         val chatId = chosenChatStr.toLongOrNull()?.takeIf { it != 0L } ?: return null
         val topicId = override?.topicId?.takeIf { it > 0L }
         return ResolvedTelegramDestination(

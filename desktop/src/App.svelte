@@ -106,6 +106,8 @@
   let selectedLibCat = $state('ALL');
   let libDisplayMode = $state<LibraryDisplayMode>('compact_grid');
   let libGridColumns = $state(0);
+  let libGridColumnsCompact = $state(0);
+  let libGridColumnsWide = $state(0);
   let libSortMode = $state<LibrarySortKey>('alpha');
   let libSortAsc = $state(true);
   let libRandomSeed = $state(1);
@@ -194,9 +196,11 @@
   let ssEditName = $state('');
   let ssEditQuery = $state('');
   let showNsfw = $state(true);
+  let extContentRating = $state<string>('all');
   let skipDuplicates = $state(true);
   let discordShieldNsfw = $state(true);
   let enabledExtLangs = $state<string[]>(defaultEnabledExtLangs('pt-BR'));
+  let enabledExtLangsByMedia = $state<Record<string, string[]>>({});
   let motionPaused = $state(false);
   let showYokaiOverflow = $state(false);
   let scrollEl: HTMLElement | undefined = $state();
@@ -869,8 +873,9 @@
   const filteredExtensions = $derived.by(() => {
     const q = extSearch.trim().toLowerCase();
     return allExtensionsForMedia.filter((e) => {
-      if (!showNsfw && e.isNsfw) return false;
-      if (!extMatchesEnabledLangs(e.lang, enabledExtLangs)) return false;
+      if ((!showNsfw || extContentRating === 'safe') && e.isNsfw) return false;
+      const activeLangs = enabledExtLangsByMedia[mediaTab] || enabledExtLangs;
+      if (!extMatchesEnabledLangs(e.lang, activeLangs)) return false;
       if (q && !e.name.toLowerCase().includes(q) && !e.pkgName.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -1237,6 +1242,12 @@
       if (typeof vRWidth === 'number' && vRWidth >= 35 && vRWidth <= 100) readerWidthPct = vRWidth;
       const vLangs = get('ext.enabledLangs');
       if (Array.isArray(vLangs) && vLangs.length > 0) enabledExtLangs = vLangs;
+      for (const mt of ['manga', 'anime', 'novel']) {
+        const mv = get(`ext.enabledLangs.${mt}`);
+        if (Array.isArray(mv) && mv.length > 0) enabledExtLangsByMedia = { ...enabledExtLangsByMedia, [mt]: mv };
+      }
+      const vRating = get('ext.contentRating');
+      if (typeof vRating === 'string' && vRating) extContentRating = vRating;
       const vNsfw = get('ext.showNsfw');
       if (typeof vNsfw === 'boolean') showNsfw = vNsfw;
       const vAutoUpd = get('ext.autoCheckUpdates');
@@ -1256,12 +1267,24 @@
       if (typeof vDisp === 'string') libDisplayMode = vDisp as LibraryDisplayMode;
       const vCols = get('library.gridColumns');
       if (typeof vCols === 'number') libGridColumns = vCols;
+      const vColsC = get('library.gridColumns.compact');
+      if (typeof vColsC === 'number') libGridColumnsCompact = vColsC;
+      const vColsW = get('library.gridColumns.wide');
+      if (typeof vColsW === 'number') libGridColumnsWide = vColsW;
+      if (window.innerWidth < 900 && libGridColumnsCompact > 0) libGridColumns = libGridColumnsCompact;
+      else if (window.innerWidth >= 900 && libGridColumnsWide > 0) libGridColumns = libGridColumnsWide;
       const vSort = get('library.sortMode');
       if (typeof vSort === 'string') libSortMode = vSort as LibrarySortKey;
       const vSortAsc = get('library.sortAsc');
       if (typeof vSortAsc === 'boolean') libSortAsc = vSortAsc;
       const vFilters = get('library.filters');
       if (vFilters && typeof vFilters === 'object') libFilters = { ...libFilters, ...vFilters };
+      for (const fk of ['downloaded', 'unread', 'started', 'bookmarked', 'completed', 'tracked'] as const) {
+        const fv = get(`library.filter.${fk}`);
+        if (fv === 'DISABLED' || fv === 'INCLUDE' || fv === 'EXCLUDE') {
+          libFilters = { ...libFilters, [fk]: fv };
+        }
+      }
       const vOverlays = get('library.overlays');
       if (vOverlays && typeof vOverlays === 'object') { libOverlays = { ...libOverlays, ...vOverlays }; libShowUnreadBadge = libOverlays.unreadBadge; }
       const vShowTabs = get('library.showCategoryTabs');
@@ -1383,6 +1406,14 @@
       else if (key === 'library.defaultCategory') defaultLibCategory = String(value || 'Default');
       else if (key === 'library.displayMode') libDisplayMode = String(value) as LibraryDisplayMode;
       else if (key === 'library.gridColumns') libGridColumns = Number(value);
+      else if (key === 'library.gridColumns.compact') { libGridColumnsCompact = Number(value); if (window.innerWidth < 900) libGridColumns = libGridColumnsCompact; }
+      else if (key === 'library.gridColumns.wide') { libGridColumnsWide = Number(value); if (window.innerWidth >= 900) libGridColumns = libGridColumnsWide; }
+      else if (typeof key === 'string' && key.startsWith('library.filter.')) {
+        const fk = key.slice('library.filter.'.length) as keyof LibraryFilterState;
+        if (fk in libFilters && (value === 'DISABLED' || value === 'INCLUDE' || value === 'EXCLUDE')) {
+          libFilters = { ...libFilters, [fk]: value };
+        }
+      }
       else if (key === 'library.sortMode') libSortMode = String(value) as LibrarySortKey;
       else if (key === 'library.showCategoryTabs') libShowCategoryTabs = Boolean(value);
       else if (key === 'library.showItemCount') libShowItemCount = Boolean(value);
@@ -1413,7 +1444,12 @@
     const onExtPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
       if (key === 'ext.showNsfw') showNsfw = Boolean(value);
+      else if (key === 'ext.contentRating') extContentRating = String(value || 'all');
       else if (key === 'ext.enabledLangs' && Array.isArray(value)) enabledExtLangs = value;
+      else if ((key === 'ext.enabledLangs.manga' || key === 'ext.enabledLangs.anime' || key === 'ext.enabledLangs.novel') && Array.isArray(value)) {
+        const mt = key.slice('ext.enabledLangs.'.length);
+        enabledExtLangsByMedia = { ...enabledExtLangsByMedia, [mt]: value };
+      }
       else if (key === 'ext.autoCheckUpdates') autoCheckExtUpdates = Boolean(value);
     };
     const onDiscordPref = (e: Event) => {
@@ -1707,6 +1743,28 @@
           }
           persistPendingQueue();
           notify(`Capítulo salvo (${res.pagesCount} pág(s))!`);
+          // Best-effort Telegram Cloud auto-upload if enabled for this media type.
+          try {
+            const allSettings = await invoke<Record<string, string>>('get_all_app_settings');
+            const gp = (k: string) => { try { return allSettings[k] !== undefined ? JSON.parse(allSettings[k]) : undefined; } catch { return undefined; } };
+            const mtUpper = (next.mediaType || 'manga').toUpperCase();
+            const mediaEnabled = mtUpper === 'ANIME' ? Boolean(gp('tg.enableAnime') ?? true) : mtUpper === 'NOVEL' ? Boolean(gp('tg.enableNovel') ?? true) : Boolean(gp('tg.enableManga') ?? true);
+            if (Boolean(gp('tg.cloudEnabled')) && mediaEnabled && res.savedPath) {
+              const mode = mtUpper === 'NOVEL' ? String(gp('tg.novelUploadMode') || 'ORIGINAL') : mtUpper === 'MANGA' ? String(gp('tg.uploadMode') || 'ORIGINAL') : 'ORIGINAL';
+              const deleteSafe = Boolean(gp('tg.deleteLocalSafe'));
+              if (mode === 'ORIGINAL' || mode === 'BOTH') {
+                invoke('telegram_cloud_enqueue_upload', {
+                  mediaType: mtUpper,
+                  workTitle: next.workTitle || 'Obra',
+                  itemName: next.chapterName || 'Capítulo',
+                  variant: 'ORIGINAL',
+                  localPath: res.savedPath,
+                  deleteLocalAfterVerify: mode === 'ORIGINAL' ? deleteSafe : false,
+                  translationPending: mode === 'BOTH',
+                }).catch((err) => notify(`Telegram Cloud: ${String(err)}`, 'err'));
+              }
+            }
+          } catch {}
           await refreshStorage(false);
         } catch (e) {
           if (canceledDownloadIds.has(taskId)) {
@@ -3018,8 +3076,9 @@
 
   <!-- Main column -->
   <main class="main-col">
-    <!-- Transparent cosmic top bar -->
+    <!-- Transparent cosmic top bar (aligned with centered content shell!) -->
     <header class="topbar">
+      <div class="topbar-inner" class:narrow={activeTab === 'history' || activeTab === 'more' || Boolean(selectedWork)}>
       <div class="topbar-left">
         {#if activeTab === 'more' && moreSection !== 'root'}
           <button
@@ -3125,9 +3184,11 @@
           style="width:36px;height:36px;border-radius:999px;background:linear-gradient(145deg,#7e22ce,#581c87);border:1px solid rgba(251,191,36,0.75);color:#fff;font-weight:800;font-size:0.86rem"
         >{profileAvatarInitial}</button>
       </div>
+      </div>
     </header>
 
     <div class="content-scroll" bind:this={scrollEl} onscroll={handleContentScroll}>
+      <div class="nox-page-shell" class:narrow={activeTab === 'history' || activeTab === 'more' || Boolean(selectedWork)}>
       <!-- === LIBRARY === -->
       {#if activeTab === 'library'}
         {#if libPullPx > 12 || libRefreshing}
@@ -3276,7 +3337,7 @@
       <!-- === UPDATES (or Recents in Yōkai) === -->
       {:else if activeTab === 'updates'}
         {#if updatesErrorsRaw.trim()}
-          <div class="surface-card" style="max-width:860px;margin:0 auto 12px;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;border-color:rgba(248,113,113,0.4)">
+          <div class="surface-card" style="max-width:var(--page-reading-max-w);margin:0 auto 12px;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;border-color:rgba(248,113,113,0.4)">
             <div style="font-size:12.5px;color:#fca5a5;word-break:break-word"><strong>Erros da última atualização:</strong> {updatesErrorsRaw}</div>
             <button type="button" class="btn btn-ghost btn-sm" onclick={() => { updatesErrorsRaw = ''; saveSetting('updates.errorsRaw', ''); }}>Limpar</button>
           </div>
@@ -3307,7 +3368,7 @@
       <!-- === HISTORY (strictly isolated by mediaTab, clickable, deduped, contextual menu!) === -->
       {:else if activeTab === 'history'}
         {@const isolatedHistory = historyItems.filter((h) => h.contentType === mediaTab && (!historySearch.trim() || h.mangaTitle.toLowerCase().includes(historySearch.trim().toLowerCase()) || h.chapterName.toLowerCase().includes(historySearch.trim().toLowerCase())))}
-        <div class="toolbar-row" style="max-width:860px;margin:0 auto 12px">
+        <div class="toolbar-row" style="max-width:100%;margin:0 auto 14px">
           <div class="search-box" style="flex:1;min-width:220px">
             <Icon name="search" size={18} />
             <input type="text" placeholder="Pesquisar no histórico..." bind:value={historySearch} />
@@ -3335,7 +3396,7 @@
             { label: 'Esta semana', items: isolatedHistory.filter((h) => { const d = nowMs - new Date(h.readAt).getTime(); return d >= 2 * dayMs && d < 7 * dayMs; }) },
             { label: 'Anterior', items: isolatedHistory.filter((h) => nowMs - new Date(h.readAt).getTime() >= 7 * dayMs) },
           ].filter((g) => g.items.length > 0)}
-          <div class="chapter-list" style="max-width:860px;margin:0 auto">
+          <div class="chapter-list" style="width:100%;margin:0 auto">
             {#each groupedHistory as group}
               <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);padding:12px 4px 4px">{group.label}</div>
               {#each group.items as h (`${h.contentType}:${h.sourcePkg}:${h.mangaUrl}`)}
@@ -3485,6 +3546,21 @@
             }}
             onOpenChapter={(ch) => openChapter(ch)}
             onDownloadChapter={(ch) => downloadChapterNow(ch)}
+            onUploadTelegramCloud={(ch) => {
+              const lp = ch?.localPath;
+              if (!lp) { notify('Baixe este item antes de enviar para o Telegram Cloud.', 'err'); return; }
+              invoke('telegram_cloud_enqueue_upload', {
+                mediaType: mediaTab.toUpperCase(),
+                workTitle: selectedWork?.title || 'Obra',
+                itemName: ch?.name || 'Capítulo',
+                variant: 'ORIGINAL',
+                localPath: lp,
+                deleteLocalAfterVerify: false,
+                translationPending: false,
+              })
+                .then(() => notify('Enviado para o Telegram Cloud!', 'ok'))
+                .catch((err) => notify(`Telegram Cloud: ${String(err)}`, 'err'));
+            }}
             onRefresh={() => openWorkDetails(selectedWork, true)}
             onFilterChange={(v) => (chapterFilter = v)}
             onToggleSort={() => (chapterSortAsc = !chapterSortAsc)}
@@ -3566,12 +3642,17 @@
                     <input class="nox-input" style="height:28px;width:140px" value={flt.state || ''} onchange={(e) => { sourceFilters[idx] = { ...flt, state: (e.currentTarget as HTMLInputElement).value }; }} />
                   </label>
                 {:else if flt.type === 'select' && Array.isArray(flt.values)}
-                  <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+                  <div style="display:flex;align-items:center;gap:6px;font-size:13px">
                     <span>{flt.name}</span>
-                    <select class="nox-input" style="height:28px" value={flt.state ?? 0} onchange={(e) => { sourceFilters[idx] = { ...flt, state: Number((e.currentTarget as HTMLSelectElement).value) }; }}>
-                      {#each flt.values as opt, oi}<option value={oi}>{opt}</option>{/each}
-                    </select>
-                  </label>
+                    <NoxSelect
+                      compact={true}
+                      minWidth="140px"
+                      ariaLabel={flt.name}
+                      value={flt.state ?? 0}
+                      options={flt.values.map((opt: string, oi: number) => ({ value: oi, label: opt }))}
+                      onchange={(v) => { sourceFilters[idx] = { ...flt, state: Number(v) }; }}
+                    />
+                  </div>
                 {/if}
               {/each}
               <button type="button" class="btn btn-primary btn-sm" onclick={() => { showSourceFilters = false; runSourceSearch('search'); }}>Aplicar</button>
@@ -4513,6 +4594,7 @@
           {/if}
         </div>
       {/if}
+      </div>
     </div>
   </main>
 

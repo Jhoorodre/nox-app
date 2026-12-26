@@ -27,10 +27,11 @@ object NovelRuntime {
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(eu.kanade.tachiyomi.network.NoxDns)
+            .cookieJar(eu.kanade.tachiyomi.network.DesktopCookieJar)
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
             .build()
     }
 
@@ -63,11 +64,13 @@ object NovelRuntime {
             if (m == "POST" || m == "PUT" || m == "PATCH") {
                 val ct = (explicitCt ?: "application/x-www-form-urlencoded; charset=utf-8").toMediaTypeOrNull()
                 reqBuilder.method(m, (bodyStr ?: "").toRequestBody(ct))
+            } else if (m == "HEAD") {
+                reqBuilder.head()
             } else {
                 reqBuilder.get()
             }
             http.newCall(reqBuilder.build()).execute().use { resp ->
-                val text = resp.body.string()
+                val text = if (m == "HEAD") "" else resp.body.string()
                 val finalUrl = resp.request.url.toString()
                 buildJsonObject {
                     put("ok", resp.isSuccessful)
@@ -291,7 +294,10 @@ object NovelRuntime {
 
         function URL(u, base) {
           var s = String(u || '');
-          if (base && !/^https?:\/\//i.test(s)) {
+          if (s.indexOf('//') === 0) {
+            var bp = base && String(base).match(/^(https?:)/i);
+            s = (bp ? bp[1] : 'https:') + s;
+          } else if (base && !/^https?:\/\//i.test(s)) {
             var b = String(base).replace(/\/$/, '');
             s = s.charAt(0) === '/' ? b.replace(/^(https?:\/\/[^\/]+).*$/, '$1') + s : b + '/' + s;
           }
@@ -370,12 +376,12 @@ object NovelRuntime {
             removeAttr: function(n){ if (el.removeAttr) el.removeAttr(String(n)); },
             hasClass: function(c){ return el.hasClass ? !!el.hasClass(String(c)) : false; },
             is: function(s){ return el.is ? !!el.is(String(s)) : false; },
-            remove: function(){ if (el.remove) el.remove(); },
-            empty: function(){ if (el.empty) el.empty(); },
-            before: function(h){ if (el.before) el.before(h); },
-            after: function(h){ if (el.after) el.after(h); },
-            append: function(h){ if (el.append) el.append(h); },
-            prepend: function(h){ if (el.prepend) el.prepend(h); },
+            remove: function(){ try { if (el.remove && el.parentNode && el.parentNode() !== null) el.remove(); } catch (_e) {} },
+            empty: function(){ try { if (el.empty) el.empty(); } catch (_e) {} },
+            before: function(h){ try { if (el.before && el.parentNode && el.parentNode() !== null) el.before(h); } catch (_e) {} },
+            after: function(h){ try { if (el.after && el.parentNode && el.parentNode() !== null) el.after(h); } catch (_e) {} },
+            append: function(h){ try { if (el.append) el.append(h); } catch (_e) {} },
+            prepend: function(h){ try { if (el.prepend) el.prepend(h); } catch (_e) {} },
             closest: function(s){ return el.closest ? el.closest(String(s)) : null; },
             siblingElements: function(){ return el.siblingElements ? el.siblingElements() : null; },
             nextElementSibling: function(){ return el.nextElementSibling ? el.nextElementSibling() : null; },
@@ -439,7 +445,7 @@ object NovelRuntime {
         // Jsoup-backed Cheerio implementation
         function __noxCheerioLoad(html, opts) {
           var doc = __noxJava.jsoupParse(String(html || ''), '');
-          function wrap(els) {
+          function wrap(els, prev) {
             var arr = [];
             if (els) {
               if (typeof els.size === 'function') {
@@ -453,6 +459,7 @@ object NovelRuntime {
             var obj = {
               length: arr.length,
               _els: arr,
+              _prev: prev || null,
               find: function(sel) {
                 var out = [];
                 var s = String(sel || '').trim();
@@ -465,13 +472,13 @@ object NovelRuntime {
                       if (!childSel || ch.is(childSel)) out.push(ch);
                     }
                   }
-                  return wrap(out);
+                  return wrap(out, obj);
                 }
                 for (var i = 0; i < arr.length; i++) {
                   var f = arr[i].select(s);
                   for (var j = 0; j < f.size(); j++) out.push(f.get(j));
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               each: function(fn) {
                 for (var i = 0; i < arr.length; i++) {
@@ -487,7 +494,7 @@ object NovelRuntime {
                   var r = fn.call(wn, i, wn);
                   if (r !== null && r !== undefined) out.push(r);
                 }
-                var mapped = wrap([]);
+                var mapped = wrap([], obj);
                 mapped.get = function(){ return out; };
                 mapped.toArray = function(){ return out; };
                 return mapped;
@@ -502,11 +509,11 @@ object NovelRuntime {
                     out.push(arr[i]);
                   }
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
-              first: function() { return wrap(arr.length > 0 ? [arr[0]] : []); },
-              last: function() { return wrap(arr.length > 0 ? [arr[arr.length - 1]] : []); },
-              eq: function(idx) { var i = idx < 0 ? arr.length + idx : idx; return wrap(arr[i] ? [arr[i]] : []); },
+              first: function() { return wrap(arr.length > 0 ? [arr[0]] : [], obj); },
+              last: function() { return wrap(arr.length > 0 ? [arr[arr.length - 1]] : [], obj); },
+              eq: function(idx) { var i = idx < 0 ? arr.length + idx : idx; return wrap(arr[i] ? [arr[i]] : [], obj); },
               get: function(idx) {
                 if (idx === undefined) return arr.map(__noxWrapDomNode);
                 return __noxWrapDomNode(arr[idx]);
@@ -545,40 +552,63 @@ object NovelRuntime {
                     }
                   }
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               data: function(name) { return obj.attr('data-' + String(name)); },
               val: function() { return obj.attr('value') || ''; },
               prop: function(name) { return obj.attr(name); },
               hasClass: function(cls) { return arr.length > 0 ? !!arr[0].hasClass(String(cls)) : false; },
               is: function(sel) { return arr.length > 0 ? !!arr[0].is(String(sel)) : false; },
-              remove: function() { for (var i = 0; i < arr.length; i++) arr[i].remove(); return obj; },
-              empty: function() { for (var i = 0; i < arr.length; i++) arr[i].empty(); return obj; },
+              remove: function() {
+                for (var i = 0; i < arr.length; i++) {
+                  try { if (arr[i] && arr[i].parentNode && arr[i].parentNode() !== null) arr[i].remove(); } catch (_e) {}
+                }
+                return obj;
+              },
+              empty: function() {
+                for (var i = 0; i < arr.length; i++) {
+                  try { if (arr[i]) arr[i].empty(); } catch (_e) {}
+                }
+                return obj;
+              },
               replaceWith: function(content) {
                 var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
                 for (var i = 0; i < arr.length; i++) {
-                  if (arr[i].parent()) { arr[i].before(html); arr[i].remove(); }
+                  try {
+                    if (arr[i] && arr[i].parentNode && arr[i].parentNode() !== null) {
+                      arr[i].before(html);
+                      arr[i].remove();
+                    }
+                  } catch (_e) {}
                 }
                 return obj;
               },
               after: function(content) {
                 var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
-                for (var i = 0; i < arr.length; i++) arr[i].after(html);
+                for (var i = 0; i < arr.length; i++) {
+                  try { if (arr[i] && arr[i].parentNode && arr[i].parentNode() !== null) arr[i].after(html); } catch (_e) {}
+                }
                 return obj;
               },
               before: function(content) {
                 var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
-                for (var i = 0; i < arr.length; i++) arr[i].before(html);
+                for (var i = 0; i < arr.length; i++) {
+                  try { if (arr[i] && arr[i].parentNode && arr[i].parentNode() !== null) arr[i].before(html); } catch (_e) {}
+                }
                 return obj;
               },
               append: function(content) {
                 var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
-                for (var i = 0; i < arr.length; i++) arr[i].append(html);
+                for (var i = 0; i < arr.length; i++) {
+                  try { if (arr[i]) arr[i].append(html); } catch (_e) {}
+                }
                 return obj;
               },
               prepend: function(content) {
                 var html = (content && content._els) ? (content._els[0] ? String(content._els[0].outerHtml()) : '') : String(content || '');
-                for (var i = 0; i < arr.length; i++) arr[i].prepend(html);
+                for (var i = 0; i < arr.length; i++) {
+                  try { if (arr[i]) arr[i].prepend(html); } catch (_e) {}
+                }
                 return obj;
               },
               closest: function(sel) {
@@ -587,7 +617,7 @@ object NovelRuntime {
                   var c = arr[i].closest(String(sel));
                   if (c) out.push(c);
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               siblings: function(sel) {
                 var out = [];
@@ -597,7 +627,7 @@ object NovelRuntime {
                     if (!sel || s.get(j).is(String(sel))) out.push(s.get(j));
                   }
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               nextAll: function(sel) {
                 var out = [];
@@ -605,7 +635,7 @@ object NovelRuntime {
                   var cur = arr[i].nextElementSibling();
                   while (cur) { if (!sel || cur.is(String(sel))) out.push(cur); cur = cur.nextElementSibling(); }
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               prevAll: function(sel) {
                 var out = [];
@@ -613,7 +643,7 @@ object NovelRuntime {
                   var cur = arr[i].previousElementSibling();
                   while (cur) { if (!sel || cur.is(String(sel))) out.push(cur); cur = cur.previousElementSibling(); }
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               children: function(sel) {
                 var out = [];
@@ -623,12 +653,12 @@ object NovelRuntime {
                     if (!sel || ch.get(j).is(String(sel))) out.push(ch.get(j));
                   }
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               parent: function() {
                 var out = [];
                 for (var i = 0; i < arr.length; i++) { var p = arr[i].parent(); if (p) out.push(p); }
-                return wrap(out);
+                return wrap(out, obj);
               },
               next: function(sel) {
                 var out = [];
@@ -636,7 +666,7 @@ object NovelRuntime {
                   var n = arr[i].nextElementSibling();
                   if (n && (!sel || n.is(String(sel)))) out.push(n);
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               prev: function(sel) {
                 var out = [];
@@ -644,12 +674,12 @@ object NovelRuntime {
                   var n = arr[i].previousElementSibling();
                   if (n && (!sel || n.is(String(sel)))) out.push(n);
                 }
-                return wrap(out);
+                return wrap(out, obj);
               },
               contents: function() { return obj.children(); },
               clone: function() { return obj; },
-              end: function() { return obj; },
-              slice: function(a, b) { return wrap(arr.slice(a, b)); },
+              end: function() { return obj._prev || wrap([]); },
+              slice: function(a, b) { return wrap(arr.slice(a, b), obj); },
               addClass: function(){ return obj; },
               removeClass: function(){ return obj; }
             };
@@ -686,17 +716,65 @@ object NovelRuntime {
           return dollar;
         }
 
-        function __makeDayjs(val) {
-          var s = val ? String(val) : '';
-          return {
-            format: function(){ return s; },
-            toISOString: function(){ return s; },
-            valueOf: function(){ return Date.now(); },
-            unix: function(){ return Math.floor(Date.now() / 1000); },
-            subtract: function(){ return __makeDayjs(s); },
-            add: function(){ return __makeDayjs(s); },
-            isValid: function(){ return true; }
+        function __makeDayjs(val, fmt) {
+          var s = val ? String(val).trim() : '';
+          var d = null;
+          if (s) {
+            var dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+            var ymd = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+            if (fmt && /D.*M.*Y/i.test(String(fmt)) && dmy) {
+              var yr = parseInt(dmy[3], 10); if (yr < 100) yr += 2000;
+              var mo = parseInt(dmy[2], 10) - 1;
+              var da = parseInt(dmy[1], 10);
+              var cand = new Date(Date.UTC(yr, mo, da));
+              if (cand.getUTCFullYear() === yr && cand.getUTCMonth() === mo && cand.getUTCDate() === da) d = cand;
+            } else if (ymd) {
+              var yr2 = parseInt(ymd[1], 10), mo2 = parseInt(ymd[2], 10) - 1, da2 = parseInt(ymd[3], 10);
+              var c2 = new Date(Date.UTC(yr2, mo2, da2));
+              if (c2.getUTCFullYear() === yr2 && c2.getUTCMonth() === mo2 && c2.getUTCDate() === da2) d = c2;
+            } else if (dmy) {
+              var yr3 = parseInt(dmy[3], 10); if (yr3 < 100) yr3 += 2000;
+              var mo3 = parseInt(dmy[2], 10) - 1, da3 = parseInt(dmy[1], 10);
+              var c3 = new Date(Date.UTC(yr3, mo3, da3));
+              if (c3.getUTCFullYear() === yr3 && c3.getUTCMonth() === mo3 && c3.getUTCDate() === da3) d = c3;
+            } else {
+              var p = Date.parse(s);
+              if (!isNaN(p)) d = new Date(p);
+            }
+          } else {
+            d = new Date();
+          }
+          var api = {
+            _d: d,
+            date: function(){ return d ? d.getUTCDate() : NaN; },
+            month: function(){ return d ? d.getUTCMonth() : NaN; },
+            year: function(){ return d ? d.getUTCFullYear() : NaN; },
+            day: function(){ return d ? d.getUTCDay() : NaN; },
+            format: function(f){
+              if (!d) return s;
+              if (!f) return d.toISOString();
+              var p2 = function(n){ return (n < 10 ? '0' : '') + n; };
+              return String(f).replace(/YYYY/g, String(d.getUTCFullYear())).replace(/MM/g, p2(d.getUTCMonth()+1)).replace(/DD/g, p2(d.getUTCDate()));
+            },
+            toISOString: function(){ return d ? d.toISOString() : ''; },
+            valueOf: function(){ return d ? d.getTime() : NaN; },
+            unix: function(){ return d ? Math.floor(d.getTime() / 1000) : NaN; },
+            subtract: function(n, u){
+              if (!d) return api;
+              var ms = d.getTime(); var k = Number(n || 0);
+              var unit = String(u || 'day').toLowerCase();
+              if (unit.indexOf('min') === 0) ms -= k * 60000;
+              else if (unit.indexOf('hour') === 0) ms -= k * 3600000;
+              else if (unit.indexOf('week') === 0) ms -= k * 604800000;
+              else if (unit.indexOf('month') === 0) ms -= k * 30 * 86400000;
+              else if (unit.indexOf('year') === 0) ms -= k * 365 * 86400000;
+              else ms -= k * 86400000;
+              return __makeDayjs(new Date(ms).toISOString());
+            },
+            add: function(n, u){ return api.subtract(-Number(n || 0), u); },
+            isValid: function(){ return d !== null && !isNaN(d.getTime()); }
           };
+          return api;
         }
         __makeDayjs.extend = function(){};
         __makeDayjs.locale = function(){};
@@ -851,6 +929,10 @@ object NovelRuntime {
         }
 
         // 2. Fallback: Jsoup generic catalog probe (honestly tagged!)
+        // Never mask a real Cloudflare/HTTP 403/503 error from the Rhino plugin behind a generic 404!
+        if (!rhinoError.isNullOrBlank() && (rhinoError.contains("403") || rhinoError.contains("503") || rhinoError.contains("Cloudflare", ignoreCase = true))) {
+            throw IllegalStateException(rhinoError.take(300))
+        }
         if (site.isBlank()) throw IllegalStateException(rhinoError ?: "Site da extensão de novel não encontrado")
         val fallbackNovels = try {
             probeSiteNovelsFallback(site, page)

@@ -133,6 +133,10 @@ data class PendingUpload(
     val onVerifiedDeleteExtraFile: UniFile? = null,
     val chatId: Long = 0L,
     val topicTitle: String = "",
+    val mediaType: String = if (isNovel) "NOVEL" else "MANGA",
+    val fileName: String = "",
+    val fileExt: String = "",
+    val fileSizeBytes: Long = 0L,
 )
 
 internal data class PendingUploadKey(
@@ -221,6 +225,12 @@ data class CloudChapter(
     val remoteFileId: String,
     val date: Long = System.currentTimeMillis(),
     val chatId: Long = 0L,
+    val fileName: String = "",
+    val fileExt: String = "",
+    val fileSizeBytes: Long = 0L,
+    val sha256: String = "",
+    val isTranslated: Boolean = false,
+    val topicId: Long = 0L,
 )
 
 internal data class TelegramDeletionBatch(
@@ -249,6 +259,7 @@ data class CloudManga(
     val coverUrl: String = "",
     val chapters: MutableList<CloudChapter> = mutableListOf(),
     val isNovel: Boolean = false,
+    val mediaType: String = if (isNovel) "NOVEL" else "MANGA",
 )
 
 class TelegramCloudManager(
@@ -788,6 +799,13 @@ class TelegramCloudManager(
                             remoteFileId = realRemoteId,
                             isNovel = pending.isNovel,
                             chatId = targetChatId,
+                            mediaType = pending.mediaType,
+                            fileName = pending.fileName,
+                            fileExt = pending.fileExt,
+                            fileSizeBytes = if (docSize > 0L) docSize else pending.fileSizeBytes,
+                            sha256 = pending.expectedSha256,
+                            isTranslated = pending.isTranslated,
+                            topicId = pending.topicId ?: 0L,
                         )
                     } else {
                         updateMessageIdInIndex(oldMessageId, realMessageId, realFileId, realRemoteId, targetChatId)
@@ -1347,16 +1365,28 @@ class TelegramCloudManager(
         remoteFileId: String,
         isNovel: Boolean = false,
         chatId: Long = 0L,
+        mediaType: String = if (isNovel) "NOVEL" else "MANGA",
+        fileName: String = "",
+        fileExt: String = "",
+        fileSizeBytes: Long = 0L,
+        sha256: String = "",
+        isTranslated: Boolean = false,
+        topicId: Long = 0L,
     ) = indexMutex.withLock {
         withContext(Dispatchers.IO) {
+            val normMedia = mediaType.trim().uppercase().ifBlank { if (isNovel) "NOVEL" else "MANGA" }
             val current = getCloudIndex().toMutableList()
-            var manga = current.find { it.title.equals(mangaTitle, ignoreCase = true) }
+            var manga = current.find {
+                it.title.equals(mangaTitle, ignoreCase = true) &&
+                    it.mediaType.equals(normMedia, ignoreCase = true)
+            }
             if (manga == null) {
                 manga = CloudManga(
                     title = mangaTitle,
                     description = description,
                     coverUrl = coverUrl,
-                    isNovel = isNovel,
+                    isNovel = isNovel || normMedia == "NOVEL",
+                    mediaType = normMedia,
                 )
                 current.add(manga)
             } else {
@@ -1370,13 +1400,15 @@ class TelegramCloudManager(
                     manga = manga.copy(coverUrl = coverUrl)
                     current[mIdx] = manga
                 }
-                if (!manga.isNovel && isNovel) {
+                if (!manga.isNovel && (isNovel || normMedia == "NOVEL")) {
                     mIdx = current.indexOf(manga)
-                    manga = manga.copy(isNovel = true)
+                    manga = manga.copy(isNovel = true, mediaType = normMedia)
                     current[mIdx] = manga
                 }
             }
-            val existingIndex = manga.chapters.indexOfFirst { it.name.equals(chapterName, ignoreCase = true) }
+            val existingIndex = manga.chapters.indexOfFirst {
+                it.name.equals(chapterName, ignoreCase = true) && it.isTranslated == isTranslated
+            }
             val chapterObj = CloudChapter(
                 name = chapterName,
                 messageId = messageId,
@@ -1384,6 +1416,12 @@ class TelegramCloudManager(
                 remoteFileId = remoteFileId,
                 date = System.currentTimeMillis(),
                 chatId = chatId,
+                fileName = fileName,
+                fileExt = fileExt,
+                fileSizeBytes = fileSizeBytes,
+                sha256 = sha256,
+                isTranslated = isTranslated,
+                topicId = topicId,
             )
             if (existingIndex >= 0) {
                 val old = manga.chapters[existingIndex]
@@ -1394,6 +1432,12 @@ class TelegramCloudManager(
                     remoteFileId = if (remoteFileId.isNotBlank()) remoteFileId else old.remoteFileId,
                     date = System.currentTimeMillis(),
                     chatId = if (chatId != 0L) chatId else old.chatId,
+                    fileName = fileName.ifBlank { old.fileName },
+                    fileExt = fileExt.ifBlank { old.fileExt },
+                    fileSizeBytes = if (fileSizeBytes > 0L) fileSizeBytes else old.fileSizeBytes,
+                    sha256 = sha256.ifBlank { old.sha256 },
+                    isTranslated = isTranslated,
+                    topicId = if (topicId > 0L) topicId else old.topicId,
                 )
             } else {
                 manga.chapters.add(chapterObj)
@@ -1829,8 +1873,14 @@ class TelegramCloudManager(
         isNovel: Boolean,
         isTranslated: Boolean,
         overrideTopicId: Long? = null,
+        mediaType: TelegramCloudMediaType = if (isNovel) TelegramCloudMediaType.NOVEL else TelegramCloudMediaType.MANGA,
     ): ResolvedTelegramDestination? {
-        val rawBase = TelegramCloudDestination.resolveDestination(preferences, manga.id, manga.title) ?: return null
+        val rawBase = TelegramCloudDestination.resolveDestination(
+            preferences,
+            manga.id,
+            manga.title,
+            mediaType.name,
+        ) ?: return null
         val base = if (overrideTopicId != null && overrideTopicId > 0L) {
             rawBase.copy(
                 topicId = overrideTopicId,
@@ -1865,11 +1915,25 @@ class TelegramCloudManager(
         }
 
         val desiredTitle = when (mode) {
-            TelegramTopicOrganizeMode.AUTO_BY_WORK -> manga.title.trim().take(128).ifBlank { "Obras" }
-            TelegramTopicOrganizeMode.AUTO_BY_MEDIA -> TelegramCloudDestination.mediaTopicName(
-                isNovel = isNovel,
-                isTranslated = isTranslated,
-            )
+            TelegramTopicOrganizeMode.AUTO_BY_WORK -> {
+                val legacyPlain = manga.title.trim().take(128).ifBlank { "Obras" }
+                if (mediaType == TelegramCloudMediaType.MANGA &&
+                    TelegramCloudDestination.findUniqueTopicByNormalizedTitle(preferences, chatStr, legacyPlain)
+                        is TelegramCloudDestination.TopicTitleMatchResult.Matched
+                ) {
+                    legacyPlain
+                } else {
+                    TelegramCloudDestination.workTopicTitle(mediaType, manga.title)
+                }
+            }
+            TelegramTopicOrganizeMode.AUTO_BY_MEDIA -> when (mediaType) {
+                TelegramCloudMediaType.ANIME -> "Animes"
+                TelegramCloudMediaType.NOVEL -> if (isTranslated) "Light Novels Traduzidas" else "Light Novels"
+                TelegramCloudMediaType.MANGA -> TelegramCloudDestination.mediaTopicName(
+                    isNovel = isNovel,
+                    isTranslated = isTranslated,
+                )
+            }
             TelegramTopicOrganizeMode.MANUAL -> return base
         }
 
@@ -3733,6 +3797,192 @@ class TelegramCloudManager(
                 }
             }
         }
+
+    suspend fun uploadAnimeEpisode(
+        animeTitle: String,
+        animeId: Long,
+        episodeName: String,
+        videoUniFile: UniFile,
+        manualTrigger: Boolean = false,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!manualTrigger && !preferences.isMediaAutoSyncEnabled("ANIME", animeId)) return@withContext false
+        val fname = videoUniFile.name ?: return@withContext false
+        val size = videoUniFile.length()
+        val syntheticAnime = Manga.create().copy(id = animeId, title = animeTitle)
+        val dest = resolveOrEnsureDestinationForUpload(
+            manga = syntheticAnime,
+            isNovel = false,
+            isTranslated = false,
+            mediaType = TelegramCloudMediaType.ANIME,
+        ) ?: return@withContext false
+        val botTok = normalizedBotToken()
+        val ownReady = tdClient != null && isAuthReady.value
+        val maxBytes = when {
+            ownReady -> TDLIB_STANDARD_MAX_BYTES
+            botTok.isNotBlank() -> BOT_API_MAX_GETFILE_BYTES
+            else -> 0L
+        }
+        val ext = validateAnimeVideoFile(fname, size, maxBytes).getOrElse { err ->
+            showNotification("Telegram Cloud (Anime)", err.message ?: "Vídeo inválido; arquivo local preservado.", 100)
+            return@withContext false
+        }
+        // Single-file staging only when UniFile is not already a direct File path (zero re-encode, zero split)
+        val localFile = videoUniFile.uri.path?.let { File(it) }?.takeIf { it.isFile && it.length() == size }
+            ?: run {
+                val staged = buildStagingFile(fname)
+                context.contentResolver.openInputStream(videoUniFile.uri)?.use { inp ->
+                    staged.outputStream().use { out -> inp.copyTo(out, 64 * 1024) }
+                } ?: return@withContext false
+                staged
+            }
+        val isTempStaged = localFile.parentFile?.parentFile?.name == "tg_upload_staging"
+        try {
+            val sha = computeFileSha256Streaming(localFile)
+            val topicTitle = dest.topicTitle?.takeIf { it.isNotBlank() }
+                ?: TelegramCloudDestination.workTopicTitle(TelegramCloudMediaType.ANIME, animeTitle)
+            val caption = "$ANIME_TAG\n🎬 Anime: ${animeTitle.trim()}\n🎞 Episódio: ${episodeName.trim()}\nTópico: $topicTitle"
+            if (ownReady) {
+                val client = tdClient ?: return@withContext false
+                val tdTopic = dest.topicId?.takeIf { it > 0L }?.let { TdApi.MessageTopicForum(it.toInt()) }
+                val syntheticChapter = Chapter.create().copy(name = episodeName)
+                val dispatched = suspendCancellableCoroutine<TdApi.Message?> { cont ->
+                    val content = TdApi.InputMessageDocument(
+                        TdApi.InputFileLocal(localFile.absolutePath),
+                        null,
+                        true,
+                        TdApi.FormattedText(caption, emptyArray()),
+                    )
+                    val req = TdApi.SendMessage(dest.chatId, tdTopic, null, null, null, content)
+                    client.send(req) { res ->
+                        if (res is TdApi.Message) cont.resume(res)
+                        else cont.resume(null)
+                    }
+                } ?: return@withContext false
+                pendingUploads[PendingUploadKey(dispatched.chatId, dispatched.id)] = PendingUpload(
+                    file = videoUniFile,
+                    manga = syntheticAnime,
+                    chapter = syntheticChapter,
+                    tempFile = if (isTempStaged) localFile else null,
+                    isNovel = false,
+                    expectedSha256 = sha,
+                    topicId = dest.topicId,
+                    allowDeleteLocal = true,
+                    isTranslated = false,
+                    chatId = dispatched.chatId,
+                    topicTitle = topicTitle,
+                    mediaType = "ANIME",
+                    fileName = fname,
+                    fileExt = ext,
+                    fileSizeBytes = size,
+                )
+                registerInIndex(
+                    mangaTitle = animeTitle,
+                    description = "",
+                    coverUrl = "",
+                    chapterName = episodeName,
+                    messageId = dispatched.id,
+                    fileId = 0,
+                    remoteFileId = "",
+                    isNovel = false,
+                    chatId = dispatched.chatId,
+                    mediaType = "ANIME",
+                    fileName = fname,
+                    fileExt = ext,
+                    fileSizeBytes = size,
+                    sha256 = sha,
+                    isTranslated = false,
+                    topicId = dest.topicId ?: 0L,
+                )
+                return@withContext true
+            } else if (botTok.isNotBlank() && size <= BOT_API_MAX_GETFILE_BYTES) {
+                val botRes = sendFileViaBotApiStreaming(
+                    botToken = botTok,
+                    chatId = dest.chatId,
+                    topicId = dest.topicId,
+                    file = localFile,
+                    cleanFilename = fname,
+                    caption = caption,
+                )
+                if (!botRes.ok || botRes.messageId <= 0L || (botRes.fileSize > 0L && botRes.fileSize != size)) {
+                    return@withContext false
+                }
+                registerInIndex(
+                    mangaTitle = animeTitle,
+                    description = "",
+                    coverUrl = "",
+                    chapterName = episodeName,
+                    messageId = botRes.messageId,
+                    fileId = botRes.fileId,
+                    remoteFileId = botRes.remoteFileId,
+                    isNovel = false,
+                    chatId = dest.chatId,
+                    mediaType = "ANIME",
+                    fileName = fname,
+                    fileExt = ext,
+                    fileSizeBytes = size,
+                    sha256 = sha,
+                    isTranslated = false,
+                    topicId = dest.topicId ?: 0L,
+                )
+                if (canSafelyDeleteMediaLocal(
+                        userOptIn = preferences.deleteLocalAfterUpload.get(),
+                        uploadCompleted = true,
+                        remoteConfirmed = botRes.messageId > 0L,
+                        integrityVerified = botRes.fileSize == size && sha.isNotEmpty(),
+                        translationPending = false,
+                    )
+                ) {
+                    runCatching { videoUniFile.delete() }
+                }
+                return@withContext true
+            }
+            false
+        } finally {
+            if (isTempStaged && !(tdClient != null && isAuthReady.value)) cleanupStagedFile(localFile)
+        }
+    }
+
+    suspend fun restoreAnimeEpisode(
+        animeTitle: String,
+        episodeName: String,
+        localTargetFile: File,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!preferences.enableTelegramCloud.get() || !preferences.cloudEnableAnime.get()) return@withContext false
+        val indexedItem = getCloudIndex()
+            .firstOrNull {
+                it.title.equals(animeTitle, ignoreCase = true) &&
+                    it.mediaType.equals("ANIME", ignoreCase = true)
+            }
+            ?.chapters
+            ?.firstOrNull { it.name.equals(episodeName, ignoreCase = true) }
+            ?: return@withContext false
+        val targetChatId = indexedItem.chatId.takeIf { it != 0L }
+            ?: preferences.chatIdForMedia("ANIME").toLongOrNull()
+            ?: return@withContext false
+        val downloadedPath = downloadChapterFile(animeTitle, indexedItem, targetChatId) ?: return@withContext false
+        val src = File(downloadedPath)
+        if (!src.isFile || src.length() == 0L) return@withContext false
+        if (indexedItem.fileSizeBytes > 0L && src.length() != indexedItem.fileSizeBytes) {
+            releaseDownloadedFile(downloadedPath, indexedItem.fileId)
+            return@withContext false
+        }
+        if (indexedItem.sha256.isNotBlank()) {
+            val actualSha = computeFileSha256Streaming(src)
+            if (!actualSha.equals(indexedItem.sha256, ignoreCase = true)) {
+                releaseDownloadedFile(downloadedPath, indexedItem.fileId)
+                return@withContext false
+            }
+        }
+        localTargetFile.parentFile?.mkdirs()
+        val tmp = File(localTargetFile.parentFile, "${localTargetFile.name}.noxparttmp")
+        src.inputStream().use { inp -> tmp.outputStream().use { out -> inp.copyTo(out, 64 * 1024) } }
+        if (!tmp.renameTo(localTargetFile)) {
+            tmp.copyTo(localTargetFile, overwrite = true)
+            tmp.delete()
+        }
+        releaseDownloadedFile(downloadedPath, indexedItem.fileId)
+        true
+    }
 
     suspend fun restoreNovelChapter(mangaTitle: String, chapterName: String, localTargetFile: File): Boolean {
         if (!preferences.enableTelegramCloud.get()) return false
@@ -5810,9 +6060,57 @@ class TelegramCloudManager(
         private const val INDEX_TAG = "#NoxIndex"
         private const val LEGACY_INDEX_TAG = "#YomotsuIndex"
         private const val MANGA_TAG = "#Nox"
+        private const val ANIME_TAG = "#NoxAnime"
         private const val NOVEL_TAG = "#NoxNovel"
         private const val LEGACY_NOVEL_TAG = "#YomotsuNovel"
         private const val INDEX_FILENAME = "telegram_cloud_index.json"
+        const val TDLIB_STANDARD_MAX_BYTES = 2_000_000_000L
+        const val TDLIB_PREMIUM_MAX_BYTES = 4_000_000_000L
+        private val SUPPORTED_ANIME_EXTS = setOf("mp4", "mkv", "webm", "m4v", "ts", "mov", "avi", "flv")
+        private val FORBIDDEN_PART_REGEX = Regex("""(\.part\d+|_part\d+|\.z\d{2}$|\.r\d{2}$)""", RegexOption.IGNORE_CASE)
+
+        fun isForbiddenFragmentFilename(name: String): Boolean = FORBIDDEN_PART_REGEX.containsMatchIn(name)
+
+        fun validateAnimeVideoFile(name: String, sizeBytes: Long, maxBytes: Long): Result<String> {
+            if (isForbiddenFragmentFilename(name)) {
+                return Result.failure(IllegalArgumentException("Arquivo particionado proibido: $name"))
+            }
+            if (sizeBytes <= 0L) {
+                return Result.failure(IllegalArgumentException("Arquivo de vídeo vazio."))
+            }
+            val ext = name.substringAfterLast('.', "").lowercase()
+            if (ext == "m3u8" || ext == "mpd") {
+                return Result.failure(IllegalArgumentException("Playlist temporária (.$ext) não pode ser enviada como episódio completo."))
+            }
+            if (ext !in SUPPORTED_ANIME_EXTS) {
+                return Result.failure(IllegalArgumentException("Formato de vídeo não suportado: .$ext"))
+            }
+            if (maxBytes > 0L && sizeBytes > maxBytes) {
+                return Result.failure(IllegalArgumentException("Vídeo ultrapassa o limite de arquivo único (${maxBytes / (1024 * 1024)} MB). Arquivo local preservado sem particionamento."))
+            }
+            return Result.success(ext)
+        }
+
+        fun computeFileSha256Streaming(file: File): String {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            file.inputStream().use { ins ->
+                while (true) {
+                    val r = ins.read(buf)
+                    if (r == -1) break
+                    md.update(buf, 0, r)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        fun canSafelyDeleteMediaLocal(
+            userOptIn: Boolean,
+            uploadCompleted: Boolean,
+            remoteConfirmed: Boolean,
+            integrityVerified: Boolean,
+            translationPending: Boolean,
+        ): Boolean = userOptIn && uploadCompleted && remoteConfirmed && integrityVerified && !translationPending
 
         fun buildUploadCaption(mangaTitle: String, chapterName: String): String {
             return "📖 Obra: ${mangaTitle.trim()}\n📄 Capítulo: ${chapterName.trim()}"

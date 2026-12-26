@@ -360,6 +360,15 @@ impl TdlibClient {
         Some(ev)
     }
 
+    pub fn is_premium(&self) -> bool {
+        let Ok(guard) = self.ffi.lock() else { return false; };
+        let Some(ffi) = guard.as_ref() else { return false; };
+        ffi.execute_json(&json!({ "@type": "getOption", "name": "is_premium" }))
+            .ok()
+            .and_then(|v| v.get("value").and_then(|b| b.as_bool()))
+            .unwrap_or(false)
+    }
+
     pub fn probe(&self) -> TdlibProbe {
         let session_db_present = self.session_dir.join("td.binlog").exists();
         match self.ensure_loaded() {

@@ -364,7 +364,7 @@
             <span style="display:flex;align-items:flex-start;gap:10px">
               <input type="radio" name="migmode" value="migrate_move" bind:group={selectedMode} />
               <span>
-                <strong>Migrar downloads existentes com verificação SHA-256</strong><br />
+                <strong>Migrar downloads existentes com verificação de integridade</strong><br />
                 <span style="font-size:0.8rem;color:var(--text-dim)">Copia, verifica integridade de todos os arquivos e só então remove os originais.</span>
               </span>
             </span>

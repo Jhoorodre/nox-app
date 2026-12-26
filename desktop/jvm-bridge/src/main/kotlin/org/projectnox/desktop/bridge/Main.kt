@@ -875,9 +875,21 @@ private fun animeVideos(params: JsonObject): JsonObject {
         for (v in legacyVids) {
             if (isCurrentRequestCancelled()) throw InterruptedException("Cancelled")
             val resolved = if (source is AnimeHttpSource) {
-                runBlocking { runCatching { source.resolveVideo(v) ?: v }.getOrDefault(v) }
+                runBlocking {
+                    runCatching {
+                        val r = source.resolveVideo(v) ?: v
+                        if (r.videoUrl.isBlank()) {
+                            val u = source.getVideoUrl(r)
+                            if (!u.isNullOrBlank()) r.videoUrl = u
+                        }
+                        r
+                    }.getOrDefault(v)
+                }
             } else v
             resolvedVideos.add(resolved)
+        }
+        if (resolvedVideos.isEmpty() && hosters.isNotEmpty() && primaryErr == null) {
+            System.err.println("[BRIDGE] empty_hoster_video_list for $url (hosters=${hosters.size})")
         }
         if (resolvedVideos.isEmpty() && primaryErr != null) {
             throw primaryErr
@@ -1464,29 +1476,31 @@ internal fun fetchCover(params: JsonObject): JsonObject {
     val coverUrl = when {
         rawUrl.startsWith("https://") || rawUrl.startsWith("http://") -> rawUrl
         rawUrl.startsWith("//") -> "https:$rawUrl"
-        rawUrl.startsWith("/") && baseUrl.isNotEmpty() -> baseUrl.trimEnd('/') + rawUrl
-        baseUrl.isNotEmpty() -> baseUrl.toHttpUrlOrNull()?.resolve(rawUrl)?.toString() ?: (baseUrl.trimEnd('/') + "/" + rawUrl)
+        baseUrl.isNotEmpty() -> baseUrl.toHttpUrlOrNull()?.resolve(rawUrl)?.toString()
+            ?: (if (rawUrl.startsWith("/")) baseUrl.trimEnd('/') + rawUrl else baseUrl.trimEnd('/') + "/" + rawUrl)
         else -> rawUrl
     }
     require(coverUrl.startsWith("https://") || coverUrl.startsWith("http://")) { "Invalid cover URL: $coverUrl" }
 
-    val maxCoverBytes = 8 * 1024 * 1024
+    val maxCoverBytes = 20 * 1024 * 1024
     val client = when {
         mangaSource is HttpSource -> mangaSource.client.newBuilder()
             .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         animeSource is AnimeHttpSource -> animeSource.client.newBuilder()
             .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         else -> okhttp3.OkHttpClient.Builder()
+            .dns(eu.kanade.tachiyomi.network.NoxDns)
+            .cookieJar(eu.kanade.tachiyomi.network.DesktopCookieJar)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
             .build()
     }
@@ -1495,58 +1509,89 @@ internal fun fetchCover(params: JsonObject): JsonObject {
         animeSource is AnimeHttpSource -> animeSource.headers
         else -> null
     }
-    val reqBuilder = okhttp3.Request.Builder().url(coverUrl)
     val parsedCover = coverUrl.toHttpUrlOrNull()
-    val fallbackReferer = when {
-        baseUrl.isNotEmpty() -> baseUrl.trimEnd('/') + "/"
-        parsedCover != null -> "${parsedCover.scheme}://${parsedCover.host}/"
-        else -> ""
-    }
-    if (srcHeaders != null) {
-        reqBuilder.headers(srcHeaders)
-        if (srcHeaders["Referer"].isNullOrBlank() && fallbackReferer.isNotEmpty()) {
-            reqBuilder.header("Referer", fallbackReferer)
-        }
-    } else if (fallbackReferer.isNotEmpty()) {
-        reqBuilder.header("Referer", fallbackReferer)
-    }
-    if (srcHeaders?.get("User-Agent").isNullOrBlank()) {
-        reqBuilder.header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36")
-    }
-    client.newCall(reqBuilder.build()).execute().use { resp ->
-        if (resp.code == 401 || resp.code == 403 || resp.code == 503) {
-            throw UnsupportedDesktopApiException("AUTH_OR_CHALLENGE_REQUIRED", "HTTP ${resp.code} fetching cover (login or Cloudflare challenge may be required)")
-        }
-        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching cover")
-        val rawMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-        val body = resp.body
-        val len = body.contentLength()
-        if (len > maxCoverBytes) throw IllegalArgumentException("Cover exceeds 8 MB safety limit")
-        val bytes = body.byteStream().use { input ->
-            val out = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0L
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                total += n
-                if (total > maxCoverBytes) throw IllegalArgumentException("Cover stream exceeds 8 MB safety limit")
-                out.write(buf, 0, n)
+    val coverOrigin = parsedCover?.let { "${it.scheme}://${it.host}/" } ?: ""
+    val fallbackReferer = if (baseUrl.isNotEmpty()) baseUrl.trimEnd('/') + "/" else coverOrigin
+    val ua = srcHeaders?.get("User-Agent")?.takeIf { it.isNotBlank() }
+        ?: "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36"
+
+    fun buildCoverReq(refererOverride: String?): okhttp3.Request {
+        val rb = okhttp3.Request.Builder().url(coverUrl)
+        if (srcHeaders != null) {
+            for (i in 0 until srcHeaders.size) {
+                val hn = srcHeaders.name(i)
+                val low = hn.lowercase()
+                // Never leak API-only headers (Accept: application/json, Alt-Used, Origin, Content-Type) to image CDNs!
+                if (low == "accept" || low == "content-type" || low == "content-length" || low == "alt-used" || low == "origin" || low == "host" || low == "referer") continue
+                rb.header(hn, srcHeaders.value(i))
             }
-            out.toByteArray()
         }
-        val detectedMime = detectImageMime(bytes)
-        if (detectedMime == null && (rawMime.contains("text/html") || rawMime.contains("application/json") || bytes.size < 32)) {
-            throw UnsupportedDesktopApiException("AUTH_OR_CHALLENGE_REQUIRED", "Server returned non-image content ($rawMime) for cover")
+        rb.header("Accept", "image/avif,image/webp,image/apng,image/png,image/*,*/*;q=0.8")
+        rb.header("User-Agent", ua)
+        if (!refererOverride.isNullOrBlank()) {
+            rb.header("Referer", refererOverride)
         }
-        val mime = detectedMime ?: rawMime.ifBlank { "image/jpeg" }
-        return buildJsonObject {
-            put("mime", mime)
-            put("size", bytes.size)
-            put("imageUrl", coverUrl)
-            put("dataBase64", Base64.getEncoder().encodeToString(bytes))
+        return rb.build()
+    }
+
+    val refererAttempts = linkedSetOf(
+        srcHeaders?.get("Referer")?.takeIf { it.isNotBlank() } ?: fallbackReferer,
+        coverOrigin,
+        "",
+    ).toList()
+
+    var lastErr: Throwable? = null
+    for ((attemptIdx, refVal) in refererAttempts.withIndex()) {
+        try {
+            client.newCall(buildCoverReq(refVal)).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403 || resp.code == 503) {
+                    if (attemptIdx < refererAttempts.lastIndex) {
+                        lastErr = UnsupportedDesktopApiException("AUTH_OR_CHALLENGE_REQUIRED", "HTTP ${resp.code} fetching cover")
+                        return@use
+                    }
+                    throw UnsupportedDesktopApiException("AUTH_OR_CHALLENGE_REQUIRED", "HTTP ${resp.code} fetching cover (login or Cloudflare challenge may be required)")
+                }
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching cover")
+                val rawMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+                val body = resp.body
+                val len = body.contentLength()
+                if (len > maxCoverBytes) throw IllegalArgumentException("Cover exceeds 12 MB safety limit")
+                val bytes = body.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxCoverBytes) throw IllegalArgumentException("Cover stream exceeds 12 MB safety limit")
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+                if (bytes.size < 32 || isHtmlPayload(bytes)) {
+                    throw UnsupportedDesktopApiException("AUTH_OR_CHALLENGE_REQUIRED", "Server returned HTML/empty payload (${bytes.size}B, $rawMime) for cover")
+                }
+                val detectedMime = detectImageMime(bytes)
+                if (detectedMime == null && (rawMime.contains("text/html") || rawMime.contains("application/json") || rawMime.contains("text/plain"))) {
+                    throw UnsupportedDesktopApiException("AUTH_OR_CHALLENGE_REQUIRED", "Server returned non-image content ($rawMime) for cover")
+                }
+                val mime = detectedMime ?: rawMime.ifBlank { "image/jpeg" }
+                return buildJsonObject {
+                    put("mime", mime)
+                    put("size", bytes.size)
+                    put("imageUrl", coverUrl)
+                    put("dataBase64", Base64.getEncoder().encodeToString(bytes))
+                }
+            }
+        } catch (e: UnsupportedDesktopApiException) {
+            lastErr = e
+            if (attemptIdx == refererAttempts.lastIndex) throw e
+        } catch (e: Throwable) {
+            throw e
         }
     }
+    throw (lastErr ?: IllegalStateException("Failed to fetch cover: $coverUrl"))
 }
 
 private fun detectImageMime(bytes: ByteArray): String? {
@@ -1556,7 +1601,10 @@ private fun detectImageMime(bytes: ByteArray): String? {
     if (bytes.size >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
         bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() && bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
     ) return "image/webp"
-    if (bytes.size >= 12 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() && bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()) return "image/avif"
+    if (bytes.size >= 12 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() && bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()) {
+        val brand = String(bytes, 8, 4, Charsets.US_ASCII).lowercase()
+        if (brand == "avif" || brand == "avis" || brand == "mif1" || brand == "msf1") return "image/avif"
+    }
     return null
 }
 

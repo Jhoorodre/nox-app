@@ -176,18 +176,20 @@ class TelegramCloudManagerScreen : Screen() {
         var mangaToDelete by remember { mutableStateOf<CloudManga?>(null) }
         var topicTargetWork by remember { mutableStateOf<Pair<Long, String>?>(null) }
         var workDestinationsVersion by remember { mutableStateOf(0) }
+        var selectedMediaTab by remember { mutableStateOf("ALL") }
         val localQueue by cloudManager.localUploadQueue.collectAsState()
         val isLocalQueueRunning by cloudManager.isLocalQueueRunning.collectAsState()
         var showLocalPicker by remember { mutableStateOf(false) }
         var localScanLoading by remember { mutableStateOf(false) }
         var localSeries by remember { mutableStateOf<List<LocalScanSeries>>(emptyList()) }
 
-        val filteredMangas = remember(mangas, searchQuery) {
+        val filteredMangas = remember(mangas, searchQuery, selectedMediaTab) {
             val query = searchQuery?.trim()
-            if (query.isNullOrEmpty()) {
-                mangas
-            } else {
-                mangas.filter { it.title.contains(query, ignoreCase = true) }
+            mangas.filter { item ->
+                val itemMedia = item.mediaType.ifBlank { if (item.isNovel) "NOVEL" else "MANGA" }.uppercase()
+                val matchesTab = selectedMediaTab == "ALL" || itemMedia == selectedMediaTab
+                val matchesQuery = query.isNullOrEmpty() || item.title.contains(query, ignoreCase = true)
+                matchesTab && matchesQuery
             }
         }
 
@@ -253,6 +255,30 @@ class TelegramCloudManagerScreen : Screen() {
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        "ALL" to "Todos",
+                        "MANGA" to "Mangás",
+                        "ANIME" to "Animes",
+                        "NOVEL" to "Light Novels",
+                    ).forEach { (key, label) ->
+                        val selected = selectedMediaTab == key
+                        if (selected) {
+                            Button(onClick = { selectedMediaTab = key }, modifier = Modifier.height(34.dp)) {
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            OutlinedButton(onClick = { selectedMediaTab = key }, modifier = Modifier.height(34.dp)) {
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
                 if (localQueue.isNotEmpty()) {
                     val pendingOrActive = localQueue.count {
                         it.status == "PENDING" ||

@@ -487,6 +487,34 @@ class AnimeDownloader(
             DiskUtil.createNoMediaFile(tmpDir, context)
 
             download.status = AnimeDownload.State.DOWNLOADED
+
+            // R7 Addendum: auto-upload completed original video to Telegram Cloud (zero splitting/re-encoding)
+            runCatching {
+                val tgPrefs = Injekt.get<tachiyomi.domain.telegram.TelegramPreferences>()
+                if (tgPrefs.isMediaAutoSyncEnabled("ANIME", download.anime.id)) {
+                    val finalizedDir = animeDir.findFile(episodeDirname)
+                    val videoFile = finalizedDir?.listFiles()?.firstOrNull { f ->
+                        val n = f.name?.lowercase().orEmpty()
+                        f.isFile && (n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") ||
+                            n.endsWith(".m4v") || n.endsWith(".ts") || n.endsWith(".mov") || n.endsWith(".avi"))
+                    }
+                    if (videoFile != null) {
+                        val tgCloud = Injekt.get<eu.kanade.tachiyomi.data.telegram.TelegramCloudManager>()
+                        scope.launch {
+                            runCatching {
+                                tgCloud.uploadAnimeEpisode(
+                                    animeTitle = download.anime.title,
+                                    animeId = download.anime.id,
+                                    episodeName = download.episode.name,
+                                    videoUniFile = videoFile,
+                                )
+                            }.onFailure { e ->
+                                logcat(LogPriority.WARN, e) { "Telegram Cloud anime upload falhou; arquivo local preservado." }
+                            }
+                        }
+                    }
+                }
+            }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             // If the video threw, it will resume here

@@ -30,6 +30,7 @@
     onOpenWebViewExternal: () => void;
     onOpenChapter: (ch: any) => void;
     onDownloadChapter: (ch: any) => void;
+    onUploadTelegramCloud?: (ch: any) => void;
     onRefresh: () => void;
     onFilterChange: (v: string) => void;
     onToggleSort: () => void;
@@ -63,6 +64,7 @@
     onOpenWebViewExternal,
     onOpenChapter,
     onDownloadChapter,
+    onUploadTelegramCloud,
     onRefresh,
     onFilterChange,
     onToggleSort,
@@ -683,6 +685,11 @@
           <button class="icon-btn" title="Baixar offline" aria-label="Baixar offline" onclick={(e) => { e.stopPropagation(); onDownloadChapter(ch); }}>
             <Icon name="download" size={18} />
           </button>
+          {#if onUploadTelegramCloud && isChapterDownloaded(ch)}
+            <button class="icon-btn" title="Enviar para Telegram Cloud" aria-label="Enviar para Telegram Cloud" onclick={(e) => { e.stopPropagation(); onUploadTelegramCloud(ch); }}>
+              <Icon name="cloud" size={17} />
+            </button>
+          {/if}
           <button class="icon-btn" aria-label="Abrir" onclick={() => onOpenChapter(ch)}>
             <Icon name="forward" size={18} />
           </button>
@@ -720,7 +727,7 @@
 {/if}
 
 <style>
-  .wd-shell { max-width: min(1680px, 100%); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 144px; }
+  .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 144px; }
   .wd-topbar { display: flex; justify-content: space-between; align-items: center; }
   .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--glass-border, var(--outline-variant)); background: rgba(20, 12, 34, 0.88); background-image: var(--glass-sheen, none); backdrop-filter: blur(var(--glass-blur, 16px)); -webkit-backdrop-filter: blur(var(--glass-blur, 16px)); }
   .wd-ambient { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(42px) saturate(1.4) brightness(0.32); opacity: 0.65; pointer-events: none; transition: transform 240ms cubic-bezier(0.2, 0, 0, 1); }

@@ -32,6 +32,7 @@ public class WebView extends ViewGroup {
     public String getProfileKey() { return profileKey; }
     public String getUrl() { return currentUrl; }
     public void setWebViewClient(WebViewClient client) { this.client = client != null ? client : new WebViewClient(); }
+    WebViewClient getClient() { return this.client; }
     public void setWebChromeClient(WebChromeClient client) { this.chromeClient = client != null ? client : new WebChromeClient(); }
     public WebSettings getSettings() { return settings; }
     public void addJavascriptInterface(Object object, String name) {
@@ -74,6 +75,9 @@ public class WebView extends ViewGroup {
     public void setLayerType(int layerType, Object paint) {}
     public void clearCache(boolean includeDiskFiles) {}
     public void clearHistory() {}
+    public static void setWebContentsDebuggingEnabled(boolean enabled) {}
+    public void resumeTimers() {}
+    public void pauseTimers() {}
     public void onPause() {}
     public void onResume() {}
 

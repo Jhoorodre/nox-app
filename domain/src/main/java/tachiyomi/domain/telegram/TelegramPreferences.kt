@@ -67,8 +67,58 @@ class TelegramPreferences(
 
     val autoSyncMangaIds: Preference<Set<String>> = preferenceStore.getStringSet("pref_telegram_auto_sync_manga_ids", emptySet())
 
+    // R7 Addendum: Unified Telegram Cloud for Manga, Anime & Light Novel (zero splitting)
+    val cloudEnableManga: Preference<Boolean> = preferenceStore.getBoolean("pref_telegram_cloud_enable_manga", true)
+    val cloudEnableAnime: Preference<Boolean> = preferenceStore.getBoolean("pref_telegram_cloud_enable_anime", true)
+    val cloudEnableNovel: Preference<Boolean> = preferenceStore.getBoolean("pref_telegram_cloud_enable_novel", true)
+    val cloudMangaChatId: Preference<String> = preferenceStore.getString("pref_telegram_cloud_manga_chat_id", "")
+    val cloudAnimeChatId: Preference<String> = preferenceStore.getString("pref_telegram_cloud_anime_chat_id", "")
+    val cloudNovelChatId: Preference<String> = preferenceStore.getString("pref_telegram_cloud_novel_chat_id", "")
+    val cloudNovelTranslationUploadMode: Preference<String> = preferenceStore.getString("pref_telegram_cloud_novel_translation_mode", "ORIGINAL")
+    val autoSyncAnimeIds: Preference<Set<String>> = preferenceStore.getStringSet("pref_telegram_auto_sync_anime_ids", emptySet())
+    val autoSyncNovelIds: Preference<Set<String>> = preferenceStore.getStringSet("pref_telegram_auto_sync_novel_ids", emptySet())
+
+    fun isMediaEnabled(mediaType: String): Boolean = when (mediaType.trim().uppercase()) {
+        "ANIME" -> cloudEnableAnime.get()
+        "NOVEL", "LIGHT_NOVEL" -> cloudEnableNovel.get()
+        else -> cloudEnableManga.get()
+    }
+
+    fun chatIdForMedia(mediaType: String): String {
+        val override = when (mediaType.trim().uppercase()) {
+            "ANIME" -> cloudAnimeChatId.get().trim()
+            "NOVEL", "LIGHT_NOVEL" -> cloudNovelChatId.get().trim()
+            else -> cloudMangaChatId.get().trim()
+        }
+        return override.ifBlank { chatId.get().trim() }
+    }
+
+    fun isMediaAutoSyncEnabled(mediaType: String, workId: Long): Boolean {
+        val enabledByGlobal = enableTelegramCloud.get() && isMediaEnabled(mediaType)
+        val perWork = when (mediaType.trim().uppercase()) {
+            "ANIME" -> workId.toString() in autoSyncAnimeIds.get()
+            "NOVEL", "LIGHT_NOVEL" -> workId.toString() in autoSyncNovelIds.get()
+            else -> workId.toString() in autoSyncMangaIds.get()
+        }
+        return enabledByGlobal || perWork
+    }
+
+    fun setAnimeAutoSync(animeId: Long, enabled: Boolean) {
+        val idStr = animeId.toString()
+        val updated = autoSyncAnimeIds.get().toMutableSet()
+        if (enabled) updated.add(idStr) else updated.remove(idStr)
+        autoSyncAnimeIds.set(updated)
+    }
+
+    fun setNovelAutoSync(novelId: Long, enabled: Boolean) {
+        val idStr = novelId.toString()
+        val updated = autoSyncNovelIds.get().toMutableSet()
+        if (enabled) updated.add(idStr) else updated.remove(idStr)
+        autoSyncNovelIds.set(updated)
+    }
+
     fun isWorkAutoSyncEnabled(mangaId: Long): Boolean {
-        return enableTelegramCloud.get() || mangaId.toString() in autoSyncMangaIds.get()
+        return isMediaAutoSyncEnabled("MANGA", mangaId)
     }
 
     fun setWorkAutoSync(mangaId: Long, enabled: Boolean) {

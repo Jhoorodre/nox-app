@@ -13,10 +13,16 @@ public class Base64 {
     }
 
     public static byte[] decode(byte[] input, int flags) {
-        java.util.Base64.Decoder d = (flags & URL_SAFE) != 0
-            ? java.util.Base64.getUrlDecoder()
-            : java.util.Base64.getDecoder();
-        return d.decode(input);
+        if ((flags & URL_SAFE) != 0) {
+            try {
+                return java.util.Base64.getUrlDecoder().decode(input);
+            } catch (IllegalArgumentException ignored) {
+                return java.util.Base64.getMimeDecoder().decode(
+                    new String(input, StandardCharsets.UTF_8).replace('-', '+').replace('_', '/')
+                );
+            }
+        }
+        return java.util.Base64.getMimeDecoder().decode(input);
     }
 
     public static String encodeToString(byte[] input, int flags) {

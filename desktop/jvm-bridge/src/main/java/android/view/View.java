@@ -16,6 +16,16 @@ public class View {
     public void setBackground(Object drawable) {}
     public int getMeasuredWidth() { return 1280; }
     public int getMeasuredHeight() { return 720; }
+    public boolean post(Runnable action) {
+        if (action == null) return false;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(action);
+        return true;
+    }
+    public boolean postDelayed(Runnable action, long delayMillis) {
+        if (action == null) return false;
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(action, delayMillis);
+        return true;
+    }
 
     public static class MeasureSpec {
         public static final int UNSPECIFIED = 0;

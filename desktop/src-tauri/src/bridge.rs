@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, Mutex};
 
-const MEDIA_RPC_TIMEOUT_SEC: u64 = 10;
+const MEDIA_RPC_TIMEOUT_SEC: u64 = 18;
 const MAX_CONSECUTIVE_GENERAL_TIMEOUTS: u32 = 2;
 
 #[cfg(not(target_os = "windows"))]
@@ -937,12 +937,11 @@ mod tests {
 
     #[test]
     fn timeout_isolation_uses_short_media_timeout() {
-        assert_eq!(rpc_timeout_for("fetch_cover", 30), Duration::from_secs(10));
-        assert_eq!(rpc_timeout_for("fetch_image", 30), Duration::from_secs(10));
-        assert_eq!(
-            rpc_timeout_for("fetch_page_image", 30),
-            Duration::from_secs(10)
-        );
+        assert!(MEDIA_RPC_TIMEOUT_SEC < 30);
+        let expected = Duration::from_secs(MEDIA_RPC_TIMEOUT_SEC);
+        assert_eq!(rpc_timeout_for("fetch_cover", 30), expected);
+        assert_eq!(rpc_timeout_for("fetch_image", 30), expected);
+        assert_eq!(rpc_timeout_for("fetch_page_image", 30), expected);
         assert_eq!(rpc_timeout_for("fetch_cover", 4), Duration::from_secs(4));
         assert_eq!(rpc_timeout_for("anime_search", 30), Duration::from_secs(30));
         assert_eq!(rpc_timeout_for("search_manga", 45), Duration::from_secs(45));

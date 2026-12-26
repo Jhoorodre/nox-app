@@ -154,9 +154,13 @@ object ApkConverter {
 
             // Convert each normalized DEX to plain .class files in a normal directory (NO jdk.zipfs ZipFileSystem!)
             // Fixes ReadOnlyFileSystemException inside Windows AppContainer.
+            // Release raw DEX byte arrays immediately after parsing to keep peak heap minimal.
+            dexFiles.clear()
             val partDirs = mutableListOf<File>()
-            for ((idx, pair) in dexNodes.withIndex()) {
-                val (dexName, dexNode) = pair
+            for (idx in dexNodes.indices) {
+                val (dexName, dexNode) = dexNodes[idx]
+                // Drop reference in list as soon as we process it so GC can reclaim large ASTs incrementally
+                dexNodes[idx] = "" to DexFileNode()
                 val partDir = File(tmpDir, "part_$idx").apply { mkdirs() }
                 val wrappedReader = DexFileNodeReader(dexNode)
                 val handler = object : DexExceptionHandler {
@@ -187,9 +191,10 @@ object ApkConverter {
                 partDirs.add(partDir)
                 System.err.println("[CONVERT] Converted $dexName -> directory ${partDir.name}")
             }
+            dexNodes.clear()
 
             outJar.parentFile?.mkdirs()
-            val classBytesByEntry = LinkedHashMap<String, ByteArray>()
+            var workClasses: Map<String, ByteArray> = LinkedHashMap()
             val otherEntries = LinkedHashMap<String, ByteArray>()
             val seen = HashSet<String>()
             for (partDir in partDirs) {
@@ -198,18 +203,20 @@ object ApkConverter {
                     if (!seen.add(relName)) return@forEach
                     val bytes = f.readBytes()
                     if (relName.endsWith(".class")) {
-                        classBytesByEntry[relName] = bytes
+                        (workClasses as MutableMap<String, ByteArray>)[relName] = bytes
                     } else {
                         otherEntries[relName] = bytes
                     }
                 }
             }
-            val repairedClasses = repairSkippedSuperConstructors(classBytesByEntry)
-            val itfFixedClasses = repairInterfaceMethodRefs(repairedClasses)
-            val modFixedClasses = repairInterfaceMethodModifiers(itfFixedClasses)
-            val framedClasses = recomputeFramesWithDexHierarchy(modFixedClasses)
-            val castFixedClasses = insertMissingCheckcastsForStrictVerification(framedClasses)
-            val finalClasses = recomputeFramesWithDexHierarchy(castFixedClasses)
+            // Sequential reference replacement so GC can reclaim each intermediate map immediately
+            workClasses = repairSkippedSuperConstructors(workClasses)
+            workClasses = repairInterfaceMethodRefs(workClasses)
+            workClasses = repairInterfaceMethodModifiers(workClasses)
+            workClasses = recomputeFramesWithDexHierarchy(workClasses)
+            workClasses = insertMissingCheckcastsForStrictVerification(workClasses)
+            workClasses = recomputeFramesWithDexHierarchy(workClasses)
+            val finalClasses = workClasses
             ZipOutputStream(FileOutputStream(outJar)).use { zos ->
                 for ((name, bytes) in finalClasses) {
                     zos.putNextEntry(ZipEntry(name))
@@ -249,7 +256,7 @@ object ApkConverter {
                 extensionLib = manifestMeta.extensionLib,
                 apkSha256 = apkSha,
                 jarSha256 = jarSha,
-                dexCount = dexFiles.size,
+                dexCount = partDirs.size,
                 hasNativeLibs = nativeLibs.isNotEmpty(),
                 nativeLibs = nativeLibs.sorted(),
                 iconPath = extractedIconPath,

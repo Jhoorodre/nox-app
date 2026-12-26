@@ -47,7 +47,12 @@
     'player.showFailedHosters': false,
     'player.showEmptyHosters': false,
     'player.enablePip': true,
+    'player.pipOnExit': false,
+    'player.pipEpisodeToasts': true,
+    'player.pipReplaceWithPrevious': false,
     'player.skipSeen': false,
+    'player.skipDupe': true,
+    'player.skipFiltered': true,
     'player.skipIntro': true,
     'player.aniSkipEnabled': false,
     'player.autoSkipIntro': false,
@@ -307,7 +312,12 @@
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Reproduzir próximo episódio automaticamente</span></div><button class="nox-switch" class:on={prefs['player.autoPlayNext']} onclick={() => save('player.autoPlayNext', !prefs['player.autoPlayNext'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Trocar servidor automaticamente em falha</span></div><button class="nox-switch" class:on={prefs['player.switchOnFailure']} onclick={() => save('player.switchOnFailure', !prefs['player.switchOnFailure'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Abrir em tela cheia</span></div><button class="nox-switch" class:on={prefs['player.fullscreen']} onclick={() => save('player.fullscreen', !prefs['player.fullscreen'])}></button></div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Habilitar mini-player (PiP)</span><span class="pref-sub">Janela flutuante compacta dentro do app (ou PiP do navegador no fallback HTML5)</span></div><button class="nox-switch" class:on={prefs['player.enablePip']} onclick={() => save('player.enablePip', !prefs['player.enablePip'])}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Habilitar mini-player (PiP)</span><span class="pref-sub">Janela flutuante compacta sempre no topo</span></div><button type="button" aria-label="Habilitar mini-player" class="nox-switch" class:on={prefs['player.enablePip']} onclick={() => save('player.enablePip', !prefs['player.enablePip'])}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ativar mini-player ao minimizar/sair do player</span></div><button type="button" aria-label="Mini-player ao sair" class="nox-switch" class:on={prefs['player.pipOnExit']} onclick={() => save('player.pipOnExit', !prefs['player.pipOnExit'])}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Avisos de episódio no mini-player</span></div><button type="button" aria-label="Avisos no mini-player" class="nox-switch" class:on={prefs['player.pipEpisodeToasts']} onclick={() => save('player.pipEpisodeToasts', !prefs['player.pipEpisodeToasts'])}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Substituir botão do mini-player por episódio anterior</span></div><button type="button" aria-label="Substituir por anterior no mini-player" class="nox-switch" class:on={prefs['player.pipReplaceWithPrevious']} onclick={() => save('player.pipReplaceWithPrevious', !prefs['player.pipReplaceWithPrevious'])}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular episódios duplicados</span></div><button type="button" aria-label="Pular episódios duplicados" class="nox-switch" class:on={prefs['player.skipDupe']} onclick={() => save('player.skipDupe', !prefs['player.skipDupe'])}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular episódios filtrados</span></div><button type="button" aria-label="Pular episódios filtrados" class="nox-switch" class:on={prefs['player.skipFiltered']} onclick={() => save('player.skipFiltered', !prefs['player.skipFiltered'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir indicador de carregamento</span></div><button class="nox-switch" class:on={prefs['player.showLoading']} onclick={() => save('player.showLoading', !prefs['player.showLoading'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir capítulo atual no player</span><span class="pref-sub">Mostra o título do capítulo MKV/MP4 e permite pular entre capítulos</span></div><button class="nox-switch" class:on={prefs['player.showCurrentChapter']} onclick={() => save('player.showCurrentChapter', !prefs['player.showCurrentChapter'])}></button></div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter tempo total (exibir restante)</span><span class="pref-sub">Também pode ser alternado clicando no relógio do player</span></div><button class="nox-switch" class:on={prefs['player.invertDuration']} onclick={() => save('player.invertDuration', !prefs['player.invertDuration'])}></button></div>
@@ -572,7 +582,7 @@
       <div class="pref-row">
         <div class="pref-copy">
           <span class="pref-title">Recursos essenciais já estão embutidos</span>
-          <span class="pref-sub">libmpv, JRE 21, bridge de extensões e OCR base vêm no pacote. Os itens abaixo são grandes e opcionais.</span>
+          <span class="pref-sub">Player de vídeo, motor de extensões e OCR base já vêm no pacote. Os itens abaixo são grandes e opcionais.</span>
         </div>
         <button type="button" class="btn btn-tonal btn-sm" onclick={refreshComponents}>Atualizar</button>
       </div>

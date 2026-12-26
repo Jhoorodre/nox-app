@@ -487,7 +487,7 @@ pub fn build_convert_command(
             cmd.env(k, v);
         }
     }
-    cmd.args(["-Dfile.encoding=UTF-8", "-Xmx384m", "-jar"])
+    cmd.args(["-Dfile.encoding=UTF-8", "-Xmx512m", "-jar"])
         .arg(&res.bridge_jar)
         .arg("--convert")
         .arg(apk_path)
@@ -522,7 +522,7 @@ pub fn build_worker_command(
         cmd.env("NOX_WEBVIEW_RPC_TOKEN", token);
     }
     cmd.arg("-Dfile.encoding=UTF-8")
-        .arg("-Xmx384m")
+        .arg("-Xmx512m")
         .arg(format!("-Duser.home={}", origin_data_dir.display()))
         .arg("-jar")
         .arg(&res.bridge_jar)
@@ -589,7 +589,7 @@ pub fn build_convert_command(
         "/opt/nox-jre/bin/java",
         "-Dfile.encoding=UTF-8",
         "-Djava.io.tmpdir=/out",
-        "-Xmx384m",
+        "-Xmx512m",
         "-Xss8m",
         "-jar",
         "/opt/nox-bridge/nox-ext-bridge.jar",

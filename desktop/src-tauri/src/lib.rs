@@ -17,6 +17,7 @@ mod startup_guard;
 mod storage;
 mod sync_service;
 mod telegram;
+mod telegram_cloud;
 mod trackers;
 mod translation;
 mod updater;
@@ -77,6 +78,7 @@ struct AppState {
     mpv: Arc<EmbeddedMpvController>,
     ocr: Arc<DesktopOcrService>,
     tdlib: Arc<telegram::TdlibClient>,
+    tg_cloud_rt: Arc<telegram_cloud::TelegramCloudRuntime>,
     torrent: Arc<nox_core_torrent::TorrentSessionManager>,
     http_client: reqwest::Client,
     component_cancels: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
@@ -1497,8 +1499,7 @@ async fn fetch_cover_image(
     if clean_url.is_empty() {
         return Err("URL de capa vazia".into());
     }
-    if let Some(key) = clean_url.strip_prefix("noxcover://") {
-        let k = key.trim_start_matches("localhost/");
+    if let Some(k) = extract_cover_hash(clean_url) {
         if let Some(blob) = state.cache.get_sync("covers", k) {
             return Ok(PageImageDto {
                 mime: blob.mime,
@@ -1579,9 +1580,14 @@ async fn resolve_cover_url(
             let u = url_owned.clone();
             let cli = shared_http.clone();
             async move {
-                let try_direct_http = |target: String| {
+                let try_direct_http = |raw_target: String| {
                     let cli = cli.clone();
                     async move {
+                        let target = if raw_target.starts_with("//") {
+                            format!("https:{raw_target}")
+                        } else {
+                            raw_target
+                        };
                         let origin = url::Url::parse(&target)
                             .ok()
                             .and_then(|pu| pu.host_str().map(|h| format!("{}://{h}/", pu.scheme())))
@@ -1598,16 +1604,40 @@ async fn resolve_cover_url(
                         if !resp.status().is_success() {
                             return Err(format!("HTTP {}", resp.status()));
                         }
-                        let mime = resp
+                        let raw_mime = resp
                             .headers()
                             .get("content-type")
                             .and_then(|v| v.to_str().ok())
-                            .unwrap_or("image/jpeg")
+                            .unwrap_or("")
                             .split(';')
                             .next()
-                            .unwrap_or("image/jpeg")
-                            .to_string();
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        if raw_mime.contains("text/html") || raw_mime.contains("application/json") || raw_mime.contains("text/plain") {
+                            return Err(format!("Conteúdo não-imagem para capa ({raw_mime})"));
+                        }
+                        if let Some(cl) = resp.content_length() {
+                            if cl > 20 * 1024 * 1024 {
+                                return Err("Capa excede limite de 20 MB".into());
+                            }
+                        }
                         let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                        if bytes.len() < 32 || bytes.len() > 20 * 1024 * 1024 {
+                            return Err(format!("Tamanho inválido para capa ({} bytes)", bytes.len()));
+                        }
+                        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(96)]).to_ascii_lowercase();
+                        if head.contains("<!doctype") || head.contains("<html") {
+                            return Err("Servidor retornou HTML em vez de imagem".into());
+                        }
+                        let detected = crate::cache::detect_image_mime(&bytes);
+                        let mime = if detected != "application/octet-stream" {
+                            detected.to_string()
+                        } else if !raw_mime.is_empty() {
+                            raw_mime
+                        } else {
+                            "image/jpeg".to_string()
+                        };
                         Ok(CachedBlob { mime, bytes })
                     }
                 };
@@ -2991,6 +3021,542 @@ fn telegram_plan_upload(
 }
 
 #[tauri::command]
+fn telegram_cloud_account_limits(state: State<'_, AppState>) -> crate::telegram_cloud::AccountLimitsDto {
+    let probe = state.tdlib.probe();
+    let is_prem = if probe.authenticated { state.tdlib.is_premium() } else { false };
+    let has_bot = load_local_secret(&state.data_root, "telegram_bot_token")
+        .ok()
+        .flatten()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    crate::telegram_cloud::resolve_account_limits(probe.authenticated, is_prem, has_bot)
+}
+
+#[tauri::command]
+fn telegram_cloud_list_items(
+    state: State<'_, AppState>,
+    media_type: Option<String>,
+) -> Result<Vec<crate::telegram_cloud::CloudItemDto>, String> {
+    state.db.list_tg_cloud_items(media_type.as_deref())
+}
+
+#[tauri::command]
+fn telegram_cloud_list_queue(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::telegram_cloud::CloudQueueJobDto>, String> {
+    state.db.list_tg_cloud_queue()
+}
+
+#[tauri::command]
+fn telegram_cloud_cancel_job(state: State<'_, AppState>, job_id: String) -> Result<bool, String> {
+    let active = state.tg_cloud_rt.cancel(&job_id);
+    if let Ok(mut jobs) = state.db.list_tg_cloud_queue() {
+        if let Some(j) = jobs.iter_mut().find(|x| x.id == job_id) {
+            j.status = "CANCELLED".into();
+            j.error_msg = "Cancelado pelo usuário. Arquivo local preservado.".into();
+            j.updated_at = chrono::Utc::now().to_rfc3339();
+            let _ = state.db.upsert_tg_cloud_job(j);
+        }
+    }
+    Ok(active)
+}
+
+#[tauri::command]
+fn telegram_cloud_delete_item(state: State<'_, AppState>, item_id: String) -> Result<bool, String> {
+    Ok(state.db.delete_tg_cloud_item(&item_id)?.is_some())
+}
+
+#[tauri::command]
+async fn telegram_cloud_enqueue_upload(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    media_type: String,
+    work_title: String,
+    item_name: String,
+    variant: Option<String>,
+    local_path: String,
+    chat_id: Option<i64>,
+    topic_id: Option<i64>,
+    delete_local_after_verify: Option<bool>,
+    translation_pending: Option<bool>,
+) -> Result<crate::telegram_cloud::CloudQueueJobDto, String> {
+    use crate::telegram_cloud::{
+        can_delete_local_after_upload, compute_file_sha256_streaming,
+        resolve_account_limits, send_document_bot_api_streaming, validate_single_file_upload,
+        work_topic_title, CloudItemDto, CloudMediaType, CloudQueueJobDto,
+    };
+
+    let media = CloudMediaType::from_str_lossy(&media_type);
+    let var_norm = if media == CloudMediaType::Anime {
+        "ORIGINAL".to_string()
+    } else {
+        match variant.as_deref().unwrap_or("ORIGINAL").to_ascii_uppercase().as_str() {
+            "TRANSLATED" => "TRANSLATED".to_string(),
+            _ => "ORIGINAL".to_string(),
+        }
+    };
+    let path = PathBuf::from(&local_path);
+    let file_meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| format!("Arquivo local não encontrado: {e}"))?;
+    let total_bytes = file_meta.len();
+    let bot_token = load_local_secret(&state.data_root, "telegram_bot_token")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let td_probe = state.tdlib.probe();
+    let is_prem = if td_probe.authenticated { state.tdlib.is_premium() } else { false };
+    let limits = resolve_account_limits(td_probe.authenticated, is_prem, !bot_token.trim().is_empty());
+    let file_ext = validate_single_file_upload(media, &path, total_bytes, &limits)?;
+
+    let eff_chat = chat_id.filter(|&c| c != 0).unwrap_or_else(|| {
+        let key = match media {
+            CloudMediaType::Manga => "tg.mangaChatId",
+            CloudMediaType::Anime => "tg.animeChatId",
+            CloudMediaType::Novel => "tg.novelChatId",
+        };
+        state.db.get_setting(key)
+            .ok().flatten()
+            .and_then(|v| serde_json::from_str::<String>(&v).ok())
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&c| c != 0)
+            .or_else(|| {
+                state.db.get_setting("tg.chatId")
+                    .ok().flatten()
+                    .and_then(|v| serde_json::from_str::<String>(&v).ok())
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+            })
+            .unwrap_or(0)
+    });
+    if eff_chat == 0 {
+        return Err("Configure um Grupo / Canal de destino no Telegram Cloud antes de enviar.".into());
+    }
+    let path_hash = path.clone();
+    let (sha256, _) = tokio::task::spawn_blocking(move || compute_file_sha256_streaming(&path_hash))
+        .await
+        .map_err(|e| e.to_string())??;
+    if state.db.has_tg_cloud_duplicate(media.as_str(), &work_title, &item_name, &var_norm, &sha256) {
+        return Err("Este arquivo já foi enviado e verificado no Telegram Cloud (duplicata evitada).".into());
+    }
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let job_id = format!("tgjob-{}-{}", media.as_str().to_lowercase(), &sha256[..12.min(sha256.len())]);
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("arquivo").to_string();
+    let mut job = CloudQueueJobDto {
+        id: job_id.clone(),
+        direction: "UPLOAD".into(),
+        media_type: media.as_str().into(),
+        work_title: work_title.clone(),
+        item_name: item_name.clone(),
+        variant: var_norm.clone(),
+        local_path: local_path.clone(),
+        chat_id: eff_chat,
+        topic_id: topic_id.unwrap_or(0),
+        status: "UPLOADING".into(),
+        progress_bytes: 0,
+        total_bytes,
+        sha256: sha256.clone(),
+        retry_count: 0,
+        error_msg: String::new(),
+        updated_at: now.clone(),
+    };
+    state.db.upsert_tg_cloud_job(&job)?;
+    let cancel_flag = state.tg_cloud_rt.register(&job_id);
+    let _ = app.emit("telegram-cloud-progress", &job);
+
+    let topic_label = work_topic_title(media, &work_title);
+    let mut eff_topic_id = topic_id.filter(|&t| t > 0);
+    if eff_topic_id.is_none() {
+        // Check cached known forum topics (reuses legacy plain Manga title first to prevent duplicates)
+        let known_raw = state.db.get_setting("tg.cloudKnownTopicsJson").ok().flatten().unwrap_or_default();
+        let mut known_map: serde_json::Map<String, Value> = serde_json::from_str::<String>(&known_raw)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .or_else(|| serde_json::from_str(&known_raw).ok())
+            .unwrap_or_default();
+        let chat_key = eff_chat.to_string();
+        let normalized_prefixed = crate::telegram_cloud::normalize_title_key(&topic_label);
+        let normalized_legacy = crate::telegram_cloud::normalize_title_key(&work_title);
+        if let Some(arr) = known_map.get(&chat_key).and_then(|v| v.as_array()) {
+            for entry in arr {
+                let t = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let tid = entry.get("topicId").and_then(|v| v.as_i64()).unwrap_or(0);
+                let nt = crate::telegram_cloud::normalize_title_key(t);
+                if tid > 0 && (nt == normalized_prefixed || (media == CloudMediaType::Manga && nt == normalized_legacy)) {
+                    eff_topic_id = Some(tid);
+                    break;
+                }
+            }
+        }
+        let is_forum = state.db.get_setting("tg.cloudChatIsForum")
+            .ok().flatten()
+            .and_then(|v| serde_json::from_str::<bool>(&v).ok())
+            .unwrap_or(false);
+        let topic_mode = state.db.get_setting("tg.topicMode")
+            .ok().flatten()
+            .and_then(|v| serde_json::from_str::<String>(&v).ok())
+            .unwrap_or_default();
+        if eff_topic_id.is_none() && is_forum && topic_mode != "MANUAL" && !bot_token.trim().is_empty() {
+            let desired = if topic_mode == "AUTO_BY_MEDIA" {
+                media.media_topic_name(var_norm == "TRANSLATED").to_string()
+            } else {
+                topic_label.clone()
+            };
+            if let Ok(Some(created_tid)) = crate::telegram_cloud::create_forum_topic_bot_api(
+                &state.http_client,
+                "https://api.telegram.org",
+                &bot_token,
+                eff_chat,
+                &desired,
+            ).await {
+                eff_topic_id = Some(created_tid);
+                let entry = json!({ "topicId": created_tid, "title": desired, "isClosed": false });
+                match known_map.get_mut(&chat_key).and_then(|v| v.as_array_mut()) {
+                    Some(arr) => arr.push(entry),
+                    None => { known_map.insert(chat_key, json!([entry])); }
+                }
+                if let Ok(serialized) = serde_json::to_string(&Value::Object(known_map)) {
+                    if let Ok(val_json) = serde_json::to_string(&serialized) {
+                        let _ = state.db.set_setting("tg.cloudKnownTopicsJson", &val_json);
+                    }
+                }
+            }
+        }
+    }
+    job.topic_id = eff_topic_id.unwrap_or(0);
+    let caption = if var_norm == "TRANSLATED" {
+        format!("{topic_label} — {item_name} [Traduzido]")
+    } else {
+        format!("{topic_label} — {item_name}")
+    };
+
+    let result: Result<(i64, String, u64), String> = if cancel_flag.load(Ordering::SeqCst) {
+        Err("Cancelado pelo usuário.".into())
+    } else if !td_probe.authenticated && !bot_token.trim().is_empty() {
+        send_document_bot_api_streaming(
+            &state.http_client,
+            "https://api.telegram.org",
+            &bot_token,
+            eff_chat,
+            eff_topic_id,
+            &path,
+            &fname,
+            &caption,
+        )
+        .await
+    } else if td_probe.authenticated {
+        // Dispatch single local file directly via TDLib inputFileLocal (zero RAM load, zero splitting).
+        let req = crate::telegram::build_send_document_request(
+            eff_chat,
+            eff_topic_id,
+            &local_path,
+            &caption,
+        );
+        state.tdlib.send(req)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let mut msg_id = 0i64;
+        let mut remote_fid = String::new();
+        let mut remote_size = 0u64;
+        loop {
+            if cancel_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            if let Some(ev) = state.tdlib.poll(0.25) {
+                match ev.get("@type").and_then(|v| v.as_str()).unwrap_or("") {
+                    "updateFile" => {
+                        if let Some(up) = ev.pointer("/file/remote/uploaded_size").and_then(|v| v.as_u64()) {
+                            job.progress_bytes = up.min(total_bytes);
+                            job.updated_at = chrono::Utc::now().to_rfc3339();
+                            let _ = app.emit("telegram-cloud-progress", &job);
+                        }
+                    }
+                    "updateMessageSendSucceeded" => {
+                        msg_id = ev.pointer("/message/id").and_then(|v| v.as_i64()).unwrap_or(0);
+                        remote_fid = ev
+                            .pointer("/message/content/document/document/remote/id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        remote_size = ev
+                            .pointer("/message/content/document/document/size")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        break;
+                    }
+                    "updateMessageSendFailed" => {
+                        let em = ev.get("error_message").and_then(|v| v.as_str()).unwrap_or("falha TDLib");
+                        state.tg_cloud_rt.finish(&job_id);
+                        job.status = "FAILED".into();
+                        job.error_msg = em.to_string();
+                        job.updated_at = chrono::Utc::now().to_rfc3339();
+                        let _ = state.db.upsert_tg_cloud_job(&job);
+                        let _ = app.emit("telegram-cloud-progress", &job);
+                        return Err(format!("Falha TDLib: {em}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if msg_id > 0 {
+            Ok((msg_id, remote_fid, if remote_size > 0 { remote_size } else { total_bytes }))
+        } else if cancel_flag.load(Ordering::SeqCst) {
+            Err("Cancelado pelo usuário.".into())
+        } else {
+            Err("Tempo limite aguardando confirmação da TDLib. Arquivo local preservado.".into())
+        }
+    } else {
+        Err("Conecte sua conta Telegram (TDLib) ou informe um token do bot nas configurações.".into())
+    };
+    state.tg_cloud_rt.finish(&job_id);
+
+    match result {
+        Ok((msg_id, remote_fid, confirmed_size)) => {
+            let integrity_ok = confirmed_size == total_bytes && msg_id > 0;
+            let item = CloudItemDto {
+                id: format!("{}-{}-{}", media.as_str().to_lowercase(), msg_id, &sha256[..8.min(sha256.len())]),
+                media_type: media.as_str().into(),
+                work_title,
+                item_name,
+                variant: var_norm,
+                file_name: fname,
+                file_ext,
+                size_bytes: confirmed_size,
+                sha256,
+                chat_id: eff_chat,
+                topic_id: eff_topic_id.unwrap_or(0),
+                message_id: msg_id,
+                file_id: 0,
+                remote_file_id: remote_fid,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            };
+            state.db.upsert_tg_cloud_item(&item)?;
+            job.status = "DONE".into();
+            job.progress_bytes = confirmed_size;
+            job.updated_at = chrono::Utc::now().to_rfc3339();
+            state.db.upsert_tg_cloud_job(&job)?;
+            let _ = app.emit("telegram-cloud-progress", &job);
+            if can_delete_local_after_upload(
+                delete_local_after_verify.unwrap_or(false),
+                true,
+                msg_id > 0,
+                integrity_ok,
+                translation_pending.unwrap_or(false),
+            ) {
+                let _ = tokio::fs::remove_file(&path).await;
+            }
+            Ok(job)
+        }
+        Err(err) => {
+            job.status = if cancel_flag.load(Ordering::SeqCst) { "CANCELLED".into() } else { "FAILED".into() };
+            job.error_msg = err.clone();
+            job.updated_at = chrono::Utc::now().to_rfc3339();
+            let _ = state.db.upsert_tg_cloud_job(&job);
+            let _ = app.emit("telegram-cloud-progress", &job);
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+async fn telegram_cloud_restore_item(
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<String, String> {
+    use crate::telegram_cloud::{download_document_bot_api_streaming, CloudMediaType};
+    let item = state
+        .db
+        .list_tg_cloud_items(None)?
+        .into_iter()
+        .find(|i| i.id == item_id)
+        .ok_or_else(|| "Item não encontrado no índice do Telegram Cloud.".to_string())?;
+    let media = CloudMediaType::from_str_lossy(&item.media_type);
+    let cfg = crate::storage::load_config(&state.data_root);
+    let dl_root = crate::storage::effective_downloads_root(&cfg);
+    let sub = match media {
+        CloudMediaType::Manga => "mangas",
+        CloudMediaType::Anime => "animes",
+        CloudMediaType::Novel => "novels",
+    };
+    let safe_work: String = item.work_title.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let safe_file: String = item.file_name.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let dest = dl_root.join(sub).join("telegram-cloud").join(safe_work).join(safe_file);
+
+    let bot_token = load_local_secret(&state.data_root, "telegram_bot_token")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let td_probe = state.tdlib.probe();
+    if td_probe.authenticated && !item.remote_file_id.trim().is_empty() {
+        // Real TDLib restore (supports >20 MB up to 2 GB / 4 GB Premium single files, zero RAM load).
+        state.tdlib.send(json!({
+            "@type": "getRemoteFile",
+            "remote_file_id": item.remote_file_id,
+            "file_type": { "@type": "fileTypeDocument" }
+        }))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let mut local_dl_path = String::new();
+        let mut requested_dl_id: Option<i64> = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(ev) = state.tdlib.poll(0.25) {
+                match ev.get("@type").and_then(|v| v.as_str()).unwrap_or("") {
+                    "file" => {
+                        if requested_dl_id.is_none() {
+                            if let Some(fid) = ev.get("id").and_then(|v| v.as_i64()) {
+                                requested_dl_id = Some(fid);
+                                let _ = state.tdlib.send(json!({
+                                    "@type": "downloadFile",
+                                    "file_id": fid,
+                                    "priority": 32,
+                                    "offset": 0,
+                                    "limit": 0,
+                                    "synchronous": false
+                                }));
+                            }
+                        }
+                        if ev.pointer("/local/is_downloading_completed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            if let Some(lp) = ev.pointer("/local/path").and_then(|v| v.as_str()) {
+                                local_dl_path = lp.to_string();
+                                break;
+                            }
+                        }
+                    }
+                    "updateFile" => {
+                        let ev_fid = ev.pointer("/file/id").and_then(|v| v.as_i64());
+                        if requested_dl_id.is_none() || ev_fid == requested_dl_id {
+                            if ev.pointer("/file/local/is_downloading_completed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                if let Some(lp) = ev.pointer("/file/local/path").and_then(|v| v.as_str()) {
+                                    local_dl_path = lp.to_string();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if local_dl_path.is_empty() {
+            return Err("Tempo limite aguardando restauração TDLib.".into());
+        }
+        let src_p = PathBuf::from(&local_dl_path);
+        let src_clone = src_p.clone();
+        let (actual_sha, actual_size) = tokio::task::spawn_blocking(move || {
+            crate::telegram_cloud::compute_file_sha256_streaming(&src_clone)
+        }).await.map_err(|e| e.to_string())??;
+        if item.size_bytes > 0 && actual_size != item.size_bytes {
+            return Err(format!("Tamanho restaurado divergente: esperado={} B, obtido={actual_size} B.", item.size_bytes));
+        }
+        if !item.sha256.trim().is_empty() && !actual_sha.eq_ignore_ascii_case(item.sha256.trim()) {
+            return Err("SHA-256 restaurado via TDLib diverge do registro original.".into());
+        }
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
+        }
+        tokio::fs::copy(&src_p, &dest).await.map_err(|e| e.to_string())?;
+        return Ok(dest.to_string_lossy().into_owned());
+    }
+    if !bot_token.trim().is_empty() && item.size_bytes <= crate::telegram_cloud::BOT_API_MAX_GETFILE_BYTES {
+        download_document_bot_api_streaming(
+            &state.http_client,
+            "https://api.telegram.org",
+            &bot_token,
+            &item.remote_file_id,
+            &dest,
+            item.size_bytes,
+            &item.sha256,
+        )
+        .await?;
+        return Ok(dest.to_string_lossy().into_owned());
+    }
+    Err("Conecte a conta TDLib para restaurar arquivos acima de 20 MB sem particionamento.".into())
+}
+
+#[tauri::command]
+async fn telegram_cloud_retry_job(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<crate::telegram_cloud::CloudQueueJobDto, String> {
+    let job = state
+        .db
+        .list_tg_cloud_queue()?
+        .into_iter()
+        .find(|j| j.id == job_id)
+        .ok_or_else(|| "Job não encontrado na fila.".to_string())?;
+    telegram_cloud_enqueue_upload(
+        app,
+        state,
+        job.media_type,
+        job.work_title,
+        job.item_name,
+        Some(job.variant),
+        job.local_path,
+        Some(job.chat_id),
+        Some(job.topic_id),
+        Some(false),
+        Some(false),
+    )
+    .await
+}
+
+#[tauri::command]
+fn telegram_cloud_sync_index(
+    state: State<'_, AppState>,
+    remote_index_json: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut imported = 0usize;
+    if let Some(raw) = remote_index_json.filter(|s| !s.trim().is_empty()) {
+        let works = crate::telegram_cloud::parse_android_cloud_index(&raw)?;
+        for w in works {
+            let mt = crate::telegram_cloud::CloudMediaType::from_str_lossy(&w.media_type);
+            for ch in w.chapters {
+                let variant = if ch.is_translated && mt != crate::telegram_cloud::CloudMediaType::Anime { "TRANSLATED" } else { "ORIGINAL" };
+                if !state.db.has_tg_cloud_duplicate(mt.as_str(), &w.title, &ch.name, variant, &ch.sha256) {
+                    let ext = if !ch.file_ext.is_empty() {
+                        ch.file_ext.clone()
+                    } else {
+                        PathBuf::from(&ch.file_name).extension().and_then(|s| s.to_str()).unwrap_or(match mt {
+                            crate::telegram_cloud::CloudMediaType::Anime => "mkv",
+                            crate::telegram_cloud::CloudMediaType::Novel => "html",
+                            crate::telegram_cloud::CloudMediaType::Manga => "cbz",
+                        }).to_string()
+                    };
+                    let dto = crate::telegram_cloud::CloudItemDto {
+                        id: format!("sync-{}-{}-{}", mt.as_str().to_lowercase(), ch.message_id, ch.date),
+                        media_type: mt.as_str().into(),
+                        work_title: w.title.clone(),
+                        item_name: ch.name,
+                        variant: variant.into(),
+                        file_name: if ch.file_name.is_empty() { format!("{}.{ext}", w.title) } else { ch.file_name },
+                        file_ext: ext,
+                        size_bytes: ch.file_size_bytes,
+                        sha256: ch.sha256,
+                        chat_id: ch.chat_id,
+                        topic_id: ch.topic_id,
+                        message_id: ch.message_id,
+                        file_id: ch.file_id,
+                        remote_file_id: ch.remote_file_id,
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    };
+                    state.db.upsert_tg_cloud_item(&dto)?;
+                    imported += 1;
+                }
+            }
+        }
+    }
+    let exported_json = state.db.export_android_cloud_index_json()?;
+    Ok(json!({ "imported": imported, "indexJson": exported_json }))
+}
+
+#[tauri::command]
+fn telegram_cloud_export_index(state: State<'_, AppState>) -> Result<String, String> {
+    state.db.export_android_cloud_index_json()
+}
+
+#[tauri::command]
 fn ocr_probe(state: State<'_, AppState>) -> OcrProbeDto {
     state.ocr.probe()
 }
@@ -4338,6 +4904,8 @@ pub fn run() {
     mpv.set_shaders_dir(data_root.join("components").join("anime4k-shaders"));
     let ocr = Arc::new(DesktopOcrService::with_vault_dir(data_root.join("vault")));
     let tdlib = Arc::new(telegram::TdlibClient::new(data_root.join("tdlib_session")));
+    let _ = db.mark_interrupted_tg_jobs_queued();
+    let tg_cloud_rt = Arc::new(telegram_cloud::TelegramCloudRuntime::new());
     let torrent = Arc::new(nox_core_torrent::TorrentSessionManager::new(data_root.join("torrent_cache")));
     let torrent_for_exit = torrent.clone();
     let http_client = reqwest::Client::builder()
@@ -4485,6 +5053,7 @@ pub fn run() {
             mpv,
             ocr,
             tdlib,
+            tg_cloud_rt,
             torrent,
             http_client,
             component_cancels,
@@ -4614,6 +5183,16 @@ pub fn run() {
             telegram_send,
             telegram_poll,
             telegram_plan_upload,
+            telegram_cloud_account_limits,
+            telegram_cloud_list_items,
+            telegram_cloud_list_queue,
+            telegram_cloud_cancel_job,
+            telegram_cloud_delete_item,
+            telegram_cloud_enqueue_upload,
+            telegram_cloud_restore_item,
+            telegram_cloud_retry_job,
+            telegram_cloud_sync_index,
+            telegram_cloud_export_index,
             ocr_probe,
             ocr_recognize_page,
             ocr_translate_batch,

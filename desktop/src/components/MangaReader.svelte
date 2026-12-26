@@ -79,6 +79,10 @@
   let verticalNavigator = $state<string[]>(['rtl', 'ltr', 'vertical_paged', 'webtoon', 'double_page']);
   let seekbarPos = $state<'VERTICAL_RIGHT' | 'HORIZONTAL_BOTTOM'>('VERTICAL_RIGHT');
   let verticalNavOnLeft = $state(false);
+  let webtoonVerticalNav = $state(true);
+  let webtoonVerticalNavOnLeft = $state(false);
+  let hardwareBitmapThreshold = $state(16000);
+  let alwaysDecodeLongStripWithSSIV = $state(false);
   let verticalNavHeight = $state(100);
   let autoScrollSpeed = $state(60);
   let autoScrolling = $state(false);
@@ -341,10 +345,12 @@
   const activeTapInvert = $derived(isContinuous ? webtoonTapInvert : pagerTapInvert);
   const showVerticalNav = $derived(
     seekbarPos === 'VERTICAL_RIGHT'
+    && (mode === 'webtoon' ? webtoonVerticalNav : true)
     && Array.isArray(verticalNavigator)
     && verticalNavigator.includes(mode)
     && pages.length > 1
   );
+  const activeVerticalNavOnLeft = $derived(mode === 'webtoon' ? webtoonVerticalNavOnLeft : verticalNavOnLeft);
   const readerStageBg = $derived(
     readerBgTheme === 'white' ? '#ffffff'
     : readerBgTheme === 'gray' ? '#202124'
@@ -462,6 +468,10 @@
     else if (key === 'reader.verticalNavigator' && Array.isArray(value)) verticalNavigator = value.map(String);
     else if (key === 'reader.seekbarPos') seekbarPos = value === 'HORIZONTAL_BOTTOM' ? 'HORIZONTAL_BOTTOM' : 'VERTICAL_RIGHT';
     else if (key === 'reader.verticalNavOnLeft') verticalNavOnLeft = Boolean(value);
+    else if (key === 'reader.webtoonVerticalNav') webtoonVerticalNav = Boolean(value);
+    else if (key === 'reader.webtoonVerticalNavOnLeft') webtoonVerticalNavOnLeft = Boolean(value);
+    else if (key === 'perf.hardwareBitmapThreshold') hardwareBitmapThreshold = Math.max(4096, Math.min(32768, Number(value) || 16000));
+    else if (key === 'reader.alwaysDecodeLongStripWithSSIV') alwaysDecodeLongStripWithSSIV = Boolean(value);
     else if (key === 'reader.verticalNavHeight') verticalNavHeight = Math.max(40, Math.min(100, Number(value) || 100));
     else if (key === 'reader.autoScrollSpeed') autoScrollSpeed = Math.max(20, Math.min(180, Number(value) || 60));
     else if (key === 'reader.hideThreshold') {
@@ -532,7 +542,7 @@
           'reader.colorFilter', 'reader.colorFilterValue', 'reader.colorFilterMode',
           'reader.levelsWhitePoint', 'reader.levelsMidtoneGamma', 'reader.levelsBlackPoint',
           'reader.imageSharpening', 'reader.imageDenoise', 'reader.imageAdaptiveBinarization',
-          'reader.verticalNavigator', 'reader.seekbarPos', 'reader.verticalNavOnLeft', 'reader.verticalNavHeight',
+          'reader.verticalNavigator', 'reader.seekbarPos', 'reader.verticalNavOnLeft', 'reader.webtoonVerticalNav', 'reader.webtoonVerticalNavOnLeft', 'perf.hardwareBitmapThreshold', 'reader.alwaysDecodeLongStripWithSSIV', 'reader.verticalNavHeight',
           'reader.autoScrollSpeed', 'reader.hideThreshold', 'reader.longTap',
           'reader.volumeKeys', 'reader.volumeKeysInverted',
           'reader.pagerNavMode', 'reader.webtoonNavMode', 'reader.pagerTapInvert', 'reader.webtoonTapInvert',
@@ -1318,7 +1328,9 @@
   {#if showVerticalNav && hudVisible && !settingsOpen && !ocrOpen}
     <div
       class="vertical-nav-rail"
-      class:left={verticalNavOnLeft}
+      class:left={activeVerticalNavOnLeft}
+      data-ssiv={alwaysDecodeLongStripWithSSIV ? '1' : '0'}
+      data-hw-limit={hardwareBitmapThreshold}
       style={`height:${Math.min(72, Math.round(verticalNavHeight * 0.72))}vh`}
     >
       {#if showPageNumberPref}

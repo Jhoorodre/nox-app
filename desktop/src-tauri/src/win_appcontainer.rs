@@ -368,7 +368,7 @@ pub fn run_convert_in_appcontainer(
     let tmp_arg = format!("-Djava.io.tmpdir={}", out_dir.display());
     let args = vec![
         "-Dfile.encoding=UTF-8".into(),
-        "-Xmx384m".into(),
+        "-Xmx512m".into(),
         tmp_arg,
         "-jar".into(),
         res.bridge_jar.to_string_lossy().into_owned(),

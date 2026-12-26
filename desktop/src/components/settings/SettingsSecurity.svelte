@@ -47,7 +47,7 @@
 <div class="surface-card settings-section-card">
   <div>
     <strong>Isolamento de extensões:</strong>
-    {bridgeInfo?.sandboxAvailable ? 'Ativo (sandbox fail-closed)' : 'Indisponível'}
+    {bridgeInfo?.sandboxAvailable ? 'Ativo' : 'Indisponível'}
   </div>
   <div class="setting-sub">
     Credenciais, tokens e chaves do Nox Sync ficam criptografados localmente fora da pasta pública de downloads.

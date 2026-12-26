@@ -338,9 +338,12 @@ pub async fn start_browser_oauth(
             let callback_url = format!("http://127.0.0.1:{port}/callback");
             let (auth_url, verifier, instructions) = if sid == "anilist" {
                 (
-                    format!("https://anilist.co/api/v2/oauth/authorize?client_id={ANILIST_CLIENT_ID}&response_type=token"),
+                    format!(
+                        "https://anilist.co/api/v2/oauth/authorize?client_id={ANILIST_CLIENT_ID}&response_type=token&redirect_uri={}",
+                        encode_q(&callback_url)
+                    ),
                     String::new(),
-                    "Autorize no navegador. Se o AniList redirecionar para um link `nox://` ou `mihon://`, cole a URL ou o token no campo abaixo.".to_string(),
+                    "Autorize no navegador. O AniList retornará automaticamente para o Project Nox ao confirmar (se o cliente exigir redirecionamento manual, cole a URL ou token abaixo).".to_string(),
                 )
             } else {
                 let v = generate_pkce_verifier();

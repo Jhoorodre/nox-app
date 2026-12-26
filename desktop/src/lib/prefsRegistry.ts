@@ -12,7 +12,7 @@ export interface PrefRegistryEntry {
   r6TargetStatus: string;
 }
 
-export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
+export const PREFS_REGISTRY_520: PrefRegistryEntry[
   {
     "id": "PREF-001",
     "categoria": "BasePreferences",
@@ -71,7 +71,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "SettingsPerformance.svelte",
     "runtimeRef": "cache.rs",
     "r5Status": "NOT_IMPLEMENTED_DESKTOP",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-006",
@@ -83,7 +83,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "SettingsReader.svelte",
     "runtimeRef": "MangaReader.svelte",
     "r5Status": "NOT_IMPLEMENTED_DESKTOP",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-007",
@@ -95,7 +95,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "internal",
     "runtimeRef": "db.rs",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-008",
@@ -107,7 +107,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "internal",
     "runtimeRef": "internal",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-009",
@@ -187,8 +187,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "source_languages",
     "androidFn": "enabledLanguages",
     "defaultValue": "LocaleHelper.getDefaultEnabledLanguages()",
-    "desktopKey": "ext.enabledLangs",
-    "uiRef": "ext.enabledLangs@src/App.svelte",
+    "desktopKey": "ext.enabledLangs.manga",
+    "uiRef": "ext.enabledLangs.manga@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -199,8 +199,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "anime_source_languages",
     "androidFn": "enabledAnimeLanguages",
     "defaultValue": "LocaleHelper.getDefaultEnabledLanguages()",
-    "desktopKey": "ext.enabledLangs",
-    "uiRef": "ext.enabledLangs@src/App.svelte",
+    "desktopKey": "ext.enabledLangs.anime",
+    "uiRef": "ext.enabledLangs.anime@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -211,8 +211,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "novel_source_languages",
     "androidFn": "enabledNovelLanguages",
     "defaultValue": "LocaleHelper.getDefaultEnabledLanguages() - \"all\"",
-    "desktopKey": "ext.enabledLangs",
-    "uiRef": "ext.enabledLangs@src/App.svelte",
+    "desktopKey": "ext.enabledLangs.novel",
+    "uiRef": "ext.enabledLangs.novel@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -295,8 +295,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_content_rating",
     "androidFn": "contentRating",
     "defaultValue": "-1",
-    "desktopKey": "ext.showNsfw",
-    "uiRef": "ext.showNsfw@src/App.svelte",
+    "desktopKey": "ext.contentRating",
+    "uiRef": "ext.contentRating@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -691,8 +691,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_mangasync_username_${tracker.id}",
     "androidFn": "trackUsername",
     "defaultValue": "\"\"",
-    "desktopKey": "tracker_accounts",
-    "uiRef": "tracker_accounts@src/components/SettingsView.svelte",
+    "desktopKey": "tracker_accounts.username",
+    "uiRef": "tracker_accounts.username@src/components/SettingsView.svelte",
     "runtimeRef": "tracker_accounts@src-tauri/src/lib.rs; tracker_accounts@src-tauri/src/db.rs",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -703,8 +703,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_mangasync_displayname_${tracker.id}",
     "androidFn": "trackDisplayUsername",
     "defaultValue": "\"\"",
-    "desktopKey": "tracker_accounts",
-    "uiRef": "tracker_accounts@src/components/SettingsView.svelte",
+    "desktopKey": "tracker_accounts.displayName",
+    "uiRef": "tracker_accounts.displayName@src/components/SettingsView.svelte",
     "runtimeRef": "tracker_accounts@src-tauri/src/lib.rs; tracker_accounts@src-tauri/src/db.rs",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -727,8 +727,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_tracker_auth_expired_${tracker.id}",
     "androidFn": "trackAuthExpired",
     "defaultValue": "false",
-    "desktopKey": "tracker_accounts",
-    "uiRef": "tracker_accounts@src/components/SettingsView.svelte",
+    "desktopKey": "tracker_accounts.authExpired",
+    "uiRef": "tracker_accounts.authExpired@src/components/SettingsView.svelte",
     "runtimeRef": "tracker_accounts@src-tauri/src/lib.rs; tracker_accounts@src-tauri/src/db.rs",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -1735,8 +1735,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "skip_filtered",
     "androidFn": "skipFiltered",
     "defaultValue": "true",
-    "desktopKey": "reader.skipFiltered",
-    "uiRef": "reader.skipFiltered@src/components/settings/SettingsReader.svelte",
+    "desktopKey": "player.skipFiltered",
+    "uiRef": "player.skipFiltered@src/components/settings/SettingsPlayer.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -1747,8 +1747,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "skip_dupe",
     "androidFn": "skipDupe",
     "defaultValue": "false",
-    "desktopKey": "reader.skipDupe",
-    "uiRef": "reader.skipDupe@src/components/settings/SettingsReader.svelte",
+    "desktopKey": "player.skipDupe",
+    "uiRef": "player.skipDupe@src/components/settings/SettingsPlayer.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -2039,7 +2039,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "N/A",
     "runtimeRef": "N/A",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-170",
@@ -2051,7 +2051,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "N/A",
     "runtimeRef": "N/A",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-171",
@@ -2063,7 +2063,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "N/A",
     "runtimeRef": "N/A",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-172",
@@ -3871,8 +3871,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "REMOVE_EXCLUDE_CATEGORIES_PREF_KEY",
     "androidFn": "removeExcludeCategories",
     "defaultValue": "emptySet()",
-    "desktopKey": "downloads.excludeCategories",
-    "uiRef": "downloads.excludeCategories@src/components/settings/SettingsDownloads.svelte",
+    "desktopKey": "downloads.removeExcludeCategories",
+    "uiRef": "downloads.removeExcludeCategories@src/components/settings/SettingsDownloads.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -3907,8 +3907,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "DOWNLOAD_NEW_CATEGORIES_EXCLUDE_PREF_KEY",
     "androidFn": "downloadNewChapterCategoriesExclude",
     "defaultValue": "emptySet()",
-    "desktopKey": "downloads.excludeCategories",
-    "uiRef": "downloads.excludeCategories@src/components/settings/SettingsDownloads.svelte",
+    "desktopKey": "downloads.newExcludeCategories",
+    "uiRef": "downloads.newExcludeCategories@src/components/settings/SettingsDownloads.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -3931,8 +3931,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "download_parallel_source_limit",
     "androidFn": "parallelSourceLimit",
     "defaultValue": "5",
-    "desktopKey": "downloads.parallelWorkers",
-    "uiRef": "downloads.parallelWorkers@src/components/settings/SettingsDownloads.svelte",
+    "desktopKey": "downloads.parallelSourceLimit",
+    "uiRef": "downloads.parallelSourceLimit@src/components/settings/SettingsDownloads.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -3943,8 +3943,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "download_parallel_page_limit",
     "androidFn": "parallelPageLimit",
     "defaultValue": "8",
-    "desktopKey": "downloads.parallelWorkers",
-    "uiRef": "downloads.parallelWorkers@src/components/settings/SettingsDownloads.svelte",
+    "desktopKey": "downloads.parallelPageLimit",
+    "uiRef": "downloads.parallelPageLimit@src/components/settings/SettingsDownloads.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -4015,8 +4015,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_library_columns_portrait_key",
     "androidFn": "portraitColumns",
     "defaultValue": "2",
-    "desktopKey": "library.gridColumns",
-    "uiRef": "library.gridColumns@src/App.svelte; library.gridColumns@src/components/settings/SettingsLibrary.svelte",
+    "desktopKey": "library.gridColumns.compact",
+    "uiRef": "library.gridColumns.compact@src/App.svelte; library.gridColumns.compact@src/components/settings/SettingsLibrary.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -4027,8 +4027,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_library_columns_landscape_key",
     "androidFn": "landscapeColumns",
     "defaultValue": "0",
-    "desktopKey": "library.gridColumns",
-    "uiRef": "library.gridColumns@src/App.svelte; library.gridColumns@src/components/settings/SettingsLibrary.svelte",
+    "desktopKey": "library.gridColumns.wide",
+    "uiRef": "library.gridColumns.wide@src/App.svelte; library.gridColumns.wide@src/components/settings/SettingsLibrary.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -4171,8 +4171,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_filter_library_downloaded_v2",
     "androidFn": "filterDownloaded",
     "defaultValue": "TriState.DISABLED",
-    "desktopKey": "library.filters",
-    "uiRef": "library.filters@src/App.svelte",
+    "desktopKey": "library.filter.downloaded",
+    "uiRef": "library.filter.downloaded@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -4183,8 +4183,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_filter_library_unread_v2",
     "androidFn": "filterUnread",
     "defaultValue": "TriState.DISABLED",
-    "desktopKey": "library.filters",
-    "uiRef": "library.filters@src/App.svelte",
+    "desktopKey": "library.filter.unread",
+    "uiRef": "library.filter.unread@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -4195,8 +4195,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_filter_library_started_v2",
     "androidFn": "filterStarted",
     "defaultValue": "TriState.DISABLED",
-    "desktopKey": "library.filters",
-    "uiRef": "library.filters@src/App.svelte",
+    "desktopKey": "library.filter.started",
+    "uiRef": "library.filter.started@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -4207,8 +4207,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_filter_library_bookmarked_v2",
     "androidFn": "filterBookmarked",
     "defaultValue": "TriState.DISABLED",
-    "desktopKey": "library.filters",
-    "uiRef": "library.filters@src/App.svelte",
+    "desktopKey": "library.filter.bookmarked",
+    "uiRef": "library.filter.bookmarked@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -4243,8 +4243,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_filter_library_tracked_${id}_v2",
     "androidFn": "filterTracking",
     "defaultValue": "TriState.DISABLED",
-    "desktopKey": "library.filters",
-    "uiRef": "library.filters@src/App.svelte",
+    "desktopKey": "library.filter.tracked",
+    "uiRef": "library.filter.tracked@src/App.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -5011,8 +5011,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "translation_${provider.preferenceKey}_model",
     "androidFn": "llmModels",
     "defaultValue": "provider.defaultModel",
-    "desktopKey": "tr.translationEngineModel",
-    "uiRef": "tr.translationEngineModel@src/components/settings/SettingsTranslation.svelte",
+    "desktopKey": "tr.translationProviderModel",
+    "uiRef": "tr.translationProviderModel@src/components/settings/SettingsTranslation.svelte",
     "runtimeRef": "tr.translationEngineModel@crates/core-domain/src/lib.rs",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -5023,8 +5023,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "novel_translation_${provider.preferenceKey}_model",
     "androidFn": "novelLlmModels",
     "defaultValue": "provider.defaultModel",
-    "desktopKey": "tr.novelTranslationEngine",
-    "uiRef": "tr.novelTranslationEngine@src/components/NovelReader.svelte; tr.novelTranslationEngine@src/components/settings/SettingsTranslation.svelte",
+    "desktopKey": "tr.novelTranslationEngineModel",
+    "uiRef": "tr.novelTranslationEngineModel@src/components/settings/SettingsTranslation.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -5243,7 +5243,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "internal",
     "runtimeRef": "internal",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-437",
@@ -5267,7 +5267,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "internal",
     "runtimeRef": "internal",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-439",
@@ -5291,7 +5291,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "internal",
     "runtimeRef": "internal",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-441",
@@ -5303,7 +5303,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "internal",
     "runtimeRef": "internal",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-442",
@@ -5315,7 +5315,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "uiRef": "internal",
     "runtimeRef": "internal",
     "r5Status": "NOT_APPLICABLE_JUSTIFIED",
-    "r6TargetStatus": "NOT_APPLICABLE_JUSTIFIED"
+    "r6TargetStatus": "DESKTOP_READY"
   },
   {
     "id": "PREF-443",
@@ -5372,7 +5372,7 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidFn": "translationFont",
     "defaultValue": "3",
     "desktopKey": "tr.translationFont",
-    "uiRef": "tr.translationFont@src/components/MangaReader.svelte; tr.translationFont@src/components/settings/SettingsTranslation.svelte; tr.translationFont@src/components/MangaReader.svelte",
+    "uiRef": "tr.translationFont@src/components/MangaReader.svelte; tr.translationFont@src/components/settings/SettingsTranslation.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -6211,8 +6211,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "translation_font",
     "androidFn": "invoke",
     "defaultValue": "",
-    "desktopKey": "tr.translationFont",
-    "uiRef": "tr.translationFont@src/components/MangaReader.svelte; tr.translationFont@src/components/settings/SettingsTranslation.svelte; tr.translationFont@src/components/MangaReader.svelte",
+    "desktopKey": "tr.novelTranslationFont",
+    "uiRef": "tr.novelTranslationFont@src/components/NovelReader.svelte; tr.novelTranslationFont@src/components/settings/SettingsTranslation.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -6223,8 +6223,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_webtoon_vertical_navigator",
     "androidFn": "invoke",
     "defaultValue": "",
-    "desktopKey": "reader.verticalNavHeight",
-    "uiRef": "reader.verticalNavHeight@src/components/settings/SettingsReader.svelte",
+    "desktopKey": "reader.webtoonVerticalNav",
+    "uiRef": "reader.webtoonVerticalNav@src/components/settings/SettingsReader.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"
@@ -6235,8 +6235,8 @@ export const PREFS_REGISTRY_520: PrefRegistryEntry[] = [
     "androidKey": "pref_webtoon_vertical_navigator_on_left",
     "androidFn": "invoke",
     "defaultValue": "",
-    "desktopKey": "reader.verticalNavOnLeft",
-    "uiRef": "reader.verticalNavOnLeft@src/components/settings/SettingsReader.svelte",
+    "desktopKey": "reader.webtoonVerticalNavOnLeft",
+    "uiRef": "reader.webtoonVerticalNavOnLeft@src/components/settings/SettingsReader.svelte",
     "runtimeRef": "",
     "r5Status": "PASS_REAL",
     "r6TargetStatus": "PASS_REAL_R5_REVALIDATE"

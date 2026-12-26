@@ -123,7 +123,7 @@ public final class WebViewRpcBridge {
             java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(5000);
-            conn.setReadTimeout(45000);
+            conn.setReadTimeout(15000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             if (RPC_TOKEN != null && !RPC_TOKEN.isEmpty()) {
@@ -177,7 +177,12 @@ public final class WebViewRpcBridge {
             try { client.onPageStarted(view, url, null); } catch (Throwable ignored) {}
         }
         org.json.JSONObject resp = post(req);
-        if (resp == null) return;
+        if (resp == null) {
+            if (client != null) {
+                try { client.onReceivedError(view, -1, "WebView RPC timeout or unavailable", url); } catch (Throwable ignored) {}
+            }
+            return;
+        }
         if (view != null) {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
             if (view.describeJsInterfaces().length() > 0) {
@@ -189,32 +194,7 @@ public final class WebViewRpcBridge {
         String finalUrl = resp.optString("finalUrl", url);
         syncResponseCookies(url, finalUrl, resp);
         // Replay intercepted subresource requests to WebViewClient.shouldInterceptRequest (e.g. animeq m3u8 / mangafire tokens!)
-        org.json.JSONArray intercepted = resp.optJSONArray("requests");
-        if (intercepted != null && client != null) {
-            for (int i = 0; i < intercepted.length(); i++) {
-                org.json.JSONObject r = intercepted.optJSONObject(i);
-                if (r == null) continue;
-                final String rUrl = r.optString("url", "");
-                final String rMethod = r.optString("method", "GET");
-                final boolean rMain = r.optBoolean("mainFrame", false);
-                if (rUrl.isEmpty()) continue;
-                final java.util.Map<String, String> rHeaders = new java.util.HashMap<>();
-                org.json.JSONObject ho = r.optJSONObject("headers");
-                if (ho != null) {
-                    for (String k : ho.keySet()) rHeaders.put(k, ho.optString(k, ""));
-                }
-                WebResourceRequest wr = new WebResourceRequest() {
-                    @Override public android.net.Uri getUrl() { return android.net.Uri.parse(rUrl); }
-                    @Override public boolean isForMainFrame() { return rMain; }
-                    @Override public boolean isRedirect() { return false; }
-                    @Override public boolean hasGesture() { return false; }
-                    @Override public String getMethod() { return rMethod; }
-                    @Override public Map<String, String> getRequestHeaders() { return rHeaders; }
-                };
-                try { client.shouldInterceptRequest(view, wr); } catch (Throwable ignored) {}
-                try { client.shouldInterceptRequest(view, rUrl); } catch (Throwable ignored) {}
-            }
-        }
+        replayInterceptedRequests(view, client, resp.optJSONArray("requests"));
         // Replay console messages to WebChromeClient.onConsoleMessage
         org.json.JSONArray consoleArr = resp.optJSONArray("console");
         if (consoleArr != null && chromeClient != null) {
@@ -240,6 +220,9 @@ public final class WebViewRpcBridge {
         if (client != null) {
             try { client.onPageFinished(view, finalUrl); } catch (Throwable ignored) {}
         }
+        if (view != null && (view.describeJsInterfaces().length() > 0 || client != null)) {
+            startJsCallPoller(view, id, resolveProfileKey(view, profileKey, url));
+        }
     }
 
     public static void loadData(WebView view, WebViewClient client, String id, String baseUrl, String data, String mime, String encoding) {
@@ -262,6 +245,7 @@ public final class WebViewRpcBridge {
         org.json.JSONObject resp = post(req);
         if (resp != null && view != null) {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
+            replayInterceptedRequests(view, client, resp.optJSONArray("requests"));
         }
         if (client != null) {
             try { client.onPageFinished(view, baseUrl != null ? baseUrl : "about:blank"); } catch (Throwable ignored) {}
@@ -328,6 +312,33 @@ public final class WebViewRpcBridge {
         return evalJs(null, id, script);
     }
 
+    private static void replayInterceptedRequests(WebView view, WebViewClient client, org.json.JSONArray intercepted) {
+        if (intercepted == null || client == null) return;
+        for (int i = 0; i < intercepted.length(); i++) {
+            org.json.JSONObject r = intercepted.optJSONObject(i);
+            if (r == null) continue;
+            final String rUrl = r.optString("url", "");
+            final String rMethod = r.optString("method", "GET");
+            final boolean rMain = r.optBoolean("mainFrame", false);
+            if (rUrl.isEmpty()) continue;
+            final java.util.Map<String, String> rHeaders = new java.util.HashMap<>();
+            org.json.JSONObject ho = r.optJSONObject("headers");
+            if (ho != null) {
+                for (String k : ho.keySet()) rHeaders.put(k, ho.optString(k, ""));
+            }
+            WebResourceRequest wr = new WebResourceRequest() {
+                @Override public android.net.Uri getUrl() { return android.net.Uri.parse(rUrl); }
+                @Override public boolean isForMainFrame() { return rMain; }
+                @Override public boolean isRedirect() { return false; }
+                @Override public boolean hasGesture() { return false; }
+                @Override public String getMethod() { return rMethod; }
+                @Override public Map<String, String> getRequestHeaders() { return rHeaders; }
+            };
+            try { client.shouldInterceptRequest(view, wr); } catch (Throwable ignored) {}
+            try { client.shouldInterceptRequest(view, rUrl); } catch (Throwable ignored) {}
+        }
+    }
+
     public static String evalJs(WebView view, String id, String script) {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "eval_js");
@@ -343,6 +354,7 @@ public final class WebViewRpcBridge {
         if (resp == null) return "null";
         if (view != null) {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
+            replayInterceptedRequests(view, view.getClient(), resp.optJSONArray("requests"));
             if (view.describeJsInterfaces().length() > 0) {
                 startJsCallPoller(view, id, pk);
             }
@@ -372,11 +384,17 @@ public final class WebViewRpcBridge {
                     org.json.JSONObject resp = post(req);
                     if (resp == null || resp.has("error")) break;
                     org.json.JSONArray calls = resp.optJSONArray("jsCalls");
-                    if (calls != null && calls.length() > 0) {
+                    org.json.JSONArray reqs = resp.optJSONArray("requests");
+                    boolean hasCalls = calls != null && calls.length() > 0;
+                    boolean hasReqs = reqs != null && reqs.length() > 0;
+                    if (hasCalls) dispatchJsCalls(view, calls);
+                    if (hasReqs) replayInterceptedRequests(view, view.getClient(), reqs);
+                    if (hasCalls || hasReqs) {
                         sawCall = true;
                         quietAfterHit = 0;
-                        dispatchJsCalls(view, calls);
                     } else if (sawCall && ++quietAfterHit >= 3) {
+                        break;
+                    } else if (!sawCall && view.describeJsInterfaces().length() == 0 && ++quietAfterHit >= 8) {
                         break;
                     }
                 }

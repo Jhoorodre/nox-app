@@ -6,6 +6,7 @@ public class ViewGroup extends View {
     public void addView(View child) {}
     public void addView(View child, LayoutParams params) {}
     public void removeView(View view) {}
+    public void removeAllViews() {}
     public void setLayoutParams(LayoutParams params) {}
 
     public static class LayoutParams {

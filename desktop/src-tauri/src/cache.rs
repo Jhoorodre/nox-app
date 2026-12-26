@@ -447,7 +447,11 @@ impl GlobalCacheManager {
             }
             let blob = fetcher().await?;
             if bucket == "covers" {
-                let _ = self.put_cover_with_thumb(key, &blob.mime, &blob.bytes);
+                if blob.bytes.is_empty() || blob.bytes.len() > MAX_ITEM_BYTES {
+                    return Err("Imagem de capa vazia ou excede limite de tamanho".into());
+                }
+                self.put_cover_with_thumb(key, &blob.mime, &blob.bytes)
+                    .map_err(|e| format!("Falha persistindo capa: {e}"))?;
             } else {
                 let _ = self.put_sync(bucket, key, &blob.mime, &blob.bytes);
             }
@@ -627,7 +631,12 @@ pub fn detect_image_mime(bytes: &[u8]) -> &'static str {
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         "image/webp"
     } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        "image/avif"
+        let brand = &bytes[8..12];
+        if brand == b"avif" || brand == b"avis" || brand == b"mif1" || brand == b"msf1" {
+            "image/avif"
+        } else {
+            "application/octet-stream"
+        }
     } else {
         "application/octet-stream"
     }

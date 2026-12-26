@@ -1,3 +1,4 @@
+use crate::telegram_cloud::{compute_file_sha256_streaming, CloudItemDto, CloudQueueJobDto};
 use crate::repo::RepoSource;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -388,7 +389,44 @@ impl AppDb {
             CREATE INDEX IF NOT EXISTS idx_library_type_url ON library_items(content_type, url);
             CREATE INDEX IF NOT EXISTS idx_library_type_lower_title ON library_items(content_type, lower(title));
             CREATE INDEX IF NOT EXISTS idx_history_type_lower_title ON reading_history(content_type, lower(manga_title));
-            CREATE INDEX IF NOT EXISTS idx_work_trackers_work ON work_trackers(work_key);",
+            CREATE INDEX IF NOT EXISTS idx_work_trackers_work ON work_trackers(work_key);
+            CREATE TABLE IF NOT EXISTS telegram_cloud_items (
+                id TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL,
+                work_title TEXT NOT NULL,
+                item_name TEXT NOT NULL,
+                variant TEXT NOT NULL DEFAULT 'ORIGINAL',
+                file_name TEXT NOT NULL,
+                file_ext TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT NOT NULL DEFAULT '',
+                chat_id INTEGER NOT NULL DEFAULT 0,
+                topic_id INTEGER NOT NULL DEFAULT 0,
+                message_id INTEGER NOT NULL DEFAULT 0,
+                file_id INTEGER NOT NULL DEFAULT 0,
+                remote_file_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tg_cloud_items_media ON telegram_cloud_items(media_type, lower(work_title));
+            CREATE TABLE IF NOT EXISTS telegram_cloud_queue (
+                id TEXT PRIMARY KEY,
+                direction TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                work_title TEXT NOT NULL,
+                item_name TEXT NOT NULL,
+                variant TEXT NOT NULL DEFAULT 'ORIGINAL',
+                local_path TEXT NOT NULL DEFAULT '',
+                chat_id INTEGER NOT NULL DEFAULT 0,
+                topic_id INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'QUEUED',
+                progress_bytes INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT NOT NULL DEFAULT '',
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                error_msg TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tg_cloud_queue_status ON telegram_cloud_queue(status, updated_at DESC);",
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
         // Gate legacy ALTER TABLE / full-table UPDATE migrations behind PRAGMA user_version.
@@ -2767,6 +2805,188 @@ pub struct ChapterProgressDto {
     pub duration_sec: f64,
     pub completed: bool,
     pub read_at: String,
+}
+
+impl AppDb {
+    pub fn upsert_tg_cloud_item(&self, item: &CloudItemDto) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO telegram_cloud_items
+             (id, media_type, work_title, item_name, variant, file_name, file_ext, size_bytes, sha256, chat_id, topic_id, message_id, file_id, remote_file_id, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+             ON CONFLICT(id) DO UPDATE SET
+               file_name=excluded.file_name, file_ext=excluded.file_ext, size_bytes=excluded.size_bytes,
+               sha256=excluded.sha256, chat_id=excluded.chat_id, topic_id=excluded.topic_id,
+               message_id=excluded.message_id, file_id=excluded.file_id, remote_file_id=excluded.remote_file_id,
+               created_at=excluded.created_at",
+            params![
+                item.id, item.media_type, item.work_title, item.item_name, item.variant,
+                item.file_name, item.file_ext, item.size_bytes as i64, item.sha256,
+                item.chat_id, item.topic_id, item.message_id, item.file_id,
+                item.remote_file_id, item.created_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_tg_cloud_items(&self, media_type: Option<&str>) -> Result<Vec<CloudItemDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut out = Vec::new();
+        let row_map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CloudItemDto> {
+            Ok(CloudItemDto {
+                id: r.get(0)?,
+                media_type: r.get(1)?,
+                work_title: r.get(2)?,
+                item_name: r.get(3)?,
+                variant: r.get(4)?,
+                file_name: r.get(5)?,
+                file_ext: r.get(6)?,
+                size_bytes: r.get::<_, i64>(7)?.max(0) as u64,
+                sha256: r.get(8)?,
+                chat_id: r.get(9)?,
+                topic_id: r.get(10)?,
+                message_id: r.get(11)?,
+                file_id: r.get(12)?,
+                remote_file_id: r.get(13)?,
+                created_at: r.get(14)?,
+            })
+        };
+        if let Some(mt) = media_type.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("ALL")) {
+            let mut stmt = conn
+                .prepare("SELECT id,media_type,work_title,item_name,variant,file_name,file_ext,size_bytes,sha256,chat_id,topic_id,message_id,file_id,remote_file_id,created_at FROM telegram_cloud_items WHERE upper(media_type)=upper(?1) ORDER BY created_at DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![mt], row_map).map_err(|e| e.to_string())?;
+            for row in rows { out.push(row.map_err(|e| e.to_string())?); }
+        } else {
+            let mut stmt = conn
+                .prepare("SELECT id,media_type,work_title,item_name,variant,file_name,file_ext,size_bytes,sha256,chat_id,topic_id,message_id,file_id,remote_file_id,created_at FROM telegram_cloud_items ORDER BY created_at DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], row_map).map_err(|e| e.to_string())?;
+            for row in rows { out.push(row.map_err(|e| e.to_string())?); }
+        }
+        Ok(out)
+    }
+
+    pub fn has_tg_cloud_duplicate(&self, media_type: &str, work_title: &str, item_name: &str, variant: &str, sha256: &str) -> bool {
+        let Ok(conn) = self.conn.lock() else { return false; };
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM telegram_cloud_items WHERE upper(media_type)=upper(?1) AND lower(work_title)=lower(?2) AND lower(item_name)=lower(?3) AND upper(variant)=upper(?4) AND (?5='' OR lower(sha256)=lower(?5))",
+                params![media_type, work_title, item_name, variant, sha256],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        count > 0
+    }
+
+    pub fn delete_tg_cloud_item(&self, id: &str) -> Result<Option<CloudItemDto>, String> {
+        let items = self.list_tg_cloud_items(None)?;
+        let found = items.into_iter().find(|i| i.id == id);
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM telegram_cloud_items WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(found)
+    }
+
+    pub fn upsert_tg_cloud_job(&self, job: &CloudQueueJobDto) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO telegram_cloud_queue
+             (id, direction, media_type, work_title, item_name, variant, local_path, chat_id, topic_id, status, progress_bytes, total_bytes, sha256, retry_count, error_msg, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+             ON CONFLICT(id) DO UPDATE SET
+               status=excluded.status, progress_bytes=excluded.progress_bytes, total_bytes=excluded.total_bytes,
+               chat_id=excluded.chat_id, topic_id=excluded.topic_id, sha256=excluded.sha256,
+               retry_count=excluded.retry_count, error_msg=excluded.error_msg, updated_at=excluded.updated_at",
+            params![
+                job.id, job.direction, job.media_type, job.work_title, job.item_name, job.variant,
+                job.local_path, job.chat_id, job.topic_id, job.status, job.progress_bytes as i64,
+                job.total_bytes as i64, job.sha256, job.retry_count, job.error_msg, job.updated_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_tg_cloud_queue(&self) -> Result<Vec<CloudQueueJobDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn
+            .prepare("SELECT id,direction,media_type,work_title,item_name,variant,local_path,chat_id,topic_id,status,progress_bytes,total_bytes,sha256,retry_count,error_msg,updated_at FROM telegram_cloud_queue ORDER BY updated_at DESC LIMIT 200")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(CloudQueueJobDto {
+                    id: r.get(0)?,
+                    direction: r.get(1)?,
+                    media_type: r.get(2)?,
+                    work_title: r.get(3)?,
+                    item_name: r.get(4)?,
+                    variant: r.get(5)?,
+                    local_path: r.get(6)?,
+                    chat_id: r.get(7)?,
+                    topic_id: r.get(8)?,
+                    status: r.get(9)?,
+                    progress_bytes: r.get::<_, i64>(10)?.max(0) as u64,
+                    total_bytes: r.get::<_, i64>(11)?.max(0) as u64,
+                    sha256: r.get(12)?,
+                    retry_count: r.get(13)?,
+                    error_msg: r.get(14)?,
+                    updated_at: r.get(15)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row.map_err(|e| e.to_string())?); }
+        Ok(out)
+    }
+
+    pub fn mark_interrupted_tg_jobs_queued(&self) -> usize {
+        let Ok(conn) = self.conn.lock() else { return 0; };
+        conn.execute(
+            "UPDATE telegram_cloud_queue SET status='QUEUED', error_msg='Interrompido ao reiniciar; pronto para retomar.' WHERE status IN ('UPLOADING','RESTORING')",
+            [],
+        )
+        .unwrap_or(0)
+    }
+
+    pub fn export_android_cloud_index_json(&self) -> Result<String, String> {
+        let items = self.list_tg_cloud_items(None)?;
+        let mut grouped: std::collections::BTreeMap<(String, String), crate::telegram_cloud::AndroidCloudManga> = std::collections::BTreeMap::new();
+        for it in items {
+            let key = (it.media_type.clone(), it.work_title.to_lowercase());
+            let entry = grouped.entry(key).or_insert_with(|| crate::telegram_cloud::AndroidCloudManga {
+                title: it.work_title.clone(),
+                description: String::new(),
+                cover_url: String::new(),
+                chapters: Vec::new(),
+                is_novel: it.media_type.eq_ignore_ascii_case("NOVEL"),
+                media_type: it.media_type.clone(),
+            });
+            entry.chapters.push(crate::telegram_cloud::AndroidCloudChapter {
+                name: it.item_name,
+                message_id: it.message_id,
+                file_id: it.file_id,
+                remote_file_id: it.remote_file_id,
+                date: chrono::DateTime::parse_from_rfc3339(&it.created_at)
+                    .map(|d| d.timestamp_millis())
+                    .unwrap_or(0),
+                chat_id: it.chat_id,
+                file_name: it.file_name,
+                file_ext: it.file_ext,
+                file_size_bytes: it.size_bytes,
+                sha256: it.sha256,
+                is_translated: it.variant.eq_ignore_ascii_case("TRANSLATED"),
+                topic_id: it.topic_id,
+            });
+        }
+        let vec: Vec<_> = grouped.into_values().collect();
+        serde_json::to_string_pretty(&vec).map_err(|e| e.to_string())
+    }
+
+    pub fn verify_tg_cloud_local_file_hash(&self, path: &Path) -> Result<(String, u64), String> {
+        compute_file_sha256_streaming(path)
+    }
 }
 
 #[cfg(test)]

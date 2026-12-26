@@ -124,6 +124,10 @@
     'tr.translationEngineMaxOutputTokens': '8192',
     'tr.translationEngineTemperature': '0.3',
     'tr.translationFont': 3,
+    'tr.novelTranslationFont': 3,
+    'tr.translationProviderModel': '',
+    'tr.novelTranslationEngineModel': '',
+    'tr.novelTranslationEngine': 10,
     'tr.balloonContourFitting': true,
     'tr.blendLetteringIntoArt': false,
     'tr.fontPerBalloonType': true,
@@ -641,7 +645,9 @@
     <summary>Modelos, visão computacional e endpoints personalizados</summary>
     <div class="expander-body">
       <div class="expander-grid">
-        <label class="setting-sub">Modelo geral do motor (padrão Android)<input class="nox-input" style="width:100%" value={prefs['tr.translationEngineModel']} onchange={(e) => save('tr.translationEngineModel', (e.currentTarget as HTMLInputElement).value)} /></label>
+        <label class="setting-sub">Modelo geral do motor<input class="nox-input" style="width:100%" value={prefs['tr.translationEngineModel']} onchange={(e) => save('tr.translationEngineModel', (e.currentTarget as HTMLInputElement).value)} /></label>
+        <label class="setting-sub">Modelo específico do provedor de mangá<input class="nox-input" style="width:100%" value={prefs['tr.translationProviderModel']} onchange={(e) => save('tr.translationProviderModel', (e.currentTarget as HTMLInputElement).value)} /></label>
+        <label class="setting-sub">Modelo específico de Light Novel<input class="nox-input" style="width:100%" value={prefs['tr.novelTranslationEngineModel']} onchange={(e) => save('tr.novelTranslationEngineModel', (e.currentTarget as HTMLInputElement).value)} /></label>
         <label class="setting-sub">Modelo OpenAI<input class="nox-input" style="width:100%" value={prefs['tr.openAiModel']} onchange={(e) => save('tr.openAiModel', (e.currentTarget as HTMLInputElement).value)} /></label>
         <label class="setting-sub">Modelo OpenAI Vision<input class="nox-input" style="width:100%" value={prefs['tr.openAiVisionModel']} onchange={(e) => save('tr.openAiVisionModel', (e.currentTarget as HTMLInputElement).value)} /></label>
         <label class="setting-sub">Modelo OpenRouter<input class="nox-input" style="width:100%" value={prefs['tr.openRouterModel']} onchange={(e) => save('tr.openRouterModel', (e.currentTarget as HTMLInputElement).value)} /></label>

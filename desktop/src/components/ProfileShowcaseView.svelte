@@ -348,7 +348,7 @@
 {/if}
 
 <style>
-  .showcase-wrap { max-width: 1120px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; padding-bottom: 110px; }
+  .showcase-wrap { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; padding-bottom: 110px; }
   .showcase-topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   /* Adapted selectively from Yōmotsu v0.24.0 (Apache-2.0): profile effects & rarity glass cards */
   .hero-card { border-radius: 22px; overflow: visible; border: 1px solid var(--glass-border, var(--outline-variant)); background: var(--glass-bg, var(--surface-glass)); background-image: var(--glass-sheen, none); backdrop-filter: blur(var(--glass-blur, 16px)); -webkit-backdrop-filter: blur(var(--glass-blur, 16px)); }

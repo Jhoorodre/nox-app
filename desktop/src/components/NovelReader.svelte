@@ -59,6 +59,7 @@
   let trNovelAutoGlossary = $state(true);
   let trNovelStrictOffline = $state(false);
   let trForceTranslate = $state(false);
+  let trNovelTranslationFont = $state(3);
   let trGlossaryJson = $state('{}');
 
   let translating = $state(false);
@@ -183,6 +184,7 @@
     else if (key === 'tr.novelTranslationAutoGlossary') trNovelAutoGlossary = Boolean(value);
     else if (key === 'tr.novelTranslationStrictOfflineMode') trNovelStrictOffline = Boolean(value);
     else if (key === 'tr.forceTranslate') trForceTranslate = Boolean(value);
+    else if (key === 'tr.novelTranslationFont') trNovelTranslationFont = Math.max(0, Math.min(4, Number(value) || 0));
     else if (key === 'tr.glossaryJson') trGlossaryJson = String(value ?? '{}');
   }
 
@@ -207,6 +209,7 @@
           'tr.novelTranslationAutoGlossary',
           'tr.novelTranslationStrictOfflineMode',
           'tr.forceTranslate',
+          'tr.novelTranslationFont',
           'tr.glossaryJson',
         ];
         for (const k of trKeys) {
@@ -544,7 +547,7 @@
     role="presentation"
   >
     <article
-      class="nr-article font-{fontFamily}"
+      class="nr-article font-{showTranslated ? (trNovelTranslationFont === 1 ? 'sans' : trNovelTranslationFont === 2 ? 'mono' : 'serif') : fontFamily}"
       style={`max-width:${maxWidth}px;font-size:${fontSize}px;line-height:${lineHeight}`}
     >
       {#if loading}

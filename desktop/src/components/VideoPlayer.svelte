@@ -158,6 +158,11 @@
   let prefSwitchOnFailure = $state(true);
   let prefHideControls = $state(true);
   let prefEnablePip = $state(true);
+  let prefPipOnExit = $state(false);
+  let prefPipEpisodeToasts = $state(true);
+  let prefPipReplaceWithPrevious = $state(false);
+  let prefSkipDupe = $state(true);
+  let prefSkipFiltered = $state(true);
   let prefGestureVolBright = $state(false);
   let autoAdvancedForUrl = $state('');
   let autoIntroSkippedForUrl = $state('');
@@ -249,6 +254,11 @@
         if (g('player.switchOnFailure') !== undefined) prefSwitchOnFailure = Boolean(g('player.switchOnFailure'));
         if (g('player.hideControls') !== undefined) prefHideControls = Boolean(g('player.hideControls'));
         if (g('player.enablePip') !== undefined) prefEnablePip = Boolean(g('player.enablePip'));
+        if (g('player.pipOnExit') !== undefined) prefPipOnExit = Boolean(g('player.pipOnExit'));
+        if (g('player.pipEpisodeToasts') !== undefined) prefPipEpisodeToasts = Boolean(g('player.pipEpisodeToasts'));
+        if (g('player.pipReplaceWithPrevious') !== undefined) prefPipReplaceWithPrevious = Boolean(g('player.pipReplaceWithPrevious'));
+        if (g('player.skipDupe') !== undefined) prefSkipDupe = Boolean(g('player.skipDupe'));
+        if (g('player.skipFiltered') !== undefined) prefSkipFiltered = Boolean(g('player.skipFiltered'));
         if (g('player.gestureVolumeBrightness') !== undefined) prefGestureVolBright = Boolean(g('player.gestureVolumeBrightness'));
         if (g('player.autoplayEnabled') !== undefined) prefAutoplayEnabled = Boolean(g('player.autoplayEnabled'));
         if (prefRememberVolume && g('player.lastVolume') !== undefined) {
@@ -541,7 +551,12 @@
                 autoAdvancedForUrl !== activeUrl
               ) {
                 autoAdvancedForUrl = activeUrl;
-                const nextEp = episodes[epIdx - 1];
+                const curNum = episodes[epIdx]?.episodeNumber;
+                let nextIdx = epIdx - 1;
+                if (prefSkipDupe && curNum !== undefined) {
+                  while (nextIdx > 0 && episodes[nextIdx]?.episodeNumber === curNum) nextIdx--;
+                }
+                const nextEp = episodes[nextIdx];
                 if (nextEp) onSelectEpisode?.(nextEp);
               }
             }

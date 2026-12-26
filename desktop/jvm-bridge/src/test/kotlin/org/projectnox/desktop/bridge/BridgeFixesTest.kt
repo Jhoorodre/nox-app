@@ -14,6 +14,8 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.net.URL
@@ -538,5 +540,224 @@ class BridgeFixesTest {
             if (prevTok != null) System.setProperty("nox.wv.rpc.token", prevTok) else System.clearProperty("nox.wv.rpc.token")
             server.stop(0)
         }
+    }
+
+    @Test
+    fun base64MimeAndUrlSafeDecodeCleanly() {
+        val raw = "Project Nox R7 Base64 Check!"
+        val b64 = java.util.Base64.getMimeEncoder(12, "\r\n".toByteArray()).encodeToString(raw.toByteArray(Charsets.UTF_8))
+        val decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        assertEquals(raw, String(decoded, Charsets.UTF_8))
+
+        val urlSafe = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(byteArrayOf(0xfb.toByte(), 0xff.toByte(), 0xfe.toByte()))
+        val urlDecoded = android.util.Base64.decode(urlSafe, android.util.Base64.URL_SAFE)
+        assertEquals(3, urlDecoded.size)
+        assertEquals(0xfb.toByte(), urlDecoded[0])
+    }
+
+    @Test
+    fun bitmapFactoryCanvasAndCompressRoundtripWork() {
+        val top = android.graphics.Bitmap.createBitmap(16, 8, android.graphics.Bitmap.Config.ARGB_8888)
+        top.eraseColor(0xFFFF0000.toInt())
+        val bot = android.graphics.Bitmap.createBitmap(16, 8, android.graphics.Bitmap.Config.ARGB_8888)
+        bot.eraseColor(0xFF0000FF.toInt())
+
+        val topOut = java.io.ByteArrayOutputStream()
+        assertTrue(top.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, topOut))
+        val botOut = java.io.ByteArrayOutputStream()
+        assertTrue(bot.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, botOut))
+
+        val topDec = android.graphics.BitmapFactory.decodeByteArray(topOut.toByteArray(), 0, topOut.size())
+        val botDec = android.graphics.BitmapFactory.decodeByteArray(botOut.toByteArray(), 0, botOut.size())
+        assertNotNull(topDec)
+        assertNotNull(botDec)
+
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val boundsOnly = android.graphics.BitmapFactory.decodeByteArray(topOut.toByteArray(), 0, topOut.size(), opts)
+        assertTrue(boundsOnly == null)
+        assertEquals(16, opts.outWidth)
+        assertEquals(8, opts.outHeight)
+        assertEquals("image/png", opts.outMimeType)
+
+        val merged = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(merged)
+        canvas.drawBitmap(topDec!!, 0f, 0f, null)
+        canvas.drawBitmap(botDec!!, android.graphics.Rect(0, 0, 16, 8), android.graphics.Rect(0, 8, 16, 16), null)
+
+        val webpOut = java.io.ByteArrayOutputStream()
+        assertTrue(merged.compress(android.graphics.Bitmap.CompressFormat.WEBP, 90, webpOut))
+        assertTrue(webpOut.size() > 32, "Merged image compression must output real image bytes")
+
+        val mergedDec = android.graphics.BitmapFactory.decodeByteArray(webpOut.toByteArray(), 0, webpOut.size())
+        assertNotNull(mergedDec)
+        assertEquals(16, mergedDec!!.width)
+        assertEquals(16, mergedDec.height)
+        val pTop = mergedDec.getPixel(4, 4)
+        val pBot = mergedDec.getPixel(4, 12)
+        assertTrue(((pTop ushr 16) and 0xFF) > 200 && (pTop and 0xFF) < 50, "Top half must be red")
+        assertTrue((pBot and 0xFF) > 200 && ((pBot ushr 16) and 0xFF) < 50, "Bottom half must be blue")
+    }
+
+    @Test
+    fun novelRuntimeCheerioEndAndDetachedRemoveAndDayjsWork() {
+        val srv = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        srv.createContext("/chap") { ex ->
+            val html = """
+                <html><body>
+                <div id="synopsis">Line 1<br/>Line 2</div>
+                <div id="content"><div><div></div><p>Real paragraph text inside novel chapter for testing.</p></div></div>
+                </body></html>
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+            ex.sendResponseHeaders(200, html.size.toLong())
+            ex.responseBody.use { it.write(html) }
+        }
+        srv.createContext("/deny") { ex ->
+            val body = "Forbidden".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(403, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        srv.createContext("/head") { ex ->
+            ex.sendResponseHeaders(200, -1)
+            ex.close()
+        }
+        srv.start()
+        val tmpJs = File.createTempFile("nox_novel_r7_", ".js")
+        tmpJs.deleteOnExit()
+        try {
+            val port = srv.address.port
+            val base = "http://127.0.0.1:$port"
+            tmpJs.writeText(
+                """
+                const { load } = require('cheerio');
+                const { fetchApi } = require('@libs/fetch');
+                const dayjs = require('dayjs');
+                module.exports = {
+                  id: 'r7test',
+                  name: 'R7 Test Novel',
+                  site: '$base',
+                  popularNovels: function() {
+                    return fetchApi('$base/chap').then(function(r) { return r.text(); }).then(function(html) {
+                      var $ = load(html);
+                      var syn = $('#synopsis').find('br').replaceWith('\n').end().text().trim();
+                      var d = dayjs('2026-12-26');
+                      var dOk = d.isValid() && d.date() === 26 && d.month() === 11 && d.year() === 2026 && d.subtract(1, 'day').date() === 25;
+                      return fetchApi('$base/head', { method: 'HEAD' }).then(function(headRes) {
+                        return dOk && headRes.ok ? [{ name: syn.replace(/\s+/g, ' '), path: '/chap', cover: '' }] : [];
+                      });
+                    });
+                  },
+                  parseChapter: function() {
+                    return fetchApi('$base/chap').then(function(r) { return r.text(); }).then(function(html) {
+                      var $ = load(html);
+                      var body = $('#content');
+                      body.find('div').each(function(_, el) {
+                        if (!$(el).text().trim()) $(el).remove();
+                      });
+                      return body.html() || '';
+                    });
+                  }
+                };
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+            val pop = NovelRuntime.popular(buildJsonObject {
+                put("jsPath", tmpJs.absolutePath)
+                put("site", base)
+                put("page", 1)
+            })
+            assertEquals("rhino-lnreader-js", pop["runtime"]?.toString()?.trim('"'))
+            val novels = pop["novels"]!!.jsonArray
+            assertEquals(1, novels.size)
+            assertTrue(novels[0].jsonObject["title"]!!.toString().contains("Line 1 Line 2"), "Cheerio .end() must return parent selection")
+
+            val ch = NovelRuntime.chapterContent(buildJsonObject {
+                put("jsPath", tmpJs.absolutePath)
+                put("url", "$base/chap")
+            })
+            assertEquals("rhino-lnreader-js", ch["runtime"]?.toString()?.trim('"'))
+            assertTrue(ch["text"]!!.toString().contains("Real paragraph text"), "Detached remove must not crash Cheerio")
+
+            // 403 preservation test
+            val denyJs = File.createTempFile("nox_novel_403_", ".js")
+            denyJs.deleteOnExit()
+            denyJs.writeText(
+                """
+                var fetchApi = require('@libs/fetch').fetchApi;
+                module.exports = {
+                  id: 'r7deny',
+                  name: 'R7 Deny',
+                  site: '$base',
+                  popularNovels: function() {
+                    return fetchApi('$base/deny').then(function(r) {
+                      if (!r.ok) throw new Error('HTTP ' + r.status + ' denied');
+                      return [];
+                    });
+                  }
+                };
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+            var errMsg = ""
+            try {
+                NovelRuntime.popular(buildJsonObject {
+                    put("jsPath", denyJs.absolutePath)
+                    put("site", base)
+                    put("page", 1)
+                })
+            } catch (e: Throwable) {
+                errMsg = e.message.orEmpty()
+            }
+            assertTrue(errMsg.contains("403"), "HTTP 403 from Rhino must be preserved, got: $errMsg")
+            denyJs.delete()
+        } finally {
+            tmpJs.delete()
+            srv.stop(0)
+        }
+    }
+
+    @Test
+    fun webViewClientNewCallbacksAndGetClientExist() {
+        val prev = System.getProperty("nox.wv.rpc.url")
+        try {
+            System.setProperty("nox.wv.rpc.url", "http://127.0.0.1:1/unused")
+            val ctx = Context(File(System.getProperty("java.io.tmpdir")))
+            val wv = android.webkit.WebView(ctx)
+            val client = android.webkit.WebViewClient()
+            wv.setWebViewClient(client)
+            wv.settings.setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW)
+            val errObj = object : android.webkit.WebResourceError() {
+                override fun getErrorCode(): Int = -1
+                override fun getDescription(): CharSequence = "net err"
+            }
+            client.onReceivedError(wv, null, errObj)
+            client.onReceivedHttpError(wv, null, null)
+            client.onReceivedSslError(wv, android.webkit.SslErrorHandler(), android.net.http.SslError(0, null, "https://example.com"))
+            assertEquals(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW, android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW)
+            wv.resumeTimers()
+            wv.pauseTimers()
+        } finally {
+            if (prev == null) System.clearProperty("nox.wv.rpc.url") else System.setProperty("nox.wv.rpc.url", prev)
+        }
+    }
+
+    @Test
+    fun htmlFromHtmlReturnsSpannedAndStaticLayoutDrawsNonZeroHeight() {
+        val spanned: android.text.Spanned = android.text.Html.fromHtml("<b>Hello</b> world from TextInterceptor", android.text.Html.FROM_HTML_MODE_LEGACY)
+        assertTrue(spanned.toString().contains("Hello"))
+        assertTrue(spanned.toString().contains("TextInterceptor"))
+        val tp = android.text.TextPaint().apply { setTextSize(18f); setColor(0xFF000000.toInt()) }
+        val layout = android.text.StaticLayout.Builder.obtain(spanned, 0, spanned.length, tp, 180)
+            .setAlignment(android.text.Layout.Alignment.ALIGN_NORMAL)
+            .build()
+        assertTrue(layout.height > 0, "StaticLayout height must be > 0, got ${layout.height}")
+        assertTrue(layout.lineCount >= 1)
+        val bmp = android.graphics.Bitmap.createBitmap(layout.width, layout.height, android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(0xFFFFFFFF.toInt())
+        val canvas = android.graphics.Canvas(bmp)
+        layout.draw(canvas)
+        val out = java.io.ByteArrayOutputStream()
+        assertTrue(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
+        assertTrue(out.size() > 64)
     }
 }

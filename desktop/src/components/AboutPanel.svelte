@@ -180,7 +180,7 @@
 <style>
   .about-shell {
     width: 100%;
-    max-width: 720px;
+    max-width: var(--page-reading-max-w);
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -203,13 +203,13 @@
     font-weight: 600;
     padding: 3px 10px;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: var(--surface-high);
     color: var(--accent);
-    border: 1px solid var(--border);
+    border: 1px solid var(--outline-variant);
   }
   .about-drawer {
     padding: 12px 18px 14px;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--outline-variant);
     background: rgba(255, 255, 255, 0.02);
   }
   .about-list {

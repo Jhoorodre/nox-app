@@ -5,5 +5,5 @@ import android.graphics.Paint;
 public class TextPaint extends Paint {
     public TextPaint() { super(); }
     public TextPaint(int flags) { super(flags); }
-    public TextPaint(Paint p) { super(); }
+    public TextPaint(Paint p) { super(p); }
 }

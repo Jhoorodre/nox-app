@@ -67,6 +67,8 @@
     'library.grouping': 'NONE',
     'library.displayMode': 'compact_grid',
     'library.gridColumns': 0,
+    'library.gridColumns.compact': 0,
+    'library.gridColumns.wide': 0,
     'library.sortMode': 'alpha',
     'library.showUnreadBadge': true,
     'library.showDownloadBadge': true,
@@ -300,8 +302,12 @@
       />
     </div>
     <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Colunas da grade</span><span class="pref-sub">{prefs['library.gridColumns'] === 0 ? 'Automático pelo tamanho da janela' : `${prefs['library.gridColumns']} colunas`}</span></div>
-      <input type="range" min="0" max="10" value={prefs['library.gridColumns']} oninput={(e) => save('library.gridColumns', Number((e.currentTarget as HTMLInputElement).value))} />
+      <div class="pref-copy"><span class="pref-title">Colunas (janela compacta &lt; 900 px)</span><span class="pref-sub">{prefs['library.gridColumns.compact'] === 0 ? 'Automático pelo tamanho da janela' : `${prefs['library.gridColumns.compact']} colunas`}</span></div>
+      <input type="range" min="0" max="8" value={prefs['library.gridColumns.compact']} oninput={(e) => save('library.gridColumns.compact', Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Colunas (janela ampla &gt;= 900 px)</span><span class="pref-sub">{prefs['library.gridColumns.wide'] === 0 ? 'Automático pelo tamanho da janela' : `${prefs['library.gridColumns.wide']} colunas`}</span></div>
+      <input type="range" min="0" max="12" value={prefs['library.gridColumns.wide']} oninput={(e) => { const v = Number((e.currentTarget as HTMLInputElement).value); save('library.gridColumns.wide', v); save('library.gridColumns', v); }} />
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Ordenação padrão</span></div>

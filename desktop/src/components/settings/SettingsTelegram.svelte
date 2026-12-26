@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import Icon from '../Icon.svelte';
+  import TelegramCloudManagerModal from '../TelegramCloudManagerModal.svelte';
   import NoxSelect from '../ui/NoxSelect.svelte';
 
   interface Props {
@@ -15,9 +16,16 @@
   let showAdvanced = $state(false);
   let showHelp = $state<'cloud' | 'extension' | null>(null);
   let showAuthModal = $state(false);
+  let showCloudManager = $state(false);
 
   // Cloud preferences
   let cloudEnabled = $state(false);
+  let enableManga = $state(true);
+  let enableAnime = $state(true);
+  let enableNovel = $state(true);
+  let mangaChatId = $state('');
+  let animeChatId = $state('');
+  let novelChatId = $state('');
   let cloudStorageMode = $state('BOT');
   let cloudPersonalChatId = $state('');
   let cloudChatIsForum = $state(false);
@@ -25,6 +33,7 @@
   let cloudVerifiedBotUsername = $state('');
   let cloudSetupVerified = $state(false);
   let uploadMode = $state('ORIGINAL');
+  let novelUploadMode = $state('ORIGINAL');
   let topicMode = $state('MANUAL');
   let deleteLocalSafe = $state(false);
   let autoSyncLocal = $state(false);
@@ -104,6 +113,12 @@
       .then((all) => {
         const g = (k: string) => { try { return all[k] !== undefined ? JSON.parse(all[k]) : undefined; } catch { return undefined; } };
         if (g('tg.cloudEnabled') !== undefined) cloudEnabled = Boolean(g('tg.cloudEnabled'));
+        if (g('tg.enableManga') !== undefined) enableManga = Boolean(g('tg.enableManga'));
+        if (g('tg.enableAnime') !== undefined) enableAnime = Boolean(g('tg.enableAnime'));
+        if (g('tg.enableNovel') !== undefined) enableNovel = Boolean(g('tg.enableNovel'));
+        if (typeof g('tg.mangaChatId') === 'string') mangaChatId = g('tg.mangaChatId');
+        if (typeof g('tg.animeChatId') === 'string') animeChatId = g('tg.animeChatId');
+        if (typeof g('tg.novelChatId') === 'string') novelChatId = g('tg.novelChatId');
         if (typeof g('tg.cloudStorageMode') === 'string') cloudStorageMode = g('tg.cloudStorageMode');
         if (typeof g('tg.cloudPersonalChatId') === 'string') cloudPersonalChatId = g('tg.cloudPersonalChatId');
         if (g('tg.cloudChatIsForum') !== undefined) cloudChatIsForum = Boolean(g('tg.cloudChatIsForum'));
@@ -111,6 +126,7 @@
         if (typeof g('tg.cloudVerifiedBotUsername') === 'string') cloudVerifiedBotUsername = g('tg.cloudVerifiedBotUsername');
         if (g('tg.cloudSetupVerified') !== undefined) cloudSetupVerified = Boolean(g('tg.cloudSetupVerified'));
         if (g('tg.uploadMode') !== undefined) uploadMode = g('tg.uploadMode');
+        if (g('tg.novelUploadMode') !== undefined) novelUploadMode = g('tg.novelUploadMode');
         if (g('tg.topicMode') !== undefined) topicMode = g('tg.topicMode');
         if (g('tg.deleteLocalSafe') !== undefined) deleteLocalSafe = Boolean(g('tg.deleteLocalSafe'));
         if (g('tg.autoSyncLocal') !== undefined) autoSyncLocal = Boolean(g('tg.autoSyncLocal'));
@@ -277,11 +293,23 @@
     <!-- Core Friendly Controls -->
     <div class="more-group-card">
       <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Ativar Telegram Cloud</span><span class="pref-sub">Habilita backup e restauração de capítulos</span></div>
-        <button class="nox-switch" class:on={cloudEnabled} onclick={() => { cloudEnabled = !cloudEnabled; save('tg.cloudEnabled', cloudEnabled); }}></button>
+        <div class="pref-copy"><span class="pref-title">Ativar Telegram Cloud</span><span class="pref-sub">Backup e restauração em arquivo único (sem particionamento)</span></div>
+        <button type="button" aria-label="Ativar Telegram Cloud" class="nox-switch" class:on={cloudEnabled} onclick={() => { cloudEnabled = !cloudEnabled; save('tg.cloudEnabled', cloudEnabled); }}></button>
       </div>
       <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">O que enviar após tradução</span></div>
+        <div class="pref-copy"><span class="pref-title">Mangás</span><span class="pref-sub">Envia capítulos em CBZ preservando OCR e tradução quando ativados</span></div>
+        <button type="button" aria-label="Enviar mangás automaticamente" class="nox-switch" class:on={enableManga} onclick={() => { enableManga = !enableManga; save('tg.enableManga', enableManga); }}></button>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Animes</span><span class="pref-sub">Envia episódios no formato original (MP4, MKV, WebM, M4V, TS) sem recompressão</span></div>
+        <button type="button" aria-label="Enviar animes automaticamente" class="nox-switch" class:on={enableAnime} onclick={() => { enableAnime = !enableAnime; save('tg.enableAnime', enableAnime); }}></button>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Light Novels</span><span class="pref-sub">Preserva EPUB, HTML ou TXT e suporta envio da versão traduzida</span></div>
+        <button type="button" aria-label="Enviar light novels automaticamente" class="nox-switch" class:on={enableNovel} onclick={() => { enableNovel = !enableNovel; save('tg.enableNovel', enableNovel); }}></button>
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Mangás — o que enviar após tradução</span></div>
         <NoxSelect
           value={uploadMode}
           options={[
@@ -294,7 +322,20 @@
         />
       </div>
       <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Organização em tópicos</span></div>
+        <div class="pref-copy"><span class="pref-title">Light Novels — o que enviar após tradução</span></div>
+        <NoxSelect
+          value={novelUploadMode}
+          options={[
+            { value: 'TRANSLATED_WHEN_AUTO', label: 'Traduzido quando automático' },
+            { value: 'TRANSLATED', label: 'Apenas traduzido' },
+            { value: 'ORIGINAL', label: 'Apenas original' },
+            { value: 'BOTH', label: 'Ambos (original e traduzido)' },
+          ]}
+          onchange={(v) => { novelUploadMode = String(v); save('tg.novelUploadMode', novelUploadMode); }}
+        />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Organização em tópicos</span><span class="pref-sub">Separa obras homônimas como [Mangá], [Anime] e [Light Novel]</span></div>
         <NoxSelect
           value={topicMode}
           options={[
@@ -307,11 +348,11 @@
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Apagar arquivo local após backup confirmado</span><span class="pref-sub">Só remove depois de confirmar a integridade e disponibilidade na nuvem</span></div>
-        <button class="nox-switch" class:on={deleteLocalSafe} onclick={() => { deleteLocalSafe = !deleteLocalSafe; save('tg.deleteLocalSafe', deleteLocalSafe); }}></button>
+        <button type="button" aria-label="Apagar arquivo local após backup" class="nox-switch" class:on={deleteLocalSafe} onclick={() => { deleteLocalSafe = !deleteLocalSafe; save('tg.deleteLocalSafe', deleteLocalSafe); }}></button>
       </div>
       <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Gerenciador de obras na nuvem</span><span class="pref-sub">Restaure capítulos, organize tópicos e acompanhe uploads</span></div>
-        <button class="btn btn-tonal btn-sm" onclick={() => onNotify('Gerenciador sincronizado. Conecte um grupo/tópico para enviar ou restaurar obras.', 'info')}>Abrir gerenciador</button>
+        <div class="pref-copy"><span class="pref-title">Gerenciador da nuvem</span><span class="pref-sub">Gerencie mangás, animes e light novels, acompanhe uploads e restaure arquivos</span></div>
+        <button type="button" class="btn btn-tonal btn-sm" onclick={() => (showCloudManager = true)}>Abrir gerenciador</button>
       </div>
     </div>
 
@@ -327,8 +368,20 @@
           <input type="password" class="nox-input" style="max-width:260px" placeholder="Cole o token do seu bot" bind:value={botToken} onblur={() => { if (botToken.trim()) invoke('save_api_secret', { key: 'telegram_bot_token', value: botToken.trim() }).then(() => onNotify('Token do bot salvo com segurança.', 'ok')).catch(() => {}); }} />
         </div>
         <div class="pref-row" style="flex-wrap:wrap;gap:10px">
-          <div class="pref-copy"><span class="pref-title">Grupo / Canal de destino</span></div>
+          <div class="pref-copy"><span class="pref-title">Grupo / Canal padrão</span></div>
           <input class="nox-input" style="max-width:260px" placeholder="ID do grupo (ex.: -100...)" bind:value={chatId} onblur={() => save('tg.chatId', chatId)} />
+        </div>
+        <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+          <div class="pref-copy"><span class="pref-title">Destino específico — Mangás</span><span class="pref-sub">Opcional (vazio usa o grupo padrão)</span></div>
+          <input class="nox-input" style="max-width:260px" placeholder="ID opcional" bind:value={mangaChatId} onblur={() => save('tg.mangaChatId', mangaChatId)} />
+        </div>
+        <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+          <div class="pref-copy"><span class="pref-title">Destino específico — Animes</span><span class="pref-sub">Opcional (vazio usa o grupo padrão)</span></div>
+          <input class="nox-input" style="max-width:260px" placeholder="ID opcional" bind:value={animeChatId} onblur={() => save('tg.animeChatId', animeChatId)} />
+        </div>
+        <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+          <div class="pref-copy"><span class="pref-title">Destino específico — Light Novels</span><span class="pref-sub">Opcional (vazio usa o grupo padrão)</span></div>
+          <input class="nox-input" style="max-width:260px" placeholder="ID opcional" bind:value={novelChatId} onblur={() => save('tg.novelChatId', novelChatId)} />
         </div>
         <div class="pref-row" style="flex-wrap:wrap;gap:10px">
           <div class="pref-copy"><span class="pref-title">Modo de armazenamento</span></div>
@@ -492,6 +545,10 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if showCloudManager}
+  <TelegramCloudManagerModal onClose={() => (showCloudManager = false)} {onNotify} />
 {/if}
 
 <style>

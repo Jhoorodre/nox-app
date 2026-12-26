@@ -588,7 +588,7 @@
 <style>
   .sync-shell {
     width: 100%;
-    max-width: 820px;
+    max-width: var(--page-reading-max-w);
     margin: 0 auto;
     padding-bottom: 132px;
     display: flex;
