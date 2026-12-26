@@ -31,6 +31,15 @@ import java.security.MessageDigest
  */
 class R7MultimediaCloudE2EAndroidTest {
 
+    private data class StrictRestoreTarget(
+        val mediaType: String,
+        val workTitle: String,
+        val fileName: String,
+        val expectedSize: Long,
+        val expectedSha: String,
+        val isReal: Boolean,
+    )
+
     @Test
     fun runR7MultimediaCloudE2E(): Unit = runBlocking {
         val args = InstrumentationRegistry.getArguments()
@@ -208,47 +217,49 @@ class R7MultimediaCloudE2EAndroidTest {
             }
             cloudManager.saveCloudIndex(merged, syncRemote = false)
 
-            // Cross-restore Linux items (Manga, Novel, Anime) and verify SHA-256!
+            // Cross-restore Linux items (Manga, Novel, Anime) strictly by fileName and verify size + SHA-256!
             val restoreTargets = listOf(
-                Triple("MANGA", "Cap 01", "R7_Manga_Original_Cap01.cbz"),
-                Triple("NOVEL", "Cap 01", "R7_Novel_Original_Cap01.html"),
-                Triple("ANIME", "Ep 01", "R7_Anime_Ep01.mp4"),
+                Triple("MANGA", "Nox Homonimo R7", "R7_Manga_Original_Cap01.cbz"),
+                Triple("NOVEL", "Nox Homonimo R7", "R7_Novel_Original_Cap01.html"),
+                Triple("ANIME", "Nox Homonimo R7", "R7_Anime_Ep01.mp4"),
             )
             val tmpRestoreDir = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "r7_tg_restored").apply { mkdirs() }
-            for ((mt, epName, expectedFn) in restoreTargets) {
+            for ((mt, workTitle, expectedFn) in restoreTargets) {
                 val cm = cloudManager.getCloudIndex().firstOrNull {
-                    it.title.equals("Nox Homonimo R7", true) && it.mediaType.equals(mt, true)
+                    it.title.equals(workTitle, true) && it.mediaType.equals(mt, true)
                 }
-                val ch = cm?.chapters?.firstOrNull { it.fileName == expectedFn || it.name == epName }
+                val ch = cm?.chapters?.firstOrNull { it.fileName.equals(expectedFn, ignoreCase = true) }
                 assertTrue("Missing Linux item in Android index: $mt / $expectedFn", ch != null)
-                val target = File(tmpRestoreDir, expectedFn)
+                val target = File(tmpRestoreDir, ch!!.fileName)
                 val t0r = System.currentTimeMillis()
-                val ok = when (mt) {
-                    "ANIME" -> cloudManager.restoreAnimeEpisode("Nox Homonimo R7", ch!!.name, target)
-                    "NOVEL" -> cloudManager.restoreNovelChapter("Nox Homonimo R7", ch!!.name, target)
-                    else -> {
-                        var p = extManager.downloadFileForCloud(ch!!.fileId, ch.remoteFileId)
-                        if (p == null && ch.messageId > 0L) {
-                            val pair = extManager.getMessageDocumentForCloud(ch.chatId.takeIf { it != 0L } ?: chatId, ch.messageId)
-                            if (pair != null) p = extManager.downloadFileForCloud(pair.first, pair.second)
-                        }
-                        if (p != null && p.isFile) {
-                            p.copyTo(target, overwrite = true)
-                            true
-                        } else false
+                val sameNameCount = cm.chapters.count { it.name.equals(ch.name, ignoreCase = true) }
+                val ok = if (sameNameCount > 1 || mt == "MANGA") {
+                    restoreExactChapterViaTdlib(extManager, chatId, ch, target)
+                } else {
+                    when (mt) {
+                        "ANIME" -> cloudManager.restoreAnimeEpisode(workTitle, ch.name, target)
+                        "NOVEL" -> cloudManager.restoreNovelChapter(workTitle, ch.name, target)
+                        else -> restoreExactChapterViaTdlib(extManager, chatId, ch, target)
                     }
                 }
+                val actualSize = if (target.isFile) target.length() else 0L
                 val actualSha = if (target.isFile) sha256(target) else ""
-                val shaOk = ch!!.sha256.isNotBlank() && actualSha.equals(ch.sha256, ignoreCase = true)
+                val sizeOk = ch.fileSizeBytes <= 0L || actualSize == ch.fileSizeBytes
+                val shaOk = ch.sha256.isNotBlank() && actualSha.equals(ch.sha256, ignoreCase = true)
                 restoresArr.put(JSONObject().apply {
                     put("media_type", mt)
-                    put("file_name", expectedFn)
-                    put("ok", ok && shaOk)
+                    put("work_title", workTitle)
+                    put("file_name", ch.fileName)
+                    put("variant", if (ch.isTranslated) "TRANSLATED" else "ORIGINAL")
+                    put("ok", ok && sizeOk && shaOk)
+                    put("size_match", sizeOk)
                     put("sha_match", shaOk)
-                    put("size_bytes", if (target.isFile) target.length() else 0L)
+                    put("expected_size_bytes", ch.fileSizeBytes)
+                    put("size_bytes", actualSize)
+                    put("sha256", actualSha)
                     put("elapsed_sec", (System.currentTimeMillis() - t0r) / 1000.0)
                 })
-                assertTrue("Cross-restore failed for $expectedFn (ok=$ok shaOk=$shaOk)", ok && shaOk)
+                assertTrue("Cross-restore failed for ${ch.fileName} (ok=$ok sizeOk=$sizeOk shaOk=$shaOk)", ok && sizeOk && shaOk)
             }
 
             // Export merged index JSON for Win11 & Linux cross-restore!
@@ -290,6 +301,194 @@ class R7MultimediaCloudE2EAndroidTest {
         outFile.writeText(result.toString(2), Charsets.UTF_8)
         Log.i("R7TgE2E", "ANDROID_TG_E2E_DONE uploads=${uploadsArr.length()} restores=${restoresArr.length()}")
         assertEquals(3, uploadsArr.length())
+    }
+
+    @Test
+    fun verifyStrictOriginalAndRealCrossRestores(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        val chatIdStr = args.getString("chat_id").orEmpty().trim()
+        val sharedIdxFile = File(args.getString("shared_index") ?: "/data/local/tmp/r7_tg_shared_index.json")
+        val realJsonFile = File(args.getString("real_content_json") ?: "/data/local/tmp/tg_real_content_e2e.json")
+        val outFile = File(args.getString("out_json") ?: "/sdcard/Download/tg_e2e_android_strict_restores.json")
+        val chatId = chatIdStr.toLongOrNull() ?: error("Missing valid chat_id instrumentation arg")
+        assertTrue("Missing shared_index: ${sharedIdxFile.absolutePath}", sharedIdxFile.isFile)
+
+        val extManager = Injekt.get<TelegramExtensionManager>()
+        val cloudManager = Injekt.get<TelegramCloudManager>()
+        val prefs = Injekt.get<TelegramPreferences>()
+
+        prefs.enableTelegramCloud.set(true)
+        prefs.cloudEnableManga.set(true)
+        prefs.cloudEnableAnime.set(true)
+        prefs.cloudEnableNovel.set(true)
+        prefs.chatId.set(chatIdStr)
+        prefs.cloudMangaChatId.set(chatIdStr)
+        prefs.cloudAnimeChatId.set(chatIdStr)
+        prefs.cloudNovelChatId.set(chatIdStr)
+        prefs.cloudChatIsForum.set(true)
+        prefs.cloudTopicOrganizeMode.set(TelegramTopicOrganizeMode.AUTO_BY_WORK.name)
+        prefs.deleteLocalAfterUpload.set(false)
+
+        val ready = extManager.ensureReadyIfSessionExists()
+        assertTrue("TDLib user session failed to authenticate", ready)
+
+        // Import merged shared index (synthetic + real works) with zero re-uploads
+        val arr = JSONArray(sharedIdxFile.readText(Charsets.UTF_8))
+        val merged = mutableListOf<CloudManga>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val title = obj.optString("title")
+            val mType = obj.optString("mediaType", if (obj.optBoolean("isNovel")) "NOVEL" else "MANGA")
+            val isNov = obj.optBoolean("isNovel", mType == "NOVEL")
+            val chsArr = obj.optJSONArray("chapters") ?: JSONArray()
+            val chapters = mutableListOf<CloudChapter>()
+            for (j in 0 until chsArr.length()) {
+                val c = chsArr.getJSONObject(j)
+                chapters += CloudChapter(
+                    name = c.optString("name"),
+                    messageId = c.optLong("messageId"),
+                    fileId = c.optInt("fileId"),
+                    remoteFileId = c.optString("remoteFileId"),
+                    date = c.optLong("date"),
+                    chatId = c.optLong("chatId", chatId),
+                    fileName = c.optString("fileName"),
+                    fileExt = c.optString("fileExt"),
+                    fileSizeBytes = c.optLong("fileSizeBytes"),
+                    sha256 = c.optString("sha256"),
+                    isTranslated = c.optBoolean("isTranslated"),
+                    topicId = c.optLong("topicId"),
+                )
+            }
+            merged += CloudManga(
+                title = title,
+                description = obj.optString("description"),
+                coverUrl = obj.optString("coverUrl"),
+                chapters = chapters,
+                isNovel = isNov,
+                mediaType = mType,
+            )
+        }
+        cloudManager.saveCloudIndex(merged, syncRemote = false)
+
+        // Build strict restore target list: 3 exact Originals + optional 3 REAL works
+        val targets = mutableListOf(
+            StrictRestoreTarget("MANGA", "Nox Homonimo R7", "R7_Manga_Original_Cap01.cbz", 16252L, "3380160a557daa015bd8ff6942c3e668fa1abe465ae0e51aaaf32c6a3694c2a9", false),
+            StrictRestoreTarget("NOVEL", "Nox Homonimo R7", "R7_Novel_Original_Cap01.html", 257L, "39f8e9b9fddcb9c92f2896f1db3d5a3b919c87d933507b7a95c3c06256b871b9", false),
+            StrictRestoreTarget("ANIME", "Nox Homonimo R7", "R7_Anime_Ep01.mp4", 124401L, "033e54dd60a80c3f705c41d14bd754f66fa8f10643f373662cec7dabd3b0b96b", false),
+        )
+        if (realJsonFile.isFile) {
+            val realObj = JSONObject(realJsonFile.readText(Charsets.UTF_8))
+            val rUps = realObj.optJSONArray("uploads") ?: JSONArray()
+            for (i in 0 until rUps.length()) {
+                val u = rUps.getJSONObject(i)
+                targets += StrictRestoreTarget(
+                    mediaType = u.getString("media_type"),
+                    workTitle = u.getString("work_title"),
+                    fileName = u.getString("file_name"),
+                    expectedSize = u.getLong("size_bytes"),
+                    expectedSha = u.getString("sha256"),
+                    isReal = true,
+                )
+            }
+        }
+
+        val tmpRestoreDir = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "r7_tg_strict_restored").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val restoresArr = JSONArray()
+        for (tgt in targets) {
+            val cm = cloudManager.getCloudIndex().firstOrNull {
+                it.title.equals(tgt.workTitle, ignoreCase = true) && it.mediaType.equals(tgt.mediaType, ignoreCase = true)
+            }
+            val ch = cm?.chapters?.firstOrNull { it.fileName.equals(tgt.fileName, ignoreCase = true) }
+            assertTrue("Missing index entry for ${tgt.mediaType} / ${tgt.workTitle} / ${tgt.fileName}", ch != null)
+            val safeOut = File(tmpRestoreDir, "r_${restoresArr.length()}_${ch!!.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+            val t0r = System.currentTimeMillis()
+            val sameNameCount = cm.chapters.count { it.name.equals(ch.name, ignoreCase = true) }
+            val method: String
+            val ok = if (sameNameCount > 1 || tgt.mediaType == "MANGA") {
+                method = "tdlib_exact_entry"
+                restoreExactChapterViaTdlib(extManager, chatId, ch, safeOut)
+            } else {
+                when (tgt.mediaType) {
+                    "ANIME" -> {
+                        method = "restoreAnimeEpisode"
+                        cloudManager.restoreAnimeEpisode(tgt.workTitle, ch.name, safeOut)
+                    }
+                    "NOVEL" -> {
+                        method = "restoreNovelChapter"
+                        cloudManager.restoreNovelChapter(tgt.workTitle, ch.name, safeOut)
+                    }
+                    else -> {
+                        method = "tdlib_exact_entry"
+                        restoreExactChapterViaTdlib(extManager, chatId, ch, safeOut)
+                    }
+                }
+            }
+            val actualSize = if (safeOut.isFile) safeOut.length() else 0L
+            val actualSha = if (safeOut.isFile) sha256(safeOut) else ""
+            val sizeOk = actualSize == tgt.expectedSize
+            val shaOk = actualSha.equals(tgt.expectedSha, ignoreCase = true)
+            restoresArr.put(JSONObject().apply {
+                put("media_type", tgt.mediaType)
+                put("work_title", tgt.workTitle)
+                put("file_name", ch.fileName)
+                put("variant", if (ch.isTranslated) "TRANSLATED" else "ORIGINAL")
+                put("is_real_work", tgt.isReal)
+                put("method", method)
+                put("topic_id", ch.topicId)
+                put("message_id", ch.messageId)
+                put("ok", ok && sizeOk && shaOk)
+                put("size_match", sizeOk)
+                put("sha_match", shaOk)
+                put("expected_size_bytes", tgt.expectedSize)
+                put("size_bytes", actualSize)
+                put("expected_sha256", tgt.expectedSha)
+                put("sha256", actualSha)
+                put("elapsed_sec", (System.currentTimeMillis() - t0r) / 1000.0)
+            })
+            safeOut.delete()
+            assertTrue(
+                "Strict cross-restore failed for ${tgt.fileName} (ok=$ok size=$actualSize/${tgt.expectedSize} shaOk=$shaOk)",
+                ok && sizeOk && shaOk,
+            )
+        }
+        tmpRestoreDir.deleteRecursively()
+
+        val result = JSONObject().apply {
+            put("platform", "android_api36_strict")
+            put("chat_id_suffix", chatIdStr.takeLast(4))
+            put("tdlib_ready", ready)
+            put("reuploads", 0)
+            put("restores", restoresArr)
+            put("all_ok", restoresArr.length() == targets.size)
+        }
+        outFile.parentFile?.mkdirs()
+        outFile.writeText(result.toString(2), Charsets.UTF_8)
+        Log.i("R7TgE2E", "ANDROID_STRICT_RESTORES_DONE count=${restoresArr.length()}")
+        assertEquals(targets.size, restoresArr.length())
+    }
+
+    private suspend fun restoreExactChapterViaTdlib(
+        extManager: TelegramExtensionManager,
+        fallbackChatId: Long,
+        ch: CloudChapter,
+        target: File,
+    ): Boolean {
+        val effChat = ch.chatId.takeIf { it != 0L } ?: fallbackChatId
+        var p = extManager.downloadFileForCloud(ch.fileId, ch.remoteFileId)
+        if (p == null && ch.messageId > 0L) {
+            val pair = extManager.getMessageDocumentForCloud(effChat, ch.messageId)
+            if (pair != null) p = extManager.downloadFileForCloud(pair.first, pair.second)
+        }
+        return if (p != null && p.isFile) {
+            target.parentFile?.mkdirs()
+            p.copyTo(target, overwrite = true)
+            true
+        } else {
+            false
+        }
     }
 
     private suspend fun waitForIndexEntry(
