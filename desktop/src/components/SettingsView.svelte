@@ -31,6 +31,7 @@
   import SettingsData from './settings/SettingsData.svelte';
 
   let showSyncHelp = $state(false);
+  let diagExpanded = $state(false);
 
   interface Props {
     t: Record<string, string>;
@@ -255,9 +256,9 @@
   // Exact Android SettingsMainScreen.kt order with Perfil e Vitrine at position 3
   const CATEGORIES: Array<{ id: SettingsCategory | 'profile'; icon: string; title: string; subtitle: string }> = [
     { id: 'appearance', icon: 'palette', title: 'Aparência', subtitle: 'Tema AMOLED, layout, escala, barra e visibilidade' },
-    { id: 'performance', icon: 'stats', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
+    { id: 'performance', icon: 'speed', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
     { id: 'profile', icon: 'user', title: 'Perfil e Vitrine', subtitle: 'Nível, XP, sequência diária, estatísticas e 116 conquistas' },
-    { id: 'library', icon: 'library', title: 'Biblioteca', subtitle: 'Duplicatas, categorias e atualização' },
+    { id: 'library', icon: 'books', title: 'Biblioteca', subtitle: 'Duplicatas, categorias e atualização' },
     { id: 'reader', icon: 'manga', title: 'Leitor', subtitle: 'Modos de leitura, direção e ajuste de página' },
     { id: 'player', icon: 'play', title: 'Player', subtitle: 'Preferências de vídeo, legendas, áudio e atalhos' },
     { id: 'downloads', icon: 'download', title: 'Downloads', subtitle: 'Formato CBZ, filas e organização de arquivos' },
@@ -306,7 +307,7 @@
     <div class="more-group-card settings-list-card">
       {#each filteredCategories as item (item.id)}
         <button class="pref-row" onclick={() => item.id === 'profile' ? onOpenProfile?.() : onCategoryChange(item.id)}>
-          <span class="pref-icon"><Icon name={item.icon === 'user' ? 'stats' : item.icon} size={22} /></span>
+          <span class="pref-icon"><Icon name={item.icon as any} size={22} /></span>
           <span class="pref-copy">
             <span class="pref-title">{item.title}</span>
             <span class="pref-sub">{item.subtitle}</span>
@@ -491,9 +492,22 @@
           </div>
         </div>
         <div class="pref-divider"></div>
-        <details class="diag-details">
-          <summary style="cursor:pointer;font-weight:650;color:var(--text-muted)">Diagnóstico avançado</summary>
-          <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
+        <button
+          type="button"
+          class="pref-row"
+          aria-expanded={diagExpanded}
+          onclick={() => (diagExpanded = !diagExpanded)}
+          style="padding-left:4px;padding-right:4px"
+        >
+          <span class="pref-icon"><Icon name="info" size={20} /></span>
+          <span class="pref-copy">
+            <span class="pref-title">Diagnóstico avançado</span>
+            <span class="pref-sub">Sandbox, Keiyoushi Runtime, DNS/rede e atualização por manifesto</span>
+          </span>
+          <Icon name={diagExpanded ? 'arrowUp' : 'arrowDown'} size={20} />
+        </button>
+        {#if diagExpanded}
+          <div style="display:flex;flex-direction:column;gap:12px;margin-top:8px">
             <div class="setting-sub">
               Isolamento de extensões: {bridgeInfo?.sandboxAvailable ? 'Ativo' : 'Indisponível'} •
               Processos ativos: {bridgeInfo?.activeWorkers?.length ?? 0} •
@@ -555,7 +569,7 @@
               {/if}
             </div>
           </div>
-        </details>
+        {/if}
       </div>
 
     {:else if category === 'about'}

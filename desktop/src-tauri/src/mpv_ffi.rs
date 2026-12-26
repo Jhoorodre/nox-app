@@ -32,10 +32,28 @@ const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
 const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 const MPV_RENDER_PARAM_SW_SIZE: c_int = 17;
 const MPV_RENDER_PARAM_SW_FORMAT: c_int = 18;
 const MPV_RENDER_PARAM_SW_STRIDE: c_int = 19;
 const MPV_RENDER_PARAM_SW_POINTER: c_int = 20;
+
+#[repr(C)]
+struct MpvOpenGlInitParams {
+    get_proc_address: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void>,
+    get_proc_address_ctx: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvOpenGlFbo {
+    fbo: c_int,
+    w: c_int,
+    h: c_int,
+    internal_format: c_int,
+}
 
 const DEFAULT_FRAME_W: usize = 1280;
 const DEFAULT_FRAME_H: usize = 720;
@@ -174,35 +192,441 @@ pub struct FrameBuffer {
 struct MpvRuntime {
     _lib: Library,
     ctx: *mut MpvHandle,
-    render_ctx: *mut MpvRenderContext,
     fn_terminate: FnTerminateDestroy,
-    fn_render_free: FnRenderFree,
     fn_command: FnCommand,
     fn_get_prop: FnGetProperty,
     fn_set_prop_str: FnSetPropertyString,
     fn_free: FnFree,
-    fn_render: FnRender,
+    render_stop: Arc<AtomicBool>,
+    render_wake: Arc<(Mutex<()>, std::sync::Condvar)>,
+    render_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     title: Mutex<String>,
-    playing: AtomicBool,
+    playing: Arc<AtomicBool>,
+    render_api: String,
 }
 
 unsafe impl Send for MpvRuntime {}
-// Safe because `fn_render` operates solely on `render_ctx` on the single render thread,
-// control calls (`fn_command`/`fn_get_prop`/`fn_set_prop_str`) run serialized under `runtime`
-// mutex (and libmpv documents concurrent render + command thread-safety), and `Drop` runs
-// only after the last `Arc<MpvRuntime>` is released (post-render completion).
+// Safe because `mpv_render_context` is created, rendered, and freed exclusively on the
+// dedicated persistent render thread owned by `MpvRuntime`, control calls run serialized
+// under `runtime` mutex, and `Drop` joins the render thread strictly before calling
+// `mpv_terminate_destroy(ctx)` and dropping `_lib`.
 unsafe impl Sync for MpvRuntime {}
 
 impl Drop for MpvRuntime {
     fn drop(&mut self) {
-        unsafe {
-            if !self.render_ctx.is_null() {
-                (self.fn_render_free)(self.render_ctx);
-                self.render_ctx = std::ptr::null_mut();
+        self.render_stop.store(true, Ordering::SeqCst);
+        self.playing.store(false, Ordering::SeqCst);
+        self.render_wake.1.notify_all();
+        if let Ok(mut g) = self.render_thread.lock() {
+            if let Some(h) = g.take() {
+                let _ = h.join();
             }
+        }
+        unsafe {
             if !self.ctx.is_null() {
                 (self.fn_terminate)(self.ctx);
                 self.ctx = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct GlProcLookup {
+    egl_get_proc: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    gl_lib: Library,
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn egl_get_proc_cb(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    if ctx.is_null() || name.is_null() {
+        return std::ptr::null_mut();
+    }
+    let lookup = &*(ctx as *const GlProcLookup);
+    let p = (lookup.egl_get_proc)(name);
+    if !p.is_null() {
+        return p;
+    }
+    let b: &[u8] = CStr::from_ptr(name).to_bytes_with_nul();
+    if let Ok(sym) = lookup.gl_lib.get::<*mut c_void>(b) {
+        return *sym;
+    }
+    std::ptr::null_mut()
+}
+
+#[cfg(target_os = "linux")]
+struct EglOffscreenGl {
+    _egl_lib: Library,
+    gl_lookup: Box<GlProcLookup>,
+    display: *mut c_void,
+    surface: *mut c_void,
+    context: *mut c_void,
+    fbo: u32,
+    tex: u32,
+    tex_w: usize,
+    tex_h: usize,
+    fn_make_current: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32,
+    fn_destroy_context: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32,
+    fn_destroy_surface: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32,
+    fn_terminate: unsafe extern "C" fn(*mut c_void) -> u32,
+    gl_gen_framebuffers: unsafe extern "C" fn(c_int, *mut u32),
+    gl_bind_framebuffer: unsafe extern "C" fn(u32, u32),
+    gl_delete_framebuffers: unsafe extern "C" fn(c_int, *const u32),
+    gl_gen_textures: unsafe extern "C" fn(c_int, *mut u32),
+    gl_bind_texture: unsafe extern "C" fn(u32, u32),
+    gl_delete_textures: unsafe extern "C" fn(c_int, *const u32),
+    gl_tex_param_i: unsafe extern "C" fn(u32, u32, c_int),
+    gl_tex_image_2d: unsafe extern "C" fn(u32, c_int, c_int, c_int, c_int, c_int, u32, u32, *const c_void),
+    gl_framebuffer_texture_2d: unsafe extern "C" fn(u32, u32, u32, u32, c_int),
+    gl_check_fb_status: unsafe extern "C" fn(u32) -> u32,
+    gl_pixel_store_i: unsafe extern "C" fn(u32, c_int),
+    gl_read_pixels: unsafe extern "C" fn(c_int, c_int, c_int, c_int, u32, u32, *mut c_void),
+    gl_finish: unsafe extern "C" fn(),
+}
+
+#[cfg(target_os = "linux")]
+impl EglOffscreenGl {
+    unsafe fn load_sym(lookup: &GlProcLookup, name: &[u8]) -> Result<*mut c_void, String> {
+        let p = (lookup.egl_get_proc)(name.as_ptr() as *const c_char);
+        if !p.is_null() {
+            return Ok(p);
+        }
+        if let Ok(sym) = lookup.gl_lib.get::<*mut c_void>(name) {
+            let raw: *mut c_void = *sym;
+            if !raw.is_null() {
+                return Ok(raw);
+            }
+        }
+        Err(format!(
+            "GL symbol missing: {}",
+            String::from_utf8_lossy(name).trim_end_matches('\0')
+        ))
+    }
+
+    unsafe fn try_new(init_w: usize, init_h: usize) -> Result<Self, String> {
+        const EGL_PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
+        const EGL_OPENGL_API: u32 = 0x30A2;
+        const EGL_OPENGL_ES_API: u32 = 0x30A0;
+        const EGL_SURFACE_TYPE: c_int = 0x3033;
+        const EGL_PBUFFER_BIT: c_int = 0x0001;
+        const EGL_RENDERABLE_TYPE: c_int = 0x3040;
+        const EGL_OPENGL_BIT: c_int = 0x0008;
+        const EGL_OPENGL_ES3_BIT: c_int = 0x0040;
+        const EGL_RED_SIZE: c_int = 0x3024;
+        const EGL_GREEN_SIZE: c_int = 0x3023;
+        const EGL_BLUE_SIZE: c_int = 0x3022;
+        const EGL_ALPHA_SIZE: c_int = 0x3021;
+        const EGL_WIDTH: c_int = 0x3057;
+        const EGL_HEIGHT: c_int = 0x3056;
+        const EGL_NONE: c_int = 0x3038;
+        const EGL_CONTEXT_MAJOR_VERSION: c_int = 0x3098;
+        const EGL_CONTEXT_MINOR_VERSION: c_int = 0x30FB;
+        const EGL_CONTEXT_OPENGL_PROFILE_MASK: c_int = 0x30FD;
+        const EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT: c_int = 0x00000001;
+
+        let egl_lib = Library::new("libEGL.so.1").map_err(|e| format!("libEGL.so.1: {e}"))?;
+        let fn_get_display: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
+            *egl_lib.get(b"eglGetDisplay\0").map_err(|e| e.to_string())?;
+        let fn_initialize: unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> u32 =
+            *egl_lib.get(b"eglInitialize\0").map_err(|e| e.to_string())?;
+        let fn_bind_api: unsafe extern "C" fn(u32) -> u32 =
+            *egl_lib.get(b"eglBindAPI\0").map_err(|e| e.to_string())?;
+        let fn_choose_config: unsafe extern "C" fn(*mut c_void, *const c_int, *mut *mut c_void, c_int, *mut c_int) -> u32 =
+            *egl_lib.get(b"eglChooseConfig\0").map_err(|e| e.to_string())?;
+        let fn_create_pbuffer: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_int) -> *mut c_void =
+            *egl_lib.get(b"eglCreatePbufferSurface\0").map_err(|e| e.to_string())?;
+        let fn_create_context: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const c_int) -> *mut c_void =
+            *egl_lib.get(b"eglCreateContext\0").map_err(|e| e.to_string())?;
+        let fn_make_current: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32 =
+            *egl_lib.get(b"eglMakeCurrent\0").map_err(|e| e.to_string())?;
+        let fn_get_proc: unsafe extern "C" fn(*const c_char) -> *mut c_void =
+            *egl_lib.get(b"eglGetProcAddress\0").map_err(|e| e.to_string())?;
+        let fn_destroy_context: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32 =
+            *egl_lib.get(b"eglDestroyContext\0").map_err(|e| e.to_string())?;
+        let fn_destroy_surface: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32 =
+            *egl_lib.get(b"eglDestroySurface\0").map_err(|e| e.to_string())?;
+        let fn_terminate: unsafe extern "C" fn(*mut c_void) -> u32 =
+            *egl_lib.get(b"eglTerminate\0").map_err(|e| e.to_string())?;
+        let fn_get_error: unsafe extern "C" fn() -> c_int =
+            *egl_lib.get(b"eglGetError\0").map_err(|e| e.to_string())?;
+
+        // Prefer surfaceless Mesa EGL display so we never depend on a Wayland/X11 window surface.
+        let mut display: *mut c_void = std::ptr::null_mut();
+        let p_plat = fn_get_proc(b"eglGetPlatformDisplayEXT\0".as_ptr() as *const c_char);
+        if !p_plat.is_null() {
+            let fn_plat: unsafe extern "C" fn(u32, *mut c_void, *const c_int) -> *mut c_void =
+                std::mem::transmute(p_plat);
+            display = fn_plat(EGL_PLATFORM_SURFACELESS_MESA, std::ptr::null_mut(), std::ptr::null());
+        }
+        if display.is_null() {
+            display = fn_get_display(std::ptr::null_mut());
+        }
+        if display.is_null() {
+            return Err(format!("eglGetDisplay null (err=0x{:x})", fn_get_error()));
+        }
+        let (mut maj, mut min) = (0, 0);
+        if fn_initialize(display, &mut maj, &mut min) == 0 {
+            return Err(format!("eglInitialize failed (err=0x{:x})", fn_get_error()));
+        }
+
+        // Try Desktop OpenGL 3.2 Core -> Desktop GL default -> GLES 3.0
+        let mut chosen_lib: Option<Library> = None;
+        let mut surface: *mut c_void = std::ptr::null_mut();
+        let mut context: *mut c_void = std::ptr::null_mut();
+
+        let attempts: &[(u32, c_int, &str, &[c_int])] = &[
+            (
+                EGL_OPENGL_API,
+                EGL_OPENGL_BIT,
+                "libGL.so.1",
+                &[
+                    EGL_CONTEXT_MAJOR_VERSION, 3,
+                    EGL_CONTEXT_MINOR_VERSION, 2,
+                    EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+                    EGL_NONE,
+                ],
+            ),
+            (EGL_OPENGL_API, EGL_OPENGL_BIT, "libGL.so.1", &[EGL_NONE]),
+            (
+                EGL_OPENGL_ES_API,
+                EGL_OPENGL_ES3_BIT,
+                "libGLESv2.so.2",
+                &[EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE],
+            ),
+        ];
+
+        for &(api, rend_bit, gl_name, ctx_attrs) in attempts {
+            if fn_bind_api(api) == 0 {
+                continue;
+            }
+            let cfg_attrs = [
+                EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+                EGL_RENDERABLE_TYPE, rend_bit,
+                EGL_RED_SIZE, 8,
+                EGL_GREEN_SIZE, 8,
+                EGL_BLUE_SIZE, 8,
+                EGL_ALPHA_SIZE, 8,
+                EGL_NONE,
+            ];
+            let mut cfg: *mut c_void = std::ptr::null_mut();
+            let mut num_cfg: c_int = 0;
+            if fn_choose_config(display, cfg_attrs.as_ptr(), &mut cfg, 1, &mut num_cfg) == 0
+                || num_cfg < 1
+                || cfg.is_null()
+            {
+                continue;
+            }
+            let Ok(gl_lib) = Library::new(gl_name) else {
+                continue;
+            };
+            let pb_attrs = [EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE];
+            let surf = fn_create_pbuffer(display, cfg, pb_attrs.as_ptr());
+            let ctx = fn_create_context(display, cfg, std::ptr::null_mut(), ctx_attrs.as_ptr());
+            if !ctx.is_null() && fn_make_current(display, surf, surf, ctx) != 0 {
+                surface = surf;
+                context = ctx;
+                chosen_lib = Some(gl_lib);
+                break;
+            }
+            if !ctx.is_null() {
+                fn_destroy_context(display, ctx);
+            }
+            if !surf.is_null() {
+                fn_destroy_surface(display, surf);
+            }
+        }
+
+        let Some(gl_lib) = chosen_lib else {
+            fn_terminate(display);
+            return Err(format!("Nenhum contexto EGL/OpenGL disponível (err=0x{:x})", fn_get_error()));
+        };
+
+        let gl_lookup = Box::new(GlProcLookup {
+            egl_get_proc: fn_get_proc,
+            gl_lib,
+        });
+
+        let cleanup_on_err = || {
+            fn_make_current(display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            fn_destroy_context(display, context);
+            if !surface.is_null() {
+                fn_destroy_surface(display, surface);
+            }
+            fn_terminate(display);
+        };
+
+        macro_rules! load_gl {
+            ($name:expr, $ty:ty) => {
+                match Self::load_sym(&gl_lookup, $name) {
+                    Ok(p) => std::mem::transmute::<*mut c_void, $ty>(p),
+                    Err(e) => {
+                        cleanup_on_err();
+                        return Err(e);
+                    }
+                }
+            };
+        }
+
+        let gl_gen_framebuffers = load_gl!(b"glGenFramebuffers\0", unsafe extern "C" fn(c_int, *mut u32));
+        let gl_bind_framebuffer = load_gl!(b"glBindFramebuffer\0", unsafe extern "C" fn(u32, u32));
+        let gl_delete_framebuffers = load_gl!(b"glDeleteFramebuffers\0", unsafe extern "C" fn(c_int, *const u32));
+        let gl_gen_textures = load_gl!(b"glGenTextures\0", unsafe extern "C" fn(c_int, *mut u32));
+        let gl_bind_texture = load_gl!(b"glBindTexture\0", unsafe extern "C" fn(u32, u32));
+        let gl_delete_textures = load_gl!(b"glDeleteTextures\0", unsafe extern "C" fn(c_int, *const u32));
+        let gl_tex_param_i = load_gl!(b"glTexParameteri\0", unsafe extern "C" fn(u32, u32, c_int));
+        let gl_tex_image_2d = load_gl!(
+            b"glTexImage2D\0",
+            unsafe extern "C" fn(u32, c_int, c_int, c_int, c_int, c_int, u32, u32, *const c_void)
+        );
+        let gl_framebuffer_texture_2d = load_gl!(
+            b"glFramebufferTexture2D\0",
+            unsafe extern "C" fn(u32, u32, u32, u32, c_int)
+        );
+        let gl_check_fb_status = load_gl!(b"glCheckFramebufferStatus\0", unsafe extern "C" fn(u32) -> u32);
+        let gl_pixel_store_i = load_gl!(b"glPixelStorei\0", unsafe extern "C" fn(u32, c_int));
+        let gl_read_pixels = load_gl!(
+            b"glReadPixels\0",
+            unsafe extern "C" fn(c_int, c_int, c_int, c_int, u32, u32, *mut c_void)
+        );
+        let gl_finish = load_gl!(b"glFinish\0", unsafe extern "C" fn());
+
+        let mut fbo: u32 = 0;
+        let mut tex: u32 = 0;
+        gl_gen_framebuffers(1, &mut fbo);
+        gl_gen_textures(1, &mut tex);
+
+        let mut this = Self {
+            _egl_lib: egl_lib,
+            gl_lookup,
+            display,
+            surface,
+            context,
+            fbo,
+            tex,
+            tex_w: 0,
+            tex_h: 0,
+            fn_make_current,
+            fn_destroy_context,
+            fn_destroy_surface,
+            fn_terminate,
+            gl_gen_framebuffers,
+            gl_bind_framebuffer,
+            gl_delete_framebuffers,
+            gl_gen_textures,
+            gl_bind_texture,
+            gl_delete_textures,
+            gl_tex_param_i,
+            gl_tex_image_2d,
+            gl_framebuffer_texture_2d,
+            gl_check_fb_status,
+            gl_pixel_store_i,
+            gl_read_pixels,
+            gl_finish,
+        };
+        this.ensure_fbo_size(init_w.max(16), init_h.max(16))?;
+        Ok(this)
+    }
+
+    unsafe fn ensure_fbo_size(&mut self, w: usize, h: usize) -> Result<(), String> {
+        if self.tex_w == w && self.tex_h == h {
+            return Ok(());
+        }
+        const GL_TEXTURE_2D: u32 = 0x0DE1;
+        const GL_RGBA: u32 = 0x1908;
+        const GL_RGBA8: c_int = 0x8058;
+        const GL_UNSIGNED_BYTE: u32 = 0x1401;
+        const GL_LINEAR: c_int = 0x2601;
+        const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+        const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+        const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+        const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+        const GL_CLAMP_TO_EDGE: c_int = 0x812F;
+        const GL_FRAMEBUFFER: u32 = 0x8D40;
+        const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+        const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+
+        (self.gl_bind_texture)(GL_TEXTURE_2D, self.tex);
+        (self.gl_tex_param_i)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        (self.gl_tex_param_i)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        (self.gl_tex_param_i)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        (self.gl_tex_param_i)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        (self.gl_tex_image_2d)(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA8,
+            w as c_int,
+            h as c_int,
+            0,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            std::ptr::null(),
+        );
+        (self.gl_bind_framebuffer)(GL_FRAMEBUFFER, self.fbo);
+        (self.gl_framebuffer_texture_2d)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, self.tex, 0);
+        let status = (self.gl_check_fb_status)(GL_FRAMEBUFFER);
+        (self.gl_bind_framebuffer)(GL_FRAMEBUFFER, 0);
+        if status != GL_FRAMEBUFFER_COMPLETE {
+            return Err(format!("FBO incompleto (status=0x{status:x})"));
+        }
+        self.tex_w = w;
+        self.tex_h = h;
+        Ok(())
+    }
+
+    unsafe fn read_fbo_rgba(&self, dst: &mut [u8]) {
+        const GL_FRAMEBUFFER: u32 = 0x8D40;
+        const GL_PACK_ALIGNMENT: u32 = 0x0D05;
+        const GL_RGBA: u32 = 0x1908;
+        const GL_UNSIGNED_BYTE: u32 = 0x1401;
+        (self.gl_finish)();
+        (self.gl_bind_framebuffer)(GL_FRAMEBUFFER, self.fbo);
+        (self.gl_pixel_store_i)(GL_PACK_ALIGNMENT, 1);
+        (self.gl_read_pixels)(
+            0,
+            0,
+            self.tex_w as c_int,
+            self.tex_h as c_int,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            dst.as_mut_ptr() as *mut c_void,
+        );
+        (self.gl_bind_framebuffer)(GL_FRAMEBUFFER, 0);
+    }
+
+    fn init_params_ctx(&mut self) -> *mut c_void {
+        (&mut *self.gl_lookup as *mut GlProcLookup) as *mut c_void
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for EglOffscreenGl {
+    fn drop(&mut self) {
+        unsafe {
+            if self.fbo != 0 {
+                (self.gl_delete_framebuffers)(1, &self.fbo);
+                self.fbo = 0;
+            }
+            if self.tex != 0 {
+                (self.gl_delete_textures)(1, &self.tex);
+                self.tex = 0;
+            }
+            (self.fn_make_current)(
+                self.display,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            if !self.context.is_null() {
+                (self.fn_destroy_context)(self.display, self.context);
+                self.context = std::ptr::null_mut();
+            }
+            if !self.surface.is_null() {
+                (self.fn_destroy_surface)(self.display, self.surface);
+                self.surface = std::ptr::null_mut();
+            }
+            if !self.display.is_null() {
+                (self.fn_terminate)(self.display);
+                self.display = std::ptr::null_mut();
             }
         }
     }
@@ -397,24 +821,19 @@ fn resolve_anime4k_shaders(mode: &str, shaders_dir: Option<&Path>) -> (Vec<PathB
             )),
         );
     }
-    let mut all_glsl: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok().map(|x| x.path()))
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|s| s.eq_ignore_ascii_case("glsl"))
-                        .unwrap_or(false)
-            })
-            .collect(),
-        Err(e) => {
-            return (
-                Vec::new(),
-                Some(format!("Falha ao ler shaders em {}: {e}", dir.display())),
-            );
-        }
-    };
+    let mut all_glsl: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+        .max_depth(3)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .map(|e| e.into_path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.eq_ignore_ascii_case("glsl"))
+                    .unwrap_or(false)
+        })
+        .collect();
     all_glsl.sort();
     if all_glsl.is_empty() {
         return (
@@ -427,7 +846,7 @@ fn resolve_anime4k_shaders(mode: &str, shaders_dir: Option<&Path>) -> (Vec<PathB
     }
 
     let preferred_names: &[&str] = match norm.as_str() {
-        "FAST" => &[
+        "FAST" | "MODE_A" | "A" => &[
             "Anime4K_Clamp_Highlights.glsl",
             "Anime4K_Restore_CNN_M.glsl",
             "Anime4K_Upscale_CNN_x2_M.glsl",
@@ -435,10 +854,25 @@ fn resolve_anime4k_shaders(mode: &str, shaders_dir: Option<&Path>) -> (Vec<PathB
             "Anime4K_AutoDownscalePre_x4.glsl",
             "Anime4K_Upscale_CNN_x2_S.glsl",
         ],
-        "QUALITY" => &[
+        "QUALITY" | "A+A" => &[
             "Anime4K_Clamp_Highlights.glsl",
             "Anime4K_Restore_CNN_VL.glsl",
             "Anime4K_Upscale_CNN_x2_VL.glsl",
+            "Anime4K_AutoDownscalePre_x2.glsl",
+            "Anime4K_AutoDownscalePre_x4.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
+        ],
+        "MODE_B" | "B" | "B+B" => &[
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Restore_CNN_Soft_VL.glsl",
+            "Anime4K_Upscale_CNN_x2_VL.glsl",
+            "Anime4K_AutoDownscalePre_x2.glsl",
+            "Anime4K_AutoDownscalePre_x4.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
+        ],
+        "MODE_C" | "C" | "C+A" => &[
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Upscale_Denoise_CNN_x2_VL.glsl",
             "Anime4K_AutoDownscalePre_x2.glsl",
             "Anime4K_AutoDownscalePre_x4.glsl",
             "Anime4K_Upscale_CNN_x2_M.glsl",
@@ -485,11 +919,12 @@ pub struct EmbeddedMpvController {
     runtime: Arc<Mutex<Option<Arc<MpvRuntime>>>>,
     frame: Arc<Mutex<FrameBuffer>>,
     frame_seq: Arc<AtomicU64>,
-    render_running: Arc<AtomicBool>,
     playing: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    force_render_once: Arc<AtomicBool>,
     render_wake: Arc<(Mutex<()>, std::sync::Condvar)>,
-    render_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    render_api: Arc<Mutex<String>>,
+    active_shaders_count: Arc<AtomicUsize>,
     target_w: Arc<AtomicUsize>,
     target_h: Arc<AtomicUsize>,
     loaded_path: Arc<Mutex<Option<String>>>,
@@ -513,11 +948,12 @@ impl EmbeddedMpvController {
                 rgba: Vec::new(),
             })),
             frame_seq: Arc::new(AtomicU64::new(0)),
-            render_running: Arc::new(AtomicBool::new(false)),
             playing: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
+            force_render_once: Arc::new(AtomicBool::new(false)),
             render_wake: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
-            render_thread: Mutex::new(None),
+            render_api: Arc::new(Mutex::new("sw".into())),
+            active_shaders_count: Arc::new(AtomicUsize::new(0)),
             target_w: Arc::new(AtomicUsize::new(DEFAULT_FRAME_W)),
             target_h: Arc::new(AtomicUsize::new(DEFAULT_FRAME_H)),
             loaded_path: Arc::new(Mutex::new(None)),
@@ -597,11 +1033,19 @@ impl EmbeddedMpvController {
             || cands.iter().any(|c| c.is_file())
             || cached_errs.values().any(|v| v.is_none());
 
+        let render_api_now = self
+            .render_api
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "sw".into());
+        let active_shaders = self.active_shaders_count.load(Ordering::Relaxed);
+
         serde_json::json!({
             "available": available,
             "initialized": initialized,
             "backendPath": backend_path,
-            "renderApi": "sw",
+            "renderApi": render_api_now,
+            "activeShadersCount": active_shaders,
             "appdir": appdir_path.map(|p| p.to_string_lossy().to_string()),
             "exeDir": exe_dir_path.map(|p| p.to_string_lossy().to_string()),
             "candidates": cand_entries,
@@ -741,28 +1185,261 @@ impl EmbeddedMpvController {
                 return Err(err);
             }
 
-            let api_sw = CString::new("sw").unwrap();
-            let mut params = [
-                MpvRenderParam {
-                    param_type: MPV_RENDER_PARAM_API_TYPE,
-                    data: api_sw.as_ptr() as *mut c_void,
-                },
-                MpvRenderParam {
-                    param_type: 0,
-                    data: std::ptr::null_mut(),
-                },
-            ];
-            let mut render_ctx: *mut MpvRenderContext = std::ptr::null_mut();
-            let rrc = fn_render_create(&mut render_ctx, ctx, params.as_mut_ptr());
-            if rrc < 0 || render_ctx.is_null() {
-                fn_terminate(ctx);
-                let err = format!("mpv_render_context_create (sw) falhou (code {rrc}) — {loaded_name}");
-                if let Ok(mut g) = self.last_error.lock() {
-                    *g = Some(err.clone());
-                }
-                return Err(err);
-            }
+            let ctx_addr = ctx as usize;
+            let loaded_name_clone = loaded_name.clone();
+            let render_stop = Arc::new(AtomicBool::new(false));
+            let rt_playing = Arc::new(AtomicBool::new(false));
+            let stop_c = render_stop.clone();
+            let rt_playing_c = rt_playing.clone();
+            let playing_c = self.playing.clone();
+            let paused_c = self.paused.clone();
+            let force_once_c = self.force_render_once.clone();
+            let wake_c = self.render_wake.clone();
+            let frame_c = self.frame.clone();
+            let frame_seq_c = self.frame_seq.clone();
+            let tw_c = self.target_w.clone();
+            let th_c = self.target_h.clone();
+            let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<String, String>>(1);
 
+            let render_handle = std::thread::Builder::new()
+                .name("nox-mpv-render".into())
+                .spawn(move || {
+                    let ctx_ptr = ctx_addr as *mut MpvHandle;
+                    let mut cur_w = tw_c.load(Ordering::Relaxed);
+                    let mut cur_h = th_c.load(Ordering::Relaxed);
+                    let mut scratch = vec![0u8; cur_w * cur_h * 4];
+                    let mut seq: u64 = frame_seq_c.load(Ordering::Relaxed);
+                    let mut render_ctx: *mut MpvRenderContext = std::ptr::null_mut();
+
+                    #[cfg(target_os = "linux")]
+                    let mut egl_gl: Option<EglOffscreenGl> = None;
+                    let mut use_opengl = false;
+
+                    // 1) Prefer headless OpenGL/EGL FBO so Anime4K GLSL shaders execute on GPU.
+                    #[cfg(target_os = "linux")]
+                    {
+                        if let Ok(mut gl) = EglOffscreenGl::try_new(cur_w, cur_h) {
+                            let api_gl = CString::new("opengl").unwrap();
+                            let mut gl_init = MpvOpenGlInitParams {
+                                get_proc_address: Some(egl_get_proc_cb),
+                                get_proc_address_ctx: gl.init_params_ctx(),
+                            };
+                            let mut params = [
+                                MpvRenderParam {
+                                    param_type: MPV_RENDER_PARAM_API_TYPE,
+                                    data: api_gl.as_ptr() as *mut c_void,
+                                },
+                                MpvRenderParam {
+                                    param_type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                                    data: (&mut gl_init as *mut MpvOpenGlInitParams) as *mut c_void,
+                                },
+                                MpvRenderParam {
+                                    param_type: 0,
+                                    data: std::ptr::null_mut(),
+                                },
+                            ];
+                            let mut rctx: *mut MpvRenderContext = std::ptr::null_mut();
+                            let rrc = fn_render_create(&mut rctx, ctx_ptr, params.as_mut_ptr());
+                            if rrc >= 0 && !rctx.is_null() {
+                                render_ctx = rctx;
+                                egl_gl = Some(gl);
+                                use_opengl = true;
+                            } else {
+                                drop(gl);
+                            }
+                        }
+                    }
+
+                    // 2) Clean automatic fallback to MPV_RENDER_API_TYPE_SW if OpenGL/EGL unavailable.
+                    if !use_opengl {
+                        let api_sw = CString::new("sw").unwrap();
+                        let mut params = [
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_API_TYPE,
+                                data: api_sw.as_ptr() as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: 0,
+                                data: std::ptr::null_mut(),
+                            },
+                        ];
+                        let mut rctx: *mut MpvRenderContext = std::ptr::null_mut();
+                        let rrc = fn_render_create(&mut rctx, ctx_ptr, params.as_mut_ptr());
+                        if rrc < 0 || rctx.is_null() {
+                            let _ = init_tx.send(Err(format!(
+                                "mpv_render_context_create (sw) falhou (code {rrc}) — {loaded_name_clone}"
+                            )));
+                            return;
+                        }
+                        render_ctx = rctx;
+                    }
+
+                    let api_label = if use_opengl { "opengl" } else { "sw" };
+                    let _ = init_tx.send(Ok(api_label.to_string()));
+                    let sw_fmt = CString::new("rgb0").unwrap();
+                    let wait_ms = if use_opengl { 16 } else { 33 };
+
+                    while !stop_c.load(Ordering::SeqCst) {
+                        let forced = force_once_c.swap(false, Ordering::AcqRel);
+                        let is_live = rt_playing_c.load(Ordering::Acquire) && playing_c.load(Ordering::Acquire);
+                        let is_paused = paused_c.load(Ordering::Acquire);
+                        if !forced && (!is_live || is_paused) {
+                            if let Ok(lk) = wake_c.0.lock() {
+                                let _ = wake_c.1.wait_timeout(lk, std::time::Duration::from_millis(200));
+                            } else {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            }
+                            continue;
+                        }
+                        if !is_live && !forced {
+                            continue;
+                        }
+                        let want_w = tw_c.load(Ordering::Relaxed);
+                        let want_h = th_c.load(Ordering::Relaxed);
+                        if want_w != cur_w || want_h != cur_h {
+                            cur_w = want_w;
+                            cur_h = want_h;
+                            scratch.resize(cur_w * cur_h * 4, 0);
+                        }
+
+                        let mut block_time: c_int = if forced || is_paused { 0 } else { 1 };
+                        let rendered = if use_opengl {
+                            #[cfg(target_os = "linux")]
+                            {
+                                if let Some(ref mut gl) = egl_gl {
+                                    if gl.ensure_fbo_size(cur_w, cur_h).is_ok() {
+                                        let mut fbo_desc = MpvOpenGlFbo {
+                                            fbo: gl.fbo as c_int,
+                                            w: cur_w as c_int,
+                                            h: cur_h as c_int,
+                                            internal_format: 0x8058,
+                                        };
+                                        let mut flip_y: c_int = 0;
+                                        let mut params = [
+                                            MpvRenderParam {
+                                                param_type: MPV_RENDER_PARAM_OPENGL_FBO,
+                                                data: (&mut fbo_desc as *mut MpvOpenGlFbo) as *mut c_void,
+                                            },
+                                            MpvRenderParam {
+                                                param_type: MPV_RENDER_PARAM_FLIP_Y,
+                                                data: (&mut flip_y as *mut c_int) as *mut c_void,
+                                            },
+                                            MpvRenderParam {
+                                                param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                                                data: (&mut block_time as *mut c_int) as *mut c_void,
+                                            },
+                                            MpvRenderParam {
+                                                param_type: 0,
+                                                data: std::ptr::null_mut(),
+                                            },
+                                        ];
+                                        let rc = fn_render(render_ctx, params.as_mut_ptr());
+                                        if rc == 0 {
+                                            gl.read_fbo_rgba(&mut scratch);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            {
+                                false
+                            }
+                        } else {
+                            let mut size = [cur_w as c_int, cur_h as c_int];
+                            let mut stride: usize = cur_w * 4;
+                            let mut params = [
+                                MpvRenderParam {
+                                    param_type: MPV_RENDER_PARAM_SW_SIZE,
+                                    data: size.as_mut_ptr() as *mut c_void,
+                                },
+                                MpvRenderParam {
+                                    param_type: MPV_RENDER_PARAM_SW_FORMAT,
+                                    data: sw_fmt.as_ptr() as *mut c_void,
+                                },
+                                MpvRenderParam {
+                                    param_type: MPV_RENDER_PARAM_SW_STRIDE,
+                                    data: (&mut stride as *mut usize) as *mut c_void,
+                                },
+                                MpvRenderParam {
+                                    param_type: MPV_RENDER_PARAM_SW_POINTER,
+                                    data: scratch.as_mut_ptr() as *mut c_void,
+                                },
+                                MpvRenderParam {
+                                    param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                                    data: (&mut block_time as *mut c_int) as *mut c_void,
+                                },
+                                MpvRenderParam {
+                                    param_type: 0,
+                                    data: std::ptr::null_mut(),
+                                },
+                            ];
+                            let rc = fn_render(render_ctx, params.as_mut_ptr());
+                            rc == 0
+                        };
+
+                        if rendered {
+                            for px in scratch.chunks_exact_mut(4) {
+                                px[3] = 255;
+                            }
+                            seq = seq.wrapping_add(1).max(1);
+                            if let Ok(mut fg) = frame_c.lock() {
+                                fg.seq = seq;
+                                fg.width = cur_w;
+                                fg.height = cur_h;
+                                if fg.rgba.len() != scratch.len() {
+                                    fg.rgba.resize(scratch.len(), 0);
+                                }
+                                fg.rgba.copy_from_slice(&scratch);
+                            }
+                            frame_seq_c.store(seq, Ordering::Release);
+                        }
+                        if let Ok(lk) = wake_c.0.lock() {
+                            let _ = wake_c.1.wait_timeout(lk, std::time::Duration::from_millis(wait_ms));
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                        }
+                    }
+
+                    // Always free mpv_render_context on the EXACT thread owning the GL context.
+                    if !render_ctx.is_null() {
+                        fn_render_free(render_ctx);
+                    }
+                    #[cfg(target_os = "linux")]
+                    drop(egl_gl);
+                })
+                .map_err(|e| format!("Falha criando render thread mpv: {e}"))?;
+
+            let api_used = match init_rx.recv() {
+                Ok(Ok(label)) => label,
+                Ok(Err(err)) => {
+                    let _ = render_handle.join();
+                    fn_terminate(ctx);
+                    if let Ok(mut g) = self.last_error.lock() {
+                        *g = Some(err.clone());
+                    }
+                    return Err(err);
+                }
+                Err(_) => {
+                    let _ = render_handle.join();
+                    fn_terminate(ctx);
+                    let err = "Render thread mpv encerrou inesperadamente".to_string();
+                    if let Ok(mut g) = self.last_error.lock() {
+                        *g = Some(err.clone());
+                    }
+                    return Err(err);
+                }
+            };
+
+            if let Ok(mut ra) = self.render_api.lock() {
+                *ra = api_used.clone();
+            }
             if let Ok(mut g) = self.loaded_path.lock() {
                 *g = Some(loaded_name.clone());
             }
@@ -772,16 +1449,17 @@ impl EmbeddedMpvController {
             *guard = Some(Arc::new(MpvRuntime {
                 _lib: lib,
                 ctx,
-                render_ctx,
                 fn_terminate,
-                fn_render_free,
                 fn_command,
                 fn_get_prop,
                 fn_set_prop_str,
                 fn_free,
-                fn_render,
+                render_stop,
+                render_wake: self.render_wake.clone(),
+                render_thread: Mutex::new(Some(render_handle)),
                 title: Mutex::new(String::new()),
-                playing: AtomicBool::new(false),
+                playing: rt_playing,
+                render_api: api_used,
             }));
         }
         Ok(())
@@ -857,17 +1535,32 @@ impl EmbeddedMpvController {
             .or(pref_shaders_dir.as_deref())
             .or(appdir_shaders.as_deref());
 
+        let render_api_now = self
+            .render_api
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "sw".into());
         let anime4k_mode = get_str(&["player.anime4k", "player.anime4k_mode"]);
         let (anime4k_paths, anime4k_note) = match anime4k_mode.as_deref() {
             Some(m) => resolve_anime4k_shaders(m, effective_shaders_dir),
             None => (Vec::new(), None),
         };
+        if anime4k_mode.is_some() {
+            self.active_shaders_count.store(anime4k_paths.len(), Ordering::Relaxed);
+        }
         if let Some(n) = anime4k_note {
             new_notes.push(n);
         } else if !anime4k_paths.is_empty() {
-            new_notes.push(
-                "Shaders Anime4K carregados em glsl-shaders (requer backend GPU/gpu-next para execução acelerada; renderizador atual é sw).".into(),
-            );
+            if render_api_now == "opengl" {
+                new_notes.push(format!(
+                    "Shaders Anime4K ativos via backend GPU OpenGL/EGL ({} arquivos em glsl-shaders).",
+                    anime4k_paths.len()
+                ));
+            } else {
+                new_notes.push(
+                    "Shaders Anime4K carregados em glsl-shaders (requer backend GPU OpenGL/EGL para execução acelerada; renderizador atual é sw).".into(),
+                );
+            }
         }
 
         let Ok(guard) = self.runtime.lock() else {
@@ -1113,6 +1806,9 @@ impl EmbeddedMpvController {
         if let Ok(mut ng) = self.notes.lock() {
             *ng = new_notes;
         }
+        // Re-render current frame immediately so Anime4K/deband/color changes apply even while paused.
+        self.force_render_once.store(true, Ordering::Release);
+        self.wake_render_loop();
     }
 
     fn wake_render_loop(&self) {
@@ -1121,118 +1817,14 @@ impl EmbeddedMpvController {
     }
 
     fn stop_and_join_render_loop(&self) {
-        self.render_running.store(false, Ordering::SeqCst);
+        self.playing.store(false, Ordering::SeqCst);
+        self.paused.store(false, Ordering::SeqCst);
         self.wake_render_loop();
-        let handle = self.render_thread.lock().ok().and_then(|mut g| g.take());
-        if let Some(h) = handle {
-            let _ = h.join();
-        }
     }
 
     fn start_render_loop(&self) {
-        if self.render_running.swap(true, Ordering::SeqCst) {
-            self.wake_render_loop();
-            return;
-        }
-        // Reap any previously finished thread handle before spawning a new one.
-        let prev = self.render_thread.lock().ok().and_then(|mut g| g.take());
-        if let Some(h) = prev {
-            let _ = h.join();
-        }
-        let runtime = self.runtime.clone();
-        let frame = self.frame.clone();
-        let frame_seq = self.frame_seq.clone();
-        let flag = self.render_running.clone();
-        let playing = self.playing.clone();
-        let paused = self.paused.clone();
-        let wake = self.render_wake.clone();
-        let tw = self.target_w.clone();
-        let th = self.target_h.clone();
-        let handle = std::thread::spawn(move || {
-            let sw_fmt = CString::new("rgb0").unwrap();
-            let mut cur_w = tw.load(Ordering::Relaxed);
-            let mut cur_h = th.load(Ordering::Relaxed);
-            let mut scratch = vec![0u8; cur_w * cur_h * 4];
-            let mut seq: u64 = frame_seq.load(Ordering::Relaxed);
-            while flag.load(Ordering::SeqCst) {
-                if !playing.load(Ordering::Acquire) || paused.load(Ordering::Acquire) {
-                    if let Ok(lk) = wake.0.lock() {
-                        let _ = wake.1.wait_timeout(lk, std::time::Duration::from_millis(200));
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                    continue;
-                }
-                let want_w = tw.load(Ordering::Relaxed);
-                let want_h = th.load(Ordering::Relaxed);
-                if want_w != cur_w || want_h != cur_h {
-                    cur_w = want_w;
-                    cur_h = want_h;
-                    scratch.resize(cur_w * cur_h * 4, 0);
-                }
-                // Briefly clone Arc<MpvRuntime> and release mutex BEFORE heavy fn_render
-                // so load()/action()/status() never block behind software rendering.
-                let rt_opt = runtime.lock().ok().and_then(|g| g.clone());
-                let rendered = if let Some(rt) = rt_opt {
-                    if rt.playing.load(Ordering::Acquire) {
-                        let mut size = [cur_w as c_int, cur_h as c_int];
-                        let mut stride: usize = cur_w * 4;
-                        let mut params = [
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_SW_SIZE,
-                                data: size.as_mut_ptr() as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_SW_FORMAT,
-                                data: sw_fmt.as_ptr() as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_SW_STRIDE,
-                                data: (&mut stride as *mut usize) as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_SW_POINTER,
-                                data: scratch.as_mut_ptr() as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: 0,
-                                data: std::ptr::null_mut(),
-                            },
-                        ];
-                        let rc = unsafe { (rt.fn_render)(rt.render_ctx, params.as_mut_ptr()) };
-                        rc == 0
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if rendered {
-                    for px in scratch.chunks_exact_mut(4) {
-                        px[3] = 255;
-                    }
-                    seq = seq.wrapping_add(1).max(1);
-                    if let Ok(mut fg) = frame.lock() {
-                        fg.seq = seq;
-                        fg.width = cur_w;
-                        fg.height = cur_h;
-                        if fg.rgba.len() != scratch.len() {
-                            fg.rgba.resize(scratch.len(), 0);
-                        }
-                        fg.rgba.copy_from_slice(&scratch);
-                    }
-                    frame_seq.store(seq, Ordering::Release);
-                }
-                if let Ok(lk) = wake.0.lock() {
-                    let _ = wake.1.wait_timeout(lk, std::time::Duration::from_millis(33));
-                } else {
-                    std::thread::sleep(std::time::Duration::from_millis(33));
-                }
-            }
-        });
-        if let Ok(mut g) = self.render_thread.lock() {
-            *g = Some(handle);
-        }
+        self.force_render_once.store(true, Ordering::Release);
+        self.wake_render_loop();
     }
 
     pub fn load(
@@ -1344,6 +1936,8 @@ impl EmbeddedMpvController {
                     let m = CString::new("relative").unwrap();
                     let mut argv = [c.as_ptr(), v.as_ptr(), m.as_ptr(), std::ptr::null()];
                     (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
+                    self.force_render_once.store(true, Ordering::Release);
+                    should_wake = true;
                 }
                 "seek_absolute" => {
                     let c = CString::new("seek").unwrap();
@@ -1351,6 +1945,8 @@ impl EmbeddedMpvController {
                     let m = CString::new("absolute").unwrap();
                     let mut argv = [c.as_ptr(), v.as_ptr(), m.as_ptr(), std::ptr::null()];
                     (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
+                    self.force_render_once.store(true, Ordering::Release);
+                    should_wake = true;
                 }
                 "set_speed" => set_str("speed", value),
                 "set_volume" => set_str("volume", value),
@@ -1415,7 +2011,11 @@ impl EmbeddedMpvController {
                         }
                     }
                 }
-                "set_deband" => set_str("deband", if value == "yes" || value == "true" || value == "1" { "yes" } else { "no" }),
+                "set_deband" => {
+                    set_str("deband", if value == "yes" || value == "true" || value == "1" { "yes" } else { "no" });
+                    self.force_render_once.store(true, Ordering::Release);
+                    should_wake = true;
+                }
                 "add_sub" => {
                     if !value.trim().is_empty() {
                         let c = CString::new("sub-add").unwrap();
@@ -1426,7 +2026,11 @@ impl EmbeddedMpvController {
                         }
                     }
                 }
-                "set_zoom" => set_str("video-zoom", value),
+                "set_zoom" => {
+                    set_str("video-zoom", value);
+                    self.force_render_once.store(true, Ordering::Release);
+                    should_wake = true;
+                }
                     "stop" => {
                         let c = CString::new("stop").unwrap();
                         let mut argv = [c.as_ptr(), std::ptr::null()];
@@ -1706,6 +2310,14 @@ mod tests {
         assert_eq!(fast.len(), 2);
         assert!(fast_note.is_none());
 
+        // Recursive subdirectory lookup (e.g. extracted shaders/ folder)
+        let nested = dir.join("shaders");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("Anime4K_Upscale_CNN_x2_M.glsl"), "// s").unwrap();
+        let (fast_rec, fast_rec_note) = resolve_anime4k_shaders("MODE_A", Some(&dir));
+        assert_eq!(fast_rec.len(), 3);
+        assert!(fast_rec_note.is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1713,7 +2325,7 @@ mod tests {
     fn diagnostics_contains_expected_fields() {
         let ctrl = EmbeddedMpvController::new();
         let d = ctrl.diagnostics();
-        for k in ["available", "backendPath", "appdir", "exeDir", "candidates", "lastError"] {
+        for k in ["available", "backendPath", "renderApi", "activeShadersCount", "appdir", "exeDir", "candidates", "lastError"] {
             assert!(d.get(k).is_some(), "missing diagnostics key {k}");
         }
         assert!(d["candidates"].is_array());

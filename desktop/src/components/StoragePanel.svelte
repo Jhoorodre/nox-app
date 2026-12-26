@@ -334,8 +334,10 @@
                 </div>
               </div>
               <div style="display:flex;gap:6px;flex-shrink:0">
-                {#if item.mediaType === 'manga'}
+                {#if item.mediaType === 'manga' || item.mediaType === 'novel'}
                   <button class="btn btn-accent btn-sm" onclick={() => onOpenOffline(item)}>Ler offline</button>
+                {:else if item.mediaType === 'anime'}
+                  <button class="btn btn-accent btn-sm" onclick={() => onOpenOffline(item)}>Reproduzir</button>
                 {/if}
                 <button class="btn btn-ghost btn-sm" onclick={() => openFolder(undefined, item.isArchive ? item.path.replace(/[/\\][^/\\]+$/, '') : item.path)}>Pasta</button>
               </div>

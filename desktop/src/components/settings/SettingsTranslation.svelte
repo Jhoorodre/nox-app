@@ -31,7 +31,7 @@
 
   const TRANSLATION_ENGINE_OPTIONS = [
     { value: 10, label: 'Ultra Tradução (Recomendado • Híbrido Gratuito)' },
-    { value: 0, label: 'ML Kit (No dispositivo / Offline)' },
+    { value: 0, label: 'Motor local offline (Nox Offline)' },
     { value: 1, label: 'Google Translate' },
     { value: 9, label: 'MyMemory (Online Gratuito)' },
     { value: 2, label: 'Gemini AI [API KEY]' },
@@ -49,14 +49,14 @@
 
   const FALLBACK_ENGINE_OPTIONS = [
     { value: 0, label: 'Nenhum' },
-    { value: 1, label: 'ML Kit (Offline)' },
+    { value: 1, label: 'Motor local offline (Nox Offline)' },
     { value: 2, label: 'Google Translate' },
     { value: 3, label: 'MyMemory' },
   ];
 
   const OCR_ENGINE_OPTIONS = [
     { value: 9, label: 'Mega OCR / PP-OCRv6 (Local Recomendado)' },
-    { value: 0, label: 'ML Kit (Local)' },
+    { value: 0, label: 'OCR Local Leve (ONNX)' },
     { value: 1, label: 'PaddleOCR (Local)' },
     { value: 2, label: 'Auto Smart (Local)' },
     { value: 3, label: 'DBNet Híbrido (Local)' },
@@ -301,11 +301,79 @@
 </script>
 
 <div class="surface-card settings-section-card">
+  <!-- Compact Desktop Hub Strip -->
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <button type="button" class="chip active" onclick={() => document.getElementById('tr-sec-novels')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Light Novels</button>
+    <button type="button" class="chip" onclick={() => document.getElementById('tr-sec-manga')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Mangá &amp; OCR</button>
+    <button type="button" class="chip" onclick={() => document.getElementById('tr-sec-keys')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Provedores &amp; Chaves</button>
+    <button type="button" class="chip" onclick={() => document.getElementById('tr-sec-offline')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Pacotes offline</button>
+  </div>
+
+  <!-- Tradução de Light Novels (destacada e expandida acima da dobra!) -->
+  <details id="tr-sec-novels" class="nox-expander" open>
+    <summary>Tradução de Light Novels</summary>
+    <div class="expander-body">
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Idioma de origem (Novels)</span></div>
+        <NoxSelect
+          value={prefs['tr.novelTranslateFromLanguage']}
+          options={[
+            { value: 'auto', label: 'Detectar automaticamente' },
+            ...LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label })),
+          ]}
+          onchange={(v) => save('tr.novelTranslateFromLanguage', String(v))}
+        />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Idioma de saída (Novels)</span></div>
+        <NoxSelect
+          value={prefs['tr.novelTranslateToLanguage']}
+          options={LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label }))}
+          onchange={(v) => save('tr.novelTranslateToLanguage', String(v))}
+        />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Motor de tradução (Novels)</span></div>
+        <NoxSelect
+          minWidth="240px"
+          value={Number(prefs['tr.novelTranslationEngine'])}
+          options={TRANSLATION_ENGINE_OPTIONS}
+          onchange={(v) => save('tr.novelTranslationEngine', Number(v))}
+        />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Motor de fallback (Novels)</span></div>
+        <NoxSelect
+          minWidth="200px"
+          value={Number(prefs['tr.novelTranslationFallbackEngine'])}
+          options={FALLBACK_ENGINE_OPTIONS}
+          onchange={(v) => save('tr.novelTranslationFallbackEngine', Number(v))}
+        />
+      </div>
+      {#each [
+        ['tr.novelTranslationAutoGlossary', 'Glossário automático para novels'],
+        ['tr.novelTranslationPreserveHtml', 'Preservar formatação HTML da novel'],
+        ['tr.novelTranslationStrictOfflineMode', 'Novels: modo estritamente offline'],
+        ['tr.onlineTranslationConsentGranted', 'Consentimento para tradução online concedido'],
+        ['tr.userDeclinedOnlineTranslation', 'Tradução online recusada pelo usuário'],
+      ] as [key, label]}
+        <div class="pref-row">
+          <div class="pref-copy"><span class="pref-title">{label}</span></div>
+          <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
+        </div>
+      {/each}
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Concorrência ({prefs['tr.novelTranslationConcurrency']})</span></div>
+        <input type="range" min="1" max="8" value={prefs['tr.novelTranslationConcurrency']} oninput={(e) => save('tr.novelTranslationConcurrency', Number((e.currentTarget as HTMLInputElement).value))} />
+      </div>
+    </div>
+  </details>
+
   <!-- Ultra OCR local probe -->
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+  <div id="tr-sec-offline" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
     <div>
-      <div style="font-weight:700">Ultra OCR (PP-OCRv6 local)</div>
-      <div class="setting-sub">Reconhecimento offline de texto em mangás e manhwas</div>
+      <div style="font-weight:700">Ultra OCR (PP-OCRv6 local) &amp; Pacotes offline</div>
+      <div class="setting-sub">Reconhecimento offline de texto em mangás e manhwas (ONNX / PaddleOCR local no desktop)</div>
     </div>
     <button type="button" class="btn btn-tonal btn-sm" onclick={async () => { ocrProbe = await invoke('ocr_probe'); }}>
       Verificar PP-OCRv6
@@ -321,7 +389,7 @@
   <div class="pref-divider"></div>
 
   <!-- Idiomas & Motores principais -->
-  <div style="font-weight:700">Tradução automática e idiomas</div>
+  <div id="tr-sec-manga" style="font-weight:700">Tradução automática e idiomas</div>
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Idioma de origem</span></div>
     <NoxSelect
@@ -523,7 +591,7 @@
   <div class="pref-divider"></div>
 
   <!-- Provedores IA & Cofre -->
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+  <div id="tr-sec-keys" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
     <div style="font-weight:700">Provedores de IA e chaves (cofre local criptografado)</div>
     <span class="secret-badge" class:configured={configuredSecretsCount > 0}>
       {configuredSecretsCount}/{allSecretEntries.length} configurada(s)
@@ -626,66 +694,6 @@
         {#if profilesError}
           <div class="json-warn">{profilesError}</div>
         {/if}
-      </div>
-    </div>
-  </details>
-
-  <!-- Tradução de Light Novels -->
-  <details class="nox-expander">
-    <summary>Tradução de Light Novels</summary>
-    <div class="expander-body">
-      <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Idioma de origem (Novels)</span></div>
-        <NoxSelect
-          value={prefs['tr.novelTranslateFromLanguage']}
-          options={[
-            { value: 'auto', label: 'Detectar automaticamente' },
-            ...LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label })),
-          ]}
-          onchange={(v) => save('tr.novelTranslateFromLanguage', String(v))}
-        />
-      </div>
-      <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Idioma de saída (Novels)</span></div>
-        <NoxSelect
-          value={prefs['tr.novelTranslateToLanguage']}
-          options={LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label }))}
-          onchange={(v) => save('tr.novelTranslateToLanguage', String(v))}
-        />
-      </div>
-      <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Motor de tradução (Novels)</span></div>
-        <NoxSelect
-          minWidth="240px"
-          value={Number(prefs['tr.novelTranslationEngine'])}
-          options={TRANSLATION_ENGINE_OPTIONS}
-          onchange={(v) => save('tr.novelTranslationEngine', Number(v))}
-        />
-      </div>
-      <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Motor de fallback (Novels)</span></div>
-        <NoxSelect
-          minWidth="200px"
-          value={Number(prefs['tr.novelTranslationFallbackEngine'])}
-          options={FALLBACK_ENGINE_OPTIONS}
-          onchange={(v) => save('tr.novelTranslationFallbackEngine', Number(v))}
-        />
-      </div>
-      {#each [
-        ['tr.novelTranslationAutoGlossary', 'Glossário automático para novels'],
-        ['tr.novelTranslationPreserveHtml', 'Preservar formatação HTML da novel'],
-        ['tr.novelTranslationStrictOfflineMode', 'Novels: modo estritamente offline'],
-        ['tr.onlineTranslationConsentGranted', 'Consentimento para tradução online concedido'],
-        ['tr.userDeclinedOnlineTranslation', 'Tradução online recusada pelo usuário'],
-      ] as [key, label]}
-        <div class="pref-row">
-          <div class="pref-copy"><span class="pref-title">{label}</span></div>
-          <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
-        </div>
-      {/each}
-      <div class="pref-row">
-        <div class="pref-copy"><span class="pref-title">Concorrência ({prefs['tr.novelTranslationConcurrency']})</span></div>
-        <input type="range" min="1" max="8" value={prefs['tr.novelTranslationConcurrency']} oninput={(e) => save('tr.novelTranslationConcurrency', Number((e.currentTarget as HTMLInputElement).value))} />
       </div>
     </div>
   </details>

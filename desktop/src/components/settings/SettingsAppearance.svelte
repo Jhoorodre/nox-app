@@ -369,12 +369,40 @@
   <div class="layout-cards">
     {#each LAYOUT_CARDS as lc (lc.id)}
       <button class="layout-card" class:selected={layout === lc.id} onclick={() => onLayoutChange(lc.id)}>
-        <div class="mini-screen">
-          <div class="mini-top"></div>
-          <div class="mini-grid" style={`grid-template-columns:repeat(${lc.cols},1fr)`}>
-            {#each Array(lc.cols * 2) as _}<div class="mini-cover"></div>{/each}
-          </div>
-          <div class="mini-dock" class:pill={lc.dock === 'pill'}></div>
+        <div class="mini-screen mini-{lc.id === 'Yōkai' ? 'yokai' : lc.id.toLowerCase()}">
+          {#if lc.id === 'Yōkai'}
+            <div class="mini-body-row">
+              <div class="mini-rail"></div>
+              <div class="mini-grid" style={`grid-template-columns:repeat(${lc.cols},1fr)`}>
+                {#each Array(lc.cols * 2) as _}<div class="mini-cover"></div>{/each}
+              </div>
+            </div>
+          {:else if lc.id === 'Tadami'}
+            <div class="mini-top wide"></div>
+            <div class="mini-tadami">
+              <div class="mini-hero-cover"></div>
+              <div class="mini-lines"><span></span><span></span><span></span></div>
+            </div>
+            <div class="mini-dock pill"></div>
+          {:else if lc.id === 'Komikku'}
+            <div class="mini-top banner"></div>
+            <div class="mini-grid" style={`grid-template-columns:repeat(${lc.cols},1fr)`}>
+              {#each Array(lc.cols * 2) as _}<div class="mini-cover badge"></div>{/each}
+            </div>
+            <div class="mini-dock flat"></div>
+          {:else if lc.id === 'Mihon'}
+            <div class="mini-top left"></div>
+            <div class="mini-grid" style={`grid-template-columns:repeat(${lc.cols},1fr)`}>
+              {#each Array(lc.cols * 2) as _}<div class="mini-cover"></div>{/each}
+            </div>
+            <div class="mini-dock m3"></div>
+          {:else}
+            <div class="mini-top"></div>
+            <div class="mini-grid" style={`grid-template-columns:repeat(${lc.cols},1fr)`}>
+              {#each Array(lc.cols * 2) as _}<div class="mini-cover"></div>{/each}
+            </div>
+            <div class="mini-dock pill"></div>
+          {/if}
         </div>
         <div class="lc-name">{lc.name}</div>
         <div class="lc-desc">{lc.desc}</div>
@@ -679,10 +707,24 @@
   }
   .mini-screen { height: 92px; border-radius: 10px; background: #000; border: 1px solid rgba(255,255,255,0.12); padding: 6px; display: flex; flex-direction: column; gap: 5px; }
   .mini-top { height: 8px; width: 55%; border-radius: 4px; background: rgba(147,51,234,0.55); margin: 0 auto; }
+  .mini-top.wide { width: 92%; }
+  .mini-top.left { width: 42%; margin: 0; }
+  .mini-top.banner { width: 100%; height: 14px; background: linear-gradient(90deg, rgba(147,51,234,0.75), rgba(251,191,36,0.35)); }
+  .mini-body-row { flex: 1; display: flex; gap: 5px; min-height: 0; }
+  .mini-rail { width: 12px; border-radius: 5px; background: rgba(251,191,36,0.5); }
+  .mini-tadami { flex: 1; display: flex; gap: 6px; align-items: center; min-height: 0; }
+  .mini-hero-cover { width: 32%; height: 100%; border-radius: 4px; background: linear-gradient(145deg,#6b21a8,#2e1065); }
+  .mini-lines { flex: 1; display: flex; flex-direction: column; gap: 5px; }
+  .mini-lines span { height: 6px; border-radius: 3px; background: rgba(196,181,253,0.42); }
+  .mini-lines span:last-child { width: 65%; }
   .mini-grid { flex: 1; display: grid; gap: 4px; }
   .mini-cover { border-radius: 3px; background: linear-gradient(145deg,#4c1d95,#1e0f34); }
+  .mini-cover.badge { position: relative; }
+  .mini-cover.badge::after { content: ''; position: absolute; top: 2px; right: 2px; width: 6px; height: 4px; border-radius: 2px; background: rgba(251,191,36,0.8); }
   .mini-dock { height: 9px; border-radius: 2px; background: rgba(251,191,36,0.55); }
   .mini-dock.pill { width: 72%; margin: 0 auto; border-radius: 999px; }
+  .mini-dock.flat { width: 100%; height: 7px; border-radius: 3px; background: rgba(147,51,234,0.65); }
+  .mini-dock.m3 { width: 100%; height: 10px; border-radius: 4px; background: rgba(196,181,253,0.35); }
   .lc-name { font-weight: 700; font-size: 0.96rem; }
   .lc-desc { font-size: 0.76rem; color: var(--text-dim); line-height: 1.3; }
   .selected-dot { position: absolute; top: 8px; right: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #000; font-size: 0.8rem; font-weight: 900; display: flex; align-items: center; justify-content: center; }

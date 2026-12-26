@@ -2742,13 +2742,15 @@ fn mpv_load(
     state: State<'_, AppState>,
     source: String,
     title: String,
-    start_seconds: f64,
-    subtitle_paths: Vec<String>,
-    headers: std::collections::HashMap<String, String>,
+    start_seconds: Option<f64>,
+    subtitle_paths: Option<Vec<String>>,
+    headers: Option<std::collections::HashMap<String, String>>,
 ) -> Result<EmbeddedPlayerStatus, String> {
+    let subs = subtitle_paths.unwrap_or_default();
+    let hdrs = headers.unwrap_or_default();
     let st = state
         .mpv
-        .load(&source, &title, start_seconds, &subtitle_paths, &headers)?;
+        .load(&source, &title, start_seconds.unwrap_or(0.0), &subs, &hdrs)?;
     if let Ok(all_prefs) = state.db.get_all_settings() {
         state.mpv.apply_preferences(&all_prefs);
     }
@@ -4129,6 +4131,11 @@ fn read_offline_chapter(path: String) -> Result<Vec<crate::storage::OfflinePageD
 }
 
 #[tauri::command]
+fn read_offline_novel_text(path: String) -> Result<String, String> {
+    crate::storage::read_offline_novel_text(&path)
+}
+
+#[tauri::command]
 fn get_app_info() -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -4533,6 +4540,7 @@ pub fn run() {
             download_chapter_offline,
             download_chapters_bulk,
             read_offline_chapter,
+            read_offline_novel_text,
             get_app_info,
             open_external_url,
             showcase_get_snapshot,

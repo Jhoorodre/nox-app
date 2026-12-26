@@ -110,6 +110,28 @@
       : trackerServices.map((s) => ({ ...s, mediaTypes: [], authKind: 'token', oauthHint: '' }))
   );
 
+  const SERVICE_BADGES: Record<string, { code: string; color: string }> = {
+    mal: { code: 'MAL', color: '#2e51a2' },
+    anilist: { code: 'AL', color: '#02a9ff' },
+    kitsu: { code: 'KT', color: '#f75239' },
+    mangaupdates: { code: 'MU', color: '#d97706' },
+    shikimori: { code: 'SH', color: '#3b82f6' },
+    bangumi: { code: 'BG', color: '#f09199' },
+    mangabaka: { code: 'MB', color: '#9333ea' },
+    hikka: { code: 'HK', color: '#ec4899' },
+    ranobedb: { code: 'RN', color: '#10b981' },
+    novellist: { code: 'NL', color: '#14b8a6' },
+    novelupdates: { code: 'NU', color: '#6366f1' },
+    comick: { code: 'CK', color: '#0ea5e9' },
+    komga: { code: 'KG', color: '#22c55e' },
+    kavita: { code: 'KV', color: '#06b6d4' },
+    suwayomi: { code: 'SW', color: '#8b5cf6' },
+  };
+
+  function serviceBadge(id: string) {
+    return SERVICE_BADGES[id] || { code: id.slice(0, 2).toUpperCase(), color: '#7e22ce' };
+  }
+
   function closeAllModals() {
     oauthPending = null;
     credModal = null;
@@ -408,15 +430,42 @@
 </script>
 
 <div class="surface-card settings-section-card">
+  <div style="font-weight:700">Sincronização automática</div>
+  <div class="pref-row">
+    <div class="pref-copy">
+      <span class="pref-title">Sincronizar progresso após ler capítulo</span>
+      <span class="pref-sub">Envia automaticamente o último capítulo/episódio aos serviços conectados</span>
+    </div>
+    <button type="button" aria-label="Sincronizar progresso após ler capítulo" class="nox-switch" class:on={prefs['track.autoUpdateMangaSync']} onclick={() => save('track.autoUpdateMangaSync', !prefs['track.autoUpdateMangaSync'])}></button>
+  </div>
+  <div class="pref-row">
+    <div class="pref-copy"><span class="pref-title">Atualizar ao marcar como lido</span></div>
+    <NoxSelect
+      value={prefs['track.autoUpdateOnMarkRead']}
+      options={[{ value: 'ALWAYS', label: 'Sempre' }, { value: 'ASK', label: 'Perguntar' }, { value: 'NEVER', label: 'Nunca' }]}
+      onchange={(v) => save('track.autoUpdateOnMarkRead', String(v))}
+    />
+  </div>
+  <div class="pref-row">
+    <div class="pref-copy">
+      <span class="pref-title">Importar progresso automaticamente dos rastreadores</span>
+      <span class="pref-sub">Mantém capítulos lidos sincronizados entre seus serviços</span>
+    </div>
+    <button type="button" aria-label="Importar progresso automaticamente dos rastreadores" class="nox-switch" class:on={prefs['track.autoSyncProgressFromTrackers']} onclick={() => save('track.autoSyncProgressFromTrackers', !prefs['track.autoSyncProgressFromTrackers'])}></button>
+  </div>
+
+  <div class="pref-divider"></div>
   <p class="setting-sub" style="margin:0">
-    Conecte suas contas para sincronizar progresso automaticamente. Tokens, cookies e credenciais ficam cifrados apenas neste dispositivo.
+    Conecte suas contas ({displayServices.length} serviços disponíveis). Tokens, cookies e credenciais ficam cifrados apenas neste dispositivo.
   </p>
 
   <div class="tracker-list">
     {#each displayServices as svc (svc.id)}
       {@const acc = trackerFor(svc.id)}
       {@const connected = Boolean(acc?.connected)}
+      {@const badge = serviceBadge(svc.id)}
       <div class="tracker-row" class:is-connected={connected}>
+        <div class="tracker-badge" style={`background:${badge.color}`}>{badge.code}</div>
         <div class="tracker-row-info">
           <div class="tracker-row-head">
             <strong>{svc.name}</strong>
@@ -609,16 +658,8 @@
   {/if}
 
   <div class="pref-divider"></div>
-  <div style="font-weight:700">Sincronização automática e notas</div>
+  <div style="font-weight:700">Notas e regras específicas por serviço</div>
 
-  <div class="pref-row">
-    <div class="pref-copy"><span class="pref-title">Atualizar ao marcar como lido</span></div>
-    <NoxSelect
-      value={prefs['track.autoUpdateOnMarkRead']}
-      options={[{ value: 'ALWAYS', label: 'Sempre' }, { value: 'ASK', label: 'Perguntar' }, { value: 'NEVER', label: 'Nunca' }]}
-      onchange={(v) => save('track.autoUpdateOnMarkRead', String(v))}
-    />
-  </div>
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Tipo de pontuação AniList</span></div>
     <NoxSelect
@@ -647,8 +688,6 @@
   </div>
 
   {#each [
-    ['track.autoSyncProgressFromTrackers', 'Importar progresso automaticamente dos rastreadores'],
-    ['track.autoUpdateMangaSync', 'Sincronizar progresso após ler capítulo'],
     ['track.ranobedbSyncList', 'RanobeDB (novels): sincronizar lista'],
     ['track.ranobedbMarkRead', 'RanobeDB (novels): marcar capítulos lidos'],
     ['track.novellistSyncList', 'NovelList (novels): sincronizar lista'],
@@ -709,6 +748,19 @@
   }
   .tracker-row.is-connected {
     border-color: rgba(52, 211, 153, 0.32);
+  }
+  .tracker-badge {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    color: #fff;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
   }
   .tracker-row-info {
     min-width: 180px;

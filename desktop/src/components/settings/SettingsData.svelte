@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import type { IndexedDownloadDto, StorageStatusDto } from '../../lib/types';
+  import type { IndexedDownloadDto, LocalItem, StorageStatusDto } from '../../lib/types';
+  import Icon from '../Icon.svelte';
   import StoragePanel from '../StoragePanel.svelte';
   import NoxSelect from '../ui/NoxSelect.svelte';
 
@@ -27,6 +28,32 @@
   let lastBackupInfo = $state<any | null>(null);
   let backupIntervalHours = $state<number>(12);
   let lastAutoBackupTimestamp = $state<number>(0);
+  let localItems = $state<LocalItem[]>([]);
+  let localLoading = $state(false);
+
+  async function refreshLocalItems() {
+    localLoading = true;
+    try {
+      localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
+    } catch {
+      localItems = [];
+    } finally {
+      localLoading = false;
+    }
+  }
+
+  function openLocalItem(item: LocalItem) {
+    onOpenOffline({
+      mediaType: item.kind,
+      sourceName: 'Local',
+      workTitle: item.title,
+      chapterName: item.path.split(/[/\\]/).pop() || item.title,
+      path: item.path,
+      isArchive: true,
+      sizeBytes: item.sizeBytes,
+      pageCount: 1,
+    });
+  }
 
   const lastAutoBackupLabel = $derived.by(() => {
     if (!Number.isFinite(lastAutoBackupTimestamp) || lastAutoBackupTimestamp <= 0) {
@@ -61,6 +88,7 @@
         }
       })
       .catch(() => {});
+    refreshLocalItems();
   });
 
   async function exportBackup() {
@@ -103,10 +131,47 @@
   <StoragePanel
     status={storageStatus}
     indexed={indexedDownloads}
-    onRefresh={onRefreshStorage}
+    onRefresh={() => { onRefreshStorage(); refreshLocalItems(); }}
     onOpenOffline={onOpenOffline}
     onNotify={onNotify}
   />
+
+  <div class="pref-divider"></div>
+
+  <div style="display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div>
+        <h3 style="margin:0 0 2px">Arquivos na pasta local ({localItems.length})</h3>
+        <p class="setting-sub" style="margin:0">Arquivos CBZ, EPUB, TXT, HTML, MP4 ou MKV colocados em local/, localanime/ ou localnovel/</p>
+      </div>
+      <button type="button" class="btn btn-tonal btn-sm" disabled={localLoading} onclick={refreshLocalItems}>
+        <Icon name="refresh" size={14} /> <span>{localLoading ? 'Verificando...' : 'Atualizar'}</span>
+      </button>
+    </div>
+    {#if localItems.length === 0}
+      <div class="setting-sub">Nenhum arquivo encontrado na pasta local ainda.</div>
+    {:else}
+      <div class="chapter-list">
+        {#each localItems as item (item.path)}
+          <div class="chapter-row">
+            <div style="min-width:0;flex:1">
+              <strong>{item.title}</strong>
+              <div class="setting-sub">{item.kind.toUpperCase()} • {item.format.toUpperCase()}</div>
+            </div>
+            {#if item.kind === 'anime'}
+              <button type="button" class="btn btn-accent btn-sm" onclick={() => openLocalItem(item)}>
+                <Icon name="play" size={14} /> <span>Reproduzir</span>
+              </button>
+            {:else}
+              <button type="button" class="btn btn-accent btn-sm" onclick={() => openLocalItem(item)}>
+                <Icon name="book" size={14} /> <span>Ler offline</span>
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
 
   <div class="pref-divider"></div>
 

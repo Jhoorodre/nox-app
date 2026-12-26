@@ -350,11 +350,11 @@
 <style>
   .showcase-wrap { max-width: 1120px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; padding-bottom: 110px; }
   .showcase-topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .hero-card { border-radius: 22px; overflow: hidden; border: 1px solid var(--outline-variant); background: var(--surface-glass); }
-  .hero-banner { height: 180px; background-size: cover; background-position: center; position: relative; }
+  .hero-card { border-radius: 22px; overflow: visible; border: 1px solid var(--outline-variant); background: var(--surface-glass); }
+  .hero-banner { height: 180px; border-radius: 21px 21px 0 0; background-size: cover; background-position: center; position: relative; z-index: 1; }
   .banner-edit-btn { position: absolute; right: 14px; bottom: 12px; display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); background: rgba(0,0,0,0.62); color: #fff; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
-  .hero-body { display: flex; align-items: center; gap: 18px; padding: 18px 22px 10px; flex-wrap: wrap; }
-  .avatar-circle { width: 84px; height: 84px; border-radius: 50%; overflow: hidden; border: 3px solid var(--accent); background: #2e1065; display: flex; align-items: center; justify-content: center; font-size: 2rem; font-weight: 800; color: var(--accent); margin-top: -48px; flex-shrink: 0; }
+  .hero-body { display: flex; align-items: center; gap: 18px; padding: 18px 22px 10px; flex-wrap: wrap; position: relative; z-index: 2; }
+  .avatar-circle { position: relative; z-index: 3; width: 84px; height: 84px; border-radius: 50%; overflow: hidden; border: 3px solid var(--accent); background: #2e1065; display: flex; align-items: center; justify-content: center; font-size: 2rem; font-weight: 800; color: var(--accent); margin-top: -48px; flex-shrink: 0; box-shadow: 0 8px 22px rgba(0,0,0,0.55); }
   .avatar-circle img { width: 100%; height: 100%; object-fit: cover; }
   .hero-id { flex: 1; min-width: 200px; }
   .hero-name { font-size: 1.5rem; font-weight: 800; }

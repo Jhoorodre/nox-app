@@ -791,7 +791,7 @@ pub fn index_existing_downloads(cfg: &StorageConfig) -> Vec<IndexedDownloadDto> 
                         }
                     } else if cp.is_file() {
                         let ext = cp.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-                        if matches!(ext.as_str(), "cbz" | "epub" | "mp4" | "mkv" | "webm") {
+                        if matches!(ext.as_str(), "cbz" | "epub" | "txt" | "html" | "htm" | "mp4" | "mkv" | "webm") {
                             let bytes = cp.metadata().map(|m| m.len()).unwrap_or(0);
                             let page_count = if ext == "cbz" {
                                 std::fs::File::open(&cp)
@@ -880,6 +880,254 @@ pub fn read_offline_chapter_pages(path_raw: &str) -> Result<Vec<OfflinePageDto>,
         return Ok(pages);
     }
     Err("Formato offline não suportado para leitura de páginas.".into())
+}
+
+const MAX_OFFLINE_NOVEL_BYTES: u64 = 32 * 1024 * 1024;
+
+fn decode_basic_html_entities(s: &str) -> String {
+    let mut out = s
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ");
+    // Numeric decimal entities &#NNN;
+    let mut idx = 0;
+    while let Some(rel) = out[idx..].find("&#") {
+        let start = idx + rel;
+        let Some(semi_rel) = out[start..].find(';') else { break };
+        let end = start + semi_rel;
+        if end - start > 10 {
+            idx = start + 2;
+            continue;
+        }
+        let body = &out[start + 2..end];
+        let parsed = if let Some(hex) = body.strip_prefix('x').or_else(|| body.strip_prefix('X')) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            body.parse::<u32>().ok()
+        };
+        if let Some(ch) = parsed.and_then(char::from_u32) {
+            let mut buf = [0u8; 4];
+            let rep = ch.encode_utf8(&mut buf);
+            out.replace_range(start..=end, rep);
+            idx = start + rep.len();
+        } else {
+            idx = end + 1;
+        }
+    }
+    out
+}
+
+fn novel_html_to_plain_text(raw: &str) -> String {
+    let clean = crate::local_source::sanitize_novel_html(raw);
+    let mut buf = String::with_capacity(clean.len());
+    let chars: Vec<char> = clean.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '<' {
+            if let Some(end_rel) = chars[i + 1..].iter().position(|&c| c == '>') {
+                let tag_raw: String = chars[i + 1..i + 1 + end_rel].iter().collect();
+                let tag = tag_raw.trim().to_ascii_lowercase();
+                let tag_name = tag
+                    .trim_start_matches('/')
+                    .split(|c: char| c.is_whitespace() || c == '/')
+                    .next()
+                    .unwrap_or("");
+                let is_block = matches!(
+                    tag_name,
+                    "p" | "br" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "blockquote" | "hr"
+                );
+                if is_block && (tag.starts_with('/') || tag_name == "br" || tag_name == "hr") {
+                    buf.push_str("\n\n");
+                }
+                i += end_rel + 2;
+                continue;
+            }
+        }
+        buf.push(chars[i]);
+        i += 1;
+    }
+    let decoded = decode_basic_html_entities(&buf).replace("\r\n", "\n").replace('\r', "\n");
+    let mut paragraphs = Vec::new();
+    for line in decoded.split('\n') {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            paragraphs.push(trimmed.to_string());
+        }
+    }
+    paragraphs.join("\n\n")
+}
+
+fn extract_xml_attr(tag: &str, attr: &str) -> Option<String> {
+    let needle = format!("{attr}=");
+    let lower = tag.to_ascii_lowercase();
+    let pos = lower.find(&needle)?;
+    let rest = tag[pos + needle.len()..].trim_start();
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = &rest[1..];
+    let end = inner.find(quote)?;
+    Some(inner[..end].to_string())
+}
+
+fn resolve_epub_relative(base_dir: &str, href: &str) -> String {
+    let clean_href = href.split('#').next().unwrap_or(href).trim();
+    let joined = if base_dir.is_empty() || clean_href.starts_with('/') {
+        clean_href.trim_start_matches('/').to_string()
+    } else {
+        format!("{}/{clean_href}", base_dir.trim_end_matches('/'))
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in joined.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            parts.pop();
+        } else {
+            parts.push(seg);
+        }
+    }
+    parts.join("/")
+}
+
+fn extract_epub_spine_order(archive_path: &Path, entries: &[String]) -> Vec<String> {
+    let mut ordered = Vec::new();
+    let entry_set: std::collections::HashSet<&str> = entries.iter().map(|s| s.as_str()).collect();
+    if entry_set.contains("META-INF/container.xml") {
+        if let Ok(cbytes) = crate::local_source::read_archive_entry_safe(archive_path, "META-INF/container.xml") {
+            let cxml = String::from_utf8_lossy(&cbytes);
+            if let Some(root_pos) = cxml.to_ascii_lowercase().find("<rootfile") {
+                if let Some(gt) = cxml[root_pos..].find('>') {
+                    let root_tag = &cxml[root_pos..=root_pos + gt];
+                    if let Some(opf_path) = extract_xml_attr(root_tag, "full-path") {
+                        let opf_dir = opf_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                        if let Ok(obytes) = crate::local_source::read_archive_entry_safe(archive_path, &opf_path) {
+                            let oxml = String::from_utf8_lossy(&obytes);
+                            let mut manifest: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+                            let mut scan = 0;
+                            let olow = oxml.to_ascii_lowercase();
+                            while let Some(rel) = olow[scan..].find("<item") {
+                                let start = scan + rel;
+                                let after = olow.as_bytes().get(start + 5).copied().unwrap_or(b' ');
+                                if !(after.is_ascii_whitespace() || after == b'>' || after == b'/') {
+                                    scan = start + 5;
+                                    continue;
+                                }
+                                let Some(gt_rel) = oxml[start..].find('>') else { break };
+                                let tag = &oxml[start..=start + gt_rel];
+                                if let (Some(id), Some(href)) = (extract_xml_attr(tag, "id"), extract_xml_attr(tag, "href")) {
+                                    let resolved = resolve_epub_relative(opf_dir, &href);
+                                    if entry_set.contains(resolved.as_str()) {
+                                        manifest.insert(id, resolved);
+                                    }
+                                }
+                                scan = start + gt_rel + 1;
+                            }
+                            let mut sscan = 0;
+                            while let Some(rel) = olow[sscan..].find("<itemref") {
+                                let start = sscan + rel;
+                                let Some(gt_rel) = oxml[start..].find('>') else { break };
+                                let tag = &oxml[start..=start + gt_rel];
+                                if let Some(idref) = extract_xml_attr(tag, "idref") {
+                                    if let Some(target) = manifest.get(&idref) {
+                                        let low_t = target.to_ascii_lowercase();
+                                        if low_t.ends_with(".xhtml") || low_t.ends_with(".html") || low_t.ends_with(".htm") {
+                                            ordered.push(target.clone());
+                                        }
+                                    }
+                                }
+                                sscan = start + gt_rel + 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ordered.is_empty() {
+        let mut fallback: Vec<String> = entries
+            .iter()
+            .filter(|e| {
+                let low = e.to_ascii_lowercase();
+                low.ends_with(".xhtml") || low.ends_with(".html") || low.ends_with(".htm")
+            })
+            .cloned()
+            .collect();
+        fallback.sort();
+        let filtered: Vec<String> = fallback
+            .iter()
+            .filter(|e| {
+                let name = Path::new(e.as_str())
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                !matches!(name.as_str(), "nav.xhtml" | "toc.xhtml" | "nav.html" | "toc.html")
+            })
+            .cloned()
+            .collect();
+        ordered = if filtered.is_empty() { fallback } else { filtered };
+    }
+    ordered
+}
+
+pub fn read_offline_novel_text(path_raw: &str) -> Result<String, String> {
+    let p = Path::new(path_raw);
+    if !p.exists() || !p.is_file() {
+        return Err(format!("Arquivo offline da novel não encontrado: {}", p.display()));
+    }
+    let meta = std::fs::metadata(p).map_err(|e| format!("Erro lendo metadados: {e}"))?;
+    if meta.len() > MAX_OFFLINE_NOVEL_BYTES {
+        return Err("Arquivo da novel excede o limite de segurança (32 MiB).".into());
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "txt" => {
+            let bytes = std::fs::read(p).map_err(|e| format!("Erro lendo TXT: {e}"))?;
+            Ok(String::from_utf8_lossy(&bytes).replace("\r\n", "\n").replace('\r', "\n"))
+        }
+        "html" | "htm" => {
+            let bytes = std::fs::read(p).map_err(|e| format!("Erro lendo HTML: {e}"))?;
+            let raw = String::from_utf8_lossy(&bytes);
+            Ok(novel_html_to_plain_text(&raw))
+        }
+        "epub" => {
+            let entries = crate::local_source::list_archive_entries_safe(p)?;
+            let chapters = extract_epub_spine_order(p, &entries);
+            if chapters.is_empty() {
+                return Err("Nenhum capítulo HTML/XHTML encontrado dentro do EPUB.".into());
+            }
+            let mut parts = Vec::with_capacity(chapters.len());
+            let mut total_bytes = 0usize;
+            for ch in chapters {
+                let bytes = crate::local_source::read_archive_entry_safe(p, &ch)?;
+                total_bytes = total_bytes.saturating_add(bytes.len());
+                if total_bytes as u64 > MAX_OFFLINE_NOVEL_BYTES {
+                    break;
+                }
+                let txt = novel_html_to_plain_text(&String::from_utf8_lossy(&bytes));
+                if !txt.trim().is_empty() {
+                    parts.push(txt);
+                }
+            }
+            if parts.is_empty() {
+                return Err("O arquivo EPUB não possui texto legível.".into());
+            }
+            Ok(parts.join("\n\n---\n\n"))
+        }
+        _ => Err(format!("Formato offline de novel não suportado: .{ext}")),
+    }
 }
 
 pub async fn pick_folder_native(title: &str, initial_dir: Option<&str>) -> Option<String> {
@@ -1188,5 +1436,58 @@ mod tests {
             assert_eq!(p2, format!("{writer_prefix}-P2"));
             assert_eq!(p3, format!("{writer_prefix}-P3"));
         }
+    }
+
+    #[test]
+    fn read_offline_novel_supports_txt_html_epub_and_blocks_zip_slip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let txt_path = tmp.path().join("cap1.txt");
+        std::fs::write(&txt_path, "Capítulo 1\r\n\r\nOlá mundo com acentuação!").unwrap();
+        let txt = read_offline_novel_text(&txt_path.to_string_lossy()).unwrap();
+        assert!(txt.contains("Capítulo 1"));
+        assert!(!txt.contains('\r'));
+
+        let html_path = tmp.path().join("cap2.html");
+        std::fs::write(
+            &html_path,
+            "<html><body><h1>Título</h1><script>alert(1)</script><p>Primeiro &amp; segundo parágrafo.</p><p>Linha final.</p></body></html>",
+        )
+        .unwrap();
+        let html = read_offline_novel_text(&html_path.to_string_lossy()).unwrap();
+        assert!(html.contains("Título"));
+        assert!(html.contains("Primeiro & segundo parágrafo."));
+        assert!(html.contains("Linha final."));
+        assert!(!html.to_lowercase().contains("alert(1)"));
+
+        let epub_path = tmp.path().join("vol1.epub");
+        {
+            let f = std::fs::File::create(&epub_path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            z.start_file("META-INF/container.xml", opt).unwrap();
+            z.write_all(br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#).unwrap();
+            z.start_file("OEBPS/content.opf", opt).unwrap();
+            z.write_all(br#"<package><manifest><item id="c2" href="ch2.xhtml"/><item id="c1" href="ch1.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#).unwrap();
+            z.start_file("OEBPS/ch1.xhtml", opt).unwrap();
+            z.write_all(br#"<html><body><p>Ordem Um</p></body></html>"#).unwrap();
+            z.start_file("OEBPS/ch2.xhtml", opt).unwrap();
+            z.write_all(br#"<html><body><p>Ordem Dois</p></body></html>"#).unwrap();
+            z.finish().unwrap();
+        }
+        let epub_txt = read_offline_novel_text(&epub_path.to_string_lossy()).unwrap();
+        let p1 = epub_txt.find("Ordem Um").expect("ch1 present");
+        let p2 = epub_txt.find("Ordem Dois").expect("ch2 present");
+        assert!(p1 < p2, "EPUB spine ordering must be respected");
+
+        let bad_epub = tmp.path().join("evil.epub");
+        {
+            let f = std::fs::File::create(&bad_epub).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            z.start_file("../evil.xhtml", opt).unwrap();
+            z.write_all(br#"<p>nope</p>"#).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(read_offline_novel_text(&bad_epub.to_string_lossy()).is_err());
     }
 }

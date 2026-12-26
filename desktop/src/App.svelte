@@ -306,6 +306,7 @@
   let historySearch = $state('');
   let historyCtxItem = $state<HistoryEntry | null>(null);
   let historyScrollTop = 0;
+  let updatesMediaFilter = $state<'all' | 'manga' | 'anime' | 'novel'>('all');
 
   // R4 Library Duplicates & Source Migration state
   let showDuplicatesModal = $state(false);
@@ -1472,12 +1473,77 @@
     }
   }
 
-  async function openOfflineItem(item: IndexedDownloadDto) {
+  async function openOfflineItem(item: IndexedDownloadDto, resumePage = 0, resumePos = 0) {
+    const lowPath = (item.path || '').toLowerCase();
+    const isNovel = item.mediaType === 'novel' || /\.(txt|epub|html|htm)$/i.test(lowPath);
+    const isAnime = item.mediaType === 'anime' || /\.(mp4|mkv|webm)$/i.test(lowPath);
+
+    if (isNovel) {
+      novelLoading = true;
+      novelReaderOpen = true;
+      activeChapter = null;
+      selectedWork = { title: item.workTitle, url: item.path };
+      activeExtPkg = 'local.novel';
+      activeSourceId = '0';
+      novelChapterTitle = item.chapterName;
+      novelChapterUrl = item.path;
+      novelScrollRatio = resumePos;
+      novelRuntimeLabel = 'Local Offline';
+      novelChapterText = '';
+      try {
+        const text = await invoke<string>('read_offline_novel_text', { path: item.path });
+        novelChapterText = text || '';
+        if (!incognitoMode) {
+          invoke('record_reading_history', {
+            item: {
+              contentType: 'novel',
+              mangaTitle: item.workTitle,
+              mangaUrl: item.path,
+              chapterName: item.chapterName,
+              chapterUrl: item.path,
+              sourcePkg: 'local.novel',
+              sourceId: '0',
+              coverUrl: null,
+              pageIndex: 0,
+              positionSec: resumePos,
+              durationSec: 1,
+              readAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
+        }
+      } catch (e) {
+        notify(typeof e === 'string' ? e : 'Falha ao abrir arquivo de novel offline.', 'err');
+        novelReaderOpen = false;
+      } finally {
+        novelLoading = false;
+      }
+      return;
+    }
+
+    if (isAnime) {
+      activeChapter = null;
+      playerModalOpen = false;
+      playerResolving = false;
+      playerOpenUrl = item.path;
+      playerOpenTitle = item.workTitle;
+      playerEpisodeName = item.chapterName;
+      playerEpisodeUrl = item.path;
+      playerWorkUrl = item.path;
+      playerSourcePkg = 'local.anime';
+      playerSourceId = '0';
+      playerCoverUrl = '';
+      playerStartSec = resumePos;
+      playerHeaders = {};
+      playerVideoOptions = [{ url: item.path, quality: 'Local' }];
+      playerEpisodes = [{ url: item.path, name: item.chapterName }];
+      return;
+    }
+
     chapterOpening = true;
     chapterError = null;
     activeChapter = { name: item.chapterName, url: item.path };
     selectedWork = { title: item.workTitle, url: item.path };
-    readerPageIdx = 0;
+    readerPageIdx = resumePage;
     readerPages = [];
     try {
       const pages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>(
@@ -1489,6 +1555,7 @@
         url: p.name,
         dataUrl: `data:${p.mime};base64,${p.dataBase64}`,
       }));
+      readerPageIdx = Math.max(0, Math.min(resumePage, Math.max(0, readerPages.length - 1)));
     } catch (e) {
       chapterError = toFriendlyError(e);
     } finally {
@@ -2591,6 +2658,27 @@
       await openWorkDetails(selectedWork, false);
       return;
     }
+    const isLocalPath =
+      (h.sourcePkg || '').startsWith('local.') ||
+      (h.chapterUrl || '').startsWith('/') ||
+      /^[A-Za-z]:[\\/]/.test(h.chapterUrl || '');
+    if (isLocalPath) {
+      await openOfflineItem(
+        {
+          mediaType: targetMedia,
+          sourceName: 'Local',
+          workTitle: h.mangaTitle,
+          chapterName: h.chapterName,
+          path: h.chapterUrl,
+          isArchive: true,
+          sizeBytes: 0,
+          pageCount: 1,
+        },
+        h.pageIndex || 0,
+        h.positionSec || 0
+      );
+      return;
+    }
     if (targetMedia === 'anime') {
       const workUrlSnap = h.mangaUrl;
       workChapters = [];
@@ -2727,7 +2815,7 @@
   <CosmicBackground {theme} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
 
   <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
-  {#if !activeChapter && !playerModalOpen && !playerOpenUrl}
+  {#if !activeChapter && !playerModalOpen && !playerOpenUrl && !novelReaderOpen && !(activeTab === 'more' && moreSection === 'settings')}
     <NavigationBar
       items={visibleTabs.map((v) => ({
         ...v,
@@ -2769,7 +2857,17 @@
     <header class="topbar">
       <div class="topbar-left">
         {#if activeTab === 'more' && moreSection !== 'root'}
-          <button class="icon-btn" onclick={() => (moreSection = 'root')} title="Voltar">
+          <button
+            class="icon-btn"
+            onclick={() => {
+              if (moreSection === 'settings' && settingsCategory !== 'main') {
+                settingsCategory = 'main';
+              } else {
+                moreSection = 'root';
+              }
+            }}
+            title="Voltar"
+          >
             <Icon name="back" size={20} />
           </button>
         {/if}
@@ -2784,14 +2882,19 @@
 
       {#if activeTab === 'library' || activeTab === 'browse' || activeTab === 'updates' || activeTab === 'history'}
         <div class="media-switch" role="tablist">
-          <button class="media-btn" class:selected={mediaTab === 'manga'} onclick={() => { mediaTab = 'manga'; selectedWork = null; activeSourceId = ''; }}>
+          {#if activeTab === 'updates'}
+            <button class="media-btn" class:selected={updatesMediaFilter === 'all'} onclick={() => (updatesMediaFilter = 'all')}>
+              <Icon name="layers" size={16} /> <span>Todos</span>
+            </button>
+          {/if}
+          <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : mediaTab === 'manga'} onclick={() => { mediaTab = 'manga'; if (activeTab === 'updates') updatesMediaFilter = 'manga'; selectedWork = null; activeSourceId = ''; }}>
             <Icon name="manga" size={16} /> <span>{t.manga}</span>
           </button>
-          <button class="media-btn" class:selected={mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; selectedWork = null; activeSourceId = ''; }}>
+          <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; if (activeTab === 'updates') updatesMediaFilter = 'anime'; selectedWork = null; activeSourceId = ''; }}>
             <Icon name="anime" size={16} /> <span>{t.anime}</span>
           </button>
           {#if !hideNovels}
-            <button class="media-btn" class:selected={mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; selectedWork = null; activeSourceId = ''; }}>
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; if (activeTab === 'updates') updatesMediaFilter = 'novel'; selectedWork = null; activeSourceId = ''; }}>
               <Icon name="novel" size={16} /> <span>{t.novel}</span>
             </button>
           {/if}
@@ -2825,6 +2928,23 @@
               </button>
             </div>
           {/if}
+        {/if}
+        {#if activeTab === 'updates'}
+          <button type="button" class="icon-btn" onclick={() => refreshLibrary(false)} disabled={libRefreshing} title="Verificar atualizações" aria-label="Verificar atualizações">
+            <Icon name="refresh" size={20} />
+          </button>
+          <button type="button" class="icon-btn" onclick={() => { activeTab = 'more'; openMoreSection('settings'); settingsCategory = 'advanced'; }} title="Filtros de atualizações" aria-label="Filtros de atualizações">
+            <Icon name="filter" size={20} />
+          </button>
+        {/if}
+        {#if activeTab === 'history' && historyItems.some((h) => h.contentType === mediaTab)}
+          <button type="button" class="icon-btn" onclick={async () => {
+            await invoke('clear_history', { contentType: mediaTab }).catch(() => {});
+            historyItems = historyItems.filter((h) => h.contentType !== mediaTab);
+            notify('Histórico limpo.');
+          }} title="Limpar histórico" aria-label="Limpar histórico">
+            <Icon name="trash" size={20} />
+          </button>
         {/if}
         {#if layout === 'Yōkai'}
           <button class="icon-btn" onclick={() => (showYokaiOverflow = true)} title={t.more}>
@@ -3013,6 +3133,9 @@
             <div class="empty-icon-ring"><Icon name="updates" size={34} /></div>
             <h3>{t.noUpdatesTitle}</h3>
             <p>Quando seus favoritos receberem novos capítulos ou episódios, eles aparecerão aqui.</p>
+            <button type="button" class="btn btn-primary" disabled={libRefreshing} onclick={() => refreshLibrary(false)} style="margin-top:8px">
+              <Icon name="refresh" size={16} /> <span>{libRefreshing ? 'Verificando...' : 'Verificar atualizações agora'}</span>
+            </button>
           </div>
         {/if}
 
@@ -3036,7 +3159,7 @@
           <div class="empty-state">
             <div class="empty-icon-ring"><Icon name="history" size={34} /></div>
             <h3>{t.noHistoryTitle}</h3>
-            <p>Suas leituras e episódios de {mediaTab === 'anime' ? 'anime' : mediaTab === 'novel' ? 'light novel' : 'mangá'} aparecerão aqui.</p>
+            <p>{mediaTab === 'anime' ? 'Seus episódios assistidos aparecerão aqui.' : mediaTab === 'novel' ? 'Suas leituras de light novel aparecerão aqui.' : 'Seus capítulos lidos de mangá aparecerão aqui.'}</p>
           </div>
         {:else}
           {@const nowMs = Date.now()}
@@ -4351,12 +4474,14 @@
   {/if}
 
   {#if showShowcaseModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;overflow-y:auto;z-index:120;background:#090512">
-      <div class="modal-card" style="width:min(1160px,96%);max-height:92%;overflow-y:auto;background:#110a1e">
-        <ProfileShowcaseView
-          onBack={() => (showShowcaseModal = false)}
-          onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
-        />
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;z-index:120;background:#090512">
+      <div class="modal-card" style="width:min(1160px,96%);max-height:92%;padding:0;overflow:hidden;border-radius:22px;background:#110a1e;display:flex;flex-direction:column">
+        <div style="overflow-y:auto;padding:20px 22px;flex:1;min-height:0">
+          <ProfileShowcaseView
+            onBack={() => (showShowcaseModal = false)}
+            onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
+          />
+        </div>
       </div>
     </div>
   {/if}
