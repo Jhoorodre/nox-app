@@ -5839,11 +5839,9 @@ class TelegramCloudManager(
                 uploadMode == TelegramTranslationUploadMode.BOTH
             )
         val builtTranslatedFile = if (wantTranslated) {
-            if (uploadMode == TelegramTranslationUploadMode.TRANSLATED || uploadMode == TelegramTranslationUploadMode.BOTH) {
-                ensureMaterializedTranslatedCbz(item, syntheticManga, syntheticChapter, notifTitle)
-            } else {
-                buildMaterializedTranslatedCbz(syntheticManga, syntheticChapter)
-            }
+            // Adendo 08 §4: Telegram Cloud NEVER initiates automatic translation on its own.
+            // Reuse an already-materialized translation; otherwise inform clearly and keep the original safe.
+            buildMaterializedTranslatedCbz(syntheticManga, syntheticChapter)
         } else {
             null
         }
@@ -5859,9 +5857,19 @@ class TelegramCloudManager(
             updateLocalQueueItemStatus(
                 item.id,
                 "FAILED",
-                errorReason = "Não foi possível traduzir e empacotar as páginas do capítulo.",
+                errorReason = "Tradução ausente para este capítulo. Traduza manualmente antes de enviar no modo Somente traduzido. Arquivo original mantido.",
             )
             return
+        }
+        if ((uploadMode == TelegramTranslationUploadMode.BOTH ||
+                uploadMode == TelegramTranslationUploadMode.TRANSLATED_WHEN_AUTO) &&
+            builtTranslatedFile == null
+        ) {
+            showNotification(
+                notifTitle,
+                "${item.mangaTitle} — ${item.chapterName}: tradução ausente. Enviando apenas o original.",
+                ongoing = false,
+            )
         }
 
         val variantsToSend = buildList<Pair<Boolean, File?>> {

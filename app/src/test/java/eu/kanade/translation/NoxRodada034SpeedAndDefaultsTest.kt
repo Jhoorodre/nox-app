@@ -220,8 +220,8 @@ class NoxRodada034SpeedAndDefaultsTest {
                     origin = TranslationRequestOrigin.DOWNLOAD_COMPLETION,
                 ),
             )
-            assertTrue(prefs.autoTranslateAfterDownload().get())
-            assertTrue(prefs.autoTranslateNovels().get())
+            assertFalse(prefs.autoTranslateAfterDownload().get())
+            assertFalse(prefs.autoTranslateNovels().get())
             assertEquals("AUTO", prefs.translateFromLanguage().get())
             assertEquals("AUTO", prefs.novelTranslateFromLanguage().get())
             assertEquals("PORTUGUESE", prefs.translateToLanguage().get())

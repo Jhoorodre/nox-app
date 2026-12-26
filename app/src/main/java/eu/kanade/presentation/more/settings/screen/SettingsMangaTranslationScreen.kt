@@ -856,6 +856,14 @@ object SettingsMangaTranslationScreen : SearchableSettings {
                     preference = translationPreferences.autoTranslateAfterDownload(),
                     title = stringResource(ATMR.strings.pref_auto_translate_download),
                     subtitle = stringResource(ATMR.strings.pref_auto_translate_download_sub),
+                    onValueChanged = { nextValue ->
+                        if (!nextValue) {
+                            runCatching {
+                                Injekt.get<eu.kanade.translation.TranslationManager>().cancelPendingAutomaticTranslations()
+                            }
+                        }
+                        true
+                    },
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = translationPreferences.liveTranslateOnline(),

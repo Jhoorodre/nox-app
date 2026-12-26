@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import com.google.mlkit.common.model.RemoteModelManager
@@ -249,6 +250,7 @@ object SettingsNovelTranslationScreen : SearchableSettings {
         val toKey by translationPreferences.novelTranslateToLanguage().collectAsState()
         val fromSubtitle = fromEntries[fromKey] ?: fromKey
         val toSubtitle = toEntries[toKey] ?: toKey
+        val appContext = LocalContext.current
         return Preference.PreferenceGroup(
             title = stringResource(ATMR.strings.pref_novel_group_general),
             preferenceItems = persistentListOf(
@@ -256,6 +258,15 @@ object SettingsNovelTranslationScreen : SearchableSettings {
                     preference = translationPreferences.autoTranslateNovels(),
                     title = stringResource(ATMR.strings.pref_auto_translate_novels),
                     subtitle = stringResource(ATMR.strings.pref_auto_translate_novels_summary),
+                    onValueChanged = { nextValue ->
+                        if (!nextValue) {
+                            runCatching {
+                                eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator
+                                    .cancelPendingAutomaticTranslations(appContext)
+                            }
+                        }
+                        true
+                    },
                 ),
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(ATMR.strings.pref_translate_from),

@@ -743,6 +743,13 @@ class ChapterTranslator(
     }
 
     private suspend fun translateChapter(translation: Translation) {
+        // Adendo 08: re-check live preference right before running any automatic post-download OCR/translation.
+        if (translation.origin == TranslationRequestOrigin.DOWNLOAD_COMPLETION &&
+            !translationPreferences.autoTranslateAfterDownload().get()
+        ) {
+            removeFromQueue(translation)
+            return
+        }
         val pipelineStart = System.nanoTime()
         val selectedOcrType = OcrEngineType.fromPref(translationPreferences.ocrEngine())
         val strictOfflineMode = runCatching { translationPreferences.translationStrictOfflineMode().get() }.getOrDefault(false)
@@ -4000,6 +4007,17 @@ class ChapterTranslator(
     }
     fun removeFromQueue(manga: Manga) {
         removeFromQueueIf { it.manga.id == manga.id }
+    }
+    fun removePendingAutomaticJobs(): Int {
+        var removed = 0
+        removeFromQueueIf { tr ->
+            val cancel = tr.origin == TranslationRequestOrigin.DOWNLOAD_COMPLETION &&
+                tr.status != Translation.State.TRANSLATED &&
+                tr.progress.stage != TranslationStage.COMPLETED
+            if (cancel) removed++
+            cancel
+        }
+        return removed
     }
 
     private fun internalClearQueue() {

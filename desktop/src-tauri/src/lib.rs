@@ -4538,6 +4538,182 @@ fn ocr_export_cbz_managed(
     Ok(json!({ "bytes": bytes, "path": resolved.to_string_lossy() }))
 }
 
+fn sanitize_tr_token(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string()
+}
+
+fn match_translation_artifact(file_name: &str, work_tok: &str, chapter_tok: &str) -> bool {
+    let low = file_name.to_ascii_lowercase();
+    if chapter_tok.is_empty() {
+        return false;
+    }
+    let matches_work = work_tok.is_empty() || low.contains(work_tok);
+    if !matches_work {
+        return false;
+    }
+    let mut search_from = 0usize;
+    let tok_ends_digit = chapter_tok.as_bytes().last().map(|b| b.is_ascii_digit()).unwrap_or(false);
+    while let Some(rel) = low[search_from..].find(chapter_tok) {
+        let pos = search_from + rel;
+        let end = pos + chapter_tok.len();
+        let next_b = low.as_bytes().get(end).copied();
+        let boundary_ok = if tok_ends_digit {
+            !matches!(next_b, Some(b) if b.is_ascii_digit())
+        } else {
+            true
+        };
+        if boundary_ok {
+            return true;
+        }
+        search_from = pos + 1;
+    }
+    false
+}
+
+pub(crate) fn list_translated_chapters_in_dir(
+    tr_dir: &std::path::Path,
+    work_title: &str,
+    chapters: &[String],
+) -> Vec<Value> {
+    if !tr_dir.is_dir() {
+        return Vec::new();
+    }
+    let work_tok = sanitize_tr_token(work_title);
+    let files: Vec<(String, u64)> = walkdir::WalkDir::new(tr_dir)
+        .max_depth(3)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
+            (name, sz)
+        })
+        .collect();
+    let mut out = Vec::new();
+    for ch in chapters {
+        let ch_tok = sanitize_tr_token(ch);
+        if ch_tok.is_empty() {
+            continue;
+        }
+        let mut bytes: u64 = 0;
+        let mut count: u64 = 0;
+        for (fname, sz) in &files {
+            if match_translation_artifact(fname, &work_tok, &ch_tok) {
+                bytes += *sz;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            out.push(json!({ "chapter": ch, "bytes": bytes, "filesCount": count }));
+        }
+    }
+    out
+}
+
+/// Removes ONLY translated artifacts inside `tr_dir` for the selected chapters.
+/// Never touches original downloaded chapters, library, history, covers, or OCR models.
+pub(crate) fn delete_translations_in_dir(
+    tr_dir: &std::path::Path,
+    work_title: &str,
+    chapters: &[String],
+) -> Value {
+    let work_tok = sanitize_tr_token(work_title);
+    let mut deleted_count: u64 = 0;
+    let mut freed_bytes: u64 = 0;
+    let mut failed_items: Vec<String> = Vec::new();
+    if !tr_dir.is_dir() {
+        return json!({
+            "deletedCount": 0,
+            "freedBytes": 0,
+            "failedItems": [],
+        });
+    }
+    let all_files: Vec<std::path::PathBuf> = walkdir::WalkDir::new(tr_dir)
+        .max_depth(3)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+        .collect();
+    for ch in chapters {
+        let ch_tok = sanitize_tr_token(ch);
+        if ch_tok.is_empty() {
+            continue;
+        }
+        let mut removed_any = false;
+        for fp in &all_files {
+            let fname = fp.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if !match_translation_artifact(&fname, &work_tok, &ch_tok) {
+                continue;
+            }
+            // Extra safety guard: canonicalize must stay strictly inside `tr_dir`
+            if let (Ok(root_c), Ok(fp_c)) = (std::fs::canonicalize(tr_dir), std::fs::canonicalize(fp)) {
+                if !fp_c.starts_with(&root_c) {
+                    failed_items.push(format!("{ch}: fora da pasta de traduções"));
+                    continue;
+                }
+            }
+            let sz = std::fs::metadata(fp).map(|m| m.len()).unwrap_or(0);
+            match std::fs::remove_file(fp) {
+                Ok(_) => {
+                    freed_bytes += sz;
+                    removed_any = true;
+                }
+                Err(e) => {
+                    failed_items.push(format!("{ch}: {e}"));
+                }
+            }
+        }
+        if removed_any {
+            deleted_count += 1;
+        }
+    }
+    json!({
+        "deletedCount": deleted_count,
+        "freedBytes": freed_bytes,
+        "failedItems": failed_items,
+    })
+}
+
+#[tauri::command]
+fn list_work_translated_chapters(
+    state: State<'_, AppState>,
+    work_title: String,
+    chapters: Vec<String>,
+) -> Result<Vec<Value>, String> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    let tr_dir = crate::storage::effective_downloads_root(&cfg).join("translations");
+    Ok(list_translated_chapters_in_dir(&tr_dir, &work_title, &chapters))
+}
+
+#[tauri::command]
+fn delete_translations_batch(
+    state: State<'_, AppState>,
+    work_title: String,
+    chapters: Vec<String>,
+    clear_translation_cache: Option<bool>,
+) -> Result<Value, String> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    let tr_dir = crate::storage::effective_downloads_root(&cfg).join("translations");
+    let res = delete_translations_in_dir(&tr_dir, &work_title, &chapters);
+    if clear_translation_cache.unwrap_or(false) {
+        let _ = state.cache.clear_category("translations");
+    }
+    Ok(res)
+}
+
 fn resolve_managed_cbz_path(data_root: &std::path::Path, raw: &str) -> Result<std::path::PathBuf, String> {
     let trimmed = raw.trim();
     let cfg = crate::storage::load_config(data_root);
@@ -6032,6 +6208,8 @@ pub fn run() {
             ocr_render_page,
             ocr_export_cbz,
             ocr_export_cbz_managed,
+            list_work_translated_chapters,
+            delete_translations_batch,
             ocr_detect_language,
             verify_backup_file,
             nox_sync_overview,
@@ -6246,6 +6424,45 @@ mod download_tests {
         assert!(cache.clear_category("translations") > 0);
         assert_eq!(cache.stats(0).translations_count, 0);
         assert_eq!(cache.stats(0).pages_count, 1, "clearing translations must preserve pages");
+    }
+
+    #[test]
+    fn adendo08_batch_delete_translations_preserves_all_originals_and_unselected() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::TempDir::new().unwrap();
+        let orig_dir = tmp.path().join("manga").join("TestSource").join("MyManga");
+        let tr_dir = tmp.path().join("translations");
+        std::fs::create_dir_all(&orig_dir).unwrap();
+        std::fs::create_dir_all(&tr_dir).unwrap();
+
+        let mut orig_hashes = std::collections::HashMap::new();
+        for i in 1..=10 {
+            let orig_path = orig_dir.join(format!("MyManga_cap_{i:02}.cbz"));
+            let payload = format!("ORIGINAL-CHAPTER-{i:02}-CONTENT-BYTES").into_bytes();
+            std::fs::write(&orig_path, &payload).unwrap();
+            orig_hashes.insert(orig_path, hex::encode(Sha256::digest(&payload)));
+
+            let tr_path = tr_dir.join(format!("mymanga_cap_{i:02}_traduzido.cbz"));
+            std::fs::write(&tr_path, format!("TRANSLATED-{i:02}").as_bytes()).unwrap();
+        }
+
+        let all_chs: Vec<String> = (1..=10).map(|i| format!("cap_{i:02}")).collect();
+        let before = list_translated_chapters_in_dir(&tr_dir, "MyManga", &all_chs);
+        assert_eq!(before.len(), 10);
+
+        let to_del = vec!["cap_01".to_string(), "cap_02".to_string(), "cap_03".to_string()];
+        let res = delete_translations_in_dir(&tr_dir, "MyManga", &to_del);
+        assert_eq!(res["deletedCount"], 3);
+        assert!(res["freedBytes"].as_u64().unwrap() > 0);
+        assert_eq!(res["failedItems"].as_array().unwrap().len(), 0);
+
+        let after = list_translated_chapters_in_dir(&tr_dir, "MyManga", &all_chs);
+        assert_eq!(after.len(), 7, "7 unselected translations must remain intact");
+
+        for (p, expected_sha) in &orig_hashes {
+            let actual = hex::encode(Sha256::digest(std::fs::read(p).unwrap()));
+            assert_eq!(&actual, expected_sha, "original chapter {} must be byte-identical", p.display());
+        }
     }
 
     #[test]

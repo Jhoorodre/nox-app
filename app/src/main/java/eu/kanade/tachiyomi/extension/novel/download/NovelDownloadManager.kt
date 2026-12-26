@@ -425,6 +425,7 @@ object NovelDownloadManager {
                     seriesTitle = manga.title,
                     targetLang = targetLang,
                     engineName = engineName,
+                    automatic = true,
                 )
                 NovelTranslator.batchQueue.enqueue(queueItem)
                 NovelTranslator.batchQueue.markStatus(

@@ -91,6 +91,9 @@ object AutoTranslateDownloadPolicy {
             return AutoTranslateDecision(true, AutoTranslateDecisionReason.USER_REQUESTED, effectiveMetaLang, normDst)
         }
 
+        if (origin == TranslationRequestOrigin.DOWNLOAD_COMPLETION && !globalEnabled) {
+            return AutoTranslateDecision(false, AutoTranslateDecisionReason.GLOBAL_DISABLED, effectiveMetaLang, normDst)
+        }
         if (perMangaRule == RULE_NEVER) {
             return AutoTranslateDecision(false, AutoTranslateDecisionReason.MANGA_RULE_NEVER, effectiveMetaLang, normDst)
         }

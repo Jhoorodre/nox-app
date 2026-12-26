@@ -149,6 +149,43 @@ class TranslatedCbzExporter(
         }
     }
 
+    suspend fun restoreOriginalFromBackupIfPresent(
+        manga: Manga,
+        chapter: Chapter,
+        source: Source,
+    ): Boolean = withContext(Dispatchers.IO) {
+        bakeMutex.withLock {
+            val chapterPath = downloadProvider.findChapterDir(
+                chapter.name,
+                chapter.scanlator,
+                chapter.url,
+                manga.title,
+                source,
+            ) ?: return@withLock false
+            val localPath = chapterPath.filePath?.let(::File) ?: return@withLock false
+            val parent = localPath.parentFile ?: return@withLock false
+            val origFile = File(parent, "${localPath.name}.nox_orig")
+            if (!origFile.isFile || origFile.length() <= 0L) return@withLock false
+            val tmpBak = File(parent, "${localPath.name}.restore_bak")
+            if (tmpBak.exists()) tmpBak.delete()
+            return@withLock try {
+                if (localPath.exists() && !localPath.renameTo(tmpBak)) return@withLock false
+                origFile.copyTo(localPath, overwrite = true)
+                if (localPath.length() != origFile.length()) {
+                    error("Restored archive size mismatch")
+                }
+                tmpBak.delete()
+                origFile.delete()
+                true
+            } catch (t: Throwable) {
+                logcat(LogPriority.WARN, t) { "Failed restoring original CBZ backup for ${chapter.name}" }
+                if (localPath.exists()) localPath.delete()
+                if (tmpBak.exists()) tmpBak.renameTo(localPath)
+                false
+            }
+        }
+    }
+
     private fun buildTranslatedZip(
         manga: Manga,
         chapter: Chapter,
@@ -361,9 +398,14 @@ class TranslatedCbzExporter(
         if (!validateZipArchive(stagedZip, expectedCount)) return false
         val parent = targetFile.parentFile ?: return false
         val bakFile = File(parent, "${targetFile.name}.bak")
+        val origFile = File(parent, "${targetFile.name}.nox_orig")
         if (bakFile.exists()) bakFile.delete()
         if (targetFile.exists() && !targetFile.renameTo(bakFile)) {
             return false
+        }
+        // Adendo 08: preserve untouched original archive before first in-place translation bake.
+        if (bakFile.exists() && !origFile.exists()) {
+            runCatching { bakFile.copyTo(origFile, overwrite = false) }
         }
         return try {
             if (simulateSwapFailure) error("Simulated swap failure")

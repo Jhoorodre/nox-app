@@ -88,6 +88,7 @@ fun MangaToolbar(
     onCancelActionMode: () -> Unit,
     onSelectAll: () -> Unit,
     onInvertSelection: () -> Unit,
+    onSelectTranslated: (() -> Unit)? = null,
 
     titleAlphaProvider: () -> Float,
     backgroundAlphaProvider: () -> Float,
@@ -149,6 +150,15 @@ fun MangaToolbar(
                                 onClick = onSelectAll,
                             ),
                         )
+                        if (onSelectTranslated != null) {
+                            add(
+                                AppBar.Action(
+                                    title = "Selecionar traduzidos",
+                                    icon = Icons.Outlined.Translate,
+                                    onClick = onSelectTranslated,
+                                ),
+                            )
+                        }
                         add(
                             AppBar.Action(
                                 title = stringResource(MR.strings.action_select_inverse),

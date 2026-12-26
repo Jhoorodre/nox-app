@@ -99,16 +99,16 @@
   ];
 
   let prefs = $state<Record<string, any>>({
-    'tr.autoTranslateAfterDownload': true,
+    'tr.autoTranslateAfterDownload': false,
     'tr.autoTranslateManga': false,
     'tr.autoTranslateMangaRule': 0,
     'tr.autoTranslateMaxParallelPages': 12,
-    'tr.autoTranslateNovels': true,
+    'tr.autoTranslateNovels': false,
     'tr.autoTranslateOnlyCharging': false,
     'tr.autoTranslateOnlyWifi': false,
     'tr.autoTranslateSourceRule': 0,
     'tr.autoTranslateSourceLanguages': [...SOURCE_LANG_OPTIONS],
-    'tr.liveTranslateOnline': true,
+    'tr.liveTranslateOnline': false,
     'tr.liveTranslateWholeChapter': false,
     'tr.preRenderDownloadedTranslations': true,
     'tr.saveTranslationDirectlyInCbz': false,

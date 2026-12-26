@@ -86,6 +86,12 @@ class NovelTranslationJob(
                         it.status == NovelBatchQueueStatus.RUNNING
                 } ?: break
 
+                val translationPrefs = Injekt.get<tachiyomi.domain.translation.TranslationPreferences>()
+                if (pending.automatic && !translationPrefs.autoTranslateNovels().get()) {
+                    queue.markStatus(pending.chapterId, NovelBatchQueueStatus.CANCELLED)
+                    continue
+                }
+
                 if (wakeLock?.isHeld == false) {
                     runCatching { wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS) }
                 }

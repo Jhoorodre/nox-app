@@ -340,6 +340,64 @@ object NovelTranslator {
         return false
     }
 
+    fun hasCached(chapterId: Long): Boolean {
+        val prefix = "${chapterId}_"
+        if (translationCache.hasChapter(chapterId)) return true
+        return listOf(persistentDir, legacyCacheDir).any { dir ->
+            dir.isDirectory && (
+                File(dir, "$chapterId.txt").isFile ||
+                    dir.listFiles()?.any { it.isFile && it.name.startsWith(prefix) && it.extension == "txt" } == true
+                )
+        }
+    }
+
+    fun estimateCachedSizeBytes(chapterIds: List<Long>): Long {
+        var total = 0L
+        for (chapterId in chapterIds) {
+            val prefix = "${chapterId}_"
+            listOf(persistentDir, legacyCacheDir).forEach { dir ->
+                if (!dir.isDirectory) return@forEach
+                File(dir, "$chapterId.txt").takeIf { it.isFile }?.let { total += it.length() }
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.startsWith(prefix) && f.extension == "txt") {
+                        total += f.length()
+                    }
+                }
+            }
+        }
+        return total
+    }
+
+    fun deleteTranslationsBatch(chapterIds: List<Long>): eu.kanade.translation.TranslationManager.BatchDeleteTranslationsResult {
+        var deleted = 0
+        var freed = 0L
+        val failed = mutableListOf<String>()
+        for (chapterId in chapterIds) {
+            runCatching {
+                val sizeBefore = estimateCachedSizeBytes(listOf(chapterId))
+                batchQueue.cancelChapter(chapterId)
+                clearCached(chapterId)
+                NovelLanguageDetector.clearCache(chapterId)
+                freed += sizeBefore
+                deleted++
+            }.onFailure {
+                failed.add("#$chapterId")
+            }
+        }
+        return eu.kanade.translation.TranslationManager.BatchDeleteTranslationsResult(deleted, failed, freed)
+    }
+
+    fun cancelPendingAutomaticTranslations(context: Context): Int {
+        val cancelled = batchQueue.cancelPendingAutomatic()
+        val hasRemaining = batchQueue.items.value.any {
+            it.status == NovelBatchQueueStatus.PENDING || it.status == NovelBatchQueueStatus.RUNNING
+        }
+        if (!hasRemaining) {
+            NovelTranslationJob.stop(context)
+        }
+        return cancelled
+    }
+
     fun clearCached(chapterId: Long) {
         val prefix = "${chapterId}_"
         translationCache.clearChapter(chapterId)

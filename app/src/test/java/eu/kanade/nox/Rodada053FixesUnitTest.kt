@@ -345,8 +345,8 @@ class Rodada053FixesUnitTest {
         val transPrefs = TranslationPreferences(InMemoryPreferenceStore())
         assertEquals(12, transPrefs.autoTranslateMaxParallelPages().get())
         assertEquals(3, transPrefs.translationFont().get())
-        assertTrue(transPrefs.liveTranslateOnline().get())
-        assertTrue(transPrefs.autoTranslateAfterDownload().get())
+        assertFalse(transPrefs.liveTranslateOnline().get())
+        assertFalse(transPrefs.autoTranslateAfterDownload().get())
 
         val tgPrefs = TelegramPreferences(InMemoryPreferenceStore())
         assertFalse(tgPrefs.enableTelegramCloud.get())

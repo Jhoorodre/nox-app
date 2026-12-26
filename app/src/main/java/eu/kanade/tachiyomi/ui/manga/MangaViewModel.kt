@@ -2122,6 +2122,106 @@ class MangaViewModel(
         }
     }
 
+    fun selectTranslatedChapters() {
+        val state = successState ?: return
+        val isNovelSrc = state.source is eu.kanade.tachiyomi.source.INovelSource ||
+            state.source is eu.kanade.tachiyomi.novelsource.NovelSource
+        updateSuccessState { current ->
+            val newChapters = current.chapters.map { item ->
+                val hasTr = if (isNovelSrc) {
+                    eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.hasCached(item.chapter.id)
+                } else {
+                    item.translationState == Translation.State.TRANSLATED
+                }
+                selectedChapterIds.addOrRemove(item.id, hasTr)
+                item.copy(selected = hasTr)
+            }
+            selectedPositions[0] = -1
+            selectedPositions[1] = -1
+            current.copy(chapters = newChapters)
+        }
+    }
+
+    fun showDeleteTranslationsDialog(chapters: List<Chapter>) {
+        val state = successState ?: return
+        if (chapters.isEmpty()) return
+        viewModelScope.launchIO {
+            val isNovelSrc = state.source is eu.kanade.tachiyomi.source.INovelSource ||
+                state.source is eu.kanade.tachiyomi.novelsource.NovelSource
+            val eligible = chapters.filter { ch ->
+                if (isNovelSrc) {
+                    eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.hasCached(ch.id)
+                } else {
+                    val item = state.chapters.firstOrNull { it.id == ch.id }
+                    item?.translationState == Translation.State.TRANSLATED ||
+                        translationManager.isChapterTranslated(ch.name, ch.scanlator, state.manga.title, state.manga.source)
+                }
+            }
+            if (eligible.isEmpty()) return@launchIO
+            val estBytes = if (isNovelSrc) {
+                eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.estimateCachedSizeBytes(eligible.map { it.id })
+            } else {
+                var sum = 0L
+                eligible.groupBy { it.mangaId }.forEach { (mId, list) ->
+                    val targetManga = resolveMangaFor(mId) ?: state.manga
+                    val targetSource = if (targetManga.id == state.manga.id) state.source else sourceManager.getOrStub(targetManga.source)
+                    sum += translationManager.estimateTranslationsSizeBytes(list, targetManga, targetSource)
+                }
+                sum
+            }
+            updateSuccessState { it.copy(dialog = Dialog.DeleteTranslations(eligible, estBytes)) }
+        }
+    }
+
+    fun deleteTranslationsBatch(chapters: List<Chapter>, onResult: (String) -> Unit) {
+        val state = successState ?: return
+        if (chapters.isEmpty()) return
+        viewModelScope.launchNonCancellable {
+            val isNovelSrc = state.source is eu.kanade.tachiyomi.source.INovelSource ||
+                state.source is eu.kanade.tachiyomi.novelsource.NovelSource
+            var deletedTotal = 0
+            var freedTotal = 0L
+            val failedAll = mutableListOf<String>()
+            if (isNovelSrc) {
+                val res = eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator
+                    .deleteTranslationsBatch(chapters.map { it.id })
+                deletedTotal += res.deletedCount
+                freedTotal += res.freedBytes
+                failedAll.addAll(res.failedChapterNames)
+            } else {
+                chapters.groupBy { it.mangaId }.forEach { (mId, list) ->
+                    val targetManga = resolveMangaFor(mId) ?: state.manga
+                    val targetSource = if (targetManga.id == state.manga.id) state.source else sourceManager.getOrStub(targetManga.source)
+                    val res = translationManager.deleteTranslationsBatch(list, targetManga, targetSource)
+                    deletedTotal += res.deletedCount
+                    freedTotal += res.freedBytes
+                    failedAll.addAll(res.failedChapterNames)
+                }
+            }
+            val clearedIds = chapters.map { it.id }.toSet()
+            updateSuccessState { currentState ->
+                val newChapters = currentState.chapters.map { item ->
+                    if (item.id in clearedIds) {
+                        item.copy(
+                            translationState = Translation.State.NOT_TRANSLATED,
+                            translationProgress = eu.kanade.translation.model.TranslationProgress(),
+                        )
+                    } else {
+                        item
+                    }
+                }
+                currentState.copy(chapters = newChapters)
+            }
+            val mb = String.format(java.util.Locale.US, "%.2f", freedTotal / (1024.0 * 1024.0))
+            val msg = if (failedAll.isEmpty()) {
+                "$deletedTotal tradução(ões) removida(s) (~$mb MB liberados). Originais preservados."
+            } else {
+                "$deletedTotal removida(s), ${failedAll.size} falha(s): ${failedAll.take(3).joinToString(", ")}"
+            }
+            withUIContext { onResult(msg) }
+        }
+    }
+
     // Chapters list - end
 
     // Track sheet - start
@@ -2174,6 +2274,7 @@ class MangaViewModel(
             val initialSelection: List<CheckboxState<Category>>,
         ) : Dialog
         data class DeleteChapters(val chapters: List<Chapter>) : Dialog
+        data class DeleteTranslations(val chapters: List<Chapter>, val estimatedBytes: Long) : Dialog
         data class DuplicateManga(val manga: Manga, val duplicates: List<MangaWithChapterCount>) : Dialog
         data class Migrate(val target: Manga, val current: Manga) : Dialog
         data class SetFetchInterval(val manga: Manga) : Dialog

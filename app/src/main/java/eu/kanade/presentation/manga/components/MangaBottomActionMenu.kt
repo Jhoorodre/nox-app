@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkRemove
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FormatListBulleted
@@ -102,6 +103,7 @@ fun MangaBottomActionMenu(
     onNovelQueue: (() -> Unit)? = null,
     onTranslateClicked: (() -> Unit)? = null,
     onExportTranslatedCbzClicked: (() -> Unit)? = null,
+    onDeleteTranslationsClicked: (() -> Unit)? = null,
     onDeleteClicked: (() -> Unit)? = null,
 ) {
     AnimatedVisibility(
@@ -117,7 +119,7 @@ fun MangaBottomActionMenu(
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
         ) {
             val haptic = LocalHapticFeedback.current
-            val confirm = remember { mutableStateListOf(false, false, false, false, false, false, false, false, false, false) }
+            val confirm = remember { mutableStateListOf(false, false, false, false, false, false, false, false, false, false, false) }
             var resetJob by remember { mutableStateOf<Job?>(null) }
             val onLongClickItem: (Int) -> Unit = { toConfirmIndex ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -216,6 +218,15 @@ fun MangaBottomActionMenu(
                         toConfirm = confirm[8],
                         onLongClick = { onLongClickItem(8) },
                         onClick = onExportTranslatedCbzClicked,
+                    )
+                }
+                if (onDeleteTranslationsClicked != null) {
+                    Button(
+                        title = "Excluir traduções",
+                        icon = Icons.Outlined.DeleteSweep,
+                        toConfirm = confirm[10],
+                        onLongClick = { onLongClickItem(10) },
+                        onClick = onDeleteTranslationsClicked,
                     )
                 }
                 if (onDeleteClicked != null) {

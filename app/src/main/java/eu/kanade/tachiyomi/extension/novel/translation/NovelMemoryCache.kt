@@ -37,6 +37,12 @@ internal class NovelMemoryCache(
     }
 
     @Synchronized
+    fun hasChapter(id: Long): Boolean {
+        val prefix = "${id}_"
+        return entries.keys.any { it == id.toString() || it.startsWith(prefix) }
+    }
+
+    @Synchronized
     fun clearChapter(id: Long) {
         entries.keys.filter { it == id.toString() || it.startsWith("${id}_") }.forEach(::remove)
     }

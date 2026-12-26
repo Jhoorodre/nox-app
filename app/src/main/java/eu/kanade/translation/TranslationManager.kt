@@ -117,6 +117,19 @@ class TranslationManager(
         TranslationJob.stop(context)
     }
 
+    /**
+     * Adendo 08: cancels pending automatic post-download translation jobs immediately while
+     * preserving explicit manual translation requests.
+     */
+    fun cancelPendingAutomaticTranslations(): Int {
+        val removed = translator.removePendingAutomaticJobs()
+        if (queueState.value.isEmpty()) {
+            translator.stop("automatic_translation_disabled")
+            TranslationJob.stop(context)
+        }
+        return removed
+    }
+
     fun trimMemory(level: Int) {
         translator.trimMemory(level)
     }
@@ -1284,29 +1297,76 @@ class TranslationManager(
         return null
     }
 
+    data class BatchDeleteTranslationsResult(
+        val deletedCount: Int,
+        val failedChapterNames: List<String>,
+        val freedBytes: Long,
+    )
+
+    fun estimateTranslationsSizeBytes(chapters: List<Chapter>, manga: Manga, source: Source): Long {
+        val mangaDir = provider.findMangaDir(manga.title, source)
+        var total = 0L
+        for (chapter in chapters) {
+            total += provider.findTranslationFile(chapter.name, chapter.scanlator, manga.title, source)?.length() ?: 0L
+            val rDir = mangaDir?.let { renderedStore.findChapterDir(it, chapter.name, chapter.scanlator) }
+            rDir?.listFiles()?.forEach { f ->
+                if (f.isFile) total += f.length()
+            }
+        }
+        return total
+    }
+
     fun deleteTranslation(chapter: Chapter, manga: Manga, source: Source) {
         launchIO {
             deleteChapterFilesLocked(chapter, manga, source)
         }
     }
 
-    suspend fun deleteTranslationsBatch(chapters: List<Chapter>, manga: Manga, source: Source) {
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun deleteTranslationsBatch(
+        chapters: List<Chapter>,
+        manga: Manga,
+        source: Source,
+    ): BatchDeleteTranslationsResult {
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            var deleted = 0
+            var freed = 0L
+            val failed = mutableListOf<String>()
             for (chapter in chapters) {
-                deleteChapterFilesLocked(chapter, manga, source)
+                runCatching {
+                    val delta = deleteChapterFilesLocked(chapter, manga, source)
+                    freed += delta
+                    deleted++
+                }.onFailure {
+                    failed.add(chapter.name)
+                }
             }
+            BatchDeleteTranslationsResult(deleted, failed, freed)
         }
     }
 
-    private fun deleteChapterFilesLocked(chapter: Chapter, manga: Manga, source: Source) {
+    private suspend fun deleteChapterFilesLocked(chapter: Chapter, manga: Manga, source: Source): Long {
         if (queueState.value.any { it.chapter.id == chapter.id }) {
             removeFromTranslationQueue(chapter)
         }
+        var freed = 0L
         val mangaDir = provider.findMangaDir(manga.title, source)
         val file = provider.findTranslationFile(chapter.name, chapter.scanlator, manga.title, source)
-        file?.delete()
-        renderedStore.deleteRenderedChapter(mangaDir, chapter.name, chapter.scanlator)
+        if (file != null) {
+            freed += file.length()
+            file.delete()
+        }
+        mangaDir?.let { dir ->
+            val rDir = renderedStore.findChapterDir(dir, chapter.name, chapter.scanlator)
+            rDir?.listFiles()?.forEach { f -> if (f.isFile) freed += f.length() }
+            renderedStore.deleteRenderedChapter(dir, chapter.name, chapter.scanlator)
+        }
+        runCatching {
+            Injekt.get<TranslatedCbzExporter>().restoreOriginalFromBackupIfPresent(manga, chapter, source)
+        }
         eu.kanade.translation.live.LiveTranslationCache.clearChapter(context, chapter.id)
+        eu.kanade.translation.OcrChapterCheckpointStore.clear(context, chapter.id)
+        eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context).resetChapter(chapter.id)
+        return freed
     }
 
     fun deleteManga(manga: Manga, source: Source, removeQueued: Boolean = true) {

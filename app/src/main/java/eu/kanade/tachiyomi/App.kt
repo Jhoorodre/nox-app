@@ -129,6 +129,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             val translationPrefs = Injekt.get<tachiyomi.domain.translation.TranslationPreferences>()
             translationPrefs.ensureRodada034DefaultsMigrated()
             translationPrefs.ensureRodada050DefaultsMigrated()
+            translationPrefs.ensureAdendo08AutoTranslateDefaultsMigrated()
         }
 
         setAppCompatDelegateThemeMode(Injekt.get<UiPreferences>().themeMode.get())
@@ -252,6 +253,10 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
                 runCatching {
                     val translationManager = Injekt.get<eu.kanade.translation.TranslationManager>()
                     translationManager.ensureQueueRestored()
+                    val translationPrefs = Injekt.get<tachiyomi.domain.translation.TranslationPreferences>()
+                    if (!translationPrefs.autoTranslateAfterDownload().get()) {
+                        translationManager.cancelPendingAutomaticTranslations()
+                    }
                     if (!translationManager.isPaused && translationManager.hasNonPausedResumableJobs()) {
                         val now = System.currentTimeMillis()
                         val runnableNow = translationManager.queueState.value.any { t ->
@@ -283,6 +288,10 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
                 }
                 runCatching {
                     val novelQueue = eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.batchQueue
+                    val translationPrefs = Injekt.get<tachiyomi.domain.translation.TranslationPreferences>()
+                    if (!translationPrefs.autoTranslateNovels().get()) {
+                        novelQueue.cancelPendingAutomatic()
+                    }
                     val hasPendingNovels = novelQueue.items.value.any {
                         it.status == eu.kanade.tachiyomi.extension.novel.translation.NovelBatchQueueStatus.PENDING ||
                             it.status == eu.kanade.tachiyomi.extension.novel.translation.NovelBatchQueueStatus.RUNNING

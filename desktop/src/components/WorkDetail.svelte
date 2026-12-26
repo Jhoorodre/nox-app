@@ -78,6 +78,83 @@
   let visibleChCount = $state(80);
   let coverBroken = $state(false);
   let coverFallbackFull = $state('');
+  let selectMode = $state(false);
+  let selectedUrls = $state<Record<string, boolean>>({});
+  let translatedInfo = $state<Record<string, { bytes: number; filesCount: number }>>({});
+  let confirmDeleteTrOpen = $state(false);
+  let deleteTrBusy = $state(false);
+  const selectedChapters = $derived(chapters.filter((c) => selectedUrls[c.url]));
+  const selectedTranslatedChapters = $derived(selectedChapters.filter((c) => Boolean(translatedInfo[c.name])));
+  const selectedTranslatedBytes = $derived(
+    selectedTranslatedChapters.reduce((acc, c) => acc + (translatedInfo[c.name]?.bytes || 0), 0)
+  );
+  function refreshTranslatedList() {
+    if (!work?.title || mediaTab === 'anime' || chapters.length === 0) {
+      translatedInfo = {};
+      return;
+    }
+    invoke<Array<{ chapter: string; bytes: number; filesCount: number }>>('list_work_translated_chapters', {
+      workTitle: work.title,
+      chapters: chapters.map((c) => String(c.name || '')).filter(Boolean),
+    })
+      .then((rows) => {
+        const next: Record<string, { bytes: number; filesCount: number }> = {};
+        for (const r of rows || []) {
+          next[r.chapter] = { bytes: Number(r.bytes || 0), filesCount: Number(r.filesCount || 0) };
+        }
+        translatedInfo = next;
+      })
+      .catch(() => {});
+  }
+  $effect(() => {
+    void work?.title;
+    void chapters.length;
+    refreshTranslatedList();
+  });
+  function toggleSelectedUrl(url: string) {
+    selectedUrls = { ...selectedUrls, [url]: !selectedUrls[url] };
+  }
+  function selectAllVisible() {
+    const next: Record<string, boolean> = {};
+    for (const c of filteredChapters) next[c.url] = true;
+    selectedUrls = next;
+  }
+  function selectOnlyTranslated() {
+    const next: Record<string, boolean> = {};
+    for (const c of chapters) {
+      if (translatedInfo[c.name]) next[c.url] = true;
+    }
+    selectedUrls = next;
+  }
+  function clearSelection() {
+    selectedUrls = {};
+    selectMode = false;
+  }
+  async function confirmDeleteTranslationsBatch() {
+    const targets = selectedTranslatedChapters.map((c) => String(c.name || '')).filter(Boolean);
+    if (targets.length === 0 || !work?.title) return;
+    deleteTrBusy = true;
+    try {
+      const res = await invoke<{ deletedCount: number; freedBytes: number; failedItems: string[] }>('delete_translations_batch', {
+        workTitle: work.title,
+        chapters: targets,
+        clearTranslationCache: false,
+      });
+      const mb = (Number(res.freedBytes || 0) / (1024 * 1024)).toFixed(2);
+      if (Array.isArray(res.failedItems) && res.failedItems.length > 0) {
+        onNotify(`${res.deletedCount} removida(s), ${res.failedItems.length} falha(s): ${res.failedItems.slice(0, 2).join(', ')}`, 'err');
+      } else {
+        onNotify(`${res.deletedCount} tradução(ões) removida(s) (~${mb} MB liberados). Originais preservados.`, 'ok');
+      }
+      confirmDeleteTrOpen = false;
+      clearSelection();
+      refreshTranslatedList();
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro excluindo traduções.', 'err');
+    } finally {
+      deleteTrBusy = false;
+    }
+  }
   let shellEl: HTMLDivElement | undefined = $state();
   let pullPx = $state(0);
   let pullActive = false;
@@ -619,8 +696,30 @@
       <button class="btn btn-ghost btn-sm" onclick={() => { localSortOverride = !effectiveSortAsc; onToggleSort(); }}>
         {effectiveSortAsc ? '↑ Crescente' : '↓ Recentes'}
       </button>
+      {#if chapters.length > 0}
+        <button class="btn btn-ghost btn-sm" class:btn-tonal={selectMode} onclick={() => (selectMode ? clearSelection() : (selectMode = true))}>
+          {selectMode ? 'Cancelar seleção' : 'Selecionar'}
+        </button>
+      {/if}
     </div>
   </div>
+  {#if selectMode}
+    <div class="wd-ch-controls" style="gap:8px;padding:8px 12px;border-radius:12px;background:rgba(147,51,234,0.12);border:1px solid rgba(147,51,234,0.32)">
+      <strong style="font-size:0.84rem">{selectedChapters.length} selecionado(s)</strong>
+      <button type="button" class="chip" onclick={selectAllVisible}>Selecionar todos</button>
+      {#if mediaTab !== 'anime' && Object.keys(translatedInfo).length > 0}
+        <button type="button" class="chip" onclick={selectOnlyTranslated}>Selecionar traduzidos ({Object.keys(translatedInfo).length})</button>
+      {/if}
+      <button type="button" class="chip" onclick={() => { selectedChapters.forEach((c) => { if (!isChapterRead(c)) toggleChapterRead(c); }); clearSelection(); }}>Marcar lido</button>
+      <button type="button" class="chip" onclick={() => { selectedChapters.forEach((c) => { if (isChapterRead(c)) toggleChapterRead(c); }); clearSelection(); }}>Marcar não lido</button>
+      <button type="button" class="chip" onclick={() => { selectedChapters.forEach((c) => onDownloadChapter(c)); clearSelection(); }}>Baixar capítulos</button>
+      {#if mediaTab !== 'anime' && selectedTranslatedChapters.length > 0}
+        <button type="button" class="btn btn-sm" style="background:rgba(239,68,68,0.2);color:#fca5a5;border:1px solid rgba(239,68,68,0.45)" onclick={() => (confirmDeleteTrOpen = true)}>
+          Excluir traduções ({selectedTranslatedChapters.length})
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <div class="wd-ch-controls">
     <button type="button" class="chip" class:active={prefFilterRead !== 'all'} onclick={() => (prefFilterRead = prefFilterRead === 'all' ? 'unread' : prefFilterRead === 'unread' ? 'read' : 'all')}>
@@ -658,10 +757,14 @@
         {@const read = isChapterRead(ch)}
         {@const bookmarked = isChapterBookmarked(ch)}
         <div class="chapter-row" class:is-read={read}>
-          <button class="ch-main" onclick={() => onOpenChapter(ch)}>
+          {#if selectMode}
+            <input type="checkbox" aria-label="Selecionar capítulo" checked={Boolean(selectedUrls[ch.url])} onchange={() => toggleSelectedUrl(ch.url)} />
+          {/if}
+          <button class="ch-main" onclick={() => (selectMode ? toggleSelectedUrl(ch.url) : onOpenChapter(ch))}>
             <span class="ch-name">
               {#if bookmarked}<span class="ch-bm-dot" aria-label="Favorito">★</span>{/if}
               {formatChapterTitle(ch)}
+              {#if translatedInfo[ch.name]}<span class="chip" style="margin-left:6px;padding:1px 6px;font-size:10px">Traduzido</span>{/if}
             </span>
             <span class="ch-sub">
               {[
@@ -708,6 +811,24 @@
     {/if}
   {/if}
 </div>
+
+{#if confirmDeleteTrOpen}
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Excluir traduções?">
+    <div class="modal-card" style="width:min(440px,92vw);display:flex;flex-direction:column;gap:12px">
+      <h3 style="margin:0">Excluir traduções?</h3>
+      <p style="margin:0;color:var(--text-dim);font-size:0.9rem">
+        As traduções de <strong>{selectedTranslatedChapters.length}</strong> capítulo(s) serão removidas
+        (~{(selectedTranslatedBytes / (1024 * 1024)).toFixed(2)} MB liberados). Os capítulos originais baixados serão mantidos.
+      </p>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-ghost" disabled={deleteTrBusy} onclick={() => (confirmDeleteTrOpen = false)}>Cancelar</button>
+        <button type="button" class="btn" style="background:rgba(239,68,68,0.85);color:#fff" disabled={deleteTrBusy} onclick={confirmDeleteTranslationsBatch}>
+          {deleteTrBusy ? 'Removendo...' : 'Excluir traduções'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 {#if showIntervalDialog}
   <div class="modal-backdrop" role="dialog" aria-modal="true">

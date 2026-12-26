@@ -189,6 +189,7 @@
   let ocrHybridInpainting = $state(true);
   let ocrTranslationFont = $state(3);
   let ocrSaveInCbz = $state(false);
+  let ocrLiveTranslateOnline = $state(false);
   let ocrLiveWholeChapter = $state(false);
   let ocrSkippedSameLang = $state(false);
   let ocrRegions = $state<Array<{ x: number; y: number; w: number; h: number; sourceText: string; translatedText: string; confidence?: number; isVertical?: boolean }>>([]);
@@ -576,6 +577,7 @@
     else if (key === 'tr.hybridInpainting') ocrHybridInpainting = Boolean(value);
     else if (key === 'tr.translationFont') ocrTranslationFont = Number(value);
     else if (key === 'tr.saveTranslationDirectlyInCbz') ocrSaveInCbz = Boolean(value);
+    else if (key === 'tr.liveTranslateOnline') ocrLiveTranslateOnline = Boolean(value);
     else if (key === 'tr.liveTranslateWholeChapter') ocrLiveWholeChapter = Boolean(value);
   }
 
@@ -635,6 +637,7 @@
           'tr.hybridInpainting',
           'tr.translationFont',
           'tr.saveTranslationDirectlyInCbz',
+          'tr.liveTranslateOnline',
           'tr.liveTranslateWholeChapter',
         ];
         for (const k of trKeys) {

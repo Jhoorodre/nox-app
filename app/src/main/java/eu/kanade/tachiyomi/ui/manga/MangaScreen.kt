@@ -362,6 +362,8 @@ class MangaScreen(
             onMultiMarkAsReadClicked = viewModel::markChaptersRead,
             onMarkPreviousAsReadClicked = viewModel::markPreviousChapterRead,
             onMultiDeleteClicked = viewModel::showDeleteChapterDialog,
+            onMultiDeleteTranslationsClicked = viewModel::showDeleteTranslationsDialog,
+            onSelectTranslated = viewModel::selectTranslatedChapters,
             onChapterSwipe = viewModel::chapterSwipe,
             onChapterSelected = viewModel::toggleSelection,
             onAllChapterSelected = viewModel::toggleAllSelection,
@@ -424,6 +426,37 @@ class MangaScreen(
                         viewModel.deleteChapters(dialog.chapters)
                     },
                     isAnime = isAnime,
+                )
+            }
+            is MangaViewModel.Dialog.DeleteTranslations -> {
+                val mb = String.format(java.util.Locale.US, "%.2f", dialog.estimatedBytes / (1024.0 * 1024.0))
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = onDismissRequest,
+                    title = { androidx.compose.material3.Text("Excluir traduções?") },
+                    text = {
+                        androidx.compose.material3.Text(
+                            "As traduções de ${dialog.chapters.size} capítulo(s) serão removidas (~$mb MB liberados). Os capítulos originais baixados serão mantidos.",
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                val target = dialog.chapters
+                                viewModel.toggleAllSelection(false)
+                                onDismissRequest()
+                                viewModel.deleteTranslationsBatch(target) { msg ->
+                                    context.toast(msg)
+                                }
+                            },
+                        ) {
+                            androidx.compose.material3.Text("Excluir traduções")
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = onDismissRequest) {
+                            androidx.compose.material3.Text("Cancelar")
+                        }
+                    },
                 )
             }
 

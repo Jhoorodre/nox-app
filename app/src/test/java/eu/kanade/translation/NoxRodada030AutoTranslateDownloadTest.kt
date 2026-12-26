@@ -81,12 +81,30 @@ class NoxRodada030AutoTranslateDownloadTest {
         assertFalse(langFiltered.shouldTranslate)
         assertEquals(AutoTranslateDecisionReason.SOURCE_LANGUAGE_FILTERED, langFiltered.reason)
 
-        // Per-manga ALWAYS overrides source NEVER
-        val mangaAlwaysOverrides = AutoTranslateDownloadPolicy.evaluate(
+        // Adendo 08: globalEnabled=false is a master block for DOWNLOAD_COMPLETION
+        val globalDisabledBlocksLegacy = AutoTranslateDownloadPolicy.evaluate(
             origin = TranslationRequestOrigin.DOWNLOAD_COMPLETION,
             sourceLangRaw = "ja",
             targetLangRaw = "PORTUGUESE",
             globalEnabled = false,
+            allowedSourceLanguages = emptySet(),
+            perSourceRule = AutoTranslateDownloadPolicy.RULE_NEVER,
+            perMangaRule = AutoTranslateDownloadPolicy.RULE_ALWAYS,
+            legacyPerMangaEnabled = true,
+            onlyWifi = false,
+            onlyCharging = false,
+            isWifiConnected = true,
+            isCharging = true,
+        )
+        assertFalse(globalDisabledBlocksLegacy.shouldTranslate)
+        assertEquals(AutoTranslateDecisionReason.GLOBAL_DISABLED, globalDisabledBlocksLegacy.reason)
+
+        // When globalEnabled=true, per-manga ALWAYS overrides source NEVER
+        val mangaAlwaysOverrides = AutoTranslateDownloadPolicy.evaluate(
+            origin = TranslationRequestOrigin.DOWNLOAD_COMPLETION,
+            sourceLangRaw = "ja",
+            targetLangRaw = "PORTUGUESE",
+            globalEnabled = true,
             allowedSourceLanguages = emptySet(),
             perSourceRule = AutoTranslateDownloadPolicy.RULE_NEVER,
             perMangaRule = AutoTranslateDownloadPolicy.RULE_ALWAYS,

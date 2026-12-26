@@ -51,7 +51,7 @@
   let clickStartTime = 0;
   const HIDE_THRESHOLD_PX: Record<string, number> = { HIGHEST: 5, HIGH: 13, LOW: 31, LOWEST: 47 };
 
-  let trAutoTranslateNovels = $state(true);
+  let trAutoTranslateNovels = $state(false);
   let trNovelToLang = $state('pt-BR');
   let trNovelFromLang = $state('auto');
   let trNovelEngine = $state(10);

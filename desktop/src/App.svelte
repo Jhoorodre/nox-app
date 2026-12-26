@@ -1953,15 +1953,23 @@
             if (Boolean(gp('tg.cloudEnabled')) && mediaEnabled && res.savedPath) {
               const mode = mtUpper === 'NOVEL' ? String(gp('tg.novelUploadMode') || 'ORIGINAL') : mtUpper === 'MANGA' ? String(gp('tg.uploadMode') || 'ORIGINAL') : 'ORIGINAL';
               const deleteSafe = Boolean(gp('tg.deleteLocalSafe'));
-              if (mode === 'ORIGINAL' || mode === 'BOTH') {
+              const autoTrEnabled = mtUpper === 'NOVEL' ? Boolean(gp('tr.autoTranslateNovels') ?? false) : Boolean(gp('tr.autoTranslateAfterDownload') ?? false);
+              if (mode === 'TRANSLATED') {
+                // Adendo 08 §4: never auto-translate during Telegram Cloud upload; inform clearly and preserve original.
+                notify('Telegram Cloud: tradução ausente para este capítulo. Traduza manualmente antes de enviar no modo Somente traduzido. Original mantido.', 'err');
+              } else if (mode === 'ORIGINAL' || mode === 'BOTH' || mode === 'TRANSLATED_WHEN_AUTO') {
+                const keepOriginal = mode !== 'ORIGINAL' || (mode === 'BOTH' && !autoTrEnabled);
+                if (mode === 'BOTH' && !autoTrEnabled) {
+                  notify('Telegram Cloud: tradução automática desativada; enviando apenas o original e mantendo arquivo local.', 'info');
+                }
                 invoke('telegram_cloud_enqueue_upload', {
                   mediaType: mtUpper,
                   workTitle: next.workTitle || 'Obra',
                   itemName: next.chapterName || 'Capítulo',
                   variant: 'ORIGINAL',
                   localPath: res.savedPath,
-                  deleteLocalAfterVerify: mode === 'ORIGINAL' ? deleteSafe : false,
-                  translationPending: mode === 'BOTH',
+                  deleteLocalAfterVerify: keepOriginal ? false : deleteSafe,
+                  translationPending: false,
                 }).catch((err) => notify(`Telegram Cloud: ${String(err)}`, 'err'));
               }
             }

@@ -26,14 +26,14 @@ class TranslationPreferences(
         preferenceStore.getString("novel_translation_${provider.preferenceKey}_model", provider.defaultModel)
     }
 
-    fun autoTranslateAfterDownload() = preferenceStore.getBoolean("auto_translate_after_download", true)
-    fun liveTranslateOnline() = preferenceStore.getBoolean("nox_live_translate_online", true)
+    fun autoTranslateAfterDownload() = preferenceStore.getBoolean("auto_translate_after_download", false)
+    fun liveTranslateOnline() = preferenceStore.getBoolean("nox_live_translate_online", false)
     fun liveTranslateWholeChapter() = preferenceStore.getBoolean("nox_live_translate_whole_chapter", false)
     fun keepStylizedOriginal() = preferenceStore.getBoolean("nox_keep_stylized_original", true)
     fun fontPerBalloonType() = preferenceStore.getBoolean("nox_font_per_balloon_type", true)
     fun blendLetteringIntoArt() = preferenceStore.getBoolean("nox_blend_lettering_into_art", false)
     fun saveTranslationDirectlyInCbz() = preferenceStore.getBoolean("nox_save_translation_directly_in_cbz", false)
-    fun autoTranslateNovels() = preferenceStore.getBoolean("auto_translate_novels", true)
+    fun autoTranslateNovels() = preferenceStore.getBoolean("auto_translate_novels", false)
     fun novelTranslationEngine() = preferenceStore.getInt("novel_translation_engine", 10)
     fun novelTranslateFromLanguage() = preferenceStore.getString("novel_translate_language_from", AUTO_SOURCE_LANGUAGE)
     fun novelTranslateToLanguage() = preferenceStore.getString(
@@ -53,6 +53,17 @@ class TranslationPreferences(
     private fun novelPrefsMigrated() = preferenceStore.getBoolean("novel_translation_prefs_migrated_v1", false)
     private fun rodada034DefaultsMigrated() = preferenceStore.getBoolean("translation_defaults_migrated_034", false)
     private fun rodada050DefaultsMigrated() = preferenceStore.getBoolean("translation_defaults_migrated_050", false)
+    private fun adendo08AutoTranslateDefaultsMigrated() =
+        preferenceStore.getBoolean("adendo08_auto_translate_defaults_migrated_v1", false)
+
+    /**
+     * Adendo 08: automatic live & post-download translation default to OFF on clean installs
+     * without overwriting explicit user choices (`isSet()`).
+     */
+    fun ensureAdendo08AutoTranslateDefaultsMigrated() {
+        if (adendo08AutoTranslateDefaultsMigrated().get()) return
+        adendo08AutoTranslateDefaultsMigrated().set(true)
+    }
 
     fun ensureNovelPreferencesMigrated() {
         if (novelPrefsMigrated().get()) return

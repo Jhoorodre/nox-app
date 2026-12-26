@@ -517,6 +517,7 @@ class NoxSyncScreen : Screen() {
                         "pref_series_merging_enabled" to JsonPrimitive(libraryPreferences.seriesMergingEnabled.get()),
                         "storage_dir" to JsonPrimitive(normalizeCrossPlatformPath(storagePreferences.baseStorageDirectory.get())),
                         "auto_translate_after_download" to JsonPrimitive(translationPreferences.autoTranslateAfterDownload().get()),
+                        "nox_live_translate_online" to JsonPrimitive(translationPreferences.liveTranslateOnline().get()),
                         "auto_translate_novels" to JsonPrimitive(translationPreferences.autoTranslateNovels().get()),
                         "translate_sound_effects" to JsonPrimitive(translationPreferences.translateSoundEffects().get()),
                         "translate_language_from" to JsonPrimitive(translationPreferences.translateFromLanguage().get()),
@@ -874,8 +875,15 @@ class NoxSyncScreen : Screen() {
                                         applyBool("player_fullscreen", { playerPreferences.playerFullscreen().get() }, { playerPreferences.playerFullscreen().set(it) })
                                         applyBool("pref_enable_skip_intro", { playerPreferences.enableSkipIntro().get() }, { playerPreferences.enableSkipIntro().set(it) })
                                         applyFloat("pref_player_speed", { playerPreferences.playerSpeed().get() }, { playerPreferences.playerSpeed().set(it) })
-                                        applyBool("auto_translate_after_download", { translationPreferences.autoTranslateAfterDownload().get() }, { translationPreferences.autoTranslateAfterDownload().set(it) })
-                                        applyBool("auto_translate_novels", { translationPreferences.autoTranslateNovels().get() }, { translationPreferences.autoTranslateNovels().set(it) })
+                                        applyBool("auto_translate_after_download", { translationPreferences.autoTranslateAfterDownload().get() }, { next ->
+                                            translationPreferences.autoTranslateAfterDownload().set(next)
+                                            if (!next) runCatching { Injekt.get<eu.kanade.translation.TranslationManager>().cancelPendingAutomaticTranslations() }
+                                        })
+                                        applyBool("nox_live_translate_online", { translationPreferences.liveTranslateOnline().get() }, { translationPreferences.liveTranslateOnline().set(it) })
+                                        applyBool("auto_translate_novels", { translationPreferences.autoTranslateNovels().get() }, { next ->
+                                            translationPreferences.autoTranslateNovels().set(next)
+                                            if (!next) runCatching { eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.cancelPendingAutomaticTranslations(context) }
+                                        })
                                         applyBool("translate_sound_effects", { translationPreferences.translateSoundEffects().get() }, { translationPreferences.translateSoundEffects().set(it) })
                                         applyString("translate_language_from", { translationPreferences.translateFromLanguage().get() }, { translationPreferences.translateFromLanguage().set(it) })
                                         applyString("translate_language_to", { translationPreferences.translateToLanguage().get() }, { translationPreferences.translateToLanguage().set(it) })

@@ -31,6 +31,7 @@ data class NovelBatchQueueItem(
     val progressPercent: Int = 0,
     val errorMessage: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val automatic: Boolean = false,
 )
 
 /**
@@ -84,6 +85,31 @@ class NovelTranslationBatchQueue(
                 next
             }
         }
+    }
+
+    fun cancelPendingAutomatic(): Int {
+        var cancelled = 0
+        synchronized(lock) {
+            _items.update { current ->
+                val next = current.map { item ->
+                    if (item.automatic &&
+                        (item.status == NovelBatchQueueStatus.PENDING || item.status == NovelBatchQueueStatus.RUNNING)
+                    ) {
+                        cancelled++
+                        item.copy(status = NovelBatchQueueStatus.CANCELLED, updatedAtMs = clock())
+                    } else {
+                        item
+                    }
+                }
+                persist(next)
+                next
+            }
+        }
+        return cancelled
+    }
+
+    fun cancelChapter(chapterId: Long) {
+        markStatus(chapterId, NovelBatchQueueStatus.CANCELLED)
     }
 
     fun updateProgress(chapterId: Long, progressPercent: Int) {

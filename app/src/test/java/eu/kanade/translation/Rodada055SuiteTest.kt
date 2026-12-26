@@ -200,9 +200,9 @@ class Rodada055SuiteTest {
 
         assertEquals(ThemeMode.DARK, ui.themeMode.get())
         assertTrue(ui.themeDarkAmoled.get())
-        assertTrue(tr.autoTranslateAfterDownload().get())
-        assertTrue(tr.liveTranslateOnline().get())
-        assertTrue(tr.autoTranslateNovels().get())
+        assertFalse(tr.autoTranslateAfterDownload().get())
+        assertFalse(tr.liveTranslateOnline().get())
+        assertFalse(tr.autoTranslateNovels().get())
         assertFalse(tr.saveTranslationDirectlyInCbz().get())
         assertFalse(tg.enableTelegramCloud.get())
         assertEquals(8, dl.parallelPageLimit.get())
