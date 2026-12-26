@@ -853,6 +853,22 @@ class MainActivity : BaseActivity() {
                 }
                 null
             }
+            "org.projectnox.nox.RUN_ADENDO08_E2E" -> {
+                val phase = intent.getStringExtra("phase") ?: "t01_off"
+                val outDir = intent.getStringExtra("out_dir")
+                lifecycleScope.launchIO {
+                    runCatching {
+                        eu.kanade.translation.benchmark.Adendo08DeviceE2eHarness.runPhase(
+                            context = applicationContext,
+                            phase = phase,
+                            outDirPath = outDir,
+                        )
+                    }.onFailure { err ->
+                        logcat(LogPriority.ERROR, err) { "[NoxAd8E2e] Phase $phase failed" }
+                    }
+                }
+                null
+            }
             "org.projectnox.nox.RUN_CHAPTER_SPEED_BENCHMARK" -> {
                 val corpusDir = intent.getStringExtra("corpus_dir")
                 val authenticDir = intent.getStringExtra("authentic_dir")
