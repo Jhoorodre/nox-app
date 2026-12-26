@@ -398,7 +398,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .topbar-inner {
   width: 100%;
   max-width: var(--page-max-w);
-  min-height: 52px;
+  min-height: 62px;
   margin: 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
