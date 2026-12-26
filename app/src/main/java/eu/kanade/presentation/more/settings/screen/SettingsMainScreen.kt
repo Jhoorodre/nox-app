@@ -2,6 +2,7 @@ package eu.kanade.presentation.more.settings.screen
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
@@ -43,6 +45,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -92,6 +96,10 @@ import tachiyomi.i18n.pref_security_summary
 import tachiyomi.i18n.pref_telegram
 import tachiyomi.i18n.pref_telegram_summary
 import tachiyomi.i18n.pref_tracking_summary
+import tachiyomi.i18n.settings_group_content
+import tachiyomi.i18n.settings_group_personalization
+import tachiyomi.i18n.settings_group_services
+import tachiyomi.i18n.settings_group_system
 import tachiyomi.i18n.showcase_summary
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
@@ -146,6 +154,7 @@ object SettingsMainScreen : Screen() {
         }
 
         Scaffold(
+            glassHeader = true,
             topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(topBarState),
             topBar = { scrollBehavior ->
                 AppBar(
@@ -201,34 +210,54 @@ object SettingsMainScreen : Screen() {
                 ) {
                     itemsIndexed(
                         items = items,
-                        key = { _, item -> item.hashCode() },
+                        key = { _, item -> item.screen.key },
                     ) { index, item ->
+                        // Grouped settings cards (adapted from Yōmotsu v0.24.0, Apache-2.0) keeping all 16 Nox items.
+                        val first = items.getOrNull(index - 1)?.section != item.section
+                        val last = items.getOrNull(index + 1)?.section != item.section
                         val selected = indexSelected == index
-                        var modifier: Modifier = Modifier
-                        var contentColor = LocalContentColor.current
-                        if (twoPane) {
-                            modifier = Modifier
-                                .padding(horizontal = 8.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .then(
-                                    if (selected) {
-                                        Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                            if (selected) {
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                        val topR = if (first) 20.dp else 4.dp
+                        val botR = if (last) 20.dp else 4.dp
+                        val cardShape = RoundedCornerShape(
+                            topStart = topR,
+                            topEnd = topR,
+                            bottomStart = botR,
+                            bottomEnd = botR,
+                        )
+                        val rowBg = when {
+                            twoPane && selected -> MaterialTheme.colorScheme.surfaceVariant
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
                         }
-                        CompositionLocalProvider(LocalContentColor provides contentColor) {
-                            TextPreferenceWidget(
-                                modifier = modifier,
-                                title = stringResource(item.titleRes),
-                                subtitle = item.formatSubtitle(),
-                                icon = item.icon,
-                                onPreferenceClick = { navigator.navigate(item.screen, twoPane) },
-                            )
+                        val contentColor = if (twoPane && selected) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            LocalContentColor.current
+                        }
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            if (first) {
+                                Text(
+                                    text = stringResource(item.section.titleRes),
+                                    modifier = Modifier
+                                        .padding(start = 8.dp, top = 14.dp, bottom = 7.dp)
+                                        .semantics { heading() },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            CompositionLocalProvider(LocalContentColor provides contentColor) {
+                                TextPreferenceWidget(
+                                    modifier = Modifier
+                                        .padding(vertical = 1.5.dp)
+                                        .clip(cardShape)
+                                        .background(rowBg),
+                                    title = stringResource(item.titleRes),
+                                    subtitle = item.formatSubtitle(),
+                                    icon = item.icon,
+                                    onPreferenceClick = { navigator.navigate(item.screen, twoPane) },
+                                )
+                            }
                         }
                     }
                 }
@@ -240,7 +269,15 @@ object SettingsMainScreen : Screen() {
         if (twoPane) replaceAll(screen) else push(screen)
     }
 
+    private enum class Section(val titleRes: StringResource) {
+        PERSONALIZATION(MR.strings.settings_group_personalization),
+        CONTENT(MR.strings.settings_group_content),
+        SERVICES(MR.strings.settings_group_services),
+        SYSTEM(MR.strings.settings_group_system),
+    }
+
     private data class Item(
+        val section: Section,
         val titleRes: StringResource,
         val subtitleRes: StringResource? = null,
         val formatSubtitle: @Composable () -> String? = { subtitleRes?.let { stringResource(it) } },
@@ -249,97 +286,117 @@ object SettingsMainScreen : Screen() {
     )
 
     private val items = listOf(
+        // Personalization
         Item(
+            section = Section.PERSONALIZATION,
             titleRes = MR.strings.pref_category_appearance,
             subtitleRes = MR.strings.pref_appearance_summary,
             icon = Icons.Outlined.Palette,
             screen = SettingsAppearanceScreen,
         ),
         Item(
+            section = Section.PERSONALIZATION,
             titleRes = MR.strings.pref_category_performance,
             subtitleRes = MR.strings.pref_performance_summary,
             icon = Icons.Outlined.Speed,
             screen = SettingsPerformanceScreen,
         ),
         Item(
+            section = Section.PERSONALIZATION,
             titleRes = MR.strings.label_showcase,
             subtitleRes = MR.strings.showcase_summary,
             icon = Icons.Outlined.AccountCircle,
             screen = eu.kanade.tachiyomi.ui.profile.NoxShowcaseScreen(),
         ),
+        // Content
         Item(
+            section = Section.CONTENT,
             titleRes = MR.strings.pref_category_library,
             subtitleRes = MR.strings.pref_library_summary,
             icon = Icons.Outlined.CollectionsBookmark,
             screen = SettingsLibraryScreen,
         ),
         Item(
+            section = Section.CONTENT,
             titleRes = MR.strings.pref_category_reader,
             subtitleRes = MR.strings.pref_reader_summary,
             icon = Icons.AutoMirrored.Outlined.ChromeReaderMode,
             screen = SettingsReaderScreen,
         ),
         Item(
+            section = Section.CONTENT,
             titleRes = AYMR.strings.label_player_settings,
             subtitleRes = AYMR.strings.pref_player_settings_summary,
             icon = Icons.Outlined.PlayCircleOutline,
             screen = PlayerSettingsScreen,
         ),
         Item(
+            section = Section.CONTENT,
             titleRes = MR.strings.pref_category_downloads,
             subtitleRes = MR.strings.pref_downloads_summary,
             icon = Icons.Outlined.GetApp,
             screen = SettingsDownloadScreen,
         ),
         Item(
+            section = Section.CONTENT,
+            titleRes = MR.strings.browse,
+            subtitleRes = MR.strings.pref_browse_summary,
+            icon = Icons.Outlined.Explore,
+            screen = SettingsBrowseScreen,
+        ),
+        // Services
+        Item(
+            section = Section.SERVICES,
             titleRes = MR.strings.pref_telegram,
             subtitleRes = MR.strings.pref_telegram_summary,
             icon = Icons.Outlined.CloudUpload,
             screen = SettingsTelegramScreen,
         ),
         Item(
+            section = Section.SERVICES,
             titleRes = ATMR.strings.pref_category_translations,
             subtitleRes = ATMR.strings.pref_translation_summary,
             icon = Icons.Outlined.Translate,
             screen = SettingsTranslationScreen,
         ),
         Item(
+            section = Section.SERVICES,
             titleRes = MR.strings.pref_category_tracking,
             subtitleRes = MR.strings.pref_tracking_summary,
             icon = Icons.Outlined.Sync,
             screen = SettingsTrackingScreen,
         ),
         Item(
+            section = Section.SERVICES,
             titleRes = MR.strings.pref_category_discord,
             subtitleRes = MR.strings.pref_discord_summary,
             icon = Icons.Outlined.Forum,
             screen = SettingsDiscordScreen,
         ),
+        // System
         Item(
-            titleRes = MR.strings.browse,
-            subtitleRes = MR.strings.pref_browse_summary,
-            icon = Icons.Outlined.Explore,
-            screen = SettingsBrowseScreen,
-        ),
-        Item(
+            section = Section.SYSTEM,
             titleRes = MR.strings.label_data_storage,
             subtitleRes = MR.strings.pref_backup_summary,
             icon = Icons.Outlined.Storage,
             screen = SettingsDataScreen,
         ),
         Item(
+            section = Section.SYSTEM,
             titleRes = MR.strings.pref_category_security,
             subtitleRes = MR.strings.pref_security_summary,
             icon = Icons.Outlined.Security,
             screen = SettingsSecurityScreen,
         ),
         Item(
+            section = Section.SYSTEM,
             titleRes = MR.strings.pref_category_advanced,
             subtitleRes = MR.strings.pref_advanced_summary,
             icon = Icons.Outlined.Code,
             screen = SettingsAdvancedScreen,
         ),
         Item(
+            section = Section.SYSTEM,
             titleRes = MR.strings.pref_category_about,
             formatSubtitle = {
                 "${stringResource(MR.strings.app_name)} ${AboutScreen.getVersionName(withBuildDate = false)}"

@@ -402,19 +402,29 @@ class TranslatedCbzExporter(
         val tmpUni = dir.findFile("$targetName.tmp")?.apply { delete() }
         val existing = dir.findFile(targetName)
         val created = dir.createFile(targetName) ?: return null
-        return runCatching {
+        return try {
             val out = context.contentResolver.openOutputStream(created.uri, "wt")
                 ?: created.openOutputStream()
             out.buffered().use { output ->
                 stagedZip.inputStream().buffered().use { input -> input.copyTo(output) }
                 output.flush()
             }
+            val writtenLen = created.length()
+            if (writtenLen <= 0L || (stagedZip.length() > 0L && writtenLen != stagedZip.length())) {
+                logcat(LogPriority.WARN) { "SAF CBZ size mismatch for $targetName: wrote=$writtenLen expected=${stagedZip.length()}" }
+                created.delete()
+                return null
+            }
             tmpUni?.delete()
             if (existing != null && existing != created && created.length() > 0L) {
                 // Created same file name in-place via "wt"
             }
             created
-        }.getOrNull()
+        } catch (t: Throwable) {
+            logcat(LogPriority.WARN, t) { "Failed writing SAF CBZ $targetName" }
+            runCatching { created.delete() }
+            null
+        }
     }
 
     internal fun replaceDirectoryFromZipAtomic(

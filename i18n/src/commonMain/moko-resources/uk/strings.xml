@@ -2599,4 +2599,26 @@
     <string name="nox_sync_decision_unify_done">Selected decision: Unify libraries (snapshot created).</string>
     <string name="nox_sync_decision_waiting_local">Waiting for bilateral confirmation: Prefer this device.</string>
     <string name="nox_sync_decision_waiting_peer">Waiting for bilateral confirmation: Prefer %1$s.</string>
+    <string name="glass_enabled">Ефект Liquid Glass</string>
+    <string name="glass_summary">Напівпрозорі заголовки, навігація та кнопки дій</string>
+    <string name="profile_motion_enabled">Анімації профілю</string>
+    <string name="profile_motion_summary">Аура, кільце аватара, блиск XP, паралакс і картки трофеїв</string>
+    <string name="ambient_title">Фонові ефекти</string>
+    <string name="ambient_strength">Інтенсивність</string>
+    <string name="ambient_off">Вимк.</string>
+    <string name="ambient_snow">Сніг</string>
+    <string name="ambient_sakura">Сакура</string>
+    <string name="ambient_aurora">Сяйво</string>
+    <string name="ambient_fireflies">Світлячки</string>
+    <string name="ambient_rain">Дощ</string>
+    <string name="ambient_shooting_stars">Зорепад</string>
+    <string name="ambient_embers">Жарини</string>
+    <string name="ambient_fireworks">Феєрверк</string>
+    <string name="ambient_level_low">Низька</string>
+    <string name="ambient_level_medium">Середня</string>
+    <string name="ambient_level_high">Висока</string>
+    <string name="settings_group_personalization">Персоналізація</string>
+    <string name="settings_group_content">Контент</string>
+    <string name="settings_group_services">Сервіси</string>
+    <string name="settings_group_system">Система</string>
 </resources>

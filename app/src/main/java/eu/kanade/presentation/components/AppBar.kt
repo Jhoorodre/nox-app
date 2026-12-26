@@ -1,5 +1,8 @@
 package eu.kanade.presentation.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
@@ -17,8 +20,10 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TooltipAnchorPosition
@@ -39,11 +44,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import eu.kanade.presentation.theme.background.LocalNoxBackgroundActive
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -62,6 +71,7 @@ import tachiyomi.i18n.action_menu_overflow_description
 import tachiyomi.i18n.action_reset
 import tachiyomi.i18n.action_search
 import tachiyomi.i18n.action_search_hint
+import tachiyomi.presentation.core.components.material.LocalGlassHeader
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.clearFocusOnSoftKeyboardHide
 import tachiyomi.presentation.core.util.runOnEnterKeyPressed
@@ -87,6 +97,7 @@ fun AppBar(
     actionModeActions: @Composable RowScope.() -> Unit = {},
 
     scrollBehavior: TopAppBarScrollBehavior? = null,
+    compactHeader: Boolean? = null,
 ) {
     val isActionMode by remember(actionModeCounter) {
         derivedStateOf { actionModeCounter > 0 }
@@ -114,6 +125,7 @@ fun AppBar(
         isActionMode = isActionMode,
         onCancelActionMode = onCancelActionMode,
         scrollBehavior = scrollBehavior,
+        compactHeader = compactHeader,
     )
 }
 
@@ -134,28 +146,46 @@ fun AppBar(
     onCancelActionMode: () -> Unit = {},
 
     scrollBehavior: TopAppBarScrollBehavior? = null,
+    compactHeader: Boolean? = null,
 ) {
     val bgActive = LocalNoxBackgroundActive.current
-    val resolvedContainerColor = backgroundColor ?: if (bgActive && !isActionMode) {
-        Color.Transparent
-    } else {
-        MaterialTheme.colorScheme.surfaceColorAtElevation(
+    val glassHeader = LocalGlassHeader.current && !isActionMode
+    val resolvedContainerColor = when {
+        backgroundColor != null -> backgroundColor
+        glassHeader || (bgActive && !isActionMode) -> Color.Transparent
+        else -> MaterialTheme.colorScheme.surfaceColorAtElevation(
             elevation = if (isActionMode) 3.dp else 0.dp,
         )
     }
-    val resolvedScrolledContainerColor = if (backgroundColor != null || (bgActive && !isActionMode)) {
-        resolvedContainerColor
-    } else {
-        MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)
+    val resolvedScrolledContainerColor = when {
+        backgroundColor != null -> resolvedContainerColor
+        glassHeader || (bgActive && !isActionMode) -> Color.Transparent
+        else -> MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)
+    }
+
+    // Adapted from Yōmotsu v0.24.0 (Apache-2.0): glass header chrome and compact height animation.
+    val height by animateDpAsState(
+        targetValue = if (compactHeader == true && !isActionMode) 50.dp else 64.dp,
+        animationSpec = tween(200),
+        label = "headerHeight",
+    )
+    val entry = remember { Animatable(if (compactHeader == null) 1f else 0f) }
+    LaunchedEffect(entry) {
+        if (entry.value < 1f) entry.animateTo(1f, tween(180))
     }
 
     Column(
         modifier = modifier,
     ) {
         TopAppBar(
+            expandedHeight = height,
+            modifier = Modifier.graphicsLayer {
+                alpha = entry.value
+                translationY = -5.dp.toPx() * (1f - entry.value)
+            },
             navigationIcon = {
                 if (isActionMode) {
-                    IconButton(onClick = onCancelActionMode) {
+                    IconButton(modifier = headerAction(), onClick = onCancelActionMode) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = stringResource(MR.strings.action_cancel),
@@ -163,13 +193,21 @@ fun AppBar(
                     }
                 } else {
                     navigateUp?.let {
-                        IconButton(onClick = it) {
+                        IconButton(modifier = headerAction(), onClick = it) {
                             UpIcon(navigationIcon = navigationIcon)
                         }
                     }
                 }
             },
-            title = titleContent,
+            title = {
+                if (compactHeader == null && !LocalGlassHeader.current) {
+                    titleContent()
+                } else {
+                    ProvideTextStyle(LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold)) {
+                        titleContent()
+                    }
+                }
+            },
             actions = actions,
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = resolvedContainerColor,
@@ -177,6 +215,19 @@ fun AppBar(
             ),
             scrollBehavior = scrollBehavior,
         )
+    }
+}
+
+// Draw within the touch target so the glass circle never changes button spacing.
+@Composable
+private fun headerAction(): Modifier {
+    if (!LocalGlassHeader.current) return Modifier
+    val ink = MaterialTheme.colorScheme.onSurface
+    val sheen = Brush.verticalGradient(listOf(ink.copy(alpha = 0.12f), ink.copy(alpha = 0.045f)))
+    return Modifier.drawBehind {
+        val radius = minOf(18.dp.toPx(), size.minDimension / 2f)
+        drawCircle(sheen, radius)
+        drawCircle(ink.copy(alpha = 0.13f), radius, style = Stroke(0.75.dp.toPx()))
     }
 }
 
@@ -226,6 +277,7 @@ fun AppBarActions(
             focusable = false,
         ) {
             IconButton(
+                modifier = headerAction(),
                 onClick = it.onClick,
                 enabled = it.enabled,
             ) {
@@ -251,6 +303,7 @@ fun AppBarActions(
             focusable = false,
         ) {
             IconButton(
+                modifier = headerAction(),
                 onClick = { showMenu = !showMenu },
             ) {
                 Icon(

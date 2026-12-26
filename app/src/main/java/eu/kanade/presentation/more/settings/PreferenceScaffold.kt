@@ -27,6 +27,7 @@ fun PreferenceScaffold(
     val bgActive = LocalNoxBackgroundActive.current
     val layoutDirection = LocalLayoutDirection.current
     Scaffold(
+        glassHeader = true,
         containerColor = if (bgActive) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
             AppBar(

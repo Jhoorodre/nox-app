@@ -1000,35 +1000,19 @@ private fun MangaScreenSmallImpl(
             val isFABVisible = remember(chapters) {
                 chapters.fastAny { !it.chapter.read } && !isAnySelected
             }
-            val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-            SmallExtendedFloatingActionButton(
-                text = {
-                    val isReading = remember(state.chapters) {
-                        state.chapters.fastAny { it.chapter.read }
-                    }
-                    Text(
-                        text = if (state.isAnime) {
-                            stringResource(AYMR.strings.action_watch)
-                        } else {
-                            stringResource(if (isReading) MR.strings.action_resume else MR.strings.action_start)
-                        },
-                    )
-                },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = if (isDark) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onPrimary,
-                    )
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+            val isReading = remember(state.chapters) {
+                state.chapters.fastAny { it.chapter.read }
+            }
+            val fabLabel = if (state.isAnime) {
+                stringResource(AYMR.strings.action_watch)
+            } else {
+                stringResource(if (isReading) MR.strings.action_resume else MR.strings.action_start)
+            }
+            eu.kanade.presentation.manga.components.WorkActionButton(
+                label = fabLabel,
                 onClick = onContinueReading,
                 expanded = chapterListState.shouldExpandFAB(),
-                modifier = Modifier.animateFloatingActionButton(
-                    visible = isFABVisible,
-                    alignment = Alignment.BottomEnd,
-                ),
+                visible = isFABVisible,
             )
         },
     ) { contentPadding ->
@@ -1331,37 +1315,21 @@ fun MangaScreenLargeImpl(
             val isFABVisible = remember(chapters) {
                 chapters.fastAny { !it.chapter.read } && !isAnySelected
             }
-            val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-            SmallExtendedFloatingActionButton(
-                text = {
-                    val isReading = remember(state.chapters) {
-                        state.chapters.fastAny { it.chapter.read }
-                    }
-                    Text(
-                        text = if (state.isAnime) {
-                            stringResource(AYMR.strings.action_watch)
-                        } else {
-                            stringResource(
-                                if (isReading) MR.strings.action_resume else MR.strings.action_start,
-                            )
-                        },
-                    )
-                },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = if (isDark) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onPrimary,
-                    )
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+            val isReading = remember(state.chapters) {
+                state.chapters.fastAny { it.chapter.read }
+            }
+            val fabLabel = if (state.isAnime) {
+                stringResource(AYMR.strings.action_watch)
+            } else {
+                stringResource(
+                    if (isReading) MR.strings.action_resume else MR.strings.action_start,
+                )
+            }
+            eu.kanade.presentation.manga.components.WorkActionButton(
+                label = fabLabel,
                 onClick = onContinueReading,
                 expanded = chapterListState.shouldExpandFAB(),
-                modifier = Modifier.animateFloatingActionButton(
-                    visible = isFABVisible,
-                    alignment = Alignment.BottomEnd,
-                ),
+                visible = isFABVisible,
             )
         },
     ) { contentPadding ->

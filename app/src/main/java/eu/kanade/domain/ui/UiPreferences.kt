@@ -79,6 +79,12 @@ class UiPreferences(
 
     val customAccentHex: Preference<String> = preferenceStore.getString("pref_custom_accent_hex", "")
 
+    // Adapted selectively from upstream Yomotsu v0.24.0 (Apache-2.0)
+    val glassEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_glass_enabled", true)
+    val profileEffects: Preference<Boolean> = preferenceStore.getBoolean("pref_profile_effects", true)
+    val ambientEffect: Preference<Int> = preferenceStore.getInt("pref_ambient_effect", 0)
+    val ambientIntensity: Preference<Int> = preferenceStore.getInt("pref_ambient_intensity", 2)
+
     fun restoreNoxDefaults() {
         themeMode.set(ThemeMode.DARK)
         layoutStyle.set(AppLayoutStyle.NOX)
@@ -91,6 +97,10 @@ class UiPreferences(
         lowConcurrencyMode.set(false)
         themeDarkAmoled.set(true)
         customAccentHex.set("")
+        glassEnabled.set(true)
+        profileEffects.set(true)
+        ambientEffect.set(0)
+        ambientIntensity.set(2)
         hideNovels.set(false)
         hideFeedTab.set(false)
         moveHistoryToMore.set(false)

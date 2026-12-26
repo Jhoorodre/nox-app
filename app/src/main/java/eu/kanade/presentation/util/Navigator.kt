@@ -5,7 +5,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -15,9 +18,15 @@ import cafe.adriel.voyager.core.screen.uniqueScreenKey
 import cafe.adriel.voyager.core.stack.StackEvent
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.transitions.ScreenTransitionContent
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.presentation.theme.WithEffects
 import java.util.UUID
 import soup.compose.material.motion.animation.materialSharedAxisX
 import soup.compose.material.motion.animation.rememberSlideDistance
+import tachiyomi.presentation.core.components.material.LocalGlassEnabled
+import tachiyomi.presentation.core.util.collectAsState
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 /**
  * For invoking back press to the parent activity
@@ -63,15 +72,21 @@ fun ScreenTransition(
     content: ScreenTransitionContent = { it.Content() },
 ) {
     val transitionScopeKey = rememberSaveable { UUID.randomUUID().toString() }
-    AnimatedContent(
-        targetState = navigator.lastItem,
-        transitionSpec = transition,
-        modifier = modifier,
-        label = "transition",
-        contentKey = { it.key },
-    ) { screen ->
-        navigator.saveableState("transition:$transitionScopeKey", screen) {
-            content(screen)
+    val glassEnabled by remember { Injekt.get<UiPreferences>() }.glassEnabled.collectAsState()
+    // Preserve Nox transitionScopeKey & contentKey while providing Liquid Glass + Ambient Effects overlay.
+    CompositionLocalProvider(LocalGlassEnabled provides glassEnabled) {
+        WithEffects {
+            AnimatedContent(
+                targetState = navigator.lastItem,
+                transitionSpec = transition,
+                modifier = modifier,
+                label = "transition",
+                contentKey = { it.key },
+            ) { screen ->
+                navigator.saveableState("transition:$transitionScopeKey", screen) {
+                    content(screen)
+                }
+            }
         }
     }
 

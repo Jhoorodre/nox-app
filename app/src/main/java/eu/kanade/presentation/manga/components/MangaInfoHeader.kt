@@ -1034,6 +1034,7 @@ private fun TagsChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val glassEnabled = tachiyomi.presentation.core.components.material.LocalGlassEnabled.current
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
         SuggestionChip(
             modifier = modifier,
@@ -1041,12 +1042,16 @@ private fun TagsChip(
             label = { Text(text = text, style = MaterialTheme.typography.bodySmall) },
             shape = MaterialTheme.shapes.small,
             colors = SuggestionChipDefaults.suggestionChipColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (glassEnabled) 0.56f else 0.45f),
                 labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
             ),
             border = SuggestionChipDefaults.suggestionChipBorder(
                 enabled = true,
-                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                borderColor = if (glassEnabled) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                },
             ),
         )
     }
@@ -1062,12 +1067,13 @@ private fun RowScope.MangaActionButton(
     isActive: Boolean = false,
     isLibraryAction: Boolean = false,
 ) {
+    val glassEnabled = tachiyomi.presentation.core.components.material.LocalGlassEnabled.current
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val libraryYellow = Color(0xFFFACC15)
     val containerColor = when {
-        isLibraryAction && isActive -> if (isDarkSurface) Color(0xFF4C1D95).copy(alpha = 0.88f) else Color(0xFF4C1D95)
-        isLibraryAction -> if (isDarkSurface) Color(0xFF2E1065).copy(alpha = 0.88f) else Color(0xFF3B0764)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f)
+        isLibraryAction && isActive -> if (isDarkSurface) Color(0xFF4C1D95).copy(alpha = if (glassEnabled) 0.82f else 0.88f) else Color(0xFF4C1D95)
+        isLibraryAction -> if (isDarkSurface) Color(0xFF2E1065).copy(alpha = if (glassEnabled) 0.80f else 0.88f) else Color(0xFF3B0764)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glassEnabled) 0.62f else 0.50f)
     }
     val contentColor = when {
         isLibraryAction -> libraryYellow
@@ -1076,14 +1082,31 @@ private fun RowScope.MangaActionButton(
     }
     val borderColor = when {
         isLibraryAction && isActive -> libraryYellow.copy(alpha = 0.55f)
-        isLibraryAction -> MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+        isLibraryAction -> MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+        glassEnabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
         else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
     }
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val favScale by animateFloatAsState(
+        targetValue = if (isLibraryAction && isActive) 1.0f else 1.0f,
+        label = "favPulseIdle",
+    )
+    val favPulse = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(isLibraryAction, isActive) {
+        if (isLibraryAction && isActive) {
+            favPulse.snapTo(1.16f)
+            favPulse.animateTo(1f, androidx.compose.animation.core.tween(240))
+        }
+    }
 
+    // Adapted from Yōmotsu v0.24.0 (Apache-2.0): glass sheen, press feedback and favorite pulse.
     Surface(
         onClick = onClick,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier
+            .weight(1f)
+            .glassPress(interactionSource),
         onLongClick = onLongClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(14.dp),
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
@@ -1099,7 +1122,13 @@ private fun RowScope.MangaActionButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = contentColor,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier
+                    .size(19.dp)
+                    .graphicsLayer {
+                        val s = if (isLibraryAction) favPulse.value * favScale else 1f
+                        scaleX = s
+                        scaleY = s
+                    },
             )
             Spacer(Modifier.height(4.dp))
             Text(

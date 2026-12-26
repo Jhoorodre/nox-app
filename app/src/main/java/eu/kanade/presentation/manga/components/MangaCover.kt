@@ -1,5 +1,11 @@
 package eu.kanade.presentation.manga.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.scale
@@ -46,6 +54,23 @@ enum class MangaCover(val ratio: Float) {
         val isPanorama = this == Panorama
         val isBook = this == Book
         var srcAspect by remember { mutableStateOf<Float?>(null) }
+        var isLoading by remember(data) { mutableStateOf(data != null) }
+        val shimmerProgress = if (isLoading) {
+            val inf = rememberInfiniteTransition(label = "coverShimmer")
+            inf.animateFloat(
+                initialValue = -1f,
+                targetValue = 2f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1200, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "coverShimmerPos",
+            ).value
+        } else {
+            -1f
+        }
+        val shimmerBase = MaterialTheme.colorScheme.surfaceContainerHighest
+        val shimmerHighlight = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
         val model = when {
             isPanorama && data !is ImageRequest -> remember(data, context) {
                 ImageRequest.Builder(context)
@@ -65,6 +90,22 @@ enum class MangaCover(val ratio: Float) {
         val baseModifier = modifier
             .aspectRatio(ratio)
             .clip(shape)
+            .then(
+                if (isLoading) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        val w = size.width
+                        val brush = Brush.linearGradient(
+                            colors = listOf(shimmerBase.copy(alpha = 0.25f), shimmerHighlight, shimmerBase.copy(alpha = 0.25f)),
+                            start = Offset(w * shimmerProgress, 0f),
+                            end = Offset(w * (shimmerProgress + 0.65f), size.height),
+                        )
+                        drawRect(brush)
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .then(
                 if (isPanorama) {
                     Modifier.drawWithContent {
@@ -100,16 +141,17 @@ enum class MangaCover(val ratio: Float) {
             placeholder = CoverPlaceholderPainter,
             error = rememberResourceBitmapPainter(id = R.drawable.cover_error),
             contentDescription = contentDescription,
-            onSuccess = if (isPanorama) {
-                { state ->
+            onLoading = { isLoading = true },
+            onError = { isLoading = false },
+            onSuccess = { state ->
+                isLoading = false
+                if (isPanorama) {
                     val w = state.result.image.width
                     val h = state.result.image.height
                     if (w > 0 && h > 0) {
                         srcAspect = w.toFloat() / h.toFloat()
                     }
                 }
-            } else {
-                null
             },
             modifier = baseModifier,
             contentScale = if (isPanorama) ContentScale.Fit else ContentScale.Crop,

@@ -2600,4 +2600,26 @@
     <string name="nox_sync_decision_unify_done">Selected decision: Unify libraries (snapshot created).</string>
     <string name="nox_sync_decision_waiting_local">Waiting for bilateral confirmation: Prefer this device.</string>
     <string name="nox_sync_decision_waiting_peer">Waiting for bilateral confirmation: Prefer %1$s.</string>
+    <string name="glass_enabled">Hiệu ứng Liquid Glass</string>
+    <string name="glass_summary">Thanh tiêu đề, điều hướng và nút hành động trong mờ</string>
+    <string name="profile_motion_enabled">Hoạt ảnh hồ sơ</string>
+    <string name="profile_motion_summary">Hào quang, vòng ảnh đại diện, ánh XP, thị sai và thẻ cúp</string>
+    <string name="ambient_title">Hiệu ứng nền</string>
+    <string name="ambient_strength">Cường độ</string>
+    <string name="ambient_off">Tắt</string>
+    <string name="ambient_snow">Tuyết</string>
+    <string name="ambient_sakura">Hoa anh đào</string>
+    <string name="ambient_aurora">Cực quang</string>
+    <string name="ambient_fireflies">Đom đóm</string>
+    <string name="ambient_rain">Mưa</string>
+    <string name="ambient_shooting_stars">Sao băng</string>
+    <string name="ambient_embers">Tàn lửa</string>
+    <string name="ambient_fireworks">Pháo hoa</string>
+    <string name="ambient_level_low">Thấp</string>
+    <string name="ambient_level_medium">Trung bình</string>
+    <string name="ambient_level_high">Cao</string>
+    <string name="settings_group_personalization">Cá nhân hóa</string>
+    <string name="settings_group_content">Nội dung</string>
+    <string name="settings_group_services">Dịch vụ</string>
+    <string name="settings_group_system">Hệ thống</string>
 </resources>

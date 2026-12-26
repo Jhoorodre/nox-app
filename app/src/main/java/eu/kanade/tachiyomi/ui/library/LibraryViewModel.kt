@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -139,8 +140,11 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
             runCatching { mergeGroupRepository.repairGroups() }
                 .onFailure { logcat(LogPriority.ERROR, it) { "Failed to repair merge groups" } }
 
-            runCatching { backfillMediaTypes() }
-                .onFailure { logcat(LogPriority.ERROR, it) { "Failed to backfill entry media types" } }
+            // Defer backfill off the critical library flow so cold start paints immediately (Yōmotsu v0.24.0).
+            viewModelScope.launchIO {
+                runCatching { backfillMediaTypes() }
+                    .onFailure { logcat(LogPriority.ERROR, it) { "Failed to backfill entry media types" } }
+            }
             combine(
                 state.map { it.searchQuery }.distinctUntilChanged().debounce { query ->
                     if (query.isNullOrEmpty()) 0L else 250L
@@ -341,6 +345,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                 .any { it != TriState.DISABLED }
         }
             .distinctUntilChanged()
+            .flowOn(kotlinx.coroutines.Dispatchers.IO)
             .onEach {
                 mutableState.update { state ->
                     state.copy(hasActiveFilters = it)

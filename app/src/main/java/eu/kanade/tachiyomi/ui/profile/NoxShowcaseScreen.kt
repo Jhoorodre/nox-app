@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -86,6 +89,14 @@ import coil3.request.crossfade
 import eu.kanade.domain.gamification.AchievementCategory
 import eu.kanade.domain.gamification.AchievementDef
 import eu.kanade.domain.gamification.NoxGamificationManager
+import eu.kanade.presentation.more.profile.LocalProfileClock
+import eu.kanade.presentation.more.profile.aura
+import eu.kanade.presentation.more.profile.avatarRing
+import eu.kanade.presentation.more.profile.countedValue
+import eu.kanade.presentation.more.profile.profileClock
+import eu.kanade.presentation.more.profile.profileEvents
+import eu.kanade.presentation.more.profile.profileInk
+import eu.kanade.presentation.more.profile.sheen
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.launch
@@ -323,7 +334,15 @@ class NoxShowcaseScreen : Screen() {
                 }
             }
 
+            // Adapted selectively from Yōmotsu v0.24.0 (Apache-2.0): profile effects and rarity glass cards.
+            val profileFxClock = profileClock()
+            val profileFxEvents = profileEvents(state.level, state.unlockedAt.keys)
+            val listState = rememberLazyListState()
+            val glassEnabled = tachiyomi.presentation.core.components.material.LocalGlassEnabled.current
+
+            CompositionLocalProvider(LocalProfileClock provides profileFxClock) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(contentPadding),
@@ -340,6 +359,12 @@ class NoxShowcaseScreen : Screen() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(160.dp)
+                                .clip(RoundedCornerShape(0.dp))
+                                .graphicsLayer {
+                                    if (profileFxClock != null && listState.firstVisibleItemIndex == 0) {
+                                        translationY = listState.firstVisibleItemScrollOffset * 0.28f
+                                    }
+                                }
                                 .clickable { openEditDialog() },
                         ) {
                             key(profile.bannerPath, bannerStamp) {
@@ -414,9 +439,17 @@ class NoxShowcaseScreen : Screen() {
                                 }
                                 val avatarStamp = avatarFile?.lastModified() ?: 0L
                                 val effectiveFrameColor = MaterialTheme.colorScheme.tertiary
+                                val ringBrush = Brush.sweepGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primary,
+                                        effectiveFrameColor,
+                                        MaterialTheme.colorScheme.primary,
+                                    ),
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(96.dp)
+                                        .aura(profileFxClock, effectiveFrameColor, profileFxEvents.levelUp)
                                         .clickable { openEditDialog() },
                                 ) {
                                     Box(
@@ -424,7 +457,7 @@ class NoxShowcaseScreen : Screen() {
                                             .fillMaxSize()
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                            .border(3.dp, effectiveFrameColor, CircleShape),
+                                            .avatarRing(profileFxClock, ringBrush, visible = true),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         key(profile.avatarPath, avatarStamp) {
@@ -481,9 +514,13 @@ class NoxShowcaseScreen : Screen() {
                                 val heroName = profile.displayName.ifBlank {
                                     stringResource(MR.strings.showcase_default_name)
                                 }
+                                val titleInk = profileInk(
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.tertiary,
+                                )
                                 Text(
                                     text = heroName,
-                                    style = MaterialTheme.typography.headlineSmall,
+                                    style = MaterialTheme.typography.headlineSmall.copy(brush = titleInk),
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -567,7 +604,8 @@ class NoxShowcaseScreen : Screen() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(8.dp)
-                                        .clip(CircleShape),
+                                        .clip(CircleShape)
+                                        .sheen(profileFxClock, strength = 0.30f),
                                 )
                             }
                         }
@@ -697,7 +735,7 @@ class NoxShowcaseScreen : Screen() {
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                             ) {
                                                 Text(
-                                                    value,
+                                                    countedValue(value),
                                                     style = MaterialTheme.typography.titleLarge,
                                                     fontWeight = FontWeight.Bold,
                                                     textAlign = TextAlign.Center,
@@ -766,13 +804,30 @@ class NoxShowcaseScreen : Screen() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .then(
+                                    if (unlocked) {
+                                        Modifier.sheen(
+                                            profileFxClock,
+                                            strength = if (def.id in profileFxEvents.trophies) 0.45f else 0.14f,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clickable { detailAchievement = def },
                             shape = RoundedCornerShape(14.dp),
-                            border = if (unlocked) BorderStroke(1.dp, rarityColor.copy(alpha = 0.55f)) else null,
-                            color = if (unlocked) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                            border = if (unlocked) {
+                                BorderStroke(1.dp, rarityColor.copy(alpha = 0.55f))
+                            } else if (glassEnabled) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
                             } else {
-                                MaterialTheme.colorScheme.surfaceContainer
+                                null
+                            },
+                            color = if (unlocked) {
+                                rarityColor.copy(alpha = if (glassEnabled) 0.14f else 0.10f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (glassEnabled) 0.72f else 1f)
                             },
                         ) {
                             Row(
@@ -878,6 +933,7 @@ class NoxShowcaseScreen : Screen() {
                         }
                     }
                 }
+            }
             }
         }
 

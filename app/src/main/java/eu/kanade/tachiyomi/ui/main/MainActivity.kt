@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,14 +110,17 @@ import android.text.format.Formatter
 import androidx.compose.material3.ButtonDefaults
 import eu.kanade.translation.recognizer.OcrModelManager
 import eu.kanade.translation.translator.TextTranslators
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.core.migration.Migrator
 import mihon.feature.support.SupportUsScreen
@@ -194,9 +198,17 @@ class MainActivity : BaseActivity() {
         setComposeContent {
             val context = LocalContext.current
 
-            var incognito by remember { mutableStateOf(getIncognitoState.await(null)) }
+            // Adapted from Yōmotsu v0.24.0 (Apache-2.0): keep initial startup reads off the main thread.
+            var incognito by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                incognito = withContext(Dispatchers.IO) { getIncognitoState.await(null) }
+            }
             val downloadOnly by preferences.downloadedOnly.collectAsState()
-            val indexing by downloadCache.isInitializing.collectAsState()
+            val indexing by produceState(initialValue = false, downloadCache) {
+                withContext(Dispatchers.IO) {
+                    downloadCache.isInitializing.collectLatest { value = it }
+                }
+            }
 
             val isSystemInDarkTheme = isSystemInDarkTheme()
             val statusBarBackgroundColor = when {
@@ -233,6 +245,7 @@ class MainActivity : BaseActivity() {
                 LaunchedEffect(navigator.lastItem) {
                     (navigator.lastItem as? BrowseSourceScreen)?.sourceId
                         .let(getIncognitoState::subscribe)
+                        .flowOn(Dispatchers.IO)
                         .collectLatest { incognito = it }
                 }
 
@@ -307,7 +320,7 @@ class MainActivity : BaseActivity() {
         val startTime = System.currentTimeMillis()
         splashScreen?.setKeepOnScreenCondition {
             val elapsed = System.currentTimeMillis() - startTime
-            elapsed <= SPLASH_MIN_DURATION || (!ready && elapsed <= SPLASH_MAX_DURATION)
+            !ready && elapsed <= SPLASH_MAX_DURATION
         }
         setSplashScreenExitAnimation(splashScreen)
 
@@ -1083,9 +1096,9 @@ class MainActivity : BaseActivity() {
     }
 }
 
-// Splash screen: never hold an artificial minimum delay; dismiss as soon as the first frame is ready.
+// Splash screen: never hold an artificial minimum delay; dismiss quickly once first frame is ready (adapted from Yomotsu v0.24.0, Apache-2.0).
 private const val SPLASH_MIN_DURATION = 0 // ms
-private const val SPLASH_MAX_DURATION = 3000 // ms
+private const val SPLASH_MAX_DURATION = 350 // ms
 private const val SPLASH_EXIT_ANIM_DURATION = 220L // ms
 
 internal fun shouldPromptInitialOnlineConsent(

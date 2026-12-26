@@ -1,6 +1,8 @@
 package eu.kanade.presentation.more.settings.widget
 
 import android.app.Activity
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.PreviewLightDark
@@ -139,12 +142,16 @@ fun AppThemePreviewItem(
             .fillMaxWidth()
             .aspectRatio(9f / 16f)
             .border(
-                width = 4.dp,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    DividerDefaults.color
-                },
+                width = 3.dp,
+                color = animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        DividerDefaults.color
+                    },
+                    animationSpec = tween(220),
+                    label = "themeOutline",
+                ).value,
                 shape = RoundedCornerShape(17.dp),
             )
             .padding(4.dp)
@@ -185,34 +192,25 @@ fun AppThemePreviewItem(
             }
         }
 
-        // Cover
-        Box(
+        // 3-swatch vertical gradient preview (adapted from Yōmotsu v0.24.0, Apache-2.0)
+        Row(
             modifier = Modifier
-                .padding(start = 8.dp, top = 2.dp)
-                .background(
-                    color = DividerDefaults.color,
-                    shape = MaterialTheme.shapes.small,
-                )
-                .fillMaxWidth(0.5f)
-                .aspectRatio(MangaCover.Book.ratio),
+                .fillMaxWidth()
+                .padding(horizontal = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .padding(4.dp)
-                    .size(width = 24.dp, height = 16.dp)
-                    .clip(RoundedCornerShape(5.dp)),
-            ) {
+            val scheme = MaterialTheme.colorScheme
+            listOf(scheme.primary, scheme.secondary, scheme.tertiary).forEach { tint ->
                 Box(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .width(12.dp)
-                        .background(MaterialTheme.colorScheme.tertiary),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .width(12.dp)
-                        .background(MaterialTheme.colorScheme.secondary),
+                        .weight(1f)
+                        .aspectRatio(MangaCover.Book.ratio)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(tint.copy(alpha = 0.9f), tint.copy(alpha = 0.22f)),
+                            ),
+                        ),
                 )
             }
         }

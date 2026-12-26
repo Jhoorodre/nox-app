@@ -18,6 +18,9 @@
 
 package tachiyomi.presentation.core.components.material
 
+import android.os.Build
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.MutableWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.onConsumedWindowInsetsChanged
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ScaffoldDefaults
@@ -34,10 +38,20 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.Constraints
@@ -111,10 +125,21 @@ fun Scaffold(
     containerColor: Color = MaterialTheme.colorScheme.background,
     contentColor: Color = contentColorFor(containerColor),
     contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+    glassHeader: Boolean = false,
+    contentBehindHeader: Boolean = true,
+    glassHeaderProgress: (() -> Float)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     // Tachiyomi: Handle consumed window insets
     val remainingWindowInsets = remember { MutableWindowInsets() }
+    val backdrop = LocalScreenBackdrop.current
+    val frosted = glassHeader && LocalGlassEnabled.current
+    // Adapted from upstream Yomotsu v0.24.0 (Apache-2.0): API 31+ blur with high-alpha fallback.
+    val layer = if (frosted && contentBehindHeader && Build.VERSION.SDK_INT >= 31) {
+        rememberGraphicsLayer()
+    } else {
+        null
+    }
     androidx.compose.material3.Surface(
         modifier = Modifier
             .nestedScroll(topBarScrollBehavior.nestedScrollConnection)
@@ -127,15 +152,73 @@ fun Scaffold(
         color = containerColor,
         contentColor = contentColor,
     ) {
+        backdrop?.invoke()
         ScaffoldLayout(
             fabPosition = floatingActionButtonPosition,
-            topBar = { topBar(topBarScrollBehavior) },
+            topBar = {
+                if (!glassHeader) {
+                    topBar(topBarScrollBehavior)
+                } else {
+                    val colors = MaterialTheme.colorScheme
+                    val shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+                    val frost = if (glassHeaderProgress == null) {
+                        Modifier
+                    } else {
+                        Modifier.graphicsLayer {
+                            alpha = glassHeaderProgress().coerceIn(0f, 1f)
+                            clip = true
+                        }
+                    }
+                    Box(if (frosted && glassHeaderProgress == null) Modifier.clip(shape) else Modifier) {
+                        if (layer != null) {
+                            Canvas(frost.matchParentSize().blur(16.dp)) { drawLayer(layer) }
+                        }
+                        if (frosted) {
+                            val tint = Brush.linearGradient(
+                                listOf(
+                                    colors.onSurface.copy(alpha = 0.09f),
+                                    colors.primary.copy(alpha = 0.055f),
+                                    colors.onSurface.copy(alpha = 0.025f),
+                                ),
+                            )
+                            Canvas(frost.matchParentSize()) {
+                                drawRect(colors.surface.copy(alpha = if (layer == null) 0.95f else 0.72f))
+                                drawRect(tint)
+                            }
+                        }
+                        CompositionLocalProvider(LocalGlassHeader provides frosted) {
+                            topBar(topBarScrollBehavior)
+                        }
+                    }
+                }
+            },
             startBar = startBar,
             bottomBar = bottomBar,
-            content = content,
+            content = { padding ->
+                if (glassHeader && contentBehindHeader) {
+                    Box(
+                        if (layer == null) {
+                            Modifier
+                        } else {
+                            Modifier.drawWithContent {
+                                layer.record { this@drawWithContent.drawContent() }
+                                drawLayer(layer)
+                            }
+                        },
+                    ) {
+                        content(padding)
+                    }
+                } else {
+                    content(padding)
+                }
+            },
             snackbar = snackbarHost,
             contentWindowInsets = remainingWindowInsets,
-            fab = floatingActionButton,
+            fab = {
+                CompositionLocalProvider(LocalFabBackdrop provides layer) {
+                    floatingActionButton()
+                }
+            },
         )
     }
 }
@@ -358,3 +441,9 @@ internal class FabPlacement(
 private val FabSpacing = 16.dp
 
 private enum class ScaffoldLayoutContent { TopBar, MainContent, Snackbar, Fab, BottomBar, StartBar }
+
+// Liquid Glass & Ambient overlay CompositionLocals (adapted from upstream Yomotsu v0.24.0, Apache-2.0)
+val LocalGlassEnabled = staticCompositionLocalOf { false }
+val LocalGlassHeader = staticCompositionLocalOf { false }
+val LocalFabBackdrop = staticCompositionLocalOf<GraphicsLayer?> { null }
+val LocalScreenBackdrop = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }

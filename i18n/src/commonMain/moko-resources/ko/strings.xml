@@ -2603,4 +2603,26 @@
     <string name="nox_sync_decision_unify_done">Selected decision: Unify libraries (snapshot created).</string>
     <string name="nox_sync_decision_waiting_local">Waiting for bilateral confirmation: Prefer this device.</string>
     <string name="nox_sync_decision_waiting_peer">Waiting for bilateral confirmation: Prefer %1$s.</string>
+    <string name="glass_enabled">리퀴드 글래스 효과</string>
+    <string name="glass_summary">반투명 헤더, 내비게이션 및 액션 버튼</string>
+    <string name="profile_motion_enabled">프로필 애니메이션</string>
+    <string name="profile_motion_summary">오라, 아바타 링, XP 광택, 패럴랙스 및 트로피 카드</string>
+    <string name="ambient_title">배경 효과</string>
+    <string name="ambient_strength">강도</string>
+    <string name="ambient_off">끄기</string>
+    <string name="ambient_snow">눈</string>
+    <string name="ambient_sakura">벚꽃</string>
+    <string name="ambient_aurora">오로라</string>
+    <string name="ambient_fireflies">반딧불이</string>
+    <string name="ambient_rain">비</string>
+    <string name="ambient_shooting_stars">별똥별</string>
+    <string name="ambient_embers">불씨</string>
+    <string name="ambient_fireworks">불꽃놀이</string>
+    <string name="ambient_level_low">낮음</string>
+    <string name="ambient_level_medium">보통</string>
+    <string name="ambient_level_high">높음</string>
+    <string name="settings_group_personalization">개인화</string>
+    <string name="settings_group_content">콘텐츠</string>
+    <string name="settings_group_services">서비스</string>
+    <string name="settings_group_system">시스템</string>
 </resources>

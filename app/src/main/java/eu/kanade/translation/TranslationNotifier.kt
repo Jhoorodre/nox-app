@@ -218,8 +218,16 @@ internal class TranslationNotifier(private val context: Context) {
             return context.stringResource(ATMR.strings.translation_error_google_busy_resumable)
         }
         val raw = error.message.orEmpty()
-        return raw.takeIf(String::isNotBlank)
+        val rootCause = generateSequence(error.cause) { it.cause }
+            .mapNotNull { it.message?.trim()?.takeIf(String::isNotBlank) }
+            .lastOrNull()
+        val base = raw.takeIf(String::isNotBlank)
             ?: context.stringResource(ATMR.strings.translation_notification_error)
+        return if (rootCause != null && !base.contains(rootCause, ignoreCase = true)) {
+            "$base ($rootCause)"
+        } else {
+            base
+        }
     }
 
     fun dismissProgress() {

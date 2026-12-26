@@ -37,6 +37,7 @@ val LocalPreferenceMinHeight = compositionLocalOf(structuralEqualityPolicy()) { 
 fun StatusWrapper(
     item: Preference.PreferenceItem<*, *>,
     highlightKey: String?,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val enabled = item.enabled
@@ -48,7 +49,11 @@ fun StatusWrapper(
         content = {
             CompositionLocalProvider(
                 LocalPreferenceHighlighted provides highlighted,
-                content = content,
+                content = {
+                    androidx.compose.foundation.layout.Box(modifier = modifier) {
+                        content()
+                    }
+                },
             )
         },
     )
@@ -58,11 +63,13 @@ fun StatusWrapper(
 internal fun PreferenceItem(
     item: Preference.PreferenceItem<*, *>,
     highlightKey: String?,
+    modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     StatusWrapper(
         item = item,
         highlightKey = highlightKey,
+        modifier = modifier,
     ) {
         when (item) {
             is Preference.PreferenceItem.SwitchPreference -> {

@@ -2603,4 +2603,26 @@
     <string name="nox_sync_decision_unify_done">Selected decision: Unify libraries (snapshot created).</string>
     <string name="nox_sync_decision_waiting_local">Waiting for bilateral confirmation: Prefer this device.</string>
     <string name="nox_sync_decision_waiting_peer">Waiting for bilateral confirmation: Prefer %1$s.</string>
+    <string name="glass_enabled">Liquid-Glass-Effekt</string>
+    <string name="glass_summary">Transparente Kopfzeilen, Navigation und Schaltflächen</string>
+    <string name="profile_motion_enabled">Profilanimationen</string>
+    <string name="profile_motion_summary">Aura, Avatar-Ring, XP-Schimmer, Parallaxe und animierte Trophäenkarten</string>
+    <string name="ambient_title">Hintergrundeffekte</string>
+    <string name="ambient_strength">Intensität</string>
+    <string name="ambient_off">Aus</string>
+    <string name="ambient_snow">Schnee</string>
+    <string name="ambient_sakura">Sakura</string>
+    <string name="ambient_aurora">Polarlicht</string>
+    <string name="ambient_fireflies">Glühwürmchen</string>
+    <string name="ambient_rain">Regen</string>
+    <string name="ambient_shooting_stars">Sternschnuppen</string>
+    <string name="ambient_embers">Glut</string>
+    <string name="ambient_fireworks">Feuerwerk</string>
+    <string name="ambient_level_low">Niedrig</string>
+    <string name="ambient_level_medium">Mittel</string>
+    <string name="ambient_level_high">Hoch</string>
+    <string name="settings_group_personalization">Personalisierung</string>
+    <string name="settings_group_content">Inhalt</string>
+    <string name="settings_group_services">Dienste</string>
+    <string name="settings_group_system">System</string>
 </resources>

@@ -2597,4 +2597,26 @@
     <string name="nox_sync_decision_unify_done">القرار المحدد: دمج المكتبات (تم إنشاء لقطة).</string>
     <string name="nox_sync_decision_waiting_local">بانتظار التأكيد الثنائي: تفضيل هذا الجهاز.</string>
     <string name="nox_sync_decision_waiting_peer">بانتظار التأكيد الثنائي: تفضيل %1$s.</string>
+    <string name="glass_enabled">تأثير الزجاج السائل</string>
+    <string name="glass_summary">رؤوس وتنقل وأزرار شبه شفافة</string>
+    <string name="profile_motion_enabled">حركات الملف الشخصي</string>
+    <string name="profile_motion_summary">هالة وحلقة الصورة ولمعان الخبرة والمنظور وبطاقات الجوائز المتحركة</string>
+    <string name="ambient_title">تأثيرات الخلفية</string>
+    <string name="ambient_strength">الشدة</string>
+    <string name="ambient_off">إيقاف</string>
+    <string name="ambient_snow">ثلج</string>
+    <string name="ambient_sakura">ساكورا</string>
+    <string name="ambient_aurora">شفق</string>
+    <string name="ambient_fireflies">يراعات</string>
+    <string name="ambient_rain">مطر</string>
+    <string name="ambient_shooting_stars">شهب</string>
+    <string name="ambient_embers">جمر</string>
+    <string name="ambient_fireworks">ألعاب نارية</string>
+    <string name="ambient_level_low">منخفضة</string>
+    <string name="ambient_level_medium">متوسطة</string>
+    <string name="ambient_level_high">عالية</string>
+    <string name="settings_group_personalization">التخصيص</string>
+    <string name="settings_group_content">المحتوى</string>
+    <string name="settings_group_services">الخدمات</string>
+    <string name="settings_group_system">النظام</string>
 </resources>

@@ -2609,4 +2609,26 @@
     <string name="nox_sync_decision_unify_done">Decisão selecionada: Unificar bibliotecas (cópia criada).</string>
     <string name="nox_sync_decision_waiting_local">A aguardar confirmação bilateral: Prevalecer este dispositivo.</string>
     <string name="nox_sync_decision_waiting_peer">A aguardar confirmação bilateral: Prevalecer %1$s.</string>
+    <string name="glass_enabled">Efeito Liquid Glass</string>
+    <string name="glass_summary">Cabeçalhos, navegação e botões translúcidos</string>
+    <string name="profile_motion_enabled">Animações do perfil</string>
+    <string name="profile_motion_summary">Aura, anel do avatar, brilho de XP, parallax e cartões de troféus animados</string>
+    <string name="ambient_title">Efeitos de fundo</string>
+    <string name="ambient_strength">Intensidade</string>
+    <string name="ambient_off">Desativado</string>
+    <string name="ambient_snow">Neve</string>
+    <string name="ambient_sakura">Sakura</string>
+    <string name="ambient_aurora">Aurora</string>
+    <string name="ambient_fireflies">Vaga-lumes</string>
+    <string name="ambient_rain">Chuva</string>
+    <string name="ambient_shooting_stars">Estrelas cadentes</string>
+    <string name="ambient_embers">Brasas</string>
+    <string name="ambient_fireworks">Fogo de artifício</string>
+    <string name="ambient_level_low">Baixa</string>
+    <string name="ambient_level_medium">Média</string>
+    <string name="ambient_level_high">Alta</string>
+    <string name="settings_group_personalization">Personalização</string>
+    <string name="settings_group_content">Conteúdo</string>
+    <string name="settings_group_services">Serviços</string>
+    <string name="settings_group_system">Sistema</string>
 </resources>

@@ -10,6 +10,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -514,12 +515,22 @@ object HomeScreen : Screen() {
         layoutStyle: AppLayoutStyle,
         tabs: List<eu.kanade.presentation.util.Tab>,
     ) {
+        val glassEnabled = tachiyomi.presentation.core.components.material.LocalGlassEnabled.current
         when (layoutStyle) {
             AppLayoutStyle.NOX -> {
-                // Floating pill bottom bar with translucent frosted surface and zero outer box fills
+                // Floating pill bottom bar with optional Liquid Glass surface (Yōmotsu v0.24.0, Apache-2.0)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                    MaterialTheme.colorScheme.background,
+                                ),
+                            ),
+                        )
                         .windowInsetsPadding(
                             WindowInsets.navigationBars.only(
                                 WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
@@ -533,11 +544,16 @@ object HomeScreen : Screen() {
                             .fillMaxWidth()
                             .border(
                                 width = 1.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                brush = Brush.verticalGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = if (glassEnabled) 0.22f else 0.12f),
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+                                    ),
+                                ),
                                 shape = RoundedCornerShape(32.dp),
                             ),
                         shape = RoundedCornerShape(32.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         tonalElevation = 0.dp,
                     ) {
                         Row(
@@ -559,6 +575,15 @@ object HomeScreen : Screen() {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                    MaterialTheme.colorScheme.background,
+                                ),
+                            ),
+                        )
                         .windowInsetsPadding(
                             WindowInsets.navigationBars.only(
                                 WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
@@ -571,7 +596,7 @@ object HomeScreen : Screen() {
                         modifier = Modifier
                             .fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         tonalElevation = 0.dp,
                         border = BorderStroke(
                             width = 1.dp,

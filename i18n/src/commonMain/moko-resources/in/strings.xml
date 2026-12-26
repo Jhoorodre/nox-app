@@ -2603,4 +2603,26 @@
     <string name="nox_sync_decision_unify_done">Selected decision: Unify libraries (snapshot created).</string>
     <string name="nox_sync_decision_waiting_local">Waiting for bilateral confirmation: Prefer this device.</string>
     <string name="nox_sync_decision_waiting_peer">Waiting for bilateral confirmation: Prefer %1$s.</string>
+    <string name="glass_enabled">Efek Liquid Glass</string>
+    <string name="glass_summary">Header, navigasi, dan tombol aksi transparan</string>
+    <string name="profile_motion_enabled">Animasi profil</string>
+    <string name="profile_motion_summary">Aura, cincin avatar, kilau XP, paralaks, dan kartu trofi animasi</string>
+    <string name="ambient_title">Efek latar belakang</string>
+    <string name="ambient_strength">Intensitas</string>
+    <string name="ambient_off">Mati</string>
+    <string name="ambient_snow">Salju</string>
+    <string name="ambient_sakura">Sakura</string>
+    <string name="ambient_aurora">Aurora</string>
+    <string name="ambient_fireflies">Kunang-kunang</string>
+    <string name="ambient_rain">Hujan</string>
+    <string name="ambient_shooting_stars">Bintang jatuh</string>
+    <string name="ambient_embers">Bara api</string>
+    <string name="ambient_fireworks">Kembang api</string>
+    <string name="ambient_level_low">Rendah</string>
+    <string name="ambient_level_medium">Sedang</string>
+    <string name="ambient_level_high">Tinggi</string>
+    <string name="settings_group_personalization">Personalisasi</string>
+    <string name="settings_group_content">Konten</string>
+    <string name="settings_group_services">Layanan</string>
+    <string name="settings_group_system">Sistem</string>
 </resources>

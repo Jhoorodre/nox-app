@@ -2603,4 +2603,26 @@
     <string name="nox_sync_decision_unify_done">Selected decision: Unify libraries (snapshot created).</string>
     <string name="nox_sync_decision_waiting_local">Waiting for bilateral confirmation: Prefer this device.</string>
     <string name="nox_sync_decision_waiting_peer">Waiting for bilateral confirmation: Prefer %1$s.</string>
+    <string name="glass_enabled">Liquid Glass efekti</string>
+    <string name="glass_summary">Yarı saydam başlıklar, gezinme ve işlem düğmeleri</string>
+    <string name="profile_motion_enabled">Profil animasyonları</string>
+    <string name="profile_motion_summary">Aura, avatar halkası, XP parlaklığı, paralaks ve kupa kartları</string>
+    <string name="ambient_title">Arka plan efektleri</string>
+    <string name="ambient_strength">Yoğunluk</string>
+    <string name="ambient_off">Kapalı</string>
+    <string name="ambient_snow">Kar</string>
+    <string name="ambient_sakura">Sakura</string>
+    <string name="ambient_aurora">Kutup ışığı</string>
+    <string name="ambient_fireflies">Ateş böcekleri</string>
+    <string name="ambient_rain">Yağmur</string>
+    <string name="ambient_shooting_stars">Kayan yıldızlar</string>
+    <string name="ambient_embers">Korlar</string>
+    <string name="ambient_fireworks">Havai fişek</string>
+    <string name="ambient_level_low">Düşük</string>
+    <string name="ambient_level_medium">Orta</string>
+    <string name="ambient_level_high">Yüksek</string>
+    <string name="settings_group_personalization">Kişiselleştirme</string>
+    <string name="settings_group_content">İçerik</string>
+    <string name="settings_group_services">Hizmetler</string>
+    <string name="settings_group_system">Sistem</string>
 </resources>

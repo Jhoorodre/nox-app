@@ -1,6 +1,8 @@
 package eu.kanade.presentation.theme
 
 import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -143,16 +145,23 @@ private fun BaseTachiyomiTheme(
     val customAccentHex by uiPreferences.customAccentHex.collectAsState()
     val accentOverride = if (applyCustomAccent) parseAccentHex(customAccentHex) else null
 
+    val palette = remember(appTheme, isDark, isAmoled, accentOverride) {
+        val base = getThemeColorScheme(
+            context = context,
+            appTheme = appTheme,
+            isDark = isDark,
+            isAmoled = isAmoled,
+        )
+        accentOverride?.let { applyAccentOverride(base, it, isDark) } ?: base
+    }
+    // Adapted from Yōmotsu v0.24.0 (Apache-2.0): smooth theme palette transitions.
     MaterialExpressiveTheme(
-        colorScheme = remember(appTheme, isDark, isAmoled, accentOverride) {
-            val base = getThemeColorScheme(
-                context = context,
-                appTheme = appTheme,
-                isDark = isDark,
-                isAmoled = isAmoled,
-            )
-            accentOverride?.let { applyAccentOverride(base, it, isDark) } ?: base
-        },
+        colorScheme = palette.copy(
+            primary = animateColorAsState(palette.primary, tween(350), label = "themePrimary").value,
+            primaryContainer = animateColorAsState(palette.primaryContainer, tween(350), label = "themePrimaryContainer").value,
+            surface = animateColorAsState(palette.surface, tween(350), label = "themeSurface").value,
+            background = animateColorAsState(palette.background, tween(350), label = "themeBackground").value,
+        ),
         content = content,
     )
 }

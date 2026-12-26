@@ -1,14 +1,19 @@
 package eu.kanade.presentation.more.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachIndexed
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
@@ -42,6 +47,7 @@ fun PreferenceScreen(
         }
     }
 
+    val groupBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
     ScrollbarLazyColumn(
         modifier = modifier,
         state = state,
@@ -58,10 +64,23 @@ fun PreferenceScreen(
                             PreferenceGroupHeader(title = preference.title)
                         }
                     }
-                    items(preference.preferenceItems) { item ->
+                    val groupItems = preference.preferenceItems
+                    itemsIndexed(groupItems) { idx, item ->
+                        val topR = if (idx == 0) 20.dp else 4.dp
+                        val botR = if (idx == groupItems.lastIndex) 20.dp else 4.dp
+                        val cardShape = RoundedCornerShape(
+                            topStart = topR,
+                            topEnd = topR,
+                            bottomStart = botR,
+                            bottomEnd = botR,
+                        )
                         PreferenceItem(
                             item = item,
                             highlightKey = highlightKey,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 1.5.dp)
+                                .clip(cardShape)
+                                .background(groupBg),
                         )
                     }
                     item {

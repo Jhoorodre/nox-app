@@ -2602,4 +2602,26 @@
     <string name="nox_sync_decision_unify_done">Selected decision: Unify libraries (snapshot created).</string>
     <string name="nox_sync_decision_waiting_local">Waiting for bilateral confirmation: Prefer this device.</string>
     <string name="nox_sync_decision_waiting_peer">Waiting for bilateral confirmation: Prefer %1$s.</string>
+    <string name="glass_enabled">液態玻璃效果</string>
+    <string name="glass_summary">半透明標題列、導覽列與操作按鈕</string>
+    <string name="profile_motion_enabled">個人檔案動畫</string>
+    <string name="profile_motion_summary">光環、頭像圈、經驗光澤、視差與動態獎盃卡片</string>
+    <string name="ambient_title">背景特效</string>
+    <string name="ambient_strength">強度</string>
+    <string name="ambient_off">關閉</string>
+    <string name="ambient_snow">飄雪</string>
+    <string name="ambient_sakura">櫻花</string>
+    <string name="ambient_aurora">極光</string>
+    <string name="ambient_fireflies">螢火蟲</string>
+    <string name="ambient_rain">細雨</string>
+    <string name="ambient_shooting_stars">流星</string>
+    <string name="ambient_embers">餘燼</string>
+    <string name="ambient_fireworks">煙火</string>
+    <string name="ambient_level_low">低</string>
+    <string name="ambient_level_medium">中</string>
+    <string name="ambient_level_high">高</string>
+    <string name="settings_group_personalization">個人化</string>
+    <string name="settings_group_content">內容</string>
+    <string name="settings_group_services">服務</string>
+    <string name="settings_group_system">系統</string>
 </resources>

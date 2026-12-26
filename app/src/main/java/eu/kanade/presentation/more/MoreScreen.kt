@@ -442,10 +442,18 @@ private fun TadamiMoreGroupCard(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
         )
+        val glassEnabled = tachiyomi.presentation.core.components.material.LocalGlassEnabled.current
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glassEnabled) 0.72f else 0.88f),
+            border = BorderStroke(
+                1.dp,
+                if (glassEnabled) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                },
+            ),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {

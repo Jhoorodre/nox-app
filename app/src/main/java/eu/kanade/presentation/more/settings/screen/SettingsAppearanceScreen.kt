@@ -54,6 +54,7 @@ import eu.kanade.presentation.more.settings.widget.AppBackgroundPreferenceWidget
 import eu.kanade.presentation.more.settings.widget.AppLayoutStylePreferenceWidget
 import eu.kanade.presentation.more.settings.widget.AppThemeModePreferenceWidget
 import eu.kanade.presentation.more.settings.widget.AppThemePreferenceWidget
+import eu.kanade.presentation.theme.EffectPicker
 import eu.kanade.presentation.util.rememberIs24HourSystem
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.Dispatchers
@@ -65,7 +66,12 @@ import kotlinx.datetime.toLocalDateTime
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_ok
+import tachiyomi.i18n.ambient_title
+import tachiyomi.i18n.glass_enabled
+import tachiyomi.i18n.glass_summary
 import tachiyomi.i18n.label_default
+import tachiyomi.i18n.profile_motion_enabled
+import tachiyomi.i18n.profile_motion_summary
 import tachiyomi.i18n.pref_animations_paused_profile
 import tachiyomi.i18n.pref_animations_paused_system
 import tachiyomi.i18n.pref_app_background
@@ -600,6 +606,22 @@ object SettingsAppearanceScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_theme_cover_based),
                     subtitle = stringResource(MR.strings.pref_theme_cover_based_summary),
                 ),
+                // Yōmotsu v0.24.0 (Apache-2.0): Liquid Glass, profile animations and optional ambient overlays.
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.glassEnabled,
+                    title = stringResource(MR.strings.glass_enabled),
+                    subtitle = stringResource(MR.strings.glass_summary),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.profileEffects,
+                    title = stringResource(MR.strings.profile_motion_enabled),
+                    subtitle = stringResource(MR.strings.profile_motion_summary),
+                ),
+                Preference.PreferenceItem.CustomPreference(
+                    title = stringResource(MR.strings.ambient_title),
+                ) {
+                    EffectPicker(uiPreferences)
+                },
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_restore_nox_defaults),
                     subtitle = stringResource(MR.strings.pref_restore_nox_defaults_summary),
