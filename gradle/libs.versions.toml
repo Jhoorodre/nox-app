@@ -57,6 +57,7 @@ flexibleAdapter = "3268efe4"
 google-services = "4.6.0"
 image-decoder = "e03b81e18a"
 injekt = "91edab2317"
+jackson-kotlin = "2.18.2"
 jsoup = "1.24.1"
 junit = "6.1.2"
 kotest-assertions = "6.2.3"
@@ -176,6 +177,7 @@ firebase-crashlytics = { module = "com.google.firebase:firebase-crashlytics" }
 flexibleAdapter = { module = "com.github.arkon.FlexibleAdapter:flexible-adapter", version.ref = "flexibleAdapter" }
 image-decoder = { module = "com.github.mihonapp:image-decoder", version.ref = "image-decoder" }
 injekt = { module = "com.github.mihonapp:injekt", version.ref = "injekt" }
+jackson-module-kotlin = { module = "com.fasterxml.jackson.module:jackson-module-kotlin", version.ref = "jackson-kotlin" }
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

@@ -1877,7 +1877,7 @@
     <string name="pref_performance_device_entry">Tingkat perangkat terdeteksi: Kelas pemula / RAM rendah (bawaan hemat aktif)</string>
     <string name="pref_performance_device_standard">Tingkat perangkat terdeteksi: Kelas menengah atau lebih tinggi</string>
     <string name="onboarding_performance_title">Performa &amp; animasi</string>
-    <string name="label_showcase">Profil / Etalase</string>
+    <string name="label_showcase">Profil</string>
     <string name="nox_track_activity_name">Project Nox • Login pelacak</string>
     <string name="feed_load_more">Muat sumber lainnya (%1$d/%2$d)</string>
     <string name="feed_failed_sources">%1$d sumber gagal atau habis waktu</string>

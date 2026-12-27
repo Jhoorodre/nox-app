@@ -10,11 +10,16 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufR
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
+use librqbit::limits::LimitsConfig;
+use std::num::NonZeroU32;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TorrentPolicy {
     pub p2p_enabled: bool,
     pub privacy_acknowledged: bool,
+    #[serde(default)]
+    pub voluntary_seeding: bool,
     pub max_connections: u32,
     pub max_download_kbps: u64,
     pub max_upload_kbps: u64,
@@ -26,12 +31,22 @@ impl Default for TorrentPolicy {
         Self {
             p2p_enabled: false,
             privacy_acknowledged: false,
+            voluntary_seeding: false,
             max_connections: 40,
             max_download_kbps: 0,
             max_upload_kbps: 256,
             max_cache_mb: 2048,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentFileInfo {
+    pub index: usize,
+    pub name: String,
+    pub length: u64,
+    pub included: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,8 +83,10 @@ pub fn validate_info_hash(raw: &str) -> Result<String, String> {
 
 struct ActiveRqbit {
     session: Arc<Session>,
+    api: Api,
     http_addr: SocketAddr,
     _server_task: tokio::task::JoinHandle<()>,
+    handles: HashMap<String, usize>,
 }
 
 /// Minimal loopback-only HTTP Range streaming server exposing ONLY `/stream/<id>/<file_idx>`.
@@ -194,11 +211,45 @@ impl TorrentSessionManager {
         if policy.p2p_enabled && !policy.privacy_acknowledged {
             return Err("É obrigatório confirmar o aviso de privacidade P2P antes de ativar BitTorrent.".into());
         }
+        let prev = self.policy.lock().await.clone();
         *self.policy.lock().await = policy.clone();
         if !policy.p2p_enabled {
             self.stop_all().await;
+        } else if prev.voluntary_seeding != policy.voluntary_seeding
+            || prev.max_download_kbps != policy.max_download_kbps
+            || prev.max_upload_kbps != policy.max_upload_kbps
+            || prev.max_connections != policy.max_connections
+        {
+            // Restart engine cleanly when limits or seeding mode change so new LimitsConfig applies immediately.
+            let has_active = !self.sessions.lock().await.is_empty();
+            if !has_active {
+                self.stop_all().await;
+            } else if let Some(active) = self.engine.lock().await.as_ref() {
+                let (dl_bps, ul_bps) = Self::compute_limits(&policy);
+                active.session.ratelimits.set_download_bps(dl_bps);
+                active.session.ratelimits.set_upload_bps(ul_bps);
+            }
         }
         Ok(policy)
+    }
+
+    fn compute_limits(policy: &TorrentPolicy) -> (Option<NonZeroU32>, Option<NonZeroU32>) {
+        let dl = if policy.max_download_kbps > 0 {
+            let bytes = policy.max_download_kbps.saturating_mul(1024).min(u32::MAX as u64) as u32;
+            NonZeroU32::new(bytes.max(1024))
+        } else {
+            None
+        };
+        let ul = if !policy.voluntary_seeding {
+            // Effectively disable seeding upload unless user opts in explicitly.
+            NonZeroU32::new(1)
+        } else if policy.max_upload_kbps > 0 {
+            let bytes = policy.max_upload_kbps.saturating_mul(1024).min(u32::MAX as u64) as u32;
+            NonZeroU32::new(bytes.max(1024))
+        } else {
+            None
+        };
+        (dl, ul)
     }
 
     pub async fn is_engine_running(&self) -> bool {
@@ -229,6 +280,11 @@ impl TorrentSessionManager {
         opts.dht = None;
         opts.disable_local_service_discovery = true;
         opts.peer_limit = Some(p.max_connections.clamp(4, 200) as usize);
+        let (download_bps, upload_bps) = Self::compute_limits(&p);
+        opts.ratelimits = LimitsConfig {
+            upload_bps,
+            download_bps,
+        };
         let session = Session::new_with_opts(self.cache_root.clone(), opts)
             .await
             .map_err(|e| format!("Falha inicializando librqbit: {e}"))?;
@@ -237,11 +293,13 @@ impl TorrentSessionManager {
             .await
             .map_err(|e| format!("Falha bind loopback HTTP Range: {e}"))?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
-        let task = tokio::spawn(run_loopback_range_server(listener, api));
+        let task = tokio::spawn(run_loopback_range_server(listener, api.clone()));
         *eng = Some(ActiveRqbit {
             session: session.clone(),
+            api,
             http_addr: addr,
             _server_task: task,
+            handles: HashMap::new(),
         });
         Ok((session, addr))
     }
@@ -252,12 +310,14 @@ impl TorrentSessionManager {
         let magnet = build_magnet_uri(&ih, req.display_name.as_deref(), &req.trackers)?;
         let out_dir = safe_torrent_subpath(&self.cache_root, &ih)?;
         let _ = std::fs::create_dir_all(&out_dir);
+        let only_files = req.file_idx.map(|i| vec![i]);
         let resp = session
             .add_torrent(
                 AddTorrent::from_url(magnet),
                 Some(AddTorrentOptions {
                     output_folder: Some(out_dir.to_string_lossy().into_owned()),
                     overwrite: true,
+                    only_files,
                     ..Default::default()
                 }),
             )
@@ -265,6 +325,9 @@ impl TorrentSessionManager {
             .map_err(|e| format!("Erro adicionando torrent: {e}"))?;
         let file_idx = req.file_idx.unwrap_or(0);
         let tid = resp.into_handle().map(|h| h.id()).unwrap_or(0);
+        if let Some(active) = self.engine.lock().await.as_mut() {
+            active.handles.insert(ih.clone(), tid);
+        }
         let info = TorrentStreamInfo {
             info_hash: ih.clone(),
             file_idx,
@@ -276,6 +339,58 @@ impl TorrentSessionManager {
         };
         self.sessions.lock().await.insert(ih, info.clone());
         Ok(info)
+    }
+
+    pub async fn list_files(&self, info_hash: &str) -> Result<Vec<TorrentFileInfo>, String> {
+        let ih = validate_info_hash(info_hash)?;
+        let (api, tid) = {
+            let eng = self.engine.lock().await;
+            let Some(active) = eng.as_ref() else {
+                return Err("Engine P2P não está ativo.".into());
+            };
+            let Some(&tid) = active.handles.get(&ih) else {
+                return Err("Sessão torrent não encontrada para este infoHash.".into());
+            };
+            (active.api.clone(), tid)
+        };
+        let details = api
+            .api_torrent_details(TorrentIdOrHash::Id(tid))
+            .map_err(|e| format!("Falha lendo arquivos do torrent: {e}"))?;
+        let files = details
+            .files
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(index, f)| TorrentFileInfo {
+                index,
+                name: f.name,
+                length: f.length,
+                included: f.included,
+            })
+            .collect();
+        Ok(files)
+    }
+
+    pub async fn stop_stream(&self, info_hash: &str) -> Result<(), String> {
+        let ih = validate_info_hash(info_hash)?;
+        let voluntary = self.policy.lock().await.voluntary_seeding;
+        let maybe_tid = {
+            let mut eng = self.engine.lock().await;
+            eng.as_mut().and_then(|a| a.handles.remove(&ih))
+        };
+        self.sessions.lock().await.remove(&ih);
+        if let Some(tid) = maybe_tid {
+            let session_opt = self.engine.lock().await.as_ref().map(|a| a.session.clone());
+            if let Some(session) = session_opt {
+                // Stop seeding immediately when voluntary_seeding is disabled.
+                let _ = session.delete(TorrentIdOrHash::Id(tid), false).await;
+            }
+        }
+        let no_left = self.sessions.lock().await.is_empty();
+        if no_left && !voluntary {
+            self.stop_all().await;
+        }
+        Ok(())
     }
 
     pub async fn stop_all(&self) {

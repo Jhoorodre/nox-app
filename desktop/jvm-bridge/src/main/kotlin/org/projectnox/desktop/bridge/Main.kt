@@ -453,6 +453,7 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     "set_cookies" -> setCookiesRpc(params)
     "clear_cookies" -> clearCookiesRpc(params)
     "cs3_load" -> cs3Load(params, Application(File(System.getProperty("java.io.tmpdir"), "nox-cs3-data")))
+    "cs3_home" -> cs3Home(params)
     "cs3_search" -> cs3Search(params)
     "cs3_load_details" -> cs3LoadDetails(params)
     "cs3_extract_links" -> cs3ExtractLinks(params)
@@ -1063,7 +1064,18 @@ private fun animeVideos(params: JsonObject): JsonObject {
     val now = System.currentTimeMillis()
     if (!forceRefresh) {
         animeVideosCache[cacheKey]?.let { hit ->
-            if (hit.expiresAtMs > now) return hit.value
+            if (hit.expiresAtMs > now) {
+                val enriched = buildJsonObject {
+                    hit.value.forEach { (k, v) -> if (k != "timingMs") put(k, v) }
+                    put("timingMs", buildJsonObject {
+                        put("hosterListMs", 0L)
+                        put("resolveMs", 0L)
+                        put("totalMs", System.currentTimeMillis() - now)
+                        put("cacheHit", true)
+                    })
+                }
+                return enriched
+            }
             animeVideosCache.remove(cacheKey, hit)
         }
     } else {
@@ -1097,6 +1109,7 @@ private fun animeVideos(params: JsonObject): JsonObject {
 }
 
 private fun computeAnimeVideos(source: AnimeSource, url: String, allHosters: Boolean): JsonObject {
+    val tTotalStart = System.currentTimeMillis()
     val ep = SEpisode.create().apply { this.url = url }
 
     val hostersMeta = mutableListOf<JsonObject>()
@@ -1104,6 +1117,7 @@ private fun computeAnimeVideos(source: AnimeSource, url: String, allHosters: Boo
 
     // 1. Prefer Aniyomi extensions-lib 16 hoster flow (fixes animesfhd.net463 / redetoons.applogin!)
     var hosterError: Throwable? = null
+    val tHosterStart = System.currentTimeMillis()
     val hosters = runBlocking {
         try {
             source.getHosterList(ep)
@@ -1119,6 +1133,8 @@ private fun computeAnimeVideos(source: AnimeSource, url: String, allHosters: Boo
             emptyList()
         }
     }
+    val hosterListMs = System.currentTimeMillis() - tHosterStart
+    val tResolveStart = System.currentTimeMillis()
 
     val hosterErrors = mutableListOf<Throwable>()
     if (hosters.isNotEmpty()) {
@@ -1187,7 +1203,15 @@ private fun computeAnimeVideos(source: AnimeSource, url: String, allHosters: Boo
         }
     }
 
+    val resolveMs = System.currentTimeMillis() - tResolveStart
+    val totalMs = System.currentTimeMillis() - tTotalStart
     return buildJsonObject {
+        put("timingMs", buildJsonObject {
+            put("hosterListMs", hosterListMs)
+            put("resolveMs", resolveMs)
+            put("totalMs", totalMs)
+            put("cacheHit", false)
+        })
         put("hosters", buildJsonArray { for (hm in hostersMeta) add(hm) })
         put("videos", buildJsonArray {
             for (v in resolvedVideos.filter { isVideoPlayable(it) && !it.videoUrl.lowercase().endsWith("no-video.mp4") }) {
@@ -2178,6 +2202,8 @@ private fun cs3Load(params: JsonObject, appCtx: Application): JsonObject {
     val pluginClass = params["pluginClass"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing pluginClass")
     val jarFile = File(jarPath)
     require(jarFile.isFile) { "CS3 JAR not found: $jarPath" }
+    val beforeProviders = com.lagradost.cloudstream3.APIHolder.allProviders.map { "${it.name}|${it.lang}" }.toSet()
+    val beforeExtractors = com.lagradost.cloudstream3.APIHolder.allExtractors.map { "${it.name}|${it.mainUrl}" }.toSet()
     val cl = SafeRegexClassLoader(arrayOf(jarFile.toURI().toURL()), com.lagradost.cloudstream3.MainAPI::class.java.classLoader)
     classLoaders.add(cl)
     val cls = Class.forName(pluginClass, true, cl)
@@ -2194,22 +2220,76 @@ private fun cs3Load(params: JsonObject, appCtx: Application): JsonObject {
         }
         is com.lagradost.cloudstream3.MainAPI -> com.lagradost.cloudstream3.APIHolder.registerProvider(plugin)
         else -> {
+            val oneArgCtx = cls.methods.firstOrNull {
+                it.name == "load" && it.parameterCount == 1 && android.content.Context::class.java.isAssignableFrom(it.parameterTypes[0])
+            }
+            val oneArgAny = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 1 }
             val zeroArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 0 }
-            val oneArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 1 }
             when {
+                oneArgCtx != null -> oneArgCtx.invoke(plugin, appCtx)
                 zeroArgLoad != null -> zeroArgLoad.invoke(plugin)
-                oneArgLoad != null -> oneArgLoad.invoke(plugin, appCtx)
+                oneArgAny != null -> oneArgAny.invoke(plugin, null)
             }
         }
     }
+    val addedProviders = com.lagradost.cloudstream3.APIHolder.allProviders.filter { "${it.name}|${it.lang}" !in beforeProviders }
+    val addedExtractors = com.lagradost.cloudstream3.APIHolder.allExtractors.filter { "${it.name}|${it.mainUrl}" !in beforeExtractors }
     return buildJsonObject {
         put("loaded", true)
+        put("addedProviders", buildJsonArray {
+            for (p in addedProviders) {
+                add(buildJsonObject {
+                    put("name", p.name)
+                    put("lang", p.lang)
+                    put("mainUrl", p.mainUrl)
+                    put("hasMainPage", p.hasMainPage || p.mainPage.isNotEmpty())
+                })
+            }
+        })
+        put("addedExtractors", addedExtractors.size)
         put("providers", buildJsonArray {
             for (p in com.lagradost.cloudstream3.APIHolder.allProviders) {
                 add(buildJsonObject {
                     put("name", p.name)
                     put("lang", p.lang)
                     put("mainUrl", p.mainUrl)
+                    put("hasMainPage", p.hasMainPage || p.mainPage.isNotEmpty())
+                })
+            }
+        })
+    }
+}
+
+private fun cs3Home(params: JsonObject): JsonObject {
+    val api = requireCs3Provider(params)
+    val page = params["page"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val reqName = params["name"]?.jsonPrimitive?.content.orEmpty()
+    val reqData = params["data"]?.jsonPrimitive?.content.orEmpty()
+    val mainReq = if (reqData.isNotBlank()) {
+        com.lagradost.cloudstream3.MainPageRequest(name = reqName.ifBlank { "Home" }, data = reqData)
+    } else {
+        val first = api.mainPage.firstOrNull()
+        if (first != null) {
+            com.lagradost.cloudstream3.MainPageRequest(name = first.name, data = first.data, horizontalImages = first.horizontalImages)
+        } else {
+            com.lagradost.cloudstream3.MainPageRequest(name = "Home", data = api.mainUrl)
+        }
+    }
+    val home = runBlocking { api.getMainPage(page, mainReq) }
+    val flattened = home?.items?.flatMap { section ->
+        section.list.map { item -> section.name to item }
+    }.orEmpty()
+    return buildJsonObject {
+        put("hasNextPage", home?.hasNext ?: false)
+        put("items", buildJsonArray {
+            for ((sectionName, r) in flattened) {
+                add(buildJsonObject {
+                    put("name", r.name)
+                    put("url", r.url)
+                    put("apiName", r.apiName)
+                    put("posterUrl", r.posterUrl ?: "")
+                    put("type", r.type?.name ?: "Anime")
+                    put("section", sectionName)
                 })
             }
         })

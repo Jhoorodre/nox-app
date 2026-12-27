@@ -52,7 +52,7 @@ class S3SyncService(
         try {
             val remote = pull()
             val merged = if (remote == null) local else mergeSyncData(local, remote)
-            if (remote != null && merged === local) return@withIOContext merged
+            if (remote != null && structurallyEquals(merged, remote)) return@withIOContext merged
 
             push(merged)
             merged

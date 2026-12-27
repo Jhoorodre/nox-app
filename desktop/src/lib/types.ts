@@ -244,6 +244,8 @@ export interface PlayerStatus {
   height: number;
   frameSeq?: number;
   cacheDurationSec?: number;
+  tLoadfileMs?: number;
+  tFirstFrameMs?: number;
   audioTracks: { id: number; title: string; lang: string }[];
   subtitleTracks: { id: number; title: string; lang: string }[];
   activeAudio: number;
@@ -281,6 +283,7 @@ export interface StorageUsageBreakdown {
   mangaBytes: number;
   animeBytes: number;
   novelBytes: number;
+  streamingBytes?: number;
   translationsBytes: number;
   backupsBytes: number;
   localBytes: number;
@@ -334,4 +337,6 @@ export interface IndexedDownloadDto {
   isArchive: boolean;
   sizeBytes: number;
   pageCount: number;
+  itemUrl?: string;
+  subtitlePaths?: string[];
 }

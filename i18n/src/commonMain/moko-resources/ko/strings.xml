@@ -1876,7 +1876,7 @@
     <string name="pref_performance_device_entry">감지된 기기 등급: 보급형 / 저용량 RAM (보수적 기본값 활성화)</string>
     <string name="pref_performance_device_standard">감지된 기기 등급: 중급형 이상</string>
     <string name="onboarding_performance_title">성능 및 애니메이션</string>
-    <string name="label_showcase">프로필 / 쇼케이스</string>
+    <string name="label_showcase">프로필</string>
     <string name="nox_track_activity_name">Project Nox • 트래커 로그인</string>
     <string name="feed_load_more">소스 더 불러오기 (%1$d/%2$d)</string>
     <string name="feed_failed_sources">%1$d개 소스가 실패했거나 시간 초과되었습니다</string>

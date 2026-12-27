@@ -67,7 +67,7 @@
     { key: 'animeProgress', label: 'Progresso de animes' },
     { key: 'novelProgress', label: 'Progresso de light novels' },
     { key: 'history', label: 'Histórico de leitura e reprodução' },
-    { key: 'profileShowcase', label: 'Perfil, avatar, banner e vitrine' },
+    { key: 'profileShowcase', label: 'Perfil, avatar e banner' },
     { key: 'achievementsXp', label: '116 conquistas, XP e ofensiva' },
     { key: 'appearanceTheme', label: 'Aparência e fundo cósmico' },
     { key: 'accentColors', label: 'Cor principal e secundária' },

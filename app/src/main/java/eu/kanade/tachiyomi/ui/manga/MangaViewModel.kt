@@ -201,6 +201,8 @@ class MangaViewModel(
     @Volatile
     private var mergeSnapshot = MergeSnapshot()
 
+    private val pendingUserTranslateChapterIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
     private suspend fun expandChaptersForMergeGroup(chapters: List<Chapter>): List<Chapter> {
         if (!libraryPreferences.seriesMergingEnabled.get() || mergeGroup.relatedIds.size <= 1) return chapters
         val snapshot = mergeSnapshot
@@ -1214,6 +1216,15 @@ class MangaViewModel(
             }
             successState.copy(chapters = newChapters)
         }
+        if (download.status == Download.State.DOWNLOADED &&
+            pendingUserTranslateChapterIds.remove(download.chapter.id)
+        ) {
+            translationManager.translateChapter(
+                download.manga,
+                download.chapter,
+                TranslationRequestOrigin.USER_ACTION,
+            )
+        }
     }
 
     private fun updateAnimeDownloadState(download: eu.kanade.tachiyomi.data.animedownload.model.AnimeDownload) {
@@ -1500,14 +1511,132 @@ class MangaViewModel(
         }
     }
 
+    private fun translateNovelChapterOnDemand(
+        targetManga: Manga,
+        chapter: Chapter,
+        source: tachiyomi.domain.source.model.Source? = null,
+    ) {
+        viewModelScope.launchIO {
+            val resolvedSrc = successState?.source?.takeIf { targetManga.id == successState?.manga?.id }
+                ?: sourceManager.getOrStub(targetManga.source)
+            val langHint = (resolvedSrc as? eu.kanade.tachiyomi.extension.novel.NovelSourceWrapper)?.lang
+            val targetLang = eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator
+                .resolveTargetLanguageCode("pt", context)
+            val rawText = runCatching {
+                val localFile = NovelDownloadManager.getChapterFile(targetManga.id, chapter.id)
+                if (localFile.isFile && localFile.length() > 0L) {
+                    localFile.readText()
+                } else {
+                    val wrapper = resolvedSrc as? eu.kanade.tachiyomi.extension.novel.NovelSourceWrapper
+                        ?: error("Fonte de Light Novel indisponível para tradução em lote.")
+                    wrapper.getChapterText(targetManga.url, chapter.url)
+                }
+            }.getOrElse { err ->
+                logcat(LogPriority.ERROR, err) { "Failed loading novel chapter text for batch translate" }
+                updateSuccessState { currentState ->
+                    val idx = currentState.chapters.indexOfFirst { it.id == chapter.id }
+                    if (idx < 0) return@updateSuccessState currentState
+                    val list = currentState.chapters.toMutableList()
+                    list[idx] = list[idx].copy(translationState = Translation.State.ERROR)
+                    currentState.copy(chapters = list)
+                }
+                return@launchIO
+            }
+            val cleanText = NovelDownloadManager.cleanHtmlToPlainText(rawText)
+            if (cleanText.isBlank()) return@launchIO
+            val sourceLang = eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator
+                .resolveSourceLanguageCode("auto")
+            val queueItem = eu.kanade.tachiyomi.extension.novel.translation.NovelBatchQueueItem(
+                chapterId = chapter.id,
+                mangaId = targetManga.id,
+                chapterName = chapter.name,
+                seriesTitle = targetManga.title,
+                targetLang = targetLang,
+                engineName = "ON_DEMAND",
+                automatic = false,
+            )
+            eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.batchQueue.enqueue(queueItem)
+            eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.batchQueue.markStatus(
+                chapter.id,
+                eu.kanade.tachiyomi.extension.novel.translation.NovelBatchQueueStatus.RUNNING,
+                progressPercent = 0,
+            )
+            updateSuccessState { currentState ->
+                val idx = currentState.chapters.indexOfFirst { it.id == chapter.id }
+                if (idx < 0) return@updateSuccessState currentState
+                val list = currentState.chapters.toMutableList()
+                list[idx] = list[idx].copy(translationState = Translation.State.TRANSLATING)
+                currentState.copy(chapters = list)
+            }
+            runCatching {
+                eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.translate(
+                    chapterId = chapter.id,
+                    text = cleanText,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    seriesTitle = targetManga.title,
+                    sourceLangHint = langHint,
+                    targetContext = context,
+                    onProgress = { pct ->
+                        eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.batchQueue
+                            .updateProgress(chapter.id, pct)
+                    },
+                )
+            }.onSuccess {
+                eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.batchQueue.markStatus(
+                    chapter.id,
+                    eu.kanade.tachiyomi.extension.novel.translation.NovelBatchQueueStatus.COMPLETED,
+                    progressPercent = 100,
+                )
+                updateSuccessState { currentState ->
+                    val idx = currentState.chapters.indexOfFirst { it.id == chapter.id }
+                    if (idx < 0) return@updateSuccessState currentState
+                    val list = currentState.chapters.toMutableList()
+                    list[idx] = list[idx].copy(translationState = Translation.State.TRANSLATED)
+                    currentState.copy(chapters = list)
+                }
+            }.onFailure { err ->
+                eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.batchQueue.markStatus(
+                    chapter.id,
+                    eu.kanade.tachiyomi.extension.novel.translation.NovelBatchQueueStatus.FAILED,
+                    errorMessage = err.message,
+                )
+                updateSuccessState { currentState ->
+                    val idx = currentState.chapters.indexOfFirst { it.id == chapter.id }
+                    if (idx < 0) return@updateSuccessState currentState
+                    val list = currentState.chapters.toMutableList()
+                    list[idx] = list[idx].copy(translationState = Translation.State.ERROR)
+                    currentState.copy(chapters = list)
+                }
+            }
+        }
+    }
+
     fun runChapterTranslationActions(
         item: ChapterList.Item,
         action: ChapterTranslationAction,
     ) {
         when (action) {
             ChapterTranslationAction.START, ChapterTranslationAction.RESUME -> {
-                if (item.downloadState != Download.State.DOWNLOADED) return
-                val manga = successState?.manga ?: return
+                val state = successState ?: return
+                val manga = state.manga
+                val isNovelSource = state.source is eu.kanade.tachiyomi.source.INovelSource ||
+                    state.source is eu.kanade.tachiyomi.novelsource.NovelSource
+                if (isNovelSource) {
+                    viewModelScope.launchNonCancellable {
+                        val targetManga = resolveMangaFor(item.chapter.mangaId) ?: manga
+                        translateNovelChapterOnDemand(targetManga, item.chapter)
+                    }
+                    return
+                }
+                if (item.downloadState != Download.State.DOWNLOADED) {
+                    pendingUserTranslateChapterIds.add(item.chapter.id)
+                    viewModelScope.launchNonCancellable {
+                        enqueueChaptersDownload(listOf(item.chapter))
+                        downloadManager.startDownloads()
+                    }
+                    return
+                }
                 viewModelScope.launchNonCancellable {
                     if (action == ChapterTranslationAction.RESUME &&
                         translationManager.resumeQueuedChapter(item.chapter.id)
@@ -1523,6 +1652,7 @@ class MangaViewModel(
                 }
             }
             ChapterTranslationAction.CANCEL -> {
+                pendingUserTranslateChapterIds.remove(item.chapter.id)
                 val activeTranslation = translationManager.getQueuedTranslationOrNull(item.chapter.id) ?: return
                 translationManager.cancelQueuedTranslation(activeTranslation)
                 updateTranslationState(

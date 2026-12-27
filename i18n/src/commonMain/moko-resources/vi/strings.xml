@@ -1874,7 +1874,7 @@
     <string name="pref_performance_device_entry">Phân khúc thiết bị: Phổ thông / RAM thấp (đã bật mặc định tiết kiệm)</string>
     <string name="pref_performance_device_standard">Phân khúc thiết bị: Tầm trung trở lên</string>
     <string name="onboarding_performance_title">Hiệu năng &amp; hiệu ứng</string>
-    <string name="label_showcase">Hồ sơ / Trưng bày</string>
+    <string name="label_showcase">Hồ sơ</string>
     <string name="nox_track_activity_name">Project Nox • Đăng nhập trình theo dõi</string>
     <string name="feed_load_more">Tải thêm nguồn (%1$d/%2$d)</string>
     <string name="feed_failed_sources">%1$d nguồn bị lỗi hoặc quá thời gian chờ</string>

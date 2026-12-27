@@ -1,6 +1,8 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import type { FriendlyError } from '../lib/errors';
+  import { downloadStore } from '../lib/downloadStore.svelte';
+  import ChapterDownloadButton from './ChapterDownloadButton.svelte';
   import Icon from './Icon.svelte';
   import StatusState from './StatusState.svelte';
 
@@ -30,6 +32,10 @@
     onOpenWebViewExternal: () => void;
     onOpenChapter: (ch: any) => void;
     onDownloadChapter: (ch: any) => void;
+    onBatchTranslateChapters?: (chs: any[]) => void;
+    onDeleteDownloadsBatch?: (chs: any[]) => Promise<void>;
+    batchTranslateStatus?: { running: boolean; done: number; total: number; current: string } | null;
+    onCancelBatchTranslate?: () => void;
     onUploadTelegramCloud?: (ch: any) => void;
     onRefresh: () => void;
     onFilterChange: (v: string) => void;
@@ -64,6 +70,10 @@
     onOpenWebViewExternal,
     onOpenChapter,
     onDownloadChapter,
+    onBatchTranslateChapters,
+    onDeleteDownloadsBatch,
+    batchTranslateStatus = null,
+    onCancelBatchTranslate,
     onUploadTelegramCloud,
     onRefresh,
     onFilterChange,
@@ -83,11 +93,46 @@
   let translatedInfo = $state<Record<string, { bytes: number; filesCount: number }>>({});
   let confirmDeleteTrOpen = $state(false);
   let deleteTrBusy = $state(false);
+  let confirmDeleteDlOpen = $state(false);
+  let deleteDlBusy = $state(false);
   const selectedChapters = $derived(chapters.filter((c) => selectedUrls[c.url]));
   const selectedTranslatedChapters = $derived(selectedChapters.filter((c) => Boolean(translatedInfo[c.name])));
+  const selectedDownloadedChapters = $derived(
+    selectedChapters.filter((c) => downloadStore.getForItem(mediaTab, sourceId, work?.title || '', c.name || '', c.url)?.status === 'done')
+  );
   const selectedTranslatedBytes = $derived(
     selectedTranslatedChapters.reduce((acc, c) => acc + (translatedInfo[c.name]?.bytes || 0), 0)
   );
+  async function confirmDeleteDownloads() {
+    const targets = selectedDownloadedChapters;
+    if (targets.length === 0) return;
+    deleteDlBusy = true;
+    try {
+      if (onDeleteDownloadsBatch) {
+        await onDeleteDownloadsBatch(targets);
+      } else {
+        await invoke('delete_chapter_downloads_batch', {
+          mediaType: mediaTab,
+          sourceName,
+          workTitle: work?.title || '',
+          chapters: targets.map((c) => String(c.name || '')).filter(Boolean),
+        });
+        downloadStore.markDeletedFromDisk(
+          mediaTab,
+          work?.title || '',
+          targets.map((c) => String(c.name || '')),
+          targets.map((c) => String(c.url || ''))
+        );
+      }
+      confirmDeleteDlOpen = false;
+      clearSelection();
+      onNotify(`${targets.length} download(s) excluído(s).`, 'ok');
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro excluindo downloads.', 'err');
+    } finally {
+      deleteDlBusy = false;
+    }
+  }
   function refreshTranslatedList() {
     if (!work?.title || mediaTab === 'anime' || chapters.length === 0) {
       translatedInfo = {};
@@ -720,10 +765,35 @@
       <button type="button" class="chip" onclick={() => { selectedChapters.forEach((c) => { if (!isChapterRead(c)) toggleChapterRead(c); }); clearSelection(); }}>Marcar lido</button>
       <button type="button" class="chip" onclick={() => { selectedChapters.forEach((c) => { if (isChapterRead(c)) toggleChapterRead(c); }); clearSelection(); }}>Marcar não lido</button>
       <button type="button" class="chip" onclick={() => { selectedChapters.forEach((c) => onDownloadChapter(c)); clearSelection(); }}>Baixar capítulos</button>
+      {#if mediaTab !== 'anime' && onBatchTranslateChapters && selectedChapters.length > 0}
+        <button type="button" class="chip" onclick={() => { onBatchTranslateChapters(selectedChapters); clearSelection(); }}>
+          Baixar traduções ({selectedChapters.length})
+        </button>
+      {/if}
+      {#if selectedDownloadedChapters.length > 0}
+        <button type="button" class="btn btn-sm" style="background:rgba(245,158,11,0.18);color:#fde68a;border:1px solid rgba(245,158,11,0.4)" onclick={() => (confirmDeleteDlOpen = true)}>
+          Excluir downloads ({selectedDownloadedChapters.length})
+        </button>
+      {/if}
       {#if mediaTab !== 'anime' && selectedTranslatedChapters.length > 0}
         <button type="button" class="btn btn-sm" style="background:rgba(239,68,68,0.2);color:#fca5a5;border:1px solid rgba(239,68,68,0.45)" onclick={() => (confirmDeleteTrOpen = true)}>
           Excluir traduções ({selectedTranslatedChapters.length})
         </button>
+      {/if}
+    </div>
+  {/if}
+  {#if batchTranslateStatus?.running}
+    <div class="surface-card" style="padding:10px 14px;display:flex;align-items:center;gap:12px;margin-bottom:8px;border-color:rgba(147,51,234,0.4)">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:0.84rem;font-weight:600">
+          Baixando traduções: {batchTranslateStatus.done}/{batchTranslateStatus.total} {batchTranslateStatus.current ? `• ${batchTranslateStatus.current}` : ''}
+        </div>
+        <div style="height:4px;background:rgba(255,255,255,0.12);border-radius:99px;margin-top:6px;overflow:hidden">
+          <div style="height:100%;background:var(--accent-secondary, var(--accent, #fbbf24));width:{batchTranslateStatus.total > 0 ? Math.round((batchTranslateStatus.done / batchTranslateStatus.total) * 100) : 0}%;transition:width 200ms ease"></div>
+        </div>
+      </div>
+      {#if onCancelBatchTranslate}
+        <button type="button" class="btn btn-ghost btn-sm" onclick={onCancelBatchTranslate}>Cancelar</button>
       {/if}
     </div>
   {/if}
@@ -763,6 +833,7 @@
         {@const gap = missingGapAfter(idx)}
         {@const read = isChapterRead(ch)}
         {@const bookmarked = isChapterBookmarked(ch)}
+        {@const dlState = downloadStore.getForItem(mediaTab, sourceId, work?.title || '', ch.name || '', ch.url)}
         <div class="chapter-row" class:is-read={read}>
           {#if selectMode}
             <input type="checkbox" aria-label="Selecionar capítulo" checked={Boolean(selectedUrls[ch.url])} onchange={() => toggleSelectedUrl(ch.url)} />
@@ -792,9 +863,25 @@
               <Icon name={bookmarked ? 'heart' : 'heartOutline'} size={17} />
             </button>
           {/if}
-          <button class="icon-btn" title="Baixar offline" aria-label="Baixar offline" onclick={(e) => { e.stopPropagation(); onDownloadChapter(ch); }}>
-            <Icon name="download" size={18} />
-          </button>
+          <ChapterDownloadButton
+            state={dlState}
+            label={mediaTab === 'anime' ? 'Baixar episódio' : 'Baixar capítulo'}
+            onStart={() => onDownloadChapter(ch)}
+            onPause={() => dlState && void downloadStore.pause(dlState.id)}
+            onResume={() => dlState && void downloadStore.resume(dlState.id)}
+            onCancel={() => dlState && void downloadStore.cancel(dlState.id)}
+            onRetry={() => (dlState ? void downloadStore.retry(dlState.id) : onDownloadChapter(ch))}
+            onDelete={async () => {
+              await invoke('delete_chapter_downloads_batch', {
+                mediaType: mediaTab,
+                sourceName,
+                workTitle: work?.title || '',
+                chapters: [String(ch.name || '')],
+              });
+              downloadStore.markDeletedFromDisk(mediaTab, work?.title || '', [String(ch.name || '')], [String(ch.url || '')]);
+              onNotify('Download excluído.', 'ok');
+            }}
+          />
           {#if onUploadTelegramCloud && isChapterDownloaded(ch)}
             <button class="icon-btn" title="Enviar para Telegram Cloud" aria-label="Enviar para Telegram Cloud" onclick={(e) => { e.stopPropagation(); onUploadTelegramCloud(ch); }}>
               <Icon name="cloud" size={17} />
@@ -818,6 +905,24 @@
     {/if}
   {/if}
 </div>
+
+{#if confirmDeleteDlOpen}
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Excluir downloads?">
+    <div class="modal-card" style="width:min(440px,92vw);display:flex;flex-direction:column;gap:12px">
+      <h3 style="margin:0">Excluir downloads?</h3>
+      <p style="margin:0;color:var(--text-dim);font-size:0.9rem">
+        Os arquivos baixados de <strong>{selectedDownloadedChapters.length}</strong> {mediaTab === 'anime' ? 'episódio(s)' : 'capítulo(s)'} serão removidos.
+        A obra permanece na Biblioteca e eventuais traduções salvas serão preservadas.
+      </p>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-ghost" disabled={deleteDlBusy} onclick={() => (confirmDeleteDlOpen = false)}>Cancelar</button>
+        <button type="button" class="btn" style="background:rgba(245,158,11,0.9);color:#0f0a18" disabled={deleteDlBusy} onclick={confirmDeleteDownloads}>
+          {deleteDlBusy ? 'Removendo...' : 'Excluir downloads'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 {#if confirmDeleteTrOpen}
   <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Excluir traduções?">

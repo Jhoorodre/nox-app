@@ -284,8 +284,9 @@ pub fn infer_extension_media_type(pkg_name: &str, repo_url: &str, ext_class: &st
     }
 }
 
+#[derive(Clone)]
 pub struct AppDb {
-    conn: Mutex<Connection>,
+    conn: std::sync::Arc<Mutex<Connection>>,
 }
 
 impl AppDb {
@@ -395,6 +396,70 @@ impl AppDb {
                 enabled INTEGER NOT NULL DEFAULT 1,
                 item_count INTEGER NOT NULL DEFAULT 0,
                 added_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS external_repo_catalog_cache (
+                id TEXT PRIMARY KEY,
+                repo_id TEXT NOT NULL,
+                format TEXT NOT NULL,
+                internal_name TEXT NOT NULL,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                url TEXT NOT NULL,
+                icon_url TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                language TEXT NOT NULL DEFAULT 'en',
+                tv_types_json TEXT NOT NULL DEFAULT '[]',
+                authors_json TEXT NOT NULL DEFAULT '[]',
+                file_hash TEXT NOT NULL DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                status INTEGER NOT NULL DEFAULT 1,
+                is_nsfw INTEGER NOT NULL DEFAULT 0,
+                source_id INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ext_repo_cache_repo ON external_repo_catalog_cache(repo_id);
+            CREATE TABLE IF NOT EXISTS installed_external_plugins (
+                id TEXT PRIMARY KEY,
+                repo_id TEXT NOT NULL DEFAULT '',
+                format TEXT NOT NULL,
+                internal_name TEXT NOT NULL,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                local_path TEXT NOT NULL DEFAULT '',
+                plugin_class TEXT NOT NULL DEFAULT '',
+                provider_names_json TEXT NOT NULL DEFAULT '[]',
+                sha256 TEXT NOT NULL DEFAULT '',
+                language TEXT NOT NULL DEFAULT 'en',
+                icon_url TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                source_id INTEGER NOT NULL DEFAULT 0,
+                installed_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS download_queue (
+                id TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL,
+                pkg_name TEXT NOT NULL DEFAULT '',
+                source_id TEXT NOT NULL DEFAULT '',
+                source_name TEXT NOT NULL DEFAULT '',
+                work_title TEXT NOT NULL DEFAULT '',
+                item_name TEXT NOT NULL DEFAULT '',
+                item_url TEXT NOT NULL DEFAULT '',
+                direct_url TEXT NOT NULL DEFAULT '',
+                headers_json TEXT NOT NULL DEFAULT '{}',
+                subtitle_urls_json TEXT NOT NULL DEFAULT '[]',
+                preferred_quality TEXT NOT NULL DEFAULT '',
+                save_as_cbz INTEGER,
+                status TEXT NOT NULL DEFAULT 'queued',
+                progress_pct REAL,
+                bytes_done INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER,
+                units_done INTEGER NOT NULL DEFAULT 0,
+                total_units INTEGER,
+                saved_path TEXT,
+                error TEXT,
+                updated_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
@@ -530,7 +595,7 @@ impl AppDb {
             let _ = conn.execute_batch(&format!("PRAGMA user_version = {DB_SCHEMA_VERSION};"));
         }
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: std::sync::Arc::new(Mutex::new(conn)),
         })
     }
 
@@ -1688,7 +1753,234 @@ impl AppDb {
 
     pub fn remove_external_repo(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM external_repo_catalog_cache WHERE repo_id=?1", params![id])
+            .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM external_repos WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn replace_external_repo_cache(
+        &self,
+        repo_id: &str,
+        items: &[ExternalRepoPluginDto],
+    ) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM external_repo_catalog_cache WHERE repo_id=?1", params![repo_id])
+            .map_err(|e| e.to_string())?;
+        for it in items {
+            let tv_json = serde_json::to_string(&it.tv_types).unwrap_or_else(|_| "[]".into());
+            let au_json = serde_json::to_string(&it.authors).unwrap_or_else(|_| "[]".into());
+            tx.execute(
+                "INSERT INTO external_repo_catalog_cache (id, repo_id, format, internal_name, name, version, url, icon_url, description, language, tv_types_json, authors_json, file_hash, file_size, status, is_nsfw, source_id, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                params![
+                    it.id, repo_id, it.format, it.internal_name, it.name, it.version, it.url,
+                    it.icon_url, it.description, it.language, tv_json, au_json, it.file_hash,
+                    it.file_size as i64, it.status, it.is_nsfw as i64, it.source_id, now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "UPDATE external_repos SET item_count=?2 WHERE id=?1",
+            params![repo_id, items.len() as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_external_repo_cache(&self, repo_id: Option<&str>) -> Result<Vec<ExternalRepoPluginDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut out = Vec::new();
+        let sql = if repo_id.is_some() {
+            "SELECT id, repo_id, format, internal_name, name, version, url, icon_url, description, language, tv_types_json, authors_json, file_hash, file_size, status, is_nsfw, source_id FROM external_repo_catalog_cache WHERE repo_id=?1 ORDER BY name ASC"
+        } else {
+            "SELECT id, repo_id, format, internal_name, name, version, url, icon_url, description, language, tv_types_json, authors_json, file_hash, file_size, status, is_nsfw, source_id FROM external_repo_catalog_cache ORDER BY name ASC"
+        };
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ExternalRepoPluginDto> {
+            let tv_s: String = r.get(10)?;
+            let au_s: String = r.get(11)?;
+            Ok(ExternalRepoPluginDto {
+                id: r.get(0)?,
+                repo_id: r.get(1)?,
+                format: r.get(2)?,
+                internal_name: r.get(3)?,
+                name: r.get(4)?,
+                version: r.get(5)?,
+                url: r.get(6)?,
+                icon_url: r.get(7)?,
+                description: r.get(8)?,
+                language: r.get(9)?,
+                tv_types: serde_json::from_str(&tv_s).unwrap_or_default(),
+                authors: serde_json::from_str(&au_s).unwrap_or_default(),
+                file_hash: r.get(12)?,
+                file_size: r.get::<_, i64>(13)?.max(0) as u64,
+                status: r.get(14)?,
+                is_nsfw: r.get::<_, i64>(15)? != 0,
+                source_id: r.get(16)?,
+            })
+        };
+        let rows = if let Some(rid) = repo_id {
+            stmt.query_map(params![rid], map_row).map_err(|e| e.to_string())?
+        } else {
+            stmt.query_map([], map_row).map_err(|e| e.to_string())?
+        };
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_installed_external_plugin(&self, p: &InstalledExternalPluginDto) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let prov_json = serde_json::to_string(&p.provider_names).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT INTO installed_external_plugins (id, repo_id, format, internal_name, name, version, source_url, local_path, plugin_class, provider_names_json, sha256, language, icon_url, description, enabled, source_id, installed_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+             ON CONFLICT(id) DO UPDATE SET repo_id=?2, format=?3, internal_name=?4, name=?5, version=?6, source_url=?7, local_path=?8, plugin_class=?9, provider_names_json=?10, sha256=?11, language=?12, icon_url=?13, description=?14, enabled=?15, source_id=?16",
+            params![
+                p.id, p.repo_id, p.format, p.internal_name, p.name, p.version, p.source_url,
+                p.local_path, p.plugin_class, prov_json, p.sha256, p.language, p.icon_url,
+                p.description, p.enabled as i64, p.source_id, now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_installed_external_plugins(&self) -> Result<Vec<InstalledExternalPluginDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn
+            .prepare("SELECT id, repo_id, format, internal_name, name, version, source_url, local_path, plugin_class, provider_names_json, sha256, language, icon_url, description, enabled, source_id, installed_at FROM installed_external_plugins ORDER BY name ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let prov_s: String = r.get(9)?;
+                Ok(InstalledExternalPluginDto {
+                    id: r.get(0)?,
+                    repo_id: r.get(1)?,
+                    format: r.get(2)?,
+                    internal_name: r.get(3)?,
+                    name: r.get(4)?,
+                    version: r.get(5)?,
+                    source_url: r.get(6)?,
+                    local_path: r.get(7)?,
+                    plugin_class: r.get(8)?,
+                    provider_names: serde_json::from_str(&prov_s).unwrap_or_default(),
+                    sha256: r.get(10)?,
+                    language: r.get(11)?,
+                    icon_url: r.get(12)?,
+                    description: r.get(13)?,
+                    enabled: r.get::<_, i64>(14)? != 0,
+                    source_id: r.get(15)?,
+                    installed_at: r.get(16)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn toggle_installed_external_plugin(&self, id: &str, enabled: bool) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "UPDATE installed_external_plugins SET enabled=?2 WHERE id=?1",
+            params![id, enabled as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn remove_installed_external_plugin(&self, id: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let local_path: Option<String> = conn
+            .query_row(
+                "SELECT local_path FROM installed_external_plugins WHERE id=?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .ok();
+        conn.execute("DELETE FROM installed_external_plugins WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(local_path)
+    }
+
+    pub fn upsert_download_task(&self, r: &DownloadQueueRowDto) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO download_queue (id, media_type, pkg_name, source_id, source_name, work_title, item_name, item_url, direct_url, headers_json, subtitle_urls_json, preferred_quality, save_as_cbz, status, progress_pct, bytes_done, total_bytes, units_done, total_units, saved_path, error, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
+             ON CONFLICT(id) DO UPDATE SET status=?14, progress_pct=?15, bytes_done=?16, total_bytes=?17, units_done=?18, total_units=?19, saved_path=?20, error=?21, updated_at=?22",
+            params![
+                r.id, r.media_type, r.pkg_name, r.source_id, r.source_name, r.work_title,
+                r.item_name, r.item_url, r.direct_url, r.headers_json, r.subtitle_urls_json,
+                r.preferred_quality, r.save_as_cbz.map(|b| b as i64), r.status,
+                r.progress_pct.map(|v| v as f64), r.bytes_done as i64,
+                r.total_bytes.map(|v| v as i64), r.units_done as i64,
+                r.total_units.map(|v| v as i64), r.saved_path, r.error, r.updated_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_download_tasks(&self) -> Result<Vec<DownloadQueueRowDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let mut stmt = conn
+            .prepare("SELECT id, media_type, pkg_name, source_id, source_name, work_title, item_name, item_url, direct_url, headers_json, subtitle_urls_json, preferred_quality, save_as_cbz, status, progress_pct, bytes_done, total_bytes, units_done, total_units, saved_path, error, updated_at FROM download_queue ORDER BY updated_at DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(DownloadQueueRowDto {
+                    id: r.get(0)?,
+                    media_type: r.get(1)?,
+                    pkg_name: r.get(2)?,
+                    source_id: r.get(3)?,
+                    source_name: r.get(4)?,
+                    work_title: r.get(5)?,
+                    item_name: r.get(6)?,
+                    item_url: r.get(7)?,
+                    direct_url: r.get(8)?,
+                    headers_json: r.get(9)?,
+                    subtitle_urls_json: r.get(10)?,
+                    preferred_quality: r.get(11)?,
+                    save_as_cbz: r.get::<_, Option<i64>>(12)?.map(|v| v != 0),
+                    status: r.get(13)?,
+                    progress_pct: r.get::<_, Option<f64>>(14)?.map(|v| v as f32),
+                    bytes_done: r.get::<_, i64>(15)?.max(0) as u64,
+                    total_bytes: r.get::<_, Option<i64>>(16)?.map(|v| v.max(0) as u64),
+                    units_done: r.get::<_, i64>(17)?.max(0) as usize,
+                    total_units: r.get::<_, Option<i64>>(18)?.map(|v| v.max(0) as usize),
+                    saved_path: r.get(19)?,
+                    error: r.get(20)?,
+                    updated_at: r.get(21)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r.map_err(|e| e.to_string())?); }
+        Ok(out)
+    }
+
+    pub fn delete_download_task(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM download_queue WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn clear_finished_download_tasks(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM download_queue WHERE status IN ('done','canceled')", [])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -2849,6 +3141,77 @@ pub struct ExternalRepoDto {
     pub enabled: bool,
     pub item_count: i64,
     pub added_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalRepoPluginDto {
+    pub id: String,
+    pub repo_id: String,
+    pub format: String,
+    pub internal_name: String,
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    pub icon_url: String,
+    pub description: String,
+    pub language: String,
+    pub tv_types: Vec<String>,
+    pub authors: Vec<String>,
+    pub file_hash: String,
+    pub file_size: u64,
+    pub status: i64,
+    pub is_nsfw: bool,
+    pub source_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadQueueRowDto {
+    pub id: String,
+    pub media_type: String,
+    pub pkg_name: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub work_title: String,
+    pub item_name: String,
+    pub item_url: String,
+    pub direct_url: String,
+    pub headers_json: String,
+    pub subtitle_urls_json: String,
+    pub preferred_quality: String,
+    pub save_as_cbz: Option<bool>,
+    pub status: String,
+    pub progress_pct: Option<f32>,
+    pub bytes_done: u64,
+    pub total_bytes: Option<u64>,
+    pub units_done: usize,
+    pub total_units: Option<usize>,
+    pub saved_path: Option<String>,
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledExternalPluginDto {
+    pub id: String,
+    pub repo_id: String,
+    pub format: String,
+    pub internal_name: String,
+    pub name: String,
+    pub version: String,
+    pub source_url: String,
+    pub local_path: String,
+    pub plugin_class: String,
+    pub provider_names: Vec<String>,
+    pub sha256: String,
+    pub language: String,
+    pub icon_url: String,
+    pub description: String,
+    pub enabled: bool,
+    pub source_id: i64,
+    pub installed_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

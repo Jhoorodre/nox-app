@@ -1877,7 +1877,7 @@
     <string name="pref_performance_device_entry">Fascia dispositivo rilevata: Entry-level / poca RAM (valori conservativi attivi)</string>
     <string name="pref_performance_device_standard">Fascia dispositivo rilevata: Media o superiore</string>
     <string name="onboarding_performance_title">Prestazioni e animazioni</string>
-    <string name="label_showcase">Profilo / Vetrina</string>
+    <string name="label_showcase">Profilo</string>
     <string name="nox_track_activity_name">Project Nox • Accesso tracker</string>
     <string name="feed_load_more">Carica altre fonti (%1$d/%2$d)</string>
     <string name="feed_failed_sources">%1$d fonti non riuscite o scadute</string>

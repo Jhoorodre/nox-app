@@ -1,11 +1,21 @@
 package eu.kanade.tachiyomi.extension.external
 
 import android.content.Context
+import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.MovieLoadResponse
+import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import dalvik.system.DexClassLoader
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 /**
- * Clean-room compatibility shim and isolated `DexClassLoader` loader for CloudStream `.cs3` archives (Issue #92).
+ * Clean-room compatibility shim and isolated `DexClassLoader` loader for CloudStream `.cs3` archives (Issue #92 + R9).
  * Zero GPL-3.0 implementation code copied from CloudStream.
  */
 data class CloudStreamLoadResult(
@@ -22,7 +32,83 @@ data class CloudStreamLoadResult(
     }
 }
 
+data class Cs3CatalogItem(
+    val name: String,
+    val url: String,
+    val posterUrl: String = "",
+    val type: String = "",
+)
+
+data class Cs3EpisodeItem(
+    val name: String,
+    val data: String,
+    val season: Int? = null,
+    val episode: Int? = null,
+)
+
+data class Cs3LoadDetails(
+    val name: String,
+    val url: String,
+    val plot: String = "",
+    val posterUrl: String = "",
+    val episodes: List<Cs3EpisodeItem> = emptyList(),
+)
+
+data class Cs3StreamLink(
+    val name: String,
+    val source: String,
+    val url: String,
+    val referer: String = "",
+    val isM3u8: Boolean = false,
+    val quality: Int = 0,
+    val headers: Map<String, String> = emptyMap(),
+    val subtitles: List<Pair<String, String>> = emptyList(),
+)
+
 object CloudStreamRuntimeShim {
+
+    private val defaultHttp = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    fun downloadCs3Archive(
+        context: Context,
+        rawUrl: String,
+        expectedSha256Hex: String? = null,
+        httpClient: OkHttpClient = defaultHttp,
+    ): File {
+        val safeUrl = ExternalUrlGuard.normalizeAndValidate(rawUrl)
+        val dir = File(context.applicationContext.filesDir, "external_ecosystems/cs3").apply { mkdirs() }
+        val key = sha256Hex(safeUrl.toByteArray(Charsets.UTF_8)).take(20)
+        val dst = File(dir, "$key.cs3")
+        val tmp = File(dir, "$key.cs3.tmp")
+        val req = Request.Builder().url(safeUrl).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code} baixando plugin .cs3")
+            }
+            val bytes = resp.body.bytes()
+            require(bytes.size in 1..ExternalUrlGuard.MAX_PLUGIN_ARCHIVE_BYTES.toInt()) {
+                "Tamanho do arquivo .cs3 fora do limite permitido (${bytes.size} bytes)."
+            }
+            if (!expectedSha256Hex.isNullOrBlank()) {
+                val expected = expectedSha256Hex.trim().lowercase().removePrefix("sha256-")
+                val actual = sha256Hex(bytes)
+                require(actual == expected) {
+                    "Falha de integridade SHA-256 no .cs3 (esperado ${expected.take(12)}..., obtido ${actual.take(12)}...)."
+                }
+            }
+            tmp.writeBytes(bytes)
+            if (dst.exists()) dst.delete()
+            if (!tmp.renameTo(dst)) {
+                dst.writeBytes(bytes)
+                tmp.delete()
+            }
+        }
+        return dst
+    }
 
     fun inspectAndGate(
         cs3File: File,
@@ -71,19 +157,28 @@ object CloudStreamRuntimeShim {
                 null,
                 CloudStreamRuntimeShim::class.java.classLoader,
             )
+            val beforeNames = APIHolder.allProviders.map { "${it.name}|${it.lang}" }.toSet()
             val cls = loader.loadClass(archive.pluginClassName)
             val instance = cls.getDeclaredConstructor().newInstance()
+            val oneArgCtx = cls.methods.firstOrNull {
+                it.name == "load" && it.parameterCount == 1 && Context::class.java.isAssignableFrom(it.parameterTypes[0])
+            }
             val zeroArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 0 }
             val oneArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 1 }
             when {
+                oneArgCtx != null -> oneArgCtx.invoke(instance, context)
                 zeroArgLoad != null -> zeroArgLoad.invoke(instance)
                 oneArgLoad != null -> oneArgLoad.invoke(instance, context)
             }
+            val delta = APIHolder.allProviders
+                .filter { "${it.name}|${it.lang}" !in beforeNames }
+                .map { it.name }
+            val resolved = if (delta.isNotEmpty()) delta else listOf(archive.pluginClassName)
             CloudStreamLoadResult(
                 validated = archive,
                 status = CloudStreamLoadResult.CompatibilityStatus.LOADED,
                 message = "Plugin '${archive.pluginClassName}' carregado via DexClassLoader somente-leitura (SHA-256 ${archive.sha256.take(12)}...).",
-                registeredProviders = listOf(archive.pluginClassName),
+                registeredProviders = resolved,
             )
         } catch (t: Throwable) {
             CloudStreamLoadResult(
@@ -92,5 +187,87 @@ object CloudStreamRuntimeShim {
                 message = "Plugin '${archive.pluginClassName}' validado, mas requer APIs adicionais: ${t::class.simpleName}: ${t.message}",
             )
         }
+    }
+
+    fun findProvider(providerName: String): MainAPI? =
+        APIHolder.allProviders.firstOrNull { it.name.equals(providerName, ignoreCase = true) }
+            ?: APIHolder.allProviders.firstOrNull { it.javaClass.name.contains(providerName, ignoreCase = true) }
+
+    suspend fun fetchMainPageOrSearch(
+        provider: MainAPI,
+        query: String? = null,
+        page: Int = 1,
+    ): List<Cs3CatalogItem> {
+        val cleanQ = query?.trim().orEmpty()
+        if (cleanQ.isNotEmpty()) {
+            val paged = runCatching { provider.search(cleanQ, page)?.items }.getOrNull()
+            val list = paged ?: provider.search(cleanQ).orEmpty()
+            return list.map { Cs3CatalogItem(it.name, it.url, it.posterUrl.orEmpty(), it.type?.name.orEmpty()) }
+        }
+        val first = provider.mainPage.firstOrNull()
+        val req = if (first != null) {
+            MainPageRequest(name = first.name, data = first.data, horizontalImages = first.horizontalImages)
+        } else {
+            MainPageRequest(name = "Home", data = provider.mainUrl)
+        }
+        val home = provider.getMainPage(page, req)
+        return home?.items
+            ?.flatMap { it.list }
+            ?.distinctBy { it.url }
+            ?.map { Cs3CatalogItem(it.name, it.url, it.posterUrl.orEmpty(), it.type?.name.orEmpty()) }
+            .orEmpty()
+    }
+
+    suspend fun loadDetails(provider: MainAPI, url: String): Cs3LoadDetails {
+        val res = provider.load(url) ?: error("Provedor '${provider.name}' não retornou detalhes.")
+        val episodes = when (res) {
+            is TvSeriesLoadResponse -> res.episodes.mapIndexed { i, ep ->
+                Cs3EpisodeItem(ep.name ?: "Episódio ${ep.episode ?: (i + 1)}", ep.data, ep.season, ep.episode)
+            }
+            is AnimeLoadResponse -> res.episodes.values.flatten().mapIndexed { i, ep ->
+                Cs3EpisodeItem(ep.name ?: "Episódio ${ep.episode ?: (i + 1)}", ep.data, ep.season, ep.episode)
+            }
+            is MovieLoadResponse -> listOf(Cs3EpisodeItem(res.name, res.dataUrl, null, 1))
+            else -> emptyList()
+        }
+        return Cs3LoadDetails(
+            name = res.name,
+            url = res.url,
+            plot = res.plot.orEmpty(),
+            posterUrl = res.posterUrl.orEmpty(),
+            episodes = episodes,
+        )
+    }
+
+    suspend fun loadLinks(provider: MainAPI, data: String): List<Cs3StreamLink> {
+        val subs = mutableListOf<Pair<String, String>>()
+        val links = mutableListOf<Cs3StreamLink>()
+        provider.loadLinks(
+            data = data,
+            isCasting = false,
+            subtitleCallback = { sub -> subs.add(sub.lang to sub.url) },
+            callback = { link ->
+                if (link.url.isNotBlank()) {
+                    links.add(
+                        Cs3StreamLink(
+                            name = link.name,
+                            source = link.source,
+                            url = link.url,
+                            referer = link.referer,
+                            isM3u8 = link.isM3u8,
+                            quality = link.quality,
+                            headers = link.headers,
+                            subtitles = subs.toList(),
+                        ),
+                    )
+                }
+            },
+        )
+        return links
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(bytes).joinToString("") { "%02x".format(it) }
     }
 }

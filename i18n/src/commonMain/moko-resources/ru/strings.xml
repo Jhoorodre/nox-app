@@ -1876,7 +1876,7 @@
     <string name="pref_performance_device_entry">Обнаружен класс устройства: начальный / мало RAM (активны щадящие настройки)</string>
     <string name="pref_performance_device_standard">Обнаружен класс устройства: средний или выше</string>
     <string name="onboarding_performance_title">Производительность и анимации</string>
-    <string name="label_showcase">Профиль / Витрина</string>
+    <string name="label_showcase">Профиль</string>
     <string name="nox_track_activity_name">Project Nox • Вход в трекер</string>
     <string name="feed_load_more">Загрузить ещё источники (%1$d/%2$d)</string>
     <string name="feed_failed_sources">Источников с ошибкой или таймаутом: %1$d</string>

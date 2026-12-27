@@ -177,18 +177,24 @@ data object BrowseTab : Tab {
         val scope = rememberCoroutineScope()
         val tabsCount = when {
             isStreaming -> 2
-            hideFeedTab -> 4
-            else -> 5
+            hideFeedTab -> 3
+            else -> 4
         }
-        val addonsPageIndex = if (isStreaming) 1 else 2
-        val feedPageIndex = if (isStreaming || hideFeedTab) -1 else 4
-        val state = rememberPagerState { tabsCount }
-        LaunchedEffect(hideFeedTab, tabsCount) {
-            if (state.currentPage >= tabsCount) {
-                state.scrollToPage(0)
+        val addonsPageIndex = if (isStreaming) 1 else -1
+        val feedPageIndex = if (isStreaming || hideFeedTab) -1 else 3
+        val lastPageByMedia = remember { mutableMapOf<String, Int>() }
+        val state = rememberPagerState(initialPage = (lastPageByMedia[selectedMedia] ?: 0).coerceIn(0, tabsCount - 1)) { tabsCount }
+        LaunchedEffect(selectedMedia, hideFeedTab, tabsCount) {
+            val saved = (lastPageByMedia[selectedMedia] ?: 0).coerceIn(0, tabsCount - 1)
+            if (state.currentPage != saved) {
+                state.scrollToPage(saved)
             }
         }
-        val addonsTab = eu.kanade.tachiyomi.ui.browse.external.addonsStoreTab()
+        LaunchedEffect(selectedMedia, state.currentPage, tabsCount) {
+            if (state.currentPage in 0 until tabsCount) {
+                lastPageByMedia[selectedMedia] = state.currentPage
+            }
+        }
 
         val tabs = if (isStreaming) {
             listOf(
@@ -197,7 +203,7 @@ data object BrowseTab : Tab {
                         scope.launch { state.animateScrollToPage(addonsPageIndex) }
                     },
                 ),
-                addonsTab,
+                eu.kanade.tachiyomi.ui.browse.external.addonsStoreTab(),
             )
         } else {
             val activeSourcesTab = when (selectedMedia) {
@@ -213,7 +219,6 @@ data object BrowseTab : Tab {
             buildList {
                 add(activeSourcesTab)
                 add(activeExtensionsTab)
-                add(addonsTab)
                 add(migrateSourceTab(selectedMedia))
                 if (!hideFeedTab && feedViewModel != null) {
                     add(feedTab(selectedMedia, isActive = isTabActive && state.currentPage == feedPageIndex, feedViewModel = feedViewModel))

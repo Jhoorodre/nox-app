@@ -88,10 +88,9 @@ class WebDavSyncService(
                     else -> mergeSyncData(local, remote)
                 }
 
-                // Compare against the remote, not the local copy: `merged == local` only means the
-                // merge added nothing from the server, while the server may still be missing the
-                // local changes. Comparing with local skipped the upload of every local edit.
-                if (remote != null && merged == remote && attempt == 1) {
+                // Structural normalized comparison against the immutable remote copy (Issue #97):
+                // detects every real local edit or unioned progress change on the very first sync.
+                if (remote != null && structurallyEquals(merged, remote) && attempt == 1) {
                     return@withIOContext merged
                 }
 

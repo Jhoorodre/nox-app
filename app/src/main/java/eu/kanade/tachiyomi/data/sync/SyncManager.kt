@@ -58,11 +58,11 @@ class SyncManager(
                 logcat(LogPriority.DEBUG) {
                     "Sync result: local=${local.backupManga.size} merged=${merged.backupManga.size}"
                 }
-                // Value comparison on purpose: a merge always returns a new Backup instance, so an
-                // identity check restored the whole library after every sync even when nothing had
-                // changed, which blocked the UI for seconds on each read-triggered sync.
-                if (merged != local && merged.backupManga.isNotEmpty()) {
-                    val file = writeToCache(merged)
+                // Structural normalized comparison against immutable inputs (Issue #97):
+                // restores whenever any real progress/field changed, and skips when equal.
+                val shouldRestore = !service.structurallyEquals(merged, local) && merged.backupManga.isNotEmpty()
+                if (shouldRestore) {
+                    val file = writeToCache(service.normalize(merged))
                     try {
                         BackupRestorer(context, BackupNotifier(context), true)
                             .restore(Uri.fromFile(file), RESTORE_OPTIONS)

@@ -1,6 +1,10 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import NoxSelect from './ui/NoxSelect.svelte';
+  import ChapterDownloadButton from './ChapterDownloadButton.svelte';
+  import { downloadStore } from '../lib/downloadStore.svelte';
   import type { ExternalRepo, LibraryItem } from '../lib/types';
 
   interface StremioCatalog {
@@ -8,6 +12,31 @@
     id: string;
     name: string;
     supports_search?: boolean;
+    extra_supported?: string[];
+  }
+
+  interface InstalledPluginItem {
+    id: string;
+    repoId: string;
+    format: string;
+    internalName: string;
+    name: string;
+    version: string;
+    pluginClass: string;
+    providerNames: string[];
+    language: string;
+    description: string;
+    enabled: boolean;
+    sourceId: number;
+  }
+
+  interface UnifiedProvider {
+    id: string;
+    name: string;
+    format: 'Stremio' | 'CloudStream' | 'Nuvio JS';
+    url?: string;
+    plugin?: InstalledPluginItem;
+    repo?: ExternalRepo;
   }
 
   let {
@@ -23,18 +52,61 @@
     animeOnly?: boolean;
     initialAddonId?: string;
     onOpenAddonsStore: () => void;
-    onPlayStream: (url: string, title: string, opts?: Array<{ url: string; quality?: string }>, subtitles?: string[]) => void;
+    onPlayStream: (
+      url: string,
+      title: string,
+      opts?: Array<{ url: string; quality?: string; headers?: Record<string, string> }>,
+      subtitles?: string[],
+      headers?: Record<string, string>,
+      meta?: { infoHash?: string }
+    ) => void;
     onAddToLibrary: (item: LibraryItem) => Promise<void>;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   } = $props();
 
-  const activeAddons = $derived(externalRepos.filter((r) => r.enabled && r.format === 'Stremio'));
+  let installedPlugins = $state<InstalledPluginItem[]>([]);
+  let torrentPolicy = $state<{ p2pEnabled?: boolean; privacyAcknowledged?: boolean } | null>(null);
 
-  let selectedAddonId = $state('');
+  const allInstalledRepos = $derived(externalRepos);
+  const activeProviders = $derived.by<UnifiedProvider[]>(() => {
+    const out: UnifiedProvider[] = [];
+    for (const r of externalRepos) {
+      if (r.enabled && r.format === 'Stremio') {
+        out.push({ id: r.id, name: r.name, format: 'Stremio', url: r.url, repo: r });
+      }
+    }
+    for (const p of installedPlugins) {
+      if (p.enabled && (p.format === 'CloudStream' || p.format === 'Nuvio JS')) {
+        out.push({ id: p.id, name: p.name, format: p.format as 'CloudStream' | 'Nuvio JS', plugin: p });
+      }
+    }
+    return out;
+  });
+
+  // Distinguish all 7 states (R9 §5.4)
+  const emptyStateKind = $derived.by<'none_added' | 'repos_only' | 'all_disabled' | 'ready'>(() => {
+    if (activeProviders.length > 0) return 'ready';
+    const hasAnyInstalledPlugin = installedPlugins.length > 0;
+    const hasAnyStremio = externalRepos.some((r) => r.format === 'Stremio');
+    const hasAnyRepo = externalRepos.some((r) => r.format === 'CloudStream' || r.format === 'Nuvio JS');
+    if (hasAnyStremio || hasAnyInstalledPlugin) return 'all_disabled';
+    if (hasAnyRepo) return 'repos_only';
+    if (allInstalledRepos.length === 0) return 'none_added';
+    return 'none_added';
+  });
+
+  let selectedProviderId = $state('');
   let catalogs = $state<StremioCatalog[]>([]);
   let selectedCatKey = $state('');
   let searchQuery = $state('');
+  let nuvioTmdbId = $state('550');
+  let nuvioMediaType = $state<'movie' | 'tv'>('movie');
+  let nuvioSeason = $state(1);
+  let nuvioEpisode = $state(1);
+  let catalogSkip = $state(0);
+  let catalogHasMore = $state(false);
   let loading = $state(false);
+  let loadError = $state('');
   let items = $state<any[]>([]);
   let selectedMeta = $state<any | null>(null);
   let selectedVideo = $state<any | null>(null);
@@ -42,106 +114,267 @@
   let loadingStreams = $state(false);
   let debridProviders = $state<Array<{ id: string; displayName: string; configured: boolean }>>([]);
 
+  const activeProvider = $derived(activeProviders.find((p) => p.id === selectedProviderId) ?? null);
+  const catalogOptions = $derived(catalogs.map((c) => ({ value: `${c.type}::${c.id}`, label: `${c.name || c.id} (${c.type})` })));
+
+  async function refreshPlugins() {
+    const [pl, tp] = await Promise.all([
+      invoke<InstalledPluginItem[]>('list_installed_external_plugins').catch(() => []),
+      invoke<{ p2pEnabled?: boolean; privacyAcknowledged?: boolean }>('torrent_get_policy').catch(() => null),
+    ]);
+    installedPlugins = Array.isArray(pl) ? pl : [];
+    torrentPolicy = tp;
+  }
+
+  onMount(() => {
+    void refreshPlugins();
+  });
+
   $effect(() => {
-    if (initialAddonId && activeAddons.some((a) => a.id === initialAddonId)) {
-      if (selectedAddonId !== initialAddonId) {
-        selectedAddonId = initialAddonId;
-        loadAddonManifest(initialAddonId);
+    if (initialAddonId && activeProviders.some((a) => a.id === initialAddonId)) {
+      if (selectedProviderId !== initialAddonId) {
+        void selectProvider(initialAddonId);
       }
+    } else if (!selectedProviderId && activeProviders.length > 0) {
+      void selectProvider(activeProviders[0].id);
     }
   });
 
-  async function loadAddonManifest(addonId: string) {
-    const repo = activeAddons.find((a) => a.id === addonId);
-    if (!repo) return;
-    selectedAddonId = addonId;
+  async function selectProvider(pid: string) {
+    const prov = activeProviders.find((a) => a.id === pid);
+    if (!prov) return;
+    selectedProviderId = pid;
     items = [];
     selectedMeta = null;
     selectedVideo = null;
     streams = [];
-    loading = true;
-    try {
-      const m = await invoke<any>('stremio_manifest', { manifestUrl: repo.url });
-      const rawCats: StremioCatalog[] = Array.isArray(m?.catalogs) ? m.catalogs : [];
-      catalogs = animeOnly
-        ? rawCats.filter((c) => /anime/i.test(c.type) || /anime/i.test(c.id) || /anime/i.test(c.name))
-        : rawCats;
-      if (catalogs.length > 0) {
-        const first = catalogs[0];
-        selectedCatKey = `${first.type}::${first.id}`;
-        await fetchCatalog(repo, first.type, first.id, '');
-      } else {
-        selectedCatKey = '';
+    loadError = '';
+    catalogSkip = 0;
+    catalogHasMore = false;
+    catalogs = [];
+    if (prov.format === 'Stremio' && prov.url) {
+      loading = true;
+      try {
+        const m = await invoke<any>('stremio_manifest', { manifestUrl: prov.url });
+        const rawCats: StremioCatalog[] = Array.isArray(m?.catalogs) ? m.catalogs : [];
+        catalogs = animeOnly
+          ? rawCats.filter((c) => /anime/i.test(c.type) || /anime/i.test(c.id) || /anime/i.test(c.name))
+          : rawCats;
+        if (catalogs.length > 0) {
+          const first = catalogs[0];
+          selectedCatKey = `${first.type}::${first.id}`;
+          await fetchStremioCatalog(prov.url, first.type, first.id, '', 0, false);
+        } else {
+          selectedCatKey = '';
+        }
+      } catch (e) {
+        loadError = typeof e === 'string' ? e : 'Erro carregando manifesto do addon.';
+        onNotify(loadError, 'err');
+      } finally {
+        loading = false;
       }
+    } else if (prov.format === 'CloudStream' && prov.plugin) {
+      await loadCloudStreamHome(prov.plugin, 1);
+    }
+  }
+
+  async function fetchStremioCatalog(url: string, type: string, catalogId: string, q: string, skip: number, append: boolean) {
+    loading = true;
+    loadError = '';
+    if (!append) {
+      selectedMeta = null;
+      selectedVideo = null;
+      streams = [];
+    }
+    try {
+      const res = await invoke<any[]>('stremio_catalog', {
+        manifestUrl: url,
+        contentType: type,
+        catalogId,
+        searchQuery: q.trim() || null,
+        skip: skip > 0 ? skip : null,
+      });
+      const list = Array.isArray(res) ? res : [];
+      items = append ? [...items, ...list.filter((n) => !items.some((e) => e.id === n.id))] : list;
+      catalogSkip = skip;
+      const cat = catalogs.find((c) => `${c.type}::${c.id}` === `${type}::${catalogId}`);
+      const supportsSkip = Array.isArray(cat?.extra_supported) && cat!.extra_supported!.some((x) => x.toLowerCase() === 'skip');
+      catalogHasMore = supportsSkip && list.length >= 20;
     } catch (e) {
-      onNotify(typeof e === 'string' ? e : 'Erro carregando catálogo do addon.', 'err');
+      if (!append) items = [];
+      loadError = typeof e === 'string' ? e : 'Erro ao consultar catálogo.';
+      onNotify(loadError, 'err');
     } finally {
       loading = false;
     }
   }
 
-  async function fetchCatalog(repo: ExternalRepo, type: string, catalogId: string, q: string) {
+  async function loadCloudStreamHome(plugin: InstalledPluginItem, page: number) {
     loading = true;
-    selectedMeta = null;
-    selectedVideo = null;
-    streams = [];
+    loadError = '';
     try {
-      const res = await invoke<any[]>('stremio_catalog', {
-        manifestUrl: repo.url,
-        contentType: type,
-        catalogId,
-        searchQuery: q.trim() || null,
-      });
-      items = Array.isArray(res) ? res : [];
+      const origin = `cs3:${plugin.pluginClass}`;
+      const providerName = plugin.providerNames?.[0] || plugin.name;
+      const res = await invoke<any>('cs3_home', { origin, provider: providerName, page });
+      items = Array.isArray(res?.items) ? res.items : [];
+      catalogHasMore = Boolean(res?.hasNextPage);
     } catch (e) {
-      items = [];
-      onNotify(typeof e === 'string' ? e : 'Erro ao consultar catálogo.', 'err');
+      loadError = typeof e === 'string' ? e : 'Erro ao carregar catálogo do plugin CloudStream.';
     } finally {
       loading = false;
+    }
+  }
+
+  async function runSearch() {
+    const prov = activeProvider;
+    if (!prov) return;
+    if (prov.format === 'Stremio' && prov.url) {
+      const [tp, cid] = selectedCatKey.split('::');
+      if (tp && cid) await fetchStremioCatalog(prov.url, tp, cid, searchQuery, 0, false);
+    } else if (prov.format === 'CloudStream' && prov.plugin) {
+      loading = true;
+      loadError = '';
+      selectedMeta = null;
+      streams = [];
+      try {
+        const origin = `cs3:${prov.plugin.pluginClass}`;
+        const providerName = prov.plugin.providerNames?.[0] || prov.plugin.name;
+        const res = searchQuery.trim()
+          ? await invoke<any>('cs3_search', { origin, provider: providerName, query: searchQuery.trim() })
+          : await invoke<any>('cs3_home', { origin, provider: providerName, page: 1 });
+        items = Array.isArray(res?.items) ? res.items : [];
+      } catch (e) {
+        loadError = typeof e === 'string' ? e : 'Erro pesquisando no plugin CloudStream.';
+      } finally {
+        loading = false;
+      }
+    } else if (prov.format === 'Nuvio JS' && prov.plugin) {
+      await runNuvioStreams(prov.plugin);
+    }
+  }
+
+  async function runNuvioStreams(plugin: InstalledPluginItem) {
+    loadingStreams = true;
+    loadError = '';
+    streams = [];
+    selectedMeta = {
+      id: `tmdb:${nuvioTmdbId}`,
+      type: nuvioMediaType,
+      name: `TMDB ${nuvioTmdbId}${nuvioMediaType === 'tv' ? ` (T${nuvioSeason}E${nuvioEpisode})` : ''}`,
+      description: `Executado via ${plugin.name} (Nuvio JS isolado)`,
+      videos: [],
+    };
+    try {
+      const out = await invoke<any>('nuvio_execute_plugin', {
+        pluginId: plugin.id,
+        tmdbId: nuvioTmdbId.trim(),
+        mediaType: nuvioMediaType,
+        season: nuvioMediaType === 'tv' ? Number(nuvioSeason) : null,
+        episode: nuvioMediaType === 'tv' ? Number(nuvioEpisode) : null,
+      });
+      const arr = Array.isArray(out) ? out : Array.isArray(out?.streams) ? out.streams : [];
+      streams = arr.map((s: any) => ({
+        name: s.name || plugin.name,
+        title: s.title || s.quality || s.description || 'Stream',
+        url: s.url || '',
+        headers: s.headers || {},
+        subtitles: Array.isArray(s.subtitles) ? s.subtitles : [],
+        info_hash: s.infoHash || s.info_hash || null,
+      }));
+    } catch (e) {
+      loadError = typeof e === 'string' ? e : 'Erro executando plugin Nuvio JS.';
+      onNotify(loadError, 'err');
+    } finally {
+      loadingStreams = false;
     }
   }
 
   async function openItem(it: any) {
-    const repo = activeAddons.find((a) => a.id === selectedAddonId);
-    if (!repo) return;
+    const prov = activeProvider;
+    if (!prov) return;
     loading = true;
+    loadError = '';
     selectedVideo = null;
     streams = [];
     try {
-      const meta = await invoke<any>('stremio_meta', {
-        manifestUrl: repo.url,
-        contentType: it.type || selectedCatKey.split('::')[0] || 'movie',
-        itemId: it.id,
-      });
-      selectedMeta = meta;
-      if (debridProviders.length === 0) {
-        invoke<any[]>('debrid_list_providers')
-          .then((list) => (debridProviders = list.filter((x) => x.configured)))
-          .catch(() => {});
-      }
-      if (!meta?.videos?.length) {
-        await loadStreamsForVideo({ id: meta?.id || it.id, title: meta?.name || it.name || '' });
+      if (prov.format === 'Stremio' && prov.url) {
+        const meta = await invoke<any>('stremio_meta', {
+          manifestUrl: prov.url,
+          contentType: it.type || selectedCatKey.split('::')[0] || 'movie',
+          itemId: it.id,
+        });
+        selectedMeta = meta;
+        if (debridProviders.length === 0) {
+          invoke<any[]>('debrid_list_providers')
+            .then((list) => (debridProviders = list.filter((x) => x.configured)))
+            .catch(() => {});
+        }
+        if (!meta?.videos?.length) {
+          await loadStreamsForVideo({ id: meta?.id || it.id, title: meta?.name || it.name || '' });
+        }
+      } else if (prov.format === 'CloudStream' && prov.plugin) {
+        const origin = `cs3:${prov.plugin.pluginClass}`;
+        const providerName = prov.plugin.providerNames?.[0] || prov.plugin.name;
+        const det = await invoke<any>('cs3_load_details', { origin, provider: providerName, url: it.url });
+        selectedMeta = {
+          id: det.url,
+          type: det.type || 'Anime',
+          name: det.name || it.name,
+          poster: det.posterUrl || it.posterUrl || '',
+          description: det.plot || '',
+          videos: (det.episodes || []).map((ep: any) => ({
+            id: ep.data,
+            title: ep.name || `Episódio ${ep.episode}`,
+            season: ep.season || 1,
+            episode: ep.episode || 1,
+          })),
+        };
       }
     } catch (e) {
-      onNotify(typeof e === 'string' ? e : 'Erro ao carregar detalhes.', 'err');
+      loadError = typeof e === 'string' ? e : 'Erro ao carregar detalhes.';
+      onNotify(loadError, 'err');
     } finally {
       loading = false;
     }
   }
 
   async function loadStreamsForVideo(vid: any) {
-    const repo = activeAddons.find((a) => a.id === selectedAddonId);
-    if (!repo || !selectedMeta) return;
+    const prov = activeProvider;
+    if (!prov || !selectedMeta) return;
     selectedVideo = vid;
     loadingStreams = true;
     streams = [];
     try {
-      const res = await invoke<any[]>('stremio_streams', {
-        manifestUrl: repo.url,
-        contentType: selectedMeta.type || 'movie',
-        videoId: vid.id,
-      });
-      streams = Array.isArray(res) ? res : [];
+      if (prov.format === 'Stremio' && prov.url) {
+        const [res, aggSubs] = await Promise.all([
+          invoke<any[]>('stremio_streams', {
+            manifestUrl: prov.url,
+            contentType: selectedMeta.type || 'movie',
+            videoId: vid.id,
+          }),
+          invoke<any[]>('stremio_aggregate_subtitles', {
+            contentType: selectedMeta.type || 'movie',
+            videoId: vid.id,
+          }).catch(() => []),
+        ]);
+        const list = Array.isArray(res) ? res : [];
+        streams = list.map((s) => ({
+          ...s,
+          subtitles: [...(Array.isArray(s.subtitles) ? s.subtitles : []), ...(Array.isArray(aggSubs) ? aggSubs : [])],
+        }));
+      } else if (prov.format === 'CloudStream' && prov.plugin) {
+        const origin = `cs3:${prov.plugin.pluginClass}`;
+        const providerName = prov.plugin.providerNames?.[0] || prov.plugin.name;
+        const res = await invoke<any>('cs3_extract_links', { origin, provider: providerName, data: vid.id });
+        const subs = Array.isArray(res?.subtitles) ? res.subtitles : [];
+        streams = (res?.links || []).map((l: any) => ({
+          name: l.source || providerName,
+          title: l.name || (l.quality ? `${l.quality}p` : 'Stream'),
+          url: l.url,
+          headers: l.referer ? { Referer: l.referer } : {},
+          subtitles: subs,
+        }));
+      }
     } catch (e) {
       onNotify(typeof e === 'string' ? e : 'Erro ao buscar fontes de reprodução.', 'err');
     } finally {
@@ -149,34 +382,86 @@
     }
   }
 
+  function isStreamDownloadable(s: any): boolean {
+    return Boolean(s?.url && /^https?:\/\//i.test(s.url) && !s.is_torrent_info_hash && !s.yt_id && !s.external_url);
+  }
+
+  async function enqueueStreamDownload(s: any) {
+    if (!isStreamDownloadable(s)) return;
+    const prov = activeProvider;
+    const workTitle = selectedMeta?.name || 'Streaming';
+    const itemName = selectedVideo?.title || s.name || s.title || 'Vídeo';
+    const subUrls = Array.isArray(s.subtitles) ? s.subtitles.map((t: any) => t?.url).filter(Boolean) : [];
+    try {
+      await downloadStore.enqueue({
+        mediaType: 'streaming',
+        pkgName: '',
+        sourceId: prov?.id || 'streaming',
+        sourceName: prov?.name || 'Streaming',
+        workTitle,
+        itemName,
+        itemUrl: s.url,
+        directUrl: s.url,
+        headers: s.headers || {},
+        subtitleUrls: subUrls,
+      });
+      onNotify(`Download iniciado: ${itemName}`);
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro ao iniciar download de streaming.', 'err');
+    }
+  }
+
   async function playStreamEntry(s: any) {
     const title = selectedVideo?.title
       ? `${selectedMeta?.name || ''} — ${selectedVideo.title}`
       : (selectedMeta?.name || 'Streaming');
+    const subs = Array.isArray(s.subtitles)
+      ? s.subtitles.map((x: any) => String(x?.url || '').trim()).filter(Boolean)
+      : [];
+    const reqHeaders: Record<string, string> = s.headers || {};
+
     if (s.url && !s.is_torrent_info_hash && !s.info_hash) {
       const httpOpts = streams
         .filter((x) => x.url && !x.is_torrent_info_hash && !x.info_hash)
-        .map((x) => ({ url: x.url, quality: x.title || x.name || undefined }));
-      onPlayStream(s.url, title, httpOpts, []);
+        .map((x) => ({ url: x.url, quality: x.title || x.name || undefined, headers: x.headers || {} }));
+      onPlayStream(s.url, title, httpOpts, subs, reqHeaders);
       return;
     }
     if (s.info_hash || s.is_torrent_info_hash) {
       const configured = debridProviders.find((d) => d.configured);
       if (configured && s.info_hash) {
         try {
-          const magnet = `magnet:?xt=urn:btih:${s.info_hash}`;
-          const resolved = await invoke<{ url?: string; filename?: string }>('debrid_resolve_magnet', {
+          const resolved = await invoke<{ url?: string }>('debrid_resolve_magnet', {
             providerId: configured.id,
-            magnet,
+            magnet: `magnet:?xt=urn:btih:${s.info_hash}`,
             season: selectedVideo?.season ?? null,
             episode: selectedVideo?.episode ?? null,
           });
           if (resolved?.url) {
-            onPlayStream(resolved.url, title, [], []);
+            onPlayStream(resolved.url, title, [], subs, reqHeaders);
             return;
           }
         } catch (e) {
           onNotify(typeof e === 'string' ? e : 'Falha ao resolver via Debrid.', 'err');
+          return;
+        }
+      }
+      if (torrentPolicy?.p2pEnabled && torrentPolicy?.privacyAcknowledged && s.info_hash) {
+        try {
+          const st = await invoke<{ localHttpUrl: string; infoHash: string }>('torrent_start_stream', {
+            request: {
+              infoHash: s.info_hash,
+              fileIdx: s.file_idx ?? null,
+              displayName: title,
+              trackers: [],
+            },
+          });
+          if (st?.localHttpUrl) {
+            onPlayStream(st.localHttpUrl, title, [], subs, {}, { infoHash: st.infoHash });
+            return;
+          }
+        } catch (e) {
+          onNotify(typeof e === 'string' ? e : 'Falha iniciando reprodução P2P.', 'err');
           return;
         }
       }
@@ -188,17 +473,16 @@
     if (!selectedMeta) return;
     const isAnimeType = animeOnly || /anime/i.test(String(selectedMeta.type || '')) || String(selectedMeta.id || '').startsWith('kitsu:');
     const targetType: 'anime' | 'streaming' = isAnimeType ? 'anime' : 'streaming';
-    const repo = activeAddons.find((a) => a.id === selectedAddonId);
-    const idKey = `${targetType}:${repo?.id || 'addon'}:${selectedMeta.id}`;
+    const prov = activeProvider;
+    const idKey = `${targetType}:${prov?.id || 'addon'}:${selectedMeta.id}`;
     await onAddToLibrary({
       stableId: idKey,
       contentType: targetType,
       sourceId: 0,
-      url: `stremio://${repo?.id || 'addon'}/${selectedMeta.type || 'movie'}/${selectedMeta.id}`,
+      url: `stremio://${prov?.id || 'addon'}/${selectedMeta.type || 'movie'}/${selectedMeta.id}`,
       title: selectedMeta.name || selectedMeta.id,
-      author: selectedMeta.director?.[0] || repo?.name || null,
+      author: prov?.name || null,
       coverUrl: selectedMeta.poster || null,
-      originalCoverUrl: selectedMeta.poster || null,
       category: 'Default',
       favorite: true,
       chaptersRead: 0,
@@ -209,15 +493,26 @@
 </script>
 
 <div class="streaming-view" data-testid={animeOnly ? 'anime-addons-strip' : 'streaming-view'}>
-  {#if activeAddons.length === 0}
+  {#if emptyStateKind !== 'ready'}
     {#if !animeOnly}
-      <div class="empty-state" style="padding:40px 16px">
+      <div class="empty-state" style="padding:40px 16px" data-state={emptyStateKind}>
         <div class="empty-icon-ring"><Icon name="streaming" size={32} /></div>
-        <h3>Nenhum addon de Streaming instalado</h3>
-        <p style="max-width:460px">
-          Adicione manifestos Stremio, plugins Nuvio JS ou CloudStream na loja independente <strong>Addons e Plugins</strong>.
-          Nenhum catálogo externo é carregado automaticamente.
-        </p>
+        {#if emptyStateKind === 'repos_only'}
+          <h3>Repositório adicionado, mas nenhum plugin instalado</h3>
+          <p style="max-width:480px">
+            Você já adicionou um repositório CloudStream ou Nuvio JS. Abra-o na aba <strong>Addons e Plugins</strong> e instale os plugins desejados.
+          </p>
+        {:else if emptyStateKind === 'all_disabled'}
+          <h3>Addons instalados estão desativados</h3>
+          <p style="max-width:480px">
+            Reative seus addons ou plugins na loja <strong>Addons e Plugins</strong> para exibir catálogos e streams aqui.
+          </p>
+        {:else}
+          <h3>Nenhum addon de Streaming instalado</h3>
+          <p style="max-width:480px">
+            Adicione manifestos Stremio, plugins Nuvio JS ou CloudStream na loja independente <strong>Addons e Plugins</strong>.
+          </p>
+        {/if}
         <button type="button" class="btn btn-primary" onclick={onOpenAddonsStore}>
           <Icon name="addon" size={16} />
           <span>Abrir Addons e Plugins</span>
@@ -227,72 +522,86 @@
   {:else}
     <div class="surface-card" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <span style="font-weight:700;font-size:0.88rem">{animeOnly ? 'Addons de Anime' : 'Streaming'}</span>
-        {#each activeAddons as addon (addon.id)}
+        <span style="font-weight:700;font-size:0.88rem">Fontes de Streaming</span>
+        {#each activeProviders as prov (prov.id)}
           <button
             type="button"
             class="chip"
-            class:active={selectedAddonId === addon.id}
-            onclick={() => loadAddonManifest(addon.id)}
+            class:active={selectedProviderId === prov.id}
+            onclick={() => selectProvider(prov.id)}
           >
-            {addon.name}
+            {prov.name} <span style="opacity:0.65;font-size:0.7rem">({prov.format})</span>
           </button>
         {/each}
-        {#if !animeOnly}
-          <button type="button" class="btn btn-ghost btn-sm" style="margin-inline-start:auto" onclick={onOpenAddonsStore}>
-            Gerenciar addons
-          </button>
-        {/if}
+        <button type="button" class="btn btn-ghost btn-sm" style="margin-inline-start:auto" onclick={onOpenAddonsStore}>
+          Gerenciar addons
+        </button>
       </div>
 
-      {#if catalogs.length > 0}
+      {#if activeProvider?.format === 'Stremio' && catalogs.length > 0}
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <select
-            class="nox-input"
-            style="width:auto;min-width:180px"
-            bind:value={selectedCatKey}
-            onchange={() => {
-              const repo = activeAddons.find((a) => a.id === selectedAddonId);
-              const [tp, cid] = selectedCatKey.split('::');
-              if (repo && tp && cid) fetchCatalog(repo, tp, cid, searchQuery);
+          <NoxSelect
+            value={selectedCatKey}
+            options={catalogOptions}
+            ariaLabel="Catálogo Stremio"
+            minWidth="190px"
+            onchange={(v) => {
+              selectedCatKey = v;
+              const [tp, cid] = String(v).split('::');
+              if (activeProvider?.url && tp && cid) void fetchStremioCatalog(activeProvider.url, tp, cid, searchQuery, 0, false);
             }}
-          >
-            {#each catalogs as c}
-              <option value="{c.type}::{c.id}">{c.name || c.id} ({c.type})</option>
-            {/each}
-          </select>
+          />
           <input
             type="text"
             class="nox-input"
             style="flex:1;min-width:180px"
-            placeholder="Buscar no catálogo selecionado..."
+            placeholder="Buscar no catálogo..."
             bind:value={searchQuery}
-            onkeydown={(e) => {
-              if (e.key === 'Enter') {
-                const repo = activeAddons.find((a) => a.id === selectedAddonId);
-                const [tp, cid] = selectedCatKey.split('::');
-                if (repo && tp && cid) fetchCatalog(repo, tp, cid, searchQuery);
-              }
-            }}
+            onkeydown={(e) => e.key === 'Enter' && runSearch()}
           />
-          <button
-            type="button"
-            class="btn btn-tonal btn-sm"
-            disabled={loading}
-            onclick={() => {
-              const repo = activeAddons.find((a) => a.id === selectedAddonId);
-              const [tp, cid] = selectedCatKey.split('::');
-              if (repo && tp && cid) fetchCatalog(repo, tp, cid, searchQuery);
-            }}
-          >
-            Buscar
+          <button type="button" class="btn btn-tonal btn-sm" disabled={loading} onclick={runSearch}>Buscar</button>
+        </div>
+      {:else if activeProvider?.format === 'CloudStream'}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input
+            type="text"
+            class="nox-input"
+            style="flex:1;min-width:180px"
+            placeholder="Buscar no plugin CloudStream..."
+            bind:value={searchQuery}
+            onkeydown={(e) => e.key === 'Enter' && runSearch()}
+          />
+          <button type="button" class="btn btn-tonal btn-sm" disabled={loading} onclick={runSearch}>Buscar</button>
+        </div>
+      {:else if activeProvider?.format === 'Nuvio JS'}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input type="text" class="nox-input" style="width:120px" placeholder="TMDB ID" bind:value={nuvioTmdbId} />
+          <NoxSelect
+            value={nuvioMediaType}
+            options={[{ value: 'movie', label: 'Filme' }, { value: 'tv', label: 'Série/Anime' }]}
+            minWidth="120px"
+            onchange={(v) => (nuvioMediaType = v)}
+          />
+          {#if nuvioMediaType === 'tv'}
+            <input type="number" min="1" class="nox-input" style="width:74px" bind:value={nuvioSeason} aria-label="Temporada" />
+            <input type="number" min="1" class="nox-input" style="width:74px" bind:value={nuvioEpisode} aria-label="Episódio" />
+          {/if}
+          <button type="button" class="btn btn-primary btn-sm" disabled={loadingStreams} onclick={runSearch}>
+            {loadingStreams ? 'Extraindo...' : 'Buscar streams'}
           </button>
         </div>
       {/if}
     </div>
 
+    {#if loadError}
+      <div class="surface-card" style="padding:14px 16px;border-color:rgba(239,68,68,0.45);display:flex;justify-content:space-between;align-items:center;gap:12px">
+        <div style="font-size:0.86rem;color:#fca5a5">{loadError}</div>
+        <button type="button" class="btn btn-tonal btn-sm" onclick={runSearch}>Tentar novamente</button>
+      </div>
+    {/if}
+
     {#if loading}
-      <div style="padding:20px;text-align:center;color:var(--text-dim);font-size:0.88rem">Carregando...</div>
+      <div style="padding:24px;text-align:center;color:var(--text-dim);font-size:0.88rem">Carregando catálogo...</div>
     {:else if selectedMeta}
       <div class="surface-card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
         <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
@@ -307,11 +616,6 @@
                 <button type="button" class="btn btn-ghost btn-sm" onclick={() => { selectedMeta = null; streams = []; }}>Voltar</button>
               </div>
             </div>
-            {#if selectedMeta.year || selectedMeta.type}
-              <div style="font-size:0.78rem;color:var(--text-dim)">
-                {selectedMeta.type || ''}{selectedMeta.year ? ` · ${selectedMeta.year}` : ''}
-              </div>
-            {/if}
             {#if selectedMeta.description}
               <p style="margin:0;font-size:0.86rem;color:var(--text-muted);line-height:1.45">{selectedMeta.description}</p>
             {/if}
@@ -337,50 +641,65 @@
 
         <div style="font-weight:650;font-size:0.88rem">Seletor de fontes</div>
         {#if loadingStreams}
-          <div style="font-size:0.84rem;color:var(--text-dim)">Buscando fontes...</div>
+          <div style="font-size:0.84rem;color:var(--text-dim)">Buscando streams...</div>
         {:else if streams.length === 0}
-          <div style="font-size:0.84rem;color:var(--text-dim)">Nenhuma fonte retornada pelo addon para este título.</div>
+          <div style="font-size:0.84rem;color:var(--text-dim)">Nenhum stream retornado para este título.</div>
         {:else}
           <div style="display:flex;flex-direction:column;gap:6px">
             {#each streams as s, i (i)}
-              <button
-                type="button"
-                class="surface-card"
-                style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:start;cursor:pointer"
-                onclick={() => playStreamEntry(s)}
-              >
-                <div style="min-width:0;flex:1">
+              {@const downloadable = isStreamDownloadable(s)}
+              {@const dlItem = downloadable ? downloadStore.getForItem('streaming', activeProvider?.id || 'streaming', selectedMeta?.name || 'Streaming', selectedVideo?.title || s.name || s.title || 'Vídeo', s.url) : null}
+              <div class="surface-card" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+                <button
+                  type="button"
+                  style="all:unset;min-width:0;flex:1;cursor:pointer;display:flex;flex-direction:column;gap:2px"
+                  onclick={() => playStreamEntry(s)}
+                >
                   <div style="font-weight:650;font-size:0.88rem">{s.name || 'Fonte'}</div>
                   {#if s.title}
                     <div style="font-size:0.78rem;color:var(--text-muted);white-space:pre-wrap;word-break:break-word">{s.title}</div>
                   {/if}
-                  {#if s.filename || s.video_size || s.info_hash}
+                  {#if s.filename || s.video_size || s.info_hash || s.subtitles?.length}
                     <div style="font-size:0.72rem;color:var(--text-dim);margin-top:2px">
                       {[
-                        s.filename ? s.filename : null,
+                        s.filename || null,
                         s.video_size ? `${(s.video_size / (1024 * 1024 * 1024)).toFixed(2)} GB` : null,
+                        s.subtitles?.length ? `${s.subtitles.length} legenda(s)` : null,
                         s.info_hash ? 'Magnet/P2P' : null,
                       ].filter(Boolean).join(' · ')}
                     </div>
                   {/if}
-                </div>
-                <Icon name="play" size={18} />
-              </button>
+                </button>
+                {#if downloadable}
+                  <ChapterDownloadButton
+                    state={dlItem}
+                    label="Baixar stream"
+                    onStart={() => void enqueueStreamDownload(s)}
+                    onPause={() => dlItem && void downloadStore.pause(dlItem.id)}
+                    onResume={() => dlItem && void downloadStore.resume(dlItem.id)}
+                    onCancel={() => dlItem && void downloadStore.cancel(dlItem.id)}
+                    onRetry={() => dlItem && void downloadStore.retry(dlItem.id)}
+                  />
+                {/if}
+                <button type="button" class="icon-btn" aria-label="Reproduzir" onclick={() => playStreamEntry(s)}>
+                  <Icon name="play" size={18} />
+                </button>
+              </div>
             {/each}
           </div>
         {/if}
       </div>
     {:else if items.length > 0}
       <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">
-        {#each items as it (it.id)}
+        {#each items as it (it.id || it.url)}
           <button
             type="button"
             class="surface-card"
             style="padding:8px;display:flex;flex-direction:column;gap:6px;text-align:start;cursor:pointer"
             onclick={() => openItem(it)}
           >
-            {#if it.poster}
-              <img src={it.poster} alt={it.name} loading="lazy" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px" />
+            {#if it.poster || it.posterUrl}
+              <img src={it.poster || it.posterUrl} alt={it.name} loading="lazy" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px" />
             {:else}
               <div style="width:100%;aspect-ratio:2/3;border-radius:8px;background:rgba(139,92,246,0.1);display:flex;align-items:center;justify-content:center">
                 <Icon name="streaming" size={26} />
@@ -389,6 +708,21 @@
             <div style="font-size:0.82rem;font-weight:600;line-height:1.25">{it.name}</div>
           </button>
         {/each}
+      </div>
+      {#if catalogHasMore && activeProvider?.format === 'Stremio' && activeProvider.url}
+        <div style="text-align:center;margin-top:8px">
+          <button type="button" class="btn btn-tonal btn-sm" onclick={() => {
+            const [tp, cid] = selectedCatKey.split('::');
+            if (activeProvider?.url && tp && cid) void fetchStremioCatalog(activeProvider.url, tp, cid, searchQuery, catalogSkip + 20, true);
+          }}>
+            Carregar mais
+          </button>
+        </div>
+      {/if}
+    {:else if !loadError}
+      <div class="empty-state" style="padding:28px 16px">
+        <h3>Nenhum resultado</h3>
+        <p>Tente outro termo de pesquisa ou selecione outro catálogo.</p>
       </div>
     {/if}
   {/if}

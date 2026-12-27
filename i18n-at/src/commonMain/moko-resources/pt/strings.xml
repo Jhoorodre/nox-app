@@ -2,7 +2,7 @@
 <resources>
     <string name="pref_category_translations">Traduções</string>
     <string name="pref_translation_summary">Tradução Automática (Mangás e Novels)</string>
-    <string name="manga_translate">Traduzir</string>
+    <string name="manga_translate">Baixar traduções</string>
     <string name="error_mlkit_language_unsupported">O ML Kit não oferece suporte a este idioma</string>
     <string name="error_paddle_ocr_english_only">O PaddleOCR desta versão de teste reconhece apenas textos em inglês</string>
     <string name="pref_show_translations">Mostrar traduções</string>

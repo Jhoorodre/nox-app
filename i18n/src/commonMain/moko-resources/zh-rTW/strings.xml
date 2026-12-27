@@ -1875,7 +1875,7 @@
     <string name="pref_performance_device_entry">偵測到的裝置等級：入門級 / 低記憶體（已啟用保守預設值）</string>
     <string name="pref_performance_device_standard">偵測到的裝置等級：中階以上</string>
     <string name="onboarding_performance_title">效能與動畫</string>
-    <string name="label_showcase">個人檔案／展示櫃</string>
+    <string name="label_showcase">個人檔案</string>
     <string name="nox_track_activity_name">Project Nox • 追蹤器登入</string>
     <string name="feed_load_more">載入更多圖源 (%1$d/%2$d)</string>
     <string name="feed_failed_sources">%1$d 個圖源失敗或逾時</string>

@@ -597,7 +597,6 @@ object NovelDownloadManager {
         if (file.exists()) {
             file.delete()
         }
-        NovelTranslator.clearCached(chapterId)
         _downloadedChapters.update { it - chapterId }
     }
 

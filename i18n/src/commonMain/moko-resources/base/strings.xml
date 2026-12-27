@@ -1501,7 +1501,7 @@
     <string name="pref_custom_gif_selected">Custom GIF active</string>
     <string name="pref_custom_gif_clear">Remove custom GIF</string>
     <string name="pref_custom_gif_invalid">Invalid or oversized GIF (max 16 MB)</string>
-    <string name="label_showcase">Profile / Showcase</string>
+    <string name="label_showcase">Profile</string>
     <string name="showcase_summary">Personalize profile, XP, achievements and export PNG</string>
     <string name="showcase_default_name">Nox Reader</string>
     <string name="showcase_default_bio">Exploring mangas, animes and novels on Project Nox.</string>

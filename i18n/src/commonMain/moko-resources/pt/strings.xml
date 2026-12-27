@@ -1974,7 +1974,7 @@
     <string name="pref_performance_device_entry">Nível de dispositivo detetado: Básico / pouca RAM (predefinições conservadoras ativas)</string>
     <string name="pref_performance_device_standard">Nível de dispositivo detetado: Gama média ou superior</string>
     <string name="onboarding_performance_title">Desempenho e animações</string>
-    <string name="label_showcase">Perfil / Vitrine</string>
+    <string name="label_showcase">Perfil</string>
     <string name="pref_solverr_enabled">Contorno externo do Cloudflare</string>
     <string name="pref_solverr_enabled_summary">Usa Solverr, Byparr ou FlareSolverr quando a WebView não conseguir resolver o desafio</string>
     <string name="pref_solverr_url">URL do Solverr</string>

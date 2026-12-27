@@ -45,6 +45,10 @@ const MPV_RENDER_PARAM_SW_POINTER: c_int = 20;
 struct MpvOpenGlInitParams {
     get_proc_address: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void>,
     get_proc_address_ctx: *mut c_void,
+    /// Mandatory 3rd C field in `<mpv/render_gl.h>` (`const char *extra_exts`, offset 0x10).
+    /// Omitting it caused `libmpv.so.2` to read adjacent stack bytes as a pointer and SIGSEGV
+    /// inside `strlen`/`ta_strdup` during `mpv_render_context_create()` (R9 Adendo 01 PID 2852413).
+    extra_exts: *const c_char,
 }
 
 #[repr(C)]
@@ -137,6 +141,8 @@ pub struct EmbeddedPlayerStatus {
     pub sub_secondary_delay: f64,
     pub last_screenshot_path: Option<String>,
     pub error: Option<String>,
+    pub t_loadfile_ms: u64,
+    pub t_first_frame_ms: u64,
 }
 
 impl Default for EmbeddedPlayerStatus {
@@ -178,6 +184,8 @@ impl Default for EmbeddedPlayerStatus {
             sub_secondary_delay: 0.0,
             last_screenshot_path: None,
             error: None,
+            t_loadfile_ms: 0,
+            t_first_frame_ms: 0,
         }
     }
 }
@@ -933,6 +941,10 @@ pub struct EmbeddedMpvController {
     shaders_dir: Arc<Mutex<Option<PathBuf>>>,
     notes: Arc<Mutex<Vec<String>>>,
     last_screenshot_path: Arc<Mutex<Option<String>>>,
+    load_started_at: Arc<Mutex<Option<std::time::Instant>>>,
+    t_loadfile_ms: Arc<AtomicU64>,
+    t_first_frame_ms: Arc<AtomicU64>,
+    last_prefs_hash: Arc<Mutex<u64>>,
     pub backend_path: Option<String>,
 }
 
@@ -962,6 +974,10 @@ impl EmbeddedMpvController {
             shaders_dir: Arc::new(Mutex::new(None)),
             notes: Arc::new(Mutex::new(Vec::new())),
             last_screenshot_path: Arc::new(Mutex::new(None)),
+            load_started_at: Arc::new(Mutex::new(None)),
+            t_loadfile_ms: Arc::new(AtomicU64::new(0)),
+            t_first_frame_ms: Arc::new(AtomicU64::new(0)),
+            last_prefs_hash: Arc::new(Mutex::new(0)),
             backend_path: found,
         }
     }
@@ -1078,7 +1094,35 @@ impl EmbeddedMpvController {
         if g.seq == last_seq || g.width == 0 || g.height == 0 || g.rgba.is_empty() {
             return None;
         }
+        if self.t_first_frame_ms.load(Ordering::Relaxed) == 0 {
+            if let Ok(ls) = self.load_started_at.lock() {
+                if let Some(st) = *ls {
+                    let _ = self.t_first_frame_ms.compare_exchange(
+                        0,
+                        st.elapsed().as_millis() as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                }
+            }
+        }
         Some((g.seq, g.width, g.height, g.rgba.clone()))
+    }
+
+    pub fn apply_preferences_if_changed(&self, prefs: &HashMap<String, String>) {
+        use std::hash::{Hash, Hasher};
+        let mut pairs: Vec<(&String, &String)> = prefs.iter().filter(|(k, _)| k.starts_with("player.")).collect();
+        pairs.sort_by_key(|(k, _)| *k);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        pairs.hash(&mut hasher);
+        let h = hasher.finish();
+        if let Ok(mut last) = self.last_prefs_hash.lock() {
+            if *last == h && h != 0 {
+                return;
+            }
+            *last = h;
+        }
+        self.apply_preferences(prefs);
     }
 
     pub fn current_frame_seq(&self) -> u64 {
@@ -1175,8 +1219,11 @@ impl EmbeddedMpvController {
             set_opt("demuxer-max-bytes", "64MiB");
             set_opt("network-timeout", "10");
             set_opt("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2");
-            set_opt("cache-pause-initial", "yes");
-            set_opt("cache-pause-wait", "0.5");
+            // Fast first-frame startup (AD3-02): do not block initial decode waiting for large prebuffer.
+            set_opt("cache-pause-initial", "no");
+            set_opt("cache-pause-wait", "0.25");
+            set_opt("demuxer-lavf-probesize", "1048576");
+            set_opt("demuxer-lavf-analyzeduration", "1.5");
 
             let rc = fn_init(ctx);
             if rc < 0 {
@@ -1226,6 +1273,7 @@ impl EmbeddedMpvController {
                             let mut gl_init = MpvOpenGlInitParams {
                                 get_proc_address: Some(egl_get_proc_cb),
                                 get_proc_address_ctx: gl.init_params_ctx(),
+                                extra_exts: std::ptr::null(),
                             };
                             let mut params = [
                                 MpvRenderParam {
@@ -1839,6 +1887,12 @@ impl EmbeddedMpvController {
         headers: &HashMap<String, String>,
     ) -> Result<EmbeddedPlayerStatus, String> {
         self.ensure_initialized()?;
+        let t_start = std::time::Instant::now();
+        if let Ok(mut ls) = self.load_started_at.lock() {
+            *ls = Some(t_start);
+        }
+        self.t_first_frame_ms.store(0, Ordering::Relaxed);
+        self.t_loadfile_ms.store(0, Ordering::Relaxed);
         {
             let mut guard = self.runtime.lock().map_err(|_| "MPV lock poisoned")?;
             let rt = guard.as_mut().unwrap();
@@ -1879,6 +1933,7 @@ impl EmbeddedMpvController {
                 if rc < 0 {
                     return Err(format!("mpv loadfile falhou (code {rc})"));
                 }
+                self.t_loadfile_ms.store(t_start.elapsed().as_millis() as u64, Ordering::Relaxed);
                 for sub in subtitle_paths {
                     if !sub.trim().is_empty() {
                         if let Ok(cs) = CString::new(sub.trim()) {
@@ -2198,6 +2253,8 @@ impl EmbeddedMpvController {
                 sub_secondary_delay: get_f64("secondary-sub-delay"),
                 last_screenshot_path: last_shot,
                 error: None,
+                t_loadfile_ms: self.t_loadfile_ms.load(Ordering::Relaxed),
+                t_first_frame_ms: self.t_first_frame_ms.load(Ordering::Relaxed),
             }
         }
     }
@@ -2348,8 +2405,39 @@ mod tests {
         assert_eq!(resolve_aspect_props("16:9"), ("16:9", "0.0", "yes"));
         assert_eq!(resolve_aspect_props("fit"), ("-1", "0.0", "yes"));
         let def = EmbeddedPlayerStatus::default();
+        assert!(!def.playing);
         assert_eq!(def.active_chapter, -1);
         assert!(def.chapters.is_empty());
         assert_eq!(def.brightness, 0);
+    }
+
+    #[test]
+    fn mpv_c_abi_struct_layouts_match_libmpv_headers() {
+        let ptr_sz = std::mem::size_of::<*const c_void>();
+        assert_eq!(
+            std::mem::size_of::<MpvOpenGlInitParams>(),
+            3 * ptr_sz,
+            "MpvOpenGlInitParams must include extra_exts (3 pointers = 24B on x86_64)"
+        );
+        assert_eq!(
+            std::mem::offset_of!(MpvOpenGlInitParams, get_proc_address),
+            0
+        );
+        assert_eq!(
+            std::mem::offset_of!(MpvOpenGlInitParams, get_proc_address_ctx),
+            ptr_sz
+        );
+        assert_eq!(
+            std::mem::offset_of!(MpvOpenGlInitParams, extra_exts),
+            2 * ptr_sz
+        );
+        assert_eq!(
+            std::mem::size_of::<MpvOpenGlFbo>(),
+            4 * std::mem::size_of::<c_int>()
+        );
+        assert_eq!(
+            std::mem::size_of::<MpvRenderParam>(),
+            2 * std::mem::size_of::<usize>()
+        );
     }
 }

@@ -1544,14 +1544,20 @@ private fun SharedMangaBottomActionMenu(
         onTranslateClicked = {
             selected
                 .filter {
-                    it.downloadState == Download.State.DOWNLOADED &&
-                        it.translationState == Translation.State.NOT_TRANSLATED
+                    if (novel) {
+                        !eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.hasCached(it.chapter.id)
+                    } else {
+                        it.translationState != Translation.State.TRANSLATED
+                    }
                 }
                 .forEach { onTranslationChapter?.invoke(it, ChapterTranslationAction.START) }
         }.takeIf {
             onTranslationChapter != null && selected.fastAny {
-                it.downloadState == Download.State.DOWNLOADED &&
-                    it.translationState == Translation.State.NOT_TRANSLATED
+                if (novel) {
+                    !eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator.hasCached(it.chapter.id)
+                } else {
+                    it.translationState != Translation.State.TRANSLATED
+                }
             }
         },
         onExportTranslatedCbzClicked = {

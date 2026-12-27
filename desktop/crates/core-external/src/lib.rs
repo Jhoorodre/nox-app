@@ -195,7 +195,11 @@ pub struct StremioManifestSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StremioStream {
+    #[serde(default)]
+    pub name: String,
     pub title: String,
+    #[serde(default)]
+    pub description: String,
     pub url: String,
     pub headers: HashMap<String, String>,
     #[serde(default)]
@@ -208,8 +212,114 @@ pub struct StremioStream {
     pub video_size: Option<u64>,
     #[serde(default)]
     pub binge_group: Option<String>,
+    #[serde(default)]
+    pub yt_id: Option<String>,
+    #[serde(default)]
+    pub external_url: Option<String>,
+    #[serde(default)]
+    pub subtitles: Vec<StremioSubtitle>,
     pub is_torrent_info_hash: bool,
     pub unsupported_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalRepoPluginEntry {
+    pub id: String,
+    pub repo_id: String,
+    pub format: String,
+    pub internal_name: String,
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    #[serde(default)]
+    pub icon_url: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub tv_types: Vec<String>,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub file_hash: String,
+    #[serde(default)]
+    pub file_size: u64,
+    #[serde(default)]
+    pub status: i64,
+    #[serde(default)]
+    pub is_nsfw: bool,
+    pub source_id: i64,
+}
+
+/// Normalizes plugin `fileHash` values (such as `lietrepo`'s `"sha256-<64-hex>"`) to bare lowercase hex.
+pub fn normalize_sha256_hex(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    trimmed
+        .strip_prefix("sha256-")
+        .or_else(|| trimmed.strip_prefix("sha256:"))
+        .unwrap_or(&trimmed)
+        .trim()
+        .to_string()
+}
+
+pub fn encode_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':');
+        if safe {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn base64_encode_bytes(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut i = 0;
+    while i < data.len() {
+        let b0 = data[i] as u32;
+        let b1 = if i + 1 < data.len() { data[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < data.len() { data[i + 2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if i + 1 < data.len() { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if i + 2 < data.len() { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+        i += 3;
+    }
+    out
+}
+
+/// Checks whether a Stremio addon manifest advertises support for `(resource, content_type, id)`.
+pub fn is_resource_supported(
+    manifest: &StremioManifestSummary,
+    resource: &str,
+    content_type: &str,
+    id: Option<&str>,
+) -> bool {
+    let spec = manifest.resources.iter().find(|r| r.name.eq_ignore_ascii_case(resource));
+    let Some(r) = spec else {
+        return false;
+    };
+    let types = if r.types.is_empty() { &manifest.types } else { &r.types };
+    if !types.is_empty() && !types.iter().any(|t| t.eq_ignore_ascii_case(content_type)) {
+        return false;
+    }
+    if let Some(item_id) = id.filter(|s| !s.is_empty()) {
+        let prefixes = if r.id_prefixes.is_empty() { &manifest.id_prefixes } else { &r.id_prefixes };
+        if !prefixes.is_empty() && !prefixes.iter().any(|p| item_id.starts_with(p)) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Canonicalize Stremio addon manifest URL for deduplication (lowercase scheme/host,
@@ -466,6 +576,237 @@ pub async fn fetch_and_detect_repo(raw_url: &str) -> Result<(String, ExternalRep
     Ok((safe, fmt, body))
 }
 
+fn parse_cloudstream_plugins_json(
+    repo_id: &str,
+    repo_url: &str,
+    body: &str,
+) -> Result<Vec<ExternalRepoPluginEntry>, ExternalError> {
+    let v: serde_json::Value = serde_json::from_str(body)?;
+    let Some(arr) = v.as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for el in arr {
+        let Some(obj) = el.as_object() else { continue };
+        let internal_name = obj.get("internalName").and_then(|x| x.as_str()).unwrap_or("").trim();
+        let raw_url = obj.get("url").and_then(|x| x.as_str()).unwrap_or("").trim();
+        if internal_name.is_empty() || raw_url.is_empty() {
+            continue;
+        }
+        let Ok(safe_url) = validate_external_url(raw_url) else { continue };
+        let name = obj.get("name").and_then(|x| x.as_str()).unwrap_or(internal_name).trim().to_string();
+        let version = obj.get("version").map(|x| {
+            x.as_i64().map(|n| n.to_string()).or_else(|| x.as_str().map(str::to_string)).unwrap_or_else(|| "1".into())
+        }).unwrap_or_else(|| "1".into());
+        let icon_url = obj.get("iconUrl").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        let description = obj.get("description").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        let language = obj.get("language").and_then(|x| x.as_str()).unwrap_or("en").trim().to_string();
+        let tv_types: Vec<String> = obj.get("tvTypes")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        let authors: Vec<String> = obj.get("authors")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        let file_hash = obj.get("fileHash").and_then(|x| x.as_str()).map(normalize_sha256_hex).unwrap_or_default();
+        let file_size = obj.get("fileSize").and_then(|x| x.as_u64()).unwrap_or(0);
+        let status = obj.get("status").and_then(|x| x.as_i64()).unwrap_or(1);
+        let is_nsfw = tv_types.iter().any(|t| t.eq_ignore_ascii_case("nsfw"));
+        let source_id = compute_external_source_id(
+            ExternalRepoFormat::Cloudstream,
+            &format!("{}:{}", repo_url.to_lowercase(), internal_name),
+        );
+        out.push(ExternalRepoPluginEntry {
+            id: format!("cs3:{repo_id}:{}", internal_name.to_lowercase()),
+            repo_id: repo_id.to_string(),
+            format: "CloudStream".into(),
+            internal_name: internal_name.to_string(),
+            name,
+            version,
+            url: safe_url,
+            icon_url,
+            description,
+            language,
+            tv_types,
+            authors,
+            file_hash,
+            file_size,
+            status,
+            is_nsfw,
+            source_id,
+        });
+    }
+    Ok(out)
+}
+
+/// Fetches a CloudStream `repo.json` (following `pluginLists[]`) OR a direct `plugins.json` array.
+pub async fn fetch_cloudstream_repo_plugins(
+    repo_id: &str,
+    repo_url: &str,
+    prefetched_body: Option<&str>,
+) -> Result<(String, Vec<ExternalRepoPluginEntry>), ExternalError> {
+    let safe_url = validate_external_url(repo_url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+    let body = match prefetched_body {
+        Some(b) => b.to_string(),
+        None => {
+            let bytes = client.get(&safe_url).send().await?.error_for_status()?.bytes().await?;
+            if bytes.len() > MAX_MANIFEST_BYTES {
+                return Err(ExternalError::Policy("CloudStream repo exceeds 10 MiB limit".into()));
+            }
+            if is_html_or_xml(&bytes) {
+                return Err(ExternalError::Policy("Received HTML/XML instead of CloudStream JSON".into()));
+            }
+            String::from_utf8_lossy(&bytes).to_string()
+        }
+    };
+    let trimmed = body.trim_start();
+    if trimmed.starts_with('[') {
+        let plugins = parse_cloudstream_plugins_json(repo_id, &safe_url, trimmed)?;
+        return Ok(("CloudStream Plugins".into(), plugins));
+    }
+    let obj: serde_json::Value = serde_json::from_str(trimmed)?;
+    let repo_name = obj.get("name").and_then(|x| x.as_str()).unwrap_or("CloudStream Repo").trim().to_string();
+    let lists: Vec<String> = obj.get("pluginLists")
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|i| i.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)).collect())
+        .unwrap_or_default();
+    let mut plugins = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for list_url in lists.into_iter().take(20) {
+        let Ok(safe_list) = validate_external_url(&list_url) else { continue };
+        let Ok(resp) = client.get(&safe_list).send().await else { continue };
+        if !resp.status().is_success() { continue; }
+        let Ok(bytes) = resp.bytes().await else { continue };
+        if bytes.len() > MAX_MANIFEST_BYTES || is_html_or_xml(&bytes) { continue; }
+        let list_body = String::from_utf8_lossy(&bytes);
+        if let Ok(entries) = parse_cloudstream_plugins_json(repo_id, &safe_url, &list_body) {
+            for e in entries {
+                if seen_ids.insert(e.id.clone()) {
+                    plugins.push(e);
+                }
+            }
+        }
+    }
+    Ok((repo_name, plugins))
+}
+
+fn resolve_repo_relative_url(repo_url: &str, raw_script: &str) -> Result<String, ExternalError> {
+    let trimmed = raw_script.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return validate_external_url(trimmed);
+    }
+    let base = repo_url.rsplit_once('/').map(|(b, _)| b).unwrap_or(repo_url);
+    validate_external_url(&format!("{base}/{}", trimmed.trim_start_matches('/')))
+}
+
+pub fn parse_nuvio_repo_plugins_json(
+    repo_id: &str,
+    repo_url: &str,
+    body: &str,
+) -> Result<(String, Vec<ExternalRepoPluginEntry>), ExternalError> {
+    let v: serde_json::Value = serde_json::from_str(body)?;
+    let (repo_name, arr_opt) = if let Some(obj) = v.as_object() {
+        let name = obj.get("name").and_then(|x| x.as_str()).unwrap_or("Nuvio JS Repo").trim().to_string();
+        let arr = obj.get("providers")
+            .or_else(|| obj.get("scrapers"))
+            .or_else(|| obj.get("plugins"))
+            .and_then(|x| x.as_array());
+        (name, arr)
+    } else {
+        ("Nuvio JS Repo".into(), v.as_array())
+    };
+    let mut plugins = Vec::new();
+    if let Some(arr) = arr_opt {
+        for el in arr {
+            let Some(obj) = el.as_object() else { continue };
+            let internal = obj.get("id")
+                .or_else(|| obj.get("internalName"))
+                .or_else(|| obj.get("name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim();
+            let raw_script = obj.get("scriptUrl")
+                .or_else(|| obj.get("url"))
+                .or_else(|| obj.get("filename"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim();
+            if internal.is_empty() || raw_script.is_empty() { continue; }
+            let Ok(safe_script) = resolve_repo_relative_url(repo_url, raw_script) else { continue };
+            let name = obj.get("name").and_then(|x| x.as_str()).unwrap_or(internal).trim().to_string();
+            let version = obj.get("version").and_then(|x| x.as_str()).unwrap_or("1.0.0").trim().to_string();
+            let language = obj.get("lang").or_else(|| obj.get("language")).and_then(|x| x.as_str()).unwrap_or("en").trim().to_string();
+            let description = obj.get("description").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let icon_url = obj.get("logo").or_else(|| obj.get("iconUrl")).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let tv_types: Vec<String> = obj.get("supportedTypes")
+                .or_else(|| obj.get("types"))
+                .and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let authors: Vec<String> = obj.get("author")
+                .and_then(|x| x.as_str())
+                .map(|s| vec![s.to_string()])
+                .or_else(|| obj.get("authors").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect()))
+                .unwrap_or_default();
+            let file_hash = obj.get("fileHash").or_else(|| obj.get("sha256")).and_then(|x| x.as_str()).map(normalize_sha256_hex).unwrap_or_default();
+            let is_nsfw = obj.get("nsfw").or_else(|| obj.get("isNsfw")).and_then(|x| x.as_bool()).unwrap_or(false);
+            let source_id = compute_external_source_id(
+                ExternalRepoFormat::NuvioJs,
+                &format!("{}:{}", repo_url.to_lowercase(), internal),
+            );
+            plugins.push(ExternalRepoPluginEntry {
+                id: format!("nuvio:{repo_id}:{}", internal.to_lowercase()),
+                repo_id: repo_id.to_string(),
+                format: "Nuvio JS".into(),
+                internal_name: internal.to_string(),
+                name,
+                version,
+                url: safe_script,
+                icon_url,
+                description,
+                language,
+                tv_types,
+                authors,
+                file_hash,
+                file_size: 0,
+                status: 1,
+                is_nsfw,
+                source_id,
+            });
+        }
+    }
+    Ok((repo_name, plugins))
+}
+
+pub async fn fetch_nuvio_repo_plugins(
+    repo_id: &str,
+    repo_url: &str,
+    prefetched_body: Option<&str>,
+) -> Result<(String, Vec<ExternalRepoPluginEntry>), ExternalError> {
+    let safe_url = validate_external_url(repo_url)?;
+    let body = match prefetched_body {
+        Some(b) => b.to_string(),
+        None => {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()?;
+            let bytes = client.get(&safe_url).send().await?.error_for_status()?.bytes().await?;
+            if bytes.len() > MAX_MANIFEST_BYTES {
+                return Err(ExternalError::Policy("Nuvio repo exceeds 10 MiB limit".into()));
+            }
+            if is_html_or_xml(&bytes) {
+                return Err(ExternalError::Policy("Received HTML/XML instead of Nuvio JSON".into()));
+            }
+            String::from_utf8_lossy(&bytes).to_string()
+        }
+    };
+    parse_nuvio_repo_plugins_json(repo_id, &safe_url, &body)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StremioMetaPreview {
     pub id: String,
@@ -515,14 +856,25 @@ pub async fn fetch_stremio_catalog(
     content_type: &str,
     catalog_id: &str,
     search_query: Option<&str>,
+    skip: Option<u32>,
 ) -> Result<Vec<StremioMetaPreview>, ExternalError> {
     let base = manifest_base_url(manifest_url)?;
-    let url = match search_query.filter(|s| !s.trim().is_empty()) {
-        Some(q) => format!(
-            "{base}/catalog/{content_type}/{catalog_id}/search={}.json",
+    let mut extras = Vec::new();
+    if let Some(q) = search_query.filter(|s| !s.trim().is_empty()) {
+        extras.push(format!(
+            "search={}",
             url::form_urlencoded::byte_serialize(q.trim().as_bytes()).collect::<String>()
-        ),
-        None => format!("{base}/catalog/{content_type}/{catalog_id}.json"),
+        ));
+    }
+    if let Some(sk) = skip.filter(|n| *n > 0) {
+        extras.push(format!("skip={sk}"));
+    }
+    let ctype = encode_path_segment(content_type);
+    let cid = encode_path_segment(catalog_id);
+    let url = if extras.is_empty() {
+        format!("{base}/catalog/{ctype}/{cid}.json")
+    } else {
+        format!("{base}/catalog/{ctype}/{cid}/{}.json", extras.join("&"))
     };
     let safe = validate_external_url(&url)?;
     let client = reqwest::Client::builder()
@@ -559,7 +911,11 @@ pub async fn fetch_stremio_meta(
     item_id: &str,
 ) -> Result<StremioMetaDetail, ExternalError> {
     let base = manifest_base_url(manifest_url)?;
-    let url = format!("{base}/meta/{content_type}/{item_id}.json");
+    let url = format!(
+        "{base}/meta/{}/{}.json",
+        encode_path_segment(content_type),
+        encode_path_segment(item_id)
+    );
     let safe = validate_external_url(&url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -598,7 +954,11 @@ pub async fn fetch_stremio_streams(
     video_id: &str,
 ) -> Result<Vec<StremioStream>, ExternalError> {
     let base = manifest_base_url(manifest_url)?;
-    let url = format!("{base}/stream/{content_type}/{video_id}.json");
+    let url = format!(
+        "{base}/stream/{}/{}.json",
+        encode_path_segment(content_type),
+        encode_path_segment(video_id)
+    );
     let safe = validate_external_url(&url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -612,6 +972,8 @@ pub async fn fetch_stremio_streams(
                 .map(|s| {
                     let info_hash = s.get("infoHash").and_then(|x| x.as_str()).unwrap_or("");
                     let raw_url = s.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let yt_id = s.get("ytId").and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(str::to_string);
+                    let external_url = s.get("externalUrl").and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(str::to_string);
                     let is_torrent = !info_hash.is_empty() && raw_url.is_empty();
                     let mut headers = HashMap::new();
                     if let Some(hobj) = s
@@ -624,14 +986,39 @@ pub async fn fetch_stremio_streams(
                             }
                         }
                     }
+                    let subtitles = s.get("subtitles")
+                        .and_then(|x| x.as_array())
+                        .map(|sa| {
+                            sa.iter().filter_map(|sub| {
+                                Some(StremioSubtitle {
+                                    id: sub.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                    url: sub.get("url")?.as_str()?.to_string(),
+                                    lang: sub.get("lang").and_then(|x| x.as_str()).unwrap_or("und").to_string(),
+                                })
+                            }).collect()
+                        })
+                        .unwrap_or_default();
+                    let name = s.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let description = s.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let title = s.get("title")
+                        .or_else(|| s.get("description"))
+                        .or_else(|| s.get("name"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Stream")
+                        .to_string();
+                    let unsupported_reason = if is_torrent {
+                        Some("Fonte P2P/infoHash requer ativação opcional de BitTorrent ou serviço Debrid configurado.".into())
+                    } else if raw_url.is_empty() && yt_id.is_some() {
+                        Some("Stream YouTube requer abertura externa ou extrator dedicado.".into())
+                    } else if raw_url.is_empty() && external_url.is_some() {
+                        Some("Stream aponta apenas para URL externa.".into())
+                    } else {
+                        None
+                    };
                     StremioStream {
-                        title: s
-                            .get("title")
-                            .or_else(|| s.get("description"))
-                            .or_else(|| s.get("name"))
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("Stream")
-                            .to_string(),
+                        name,
+                        title,
+                        description,
                         url: raw_url,
                         headers,
                         info_hash: if info_hash.is_empty() { None } else { Some(info_hash.to_string()) },
@@ -639,12 +1026,11 @@ pub async fn fetch_stremio_streams(
                         filename: s.pointer("/behaviorHints/filename").and_then(|x| x.as_str()).map(str::to_string),
                         video_size: s.pointer("/behaviorHints/videoSize").and_then(|x| x.as_u64()),
                         binge_group: s.pointer("/behaviorHints/bingeGroup").and_then(|x| x.as_str()).map(str::to_string),
+                        yt_id,
+                        external_url,
+                        subtitles,
                         is_torrent_info_hash: is_torrent,
-                        unsupported_reason: if is_torrent {
-                            Some("Fonte P2P/infoHash requer ativação opcional de BitTorrent ou serviço Debrid configurado.".into())
-                        } else {
-                            None
-                        },
+                        unsupported_reason,
                     }
                 })
                 .collect()
@@ -659,7 +1045,11 @@ pub async fn fetch_stremio_subtitles(
     video_id: &str,
 ) -> Result<Vec<StremioSubtitle>, ExternalError> {
     let base = manifest_base_url(manifest_url)?;
-    let url = format!("{base}/subtitles/{content_type}/{video_id}.json");
+    let url = format!(
+        "{base}/subtitles/{}/{}.json",
+        encode_path_segment(content_type),
+        encode_path_segment(video_id)
+    );
     let safe = validate_external_url(&url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -707,16 +1097,12 @@ pub fn is_ip_ssrf_blocked(ip: std::net::IpAddr) -> bool {
     }
 }
 
-pub fn ssrf_guarded_fetch_text(
-    raw_url: &str,
-    headers_json: Option<&str>,
-    allow_loopback_for_test: bool,
-) -> Result<String, ExternalError> {
+fn check_ssrf_url(raw_url: &str, allow_loopback_for_test: bool) -> Result<Url, ExternalError> {
     let parsed = Url::parse(raw_url.trim()).map_err(|e| ExternalError::InvalidUrl(e.to_string()))?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     if scheme != "https" && !(scheme == "http" && allow_loopback_for_test) {
         return Err(ExternalError::Policy(
-            "fetchText permits HTTPS only (HTTP blocked outside loopback test)".into(),
+            "fetch permits HTTPS only (HTTP blocked outside loopback test)".into(),
         ));
     }
     let host = parsed
@@ -741,46 +1127,127 @@ pub fn ssrf_guarded_fetch_text(
     if !resolved_any {
         return Err(ExternalError::Policy("Host resolved to no addresses".into()));
     }
+    Ok(parsed)
+}
 
-    let url_owned = parsed.to_string();
+/// Full SSRF-guarded HTTP client for Nuvio JS plugins supporting GET/HEAD/POST, per-hop SSRF
+/// redirect checks (max 5 hops), lowercase headers, and non-throwing 3xx/4xx/429 responses.
+pub fn ssrf_guarded_fetch_full(
+    raw_url: &str,
+    method: &str,
+    headers_json: Option<&str>,
+    body: Option<&str>,
+    follow_redirects: bool,
+    allow_loopback_for_test: bool,
+) -> Result<serde_json::Value, ExternalError> {
+    let initial = check_ssrf_url(raw_url, allow_loopback_for_test)?;
+    let method_upper = method.trim().to_ascii_uppercase();
+    if !matches!(method_upper.as_str(), "GET" | "HEAD" | "POST") {
+        return Err(ExternalError::Policy(format!(
+            "HTTP method not allowed in Nuvio sandbox: {method_upper}"
+        )));
+    }
     let hdr_owned = headers_json.map(|s| s.to_string());
-    // Run blocking HTTP on an isolated OS thread so it never panics inside a Tokio runtime.
-    let res = std::thread::spawn(move || -> Result<String, String> {
+    let body_owned = body.map(|s| s.to_string());
+    let res = std::thread::spawn(move || -> Result<serde_json::Value, String> {
         let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("HTTP client error: {e}"))?;
-        let mut req = client.get(&url_owned);
-        if let Some(hj) = hdr_owned.filter(|s| !s.trim().is_empty()) {
-            if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&hj) {
-                for (k, v) in map {
-                    if !k.eq_ignore_ascii_case("host") {
-                        req = req.header(k, v);
+        let mut current = initial;
+        let mut cur_method = method_upper;
+        let mut cur_body = body_owned;
+        let mut redirected = false;
+        for hop in 0..=5 {
+            let mut req = match cur_method.as_str() {
+                "HEAD" => client.head(current.as_str()),
+                "POST" => {
+                    let rb = client.post(current.as_str());
+                    if let Some(ref b) = cur_body {
+                        rb.body(b.clone())
+                    } else {
+                        rb
+                    }
+                }
+                _ => client.get(current.as_str()),
+            };
+            if let Some(ref hj) = hdr_owned {
+                if !hj.trim().is_empty() {
+                    if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(hj) {
+                        for (k, v) in map {
+                            if !k.eq_ignore_ascii_case("host") {
+                                req = req.header(k, v);
+                            }
+                        }
                     }
                 }
             }
+            let resp = req.send().map_err(|e| format!("HTTP fetch error: {e}"))?;
+            let status = resp.status();
+            if follow_redirects && status.is_redirection() && hop < 5 {
+                if let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) {
+                    let next_url = current.join(loc).map_err(|e| format!("Invalid redirect URL: {e}"))?;
+                    check_ssrf_url(next_url.as_str(), allow_loopback_for_test)
+                        .map_err(|e| e.to_string())?;
+                    current = next_url;
+                    redirected = true;
+                    if status.as_u16() == 303 || ((status.as_u16() == 301 || status.as_u16() == 302) && cur_method == "POST") {
+                        cur_method = "GET".into();
+                        cur_body = None;
+                    }
+                    continue;
+                }
+            }
+            let mut resp_headers = serde_json::Map::new();
+            for (k, v) in resp.headers() {
+                if let Ok(vs) = v.to_str() {
+                    resp_headers.insert(k.as_str().to_ascii_lowercase(), serde_json::Value::String(vs.to_string()));
+                }
+            }
+            let mut buf = Vec::new();
+            if cur_method != "HEAD" {
+                resp.take(4 * 1024 * 1024)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("Read body error: {e}"))?;
+            }
+            let body_text = String::from_utf8_lossy(&buf).into_owned();
+            let body_b64 = base64_encode_bytes(&buf);
+            return Ok(serde_json::json!({
+                "ok": status.is_success(),
+                "status": status.as_u16(),
+                "statusText": status.canonical_reason().unwrap_or(""),
+                "url": current.to_string(),
+                "redirected": redirected,
+                "headers": resp_headers,
+                "body": body_text,
+                "bodyBase64": body_b64,
+            }));
         }
-        let resp = req.send().map_err(|e| format!("HTTP fetch error: {e}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(format!("HTTP {status}"));
-        }
-        let mut buf = Vec::new();
-        resp.take(2 * 1024 * 1024)
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("Read body error: {e}"))?;
-        Ok(String::from_utf8_lossy(&buf).into_owned())
+        Err("Too many redirects (>5)".into())
     })
     .join()
-    .map_err(|_| ExternalError::Policy("fetchText worker panicked".into()))?;
+    .map_err(|_| ExternalError::Policy("fetchFull worker panicked".into()))?;
     res.map_err(ExternalError::Policy)
+}
+
+pub fn ssrf_guarded_fetch_text(
+    raw_url: &str,
+    headers_json: Option<&str>,
+    allow_loopback_for_test: bool,
+) -> Result<String, ExternalError> {
+    let val = ssrf_guarded_fetch_full(raw_url, "GET", headers_json, None, false, allow_loopback_for_test)?;
+    let status = val.get("status").and_then(|x| x.as_u64()).unwrap_or(500);
+    if !(200..300).contains(&status) {
+        return Err(ExternalError::Policy(format!("HTTP {status}")));
+    }
+    Ok(val.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string())
 }
 
 fn boa_fetch_text(
     _this: &boa_engine::JsValue,
     args: &[boa_engine::JsValue],
-    ctx: &mut boa_engine::Context,
+    _ctx: &mut boa_engine::Context,
 ) -> boa_engine::JsResult<boa_engine::JsValue> {
     let url = args
         .first()
@@ -800,23 +1267,100 @@ fn boa_fetch_text(
             .with_message(format!("fetchText blocked: {e}"))
             .into()),
     }
-    .map(|v| {
-        let _ = ctx;
-        v
-    })
+}
+
+fn boa_fetch_full(
+    _this: &boa_engine::JsValue,
+    args: &[boa_engine::JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> boa_engine::JsResult<boa_engine::JsValue> {
+    let arg_str = |idx: usize| -> String {
+        args.get(idx)
+            .and_then(|v| v.as_string())
+            .map(|s| s.to_std_string_escaped())
+            .unwrap_or_default()
+    };
+    let url = arg_str(0);
+    let method = {
+        let m = arg_str(1);
+        if m.is_empty() { "GET".to_string() } else { m }
+    };
+    let hdr = arg_str(2);
+    let body = arg_str(3);
+    let follow = args.get(4).map(|v| v.to_boolean()).unwrap_or(true);
+    let allow_loop = std::env::var("NOX_NUVIO_ALLOW_LOOPBACK_TEST")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    match ssrf_guarded_fetch_full(
+        &url,
+        &method,
+        if hdr.is_empty() { None } else { Some(hdr.as_str()) },
+        if body.is_empty() { None } else { Some(body.as_str()) },
+        follow,
+        allow_loop,
+    ) {
+        Ok(val) => {
+            let s = val.to_string();
+            Ok(boa_engine::JsValue::new(boa_engine::js_string!(s)))
+        }
+        Err(e) => Err(boa_engine::JsNativeError::error()
+            .with_message(format!("fetchFull blocked: {e}"))
+            .into()),
+    }
 }
 
 const NUVIO_POLYFILL_JS: &str = include_str!("nuvio_polyfill.js");
 
+/// Executes a Nuvio JS plugin with standard context globals (`SCRAPER_ID`, `SCRAPER_SETTINGS`, `TMDB_API_KEY`).
+pub fn execute_nuvio_plugin(
+    source: &str,
+    scraper_id: &str,
+    tmdb_id: &str,
+    media_type: &str,
+    season: Option<i32>,
+    episode: Option<i32>,
+    settings_json: Option<&str>,
+    tmdb_api_key: Option<&str>,
+) -> Result<serde_json::Value, ExternalError> {
+    let norm_media = match media_type.trim().to_ascii_lowercase().as_str() {
+        "series" | "tv" | "anime" | "show" => "tv",
+        _ => "movie",
+    };
+    let settings_literal = settings_json
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let prelude = format!(
+        "globalThis.SCRAPER_ID = {};\nglobalThis.SCRAPER_SETTINGS = {};\nglobalThis.TMDB_API_KEY = {};\n",
+        serde_json::to_string(scraper_id).unwrap_or_else(|_| "\"\"".into()),
+        settings_literal,
+        serde_json::to_string(tmdb_api_key.unwrap_or("")).unwrap_or_else(|_| "\"\"".into()),
+    );
+    let combined = format!("{prelude}\n{source}");
+    let season_arg = season.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
+    let ep_arg = episode.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
+    let tmdb_lit = serde_json::to_string(tmdb_id).unwrap_or_else(|_| "\"\"".into());
+    let call_expr = format!(
+        "(function(){{ var __fn = (typeof module !== 'undefined' && module.exports && module.exports.getStreams) || (typeof exports !== 'undefined' && exports.getStreams) || globalThis.getStreams; if (typeof __fn !== 'function') return []; return __fn({tmdb_lit}, '{norm_media}', {season_arg}, {ep_arg}); }})()"
+    );
+    execute_nuvio_js_sandboxed(&combined, &call_expr)
+}
+
 /// Runs a Nuvio JS plugin inside an isolated embedded pure-Rust Boa JS engine
 /// (ZERO Node.js, ZERO filesystem/env/process globals, strict loop iteration cap,
-/// SSRF-guarded `fetchText(url, headersJson)` + `fetch`/`URL`/`atob`/`btoa`/`cheerio`/`CryptoJS` shims).
+/// SSRF-guarded `__noxHostFetchFull` + `__noxHostFetchText` + polyfill).
 pub fn execute_nuvio_js_sandboxed(source: &str, call_expr: &str) -> Result<serde_json::Value, ExternalError> {
     validate_nuvio_js_source(source)?;
     use boa_engine::{Context, NativeFunction, Source};
     let mut ctx = Context::default();
     ctx.runtime_limits_mut().set_loop_iteration_limit(2_000_000);
     ctx.runtime_limits_mut().set_recursion_limit(256);
+    ctx.register_global_builtin_callable(
+        boa_engine::js_string!("__noxHostFetchFull"),
+        5,
+        NativeFunction::from_fn_ptr(boa_fetch_full),
+    )
+    .map_err(|e| ExternalError::Policy(format!("JS register __noxHostFetchFull error: {e}")))?;
     ctx.register_global_builtin_callable(
         boa_engine::js_string!("__noxHostFetchText"),
         2,
@@ -1040,5 +1584,59 @@ mod tests {
         assert_eq!(m.resources[0].types, vec!["movie"]);
         assert_eq!(m.catalogs[0].supports_search, true);
         assert_eq!(m.catalogs[0].extra_required, vec!["genre"]);
+        assert!(is_resource_supported(&m, "stream", "movie", Some("tt123456")));
+        assert!(!is_resource_supported(&m, "stream", "series", Some("tt123456")));
+        assert!(!is_resource_supported(&m, "stream", "movie", Some("kitsu:1")));
+        assert_eq!(encode_path_segment("kitsu:123/a b"), "kitsu:123%2Fa%20b");
+    }
+
+    #[test]
+    fn parses_lietrepo_style_plugins_and_nuvio_cheerio_extensions() {
+        let raw = r#"[
+          {"internalName":"AnimeFire","name":"AnimeFire","version":2,"language":"pt-br","tvTypes":["Animes"],"authors":["lawlietbr"],"fileHash":"sha256-F3BA41BDB27387CEE96901B6063D4741F9D1ED860D840B5D2EF6ABFA2BEE0342","fileSize":41902,"status":1,"url":"https://github.com/lawlietbr/lietrepo/raw/refs/heads/main/builds/AnimeFire.cs3"}
+        ]"#;
+        let parsed = parse_cloudstream_plugins_json("repo1", "https://example.test/repo.json", raw).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].file_hash, "f3ba41bdb27387cee96901b6063d4741f9d1ed860d840b5d2ef6abfa2bee0342");
+        assert_eq!(parsed[0].format, "CloudStream");
+
+        let plugin = r#"
+          const cheerio = require('cheerio');
+          function getStreams(id, type, s, e) {
+            const $ = cheerio.load('<div class="wrap"><span class="lbl">Dub</span><a href="/x.m3u8">Play 1080p</a></div>');
+            const lbl = $('.lbl');
+            const nxt = lbl.next('a');
+            const hasContains = $('a:contains("1080p")').length === 1;
+            return [{
+              title: type + ':' + id + ':' + s + ':' + e + ':' + nxt.text() + ':' + hasContains + ':' + nxt.parent().is('.wrap') + ':' + (typeof window === 'object'),
+              url: 'https://cdn.example' + nxt.attr('href'),
+            }];
+          }
+          module.exports = { getStreams };
+        "#;
+        let out = execute_nuvio_plugin(plugin, "test", "550", "series", Some(1), Some(2), None, None).unwrap();
+        assert_eq!(out[0]["title"], "tv:550:1:2:Play 1080p:true:true:true");
+        assert_eq!(out[0]["url"], "https://cdn.example/x.m3u8");
+    }
+
+    #[test]
+    fn ssrf_full_returns_non_2xx_and_headers_on_loopback() {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf);
+                let _ = sock.write_all(b"HTTP/1.1 429 Too Many Requests\r\nX-Test-Hdr: OkVal\r\nContent-Length: 9\r\nConnection: close\r\n\r\nrate-wait");
+            }
+        });
+        let resp = ssrf_guarded_fetch_full(&format!("http://{addr}/test"), "POST", Some(r#"{"X-Req":"1"}"#), Some("hi=1"), false, true).unwrap();
+        let _ = srv.join();
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["status"], 429);
+        assert_eq!(resp["headers"]["x-test-hdr"], "OkVal");
+        assert_eq!(resp["body"], "rate-wait");
+        assert!(resp["bodyBase64"].as_str().unwrap().len() > 4);
     }
 }

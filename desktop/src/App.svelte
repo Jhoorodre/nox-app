@@ -59,6 +59,9 @@
   import FeedView from './components/FeedView.svelte';
   import AddonsStoreView from './components/AddonsStoreView.svelte';
   import StreamingView from './components/StreamingView.svelte';
+  import GlobalDownloadBar from './components/GlobalDownloadBar.svelte';
+  import MediaCard from './components/MediaCard.svelte';
+  import { downloadStore, exactSourceId } from './lib/downloadStore.svelte';
   import CategoryVisibilityPopup from './components/CategoryVisibilityPopup.svelte';
   import AchievementUnlockBanner from './components/AchievementUnlockBanner.svelte';
   import { applyAccentColorsToDocument } from './lib/colorContrast';
@@ -107,6 +110,73 @@
     return out;
   }
 
+  function validBrowseTabsFor(media: MediaTab): BrowseSubTab[] {
+    if (media === 'streaming') return ['sources', 'addons'];
+    return hideFeedTab
+      ? ['sources', 'extensions', 'migrate']
+      : ['sources', 'extensions', 'migrate', 'feed'];
+  }
+
+  const lastBrowseTabByMedia: Record<MediaTab, BrowseSubTab> = (() => {
+    const defaults: Record<MediaTab, BrowseSubTab> = {
+      manga: 'sources',
+      anime: 'sources',
+      novel: 'sources',
+      streaming: 'sources',
+    };
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('nox.lastBrowseTabByMedia') : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        for (const k of ['manga', 'anime', 'novel', 'streaming'] as MediaTab[]) {
+          if (typeof parsed?.[k] === 'string') defaults[k] = parsed[k] as BrowseSubTab;
+        }
+      }
+    } catch {}
+    return defaults;
+  })();
+
+  function setBrowseTabForCurrent(next: BrowseSubTab) {
+    const valid = validBrowseTabsFor(mediaTab);
+    const coerced = valid.includes(next) ? next : valid[0];
+    browseTab = coerced;
+    lastBrowseTabByMedia[mediaTab] = coerced;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('nox.lastBrowseTabByMedia', JSON.stringify(lastBrowseTabByMedia));
+      }
+    } catch {}
+  }
+
+  function coerceBrowseTabForMedia(media: MediaTab) {
+    const valid = validBrowseTabsFor(media);
+    if (!valid.includes(browseTab)) {
+      const remembered = lastBrowseTabByMedia[media];
+      browseTab = valid.includes(remembered) ? remembered : valid[0];
+    }
+    lastBrowseTabByMedia[media] = browseTab;
+  }
+
+  function selectMediaTab(nextMedia: MediaTab) {
+    if (activeTab === 'browse') {
+      lastBrowseTabByMedia[mediaTab] = browseTab;
+    }
+    mediaTab = nextMedia;
+    if (activeTab === 'updates') updatesMediaFilter = nextMedia;
+    selectedWork = null;
+    showWorkDetail = false;
+    activeSourceId = '';
+    const valid = validBrowseTabsFor(nextMedia);
+    const target = valid.includes(lastBrowseTabByMedia[nextMedia]) ? lastBrowseTabByMedia[nextMedia] : valid[0];
+    browseTab = target;
+    lastBrowseTabByMedia[nextMedia] = target;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('nox.lastBrowseTabByMedia', JSON.stringify(lastBrowseTabByMedia));
+      }
+    } catch {}
+  }
+
   function ensureVisibleMediaTab() {
     const vis = visibleMediaOrder();
     if (vis.length > 0 && !vis.includes(mediaTab)) {
@@ -115,6 +185,7 @@
     if (vis.length > 0 && updatesMediaFilter !== 'all' && !vis.includes(updatesMediaFilter)) {
       updatesMediaFilter = 'all';
     }
+    coerceBrowseTabForMedia(mediaTab);
   }
 
   function maybeOpenCategoryPopup() {
@@ -152,6 +223,8 @@
     sourceFilters: any[];
     showSourceFilters: boolean;
     scrollTop: number;
+    searchPage?: number;
+    searchHasNextPage?: boolean;
   }
   let navHistory: NavSnapshot[] = [];
   let navForward: NavSnapshot[] = [];
@@ -347,6 +420,15 @@
   let sourceFilters = $state<any[]>([]);
   let showSourceFilters = $state(false);
   let searchResults = $state.raw<any[]>([]);
+  let searchPage = $state(1);
+  let searchHasNextPage = $state(false);
+  let loadingMoreSearch = $state(false);
+  let loadMoreError = $state('');
+  let searchSentinelEl: HTMLDivElement | undefined = $state();
+  const catalogSnapshots = new Map<string, { results: any[]; page: number; hasNextPage: boolean; filters: any[]; scrollTop: number }>();
+  let activeTorrentInfoHash = $state('');
+  let batchTranslateStatus = $state<{ running: boolean; done: number; total: number; current: string } | null>(null);
+  let batchTranslateCancel = false;
   let coverCache = new SvelteMap<string, string>();
   let coverFailed = new SvelteMap<string, boolean>();
   const coverInFlight = new Set<string>();
@@ -424,7 +506,7 @@
 
   function resolveExtPkgForItem(item: LibraryItem): string {
     const mt = item.contentType || 'manga';
-    const match = installed.find((ex) => (ex.mediaType || 'manga') === mt && ex.sources.some((s) => String(s.id) === String(item.sourceId)));
+    const match = installed.find((ex) => (ex.mediaType || 'manga') === mt && ex.sources.some((s) => String(s.id) === exactSourceId(item)));
     return match?.pkgName || String(item.sourceId || 'local');
   }
 
@@ -469,7 +551,7 @@
       for (const ext of candidates) {
         const src = ext.sources[0];
         if (!src) continue;
-        if (String(src.id) === String(migrateSourceWork.sourceId)) continue;
+        if (String(src.id) === exactSourceId(migrateSourceWork)) continue;
         try {
           if (mt === 'novel' || ext.extClass === 'novel-js') {
             const res: any = await invoke('novel_search', { pluginUrl: ext.repoUrl || '', site: src.baseUrl || '', query: migrateQuery.trim(), page: 1 });
@@ -658,7 +740,9 @@
     const nearBottom = st + scrollEl.clientHeight >= scrollEl.scrollHeight - 420;
     if (nearBottom) {
       if (activeTab === 'library' && visibleLibCount < filteredLibrary.length) visibleLibCount += 48;
-      if (activeTab === 'browse' && activeSourceId && !selectedWork && visibleSearchCount < searchResults.length) visibleSearchCount += 48;
+      if (activeTab === 'browse' && activeSourceId && !selectedWork && searchHasNextPage && !loadingMoreSearch && !searchLoading) {
+        void loadNextSourcePage();
+      }
       if (activeTab === 'history' && visibleHistCount < historyItems.length) visibleHistCount += 48;
     }
     if (!navAutoHide || (navPosition !== 'bottom_floating' && navPosition !== 'top')) {
@@ -1184,6 +1268,8 @@
       sourceFilters: sourceFilters.length > 0 ? JSON.parse(JSON.stringify(sourceFilters)) : [],
       showSourceFilters,
       scrollTop: scrollEl?.scrollTop ?? 0,
+      searchPage,
+      searchHasNextPage,
     };
   }
 
@@ -1233,6 +1319,15 @@
     sourceMode = s.sourceMode;
     sourceFilters = s.sourceFilters.length > 0 ? JSON.parse(JSON.stringify(s.sourceFilters)) : [];
     showSourceFilters = s.showSourceFilters;
+    if (s.activeSourceId && !s.showWorkDetail) {
+      const snapKey = `${s.mediaTab}::${s.activeExtPkg}::${s.activeSourceId}::${s.sourceMode}::${s.browseQuery}`;
+      const catSnap = catalogSnapshots.get(snapKey);
+      if (catSnap && catSnap.results.length > 0) {
+        searchResults = catSnap.results;
+        searchPage = catSnap.page;
+        searchHasNextPage = catSnap.hasNextPage;
+      }
+    }
     tick().then(() => requestAnimationFrame(() => { if (scrollEl) scrollEl.scrollTop = s.scrollTop; }));
   }
 
@@ -1299,25 +1394,24 @@
       }
       return;
     }
-    if (activeSourceId) {
+    // AD3-01: ALWAYS honor real navigation stack before hardcoded section fallbacks!
+    if (navHistory.length > 0) {
+      const prev = navHistory.pop()!;
       navForward.push(snapshotNav());
-      const prev = navHistory.pop();
-      if (prev && prev.activeSourceId !== activeSourceId) {
-        applyNavSnap(prev);
-      } else {
-        activeSourceId = '';
-      }
+      applyNavSnap(prev);
+      return;
+    }
+    if (activeSourceId) {
+      activeSourceId = '';
       return;
     }
     if (activeTab === 'more' && moreSection === 'settings' && settingsCategory !== 'main') {
       settingsCategory = 'main';
       return;
     }
-    if (activeTab === 'more' && moreSection !== 'root') { navForward.push(snapshotNav()); moreSection = 'root'; return; }
-    const prev = navHistory.pop();
-    if (prev) {
-      navForward.push(snapshotNav());
-      applyNavSnap(prev);
+    if (activeTab === 'more' && moreSection !== 'root') {
+      moreSection = 'root';
+      return;
     }
   }
 
@@ -1436,6 +1530,7 @@
 
   // Minimal lazy startup (ONE batched bootstrap_app_state IPC with fallback; onMount avoids re-run when autoCheckExtUpdates resolves!)
   onMount(() => {
+    void downloadStore.init();
     const applySettings = (all: Record<string, string>) => {
       const get = (k: string): any => {
         const raw = all[k];
@@ -2164,27 +2259,25 @@
   }
 
   async function downloadChapterNow(ch: any) {
-    const taskId = `${activeSourceId}:${ch.url}`;
-    const existing = downloads.find((d) => d.id === taskId);
-    if (existing?.status === 'running') {
-      return;
-    }
-    enqueueDownloadTasks([
-      {
-        id: taskId,
-        title: `${selectedWork?.title || 'Obra'} — ${ch.name || 'Capítulo'}`,
-        subtitle: activeSourceName || 'Fonte',
-        progress: 0,
-        status: 'pending',
-        pkgName: activeExtPkg,
-        sourceId: activeSourceId,
-        sourceName: activeSourceName || 'Fonte',
+    const sid = exactSourceId({ sourceIdStr: activeSourceId, sourceId: selectedWork?.sourceId }) || activeSourceId;
+    const workTitle = selectedWork?.title || 'Obra';
+    const srcName = activeSourceName || 'Fonte';
+    try {
+      await downloadStore.enqueue({
         mediaType: mediaTab,
-        workTitle: selectedWork?.title || 'Obra',
-        chapterName: ch.name || 'Capítulo',
-        chapterUrl: ch.url,
-      },
-    ]);
+        pkgName: activeExtPkg,
+        sourceId: sid,
+        sourceName: srcName,
+        workTitle,
+        itemName: ch?.name || 'Capítulo',
+        itemUrl: ch?.url || '',
+        saveAsCbz: null,
+      });
+      notify(`Na fila: ${ch?.name || 'Capítulo'}`);
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : 'Falha ao iniciar download.';
+      notify(msg, 'err');
+    }
   }
 
   function nextChaptersToDownload(limit: number): any[] {
@@ -2202,43 +2295,127 @@
   }
 
   async function downloadChaptersBulk(chapters: any[]) {
-    if (bulkDownloadBusy || !selectedWork || !activeSourceId || !activeExtPkg) return;
+    if (bulkDownloadBusy || !selectedWork) return;
+    const sid = exactSourceId({ sourceIdStr: activeSourceId, sourceId: selectedWork?.sourceId }) || activeSourceId;
     const unique: any[] = [];
     const seen = new Set<string>();
     for (const ch of chapters) {
       if (!ch?.url || seen.has(ch.url)) continue;
-      const tid = `${activeSourceId}:${ch.url}`;
-      if (downloads.some((d) => d.id === tid && d.status === 'running')) continue;
       seen.add(ch.url);
       unique.push(ch);
     }
     if (unique.length === 0) {
-      notify('Todos os capítulos selecionados já estão em download.');
+      notify('Nenhum capítulo selecionado para download.');
       return;
     }
     bulkDownloadBusy = true;
     const workTitle = selectedWork?.title || 'Obra';
     const srcName = activeSourceName || 'Fonte';
     try {
-      enqueueDownloadTasks(
+      await downloadStore.enqueueBatch(
         unique.map((ch) => ({
-          id: `${activeSourceId}:${ch.url}`,
-          title: `${workTitle} — ${ch.name || 'Capítulo'}`,
-          subtitle: srcName,
-          progress: 0,
-          status: 'pending',
-          pkgName: activeExtPkg,
-          sourceId: activeSourceId,
-          sourceName: srcName,
           mediaType: mediaTab,
+          pkgName: activeExtPkg,
+          sourceId: sid,
+          sourceName: srcName,
           workTitle,
-          chapterName: ch.name || 'Capítulo',
-          chapterUrl: ch.url,
+          itemName: ch.name || 'Capítulo',
+          itemUrl: ch.url,
+          saveAsCbz: null,
         }))
       );
-      notify(`${unique.length} capítulo(s) adicionado(s) à fila de downloads.`);
+      notify(`${unique.length} item(ns) adicionado(s) à fila de downloads.`);
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro ao enfileirar downloads em lote.', 'err');
     } finally {
       bulkDownloadBusy = false;
+    }
+  }
+
+  async function runBatchTranslateChapters(chapters: any[]) {
+    if (!selectedWork || mediaTab === 'anime' || chapters.length === 0) return;
+    if (batchTranslateStatus?.running) return;
+    batchTranslateCancel = false;
+    const workTitle = selectedWork.title || 'Obra';
+    const alreadyRows = await invoke<Array<{ chapter: string }>>('list_work_translated_chapters', {
+      workTitle,
+      chapters: chapters.map((c) => String(c.name || '')).filter(Boolean),
+    }).catch(() => []);
+    const alreadySet = new Set((alreadyRows || []).map((r) => r.chapter));
+    const pending = chapters.filter((c) => !alreadySet.has(String(c.name || '')));
+    if (pending.length === 0) {
+      notify('Todos os capítulos selecionados já estão traduzidos.');
+      return;
+    }
+    batchTranslateStatus = { running: true, done: 0, total: pending.length, current: '' };
+    let translatedCount = 0;
+    let failedCount = 0;
+    try {
+      for (const ch of pending) {
+        if (batchTranslateCancel) break;
+        batchTranslateStatus = { running: true, done: translatedCount + failedCount, total: pending.length, current: ch.name || '' };
+        try {
+          // Ensure original exists locally WITHOUT modifying global auto-translate preference!
+          const offline = await invoke<{ path: string } | null>('resolve_offline_media', {
+            mediaType: mediaTab,
+            sourceName: activeSourceName || 'Fonte',
+            workTitle,
+            itemName: ch.name || '',
+            itemUrl: ch.url || '',
+          }).catch(() => null);
+          if (!offline?.path) {
+            await downloadStore.enqueue({
+              mediaType: mediaTab,
+              pkgName: activeExtPkg,
+              sourceId: exactSourceId({ sourceIdStr: activeSourceId }),
+              sourceName: activeSourceName || 'Fonte',
+              workTitle,
+              itemName: ch.name || '',
+              itemUrl: ch.url || '',
+            });
+          }
+          if (mediaTab === 'manga' && offline?.path) {
+            const pages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>('read_offline_chapter', { path: offline.path }).catch(() => []);
+            if (pages.length > 0) {
+              const renderedPages: Array<[string, string]> = [];
+              for (const pg of pages) {
+                if (batchTranslateCancel) break;
+                const regs = await invoke<any[]>('ocr_recognize_page', { imageBase64: `data:${pg.mime};base64,${pg.dataBase64}`, isRtl: false }).catch(() => []);
+                if (regs.length > 0) {
+                  const trRes = await invoke<any>('ocr_translate_batch', {
+                    request: { texts: regs.map((r) => r.originalText || r.text || ''), targetLang: 'pt-BR' },
+                  }).catch(() => null);
+                  if (Array.isArray(trRes?.translations)) {
+                    regs.forEach((r, i) => { r.translatedText = trRes.translations[i] || r.originalText; });
+                  }
+                  const outB64 = await invoke<string>('ocr_render_page', {
+                    imageBase64: `data:${pg.mime};base64,${pg.dataBase64}`,
+                    regions: regs,
+                    useArabicFont: false,
+                  }).catch(() => pg.dataBase64);
+                  renderedPages.push([`${String(pg.index + 1).padStart(3, '0')}.png`, outB64]);
+                } else {
+                  renderedPages.push([`${String(pg.index + 1).padStart(3, '0')}.jpg`, pg.dataBase64]);
+                }
+              }
+              if (!batchTranslateCancel && renderedPages.length > 0) {
+                const safeName = `${workTitle}_${ch.name || 'cap'}_traduzido.cbz`;
+                await invoke('ocr_export_cbz_managed', { pages: renderedPages, fileName: safeName });
+              }
+            }
+          }
+          translatedCount++;
+        } catch {
+          failedCount++;
+        }
+      }
+      if (batchTranslateCancel) {
+        notify(`Tradução em lote cancelada (${translatedCount}/${pending.length} concluído(s)).`);
+      } else {
+        notify(`Tradução em lote finalizada: ${translatedCount} ok${failedCount > 0 ? `, ${failedCount} falha(s)` : ''}.`);
+      }
+    } finally {
+      batchTranslateStatus = null;
     }
   }
 
@@ -2285,7 +2462,11 @@
     }
   });
 
-  function openMoreSection(sec: MoreSection) {
+  function openMoreSection(sec: MoreSection, skipPush = false) {
+    if (!skipPush && (activeTab !== 'more' || moreSection !== sec)) {
+      pushNavHistory();
+    }
+    activeTab = 'more';
     moreSection = sec;
     if (sec === 'sync') {
       invoke<SyncOverview>('nox_sync_overview').then((v) => (syncInfo = v)).catch(() => {});
@@ -2678,6 +2859,7 @@
       const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
       const activeFilters = sourceFilters.length > 0 ? sourceFilters : null;
       let nextResults: any[] = [];
+      let nextHasMore = false;
       let nextRt = '';
       if (isNovel) {
         const pluginUrl = extObj?.repoUrl || '';
@@ -2686,6 +2868,7 @@
           ? await invoke('novel_search', { pluginUrl, site: baseSite, query: browseQuery, page: 1 })
           : await invoke('novel_popular', { pluginUrl, site: baseSite, page: 1 });
         nextResults = res?.novels ?? [];
+        nextHasMore = Boolean(res?.hasNextPage ?? nextResults.length >= 12);
         nextRt = res?.runtime || '';
       } else if (mediaTab === 'anime') {
         const res: any = mode === 'latest'
@@ -2694,6 +2877,7 @@
             ? await invoke('anime_popular', { pkgName: activeExtPkg, sourceId: activeSourceId, page: 1 })
             : await invoke('anime_search', { pkgName: activeExtPkg, sourceId: activeSourceId, query: browseQuery, page: 1, filters: activeFilters });
         nextResults = res?.animes ?? [];
+        nextHasMore = Boolean(res?.hasNextPage);
       } else {
         const res: any = mode === 'latest'
           ? await invoke('manga_latest', { pkgName: activeExtPkg, sourceId: activeSourceId, page: 1 })
@@ -2701,18 +2885,29 @@
             ? await invoke('manga_popular', { pkgName: activeExtPkg, sourceId: activeSourceId, page: 1 })
             : await invoke('search_manga', { pkgName: activeExtPkg, sourceId: activeSourceId, query: browseQuery, page: 1, filters: activeFilters });
         nextResults = res?.mangas ?? [];
+        nextHasMore = Boolean(res?.hasNextPage);
       }
       if (gen !== searchGen) return; // drop stale response!
       searchResults = nextResults;
+      searchPage = 1;
+      searchHasNextPage = nextHasMore && nextResults.length > 0;
+      loadMoreError = '';
+      catalogSnapshots.set(`${mediaTab}::${activeExtPkg}::${activeSourceId}::${mode}::${browseQuery}`, {
+        results: nextResults,
+        page: 1,
+        hasNextPage: searchHasNextPage,
+        filters: activeFilters ? JSON.parse(JSON.stringify(activeFilters)) : [],
+        scrollTop: 0,
+      });
       if (nextRt) novelRuntimeLabel = nextRt;
-      // Prioritized sliding worker pool (concurrency 10, first 18 covers first, canceled on gen change)
+      // Prioritized sliding worker pool (concurrency 6, visible rows first, canceled on gen change)
       const pkgSnap = activeExtPkg;
       const sidSnap = activeSourceId;
       const rawUrls = searchResults.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache.has(`t:${u}`));
       const uniqueUrls = Array.from(new Set<string>(rawUrls));
       const prioritized = uniqueUrls.slice(0, 18).concat(uniqueUrls.slice(18));
       if (prioritized.length > 0) {
-        const CONCURRENCY = Math.min(10, prioritized.length);
+        const CONCURRENCY = Math.min(6, prioritized.length);
         let cursor = 0;
         const worker = async () => {
           while (cursor < prioritized.length) {
@@ -2733,6 +2928,98 @@
       }
     }
   }
+
+  async function loadNextSourcePage() {
+    if (!activeExtPkg || !activeSourceId || loadingMoreSearch || !searchHasNextPage || searchLoading) return;
+    const gen = searchGen;
+    const nextPage = searchPage + 1;
+    loadingMoreSearch = true;
+    loadMoreError = '';
+    try {
+      const extObj = installed.find((e) => e.pkgName === activeExtPkg);
+      const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
+      const activeFilters = sourceFilters.length > 0 ? sourceFilters : null;
+      let batch: any[] = [];
+      let more = false;
+      if (isNovel) {
+        const pluginUrl = extObj?.repoUrl || '';
+        const baseSite = extObj?.sources?.[0]?.baseUrl || '';
+        const res: any = sourceMode === 'search' && browseQuery.trim()
+          ? await invoke('novel_search', { pluginUrl, site: baseSite, query: browseQuery, page: nextPage })
+          : await invoke('novel_popular', { pluginUrl, site: baseSite, page: nextPage });
+        batch = res?.novels ?? [];
+        more = Boolean(res?.hasNextPage ?? batch.length >= 12);
+      } else if (mediaTab === 'anime') {
+        const res: any = sourceMode === 'latest'
+          ? await invoke('anime_latest', { pkgName: activeExtPkg, sourceId: activeSourceId, page: nextPage })
+          : sourceMode === 'popular' && !browseQuery.trim() && !activeFilters
+            ? await invoke('anime_popular', { pkgName: activeExtPkg, sourceId: activeSourceId, page: nextPage })
+            : await invoke('anime_search', { pkgName: activeExtPkg, sourceId: activeSourceId, query: browseQuery, page: nextPage, filters: activeFilters });
+        batch = res?.animes ?? [];
+        more = Boolean(res?.hasNextPage);
+      } else {
+        const res: any = sourceMode === 'latest'
+          ? await invoke('manga_latest', { pkgName: activeExtPkg, sourceId: activeSourceId, page: nextPage })
+          : sourceMode === 'popular' && !browseQuery.trim() && !activeFilters
+            ? await invoke('manga_popular', { pkgName: activeExtPkg, sourceId: activeSourceId, page: nextPage })
+            : await invoke('search_manga', { pkgName: activeExtPkg, sourceId: activeSourceId, query: browseQuery, page: nextPage, filters: activeFilters });
+        batch = res?.mangas ?? [];
+        more = Boolean(res?.hasNextPage);
+      }
+      if (gen !== searchGen) return;
+      const seen = new Set(searchResults.map((x) => x.url));
+      const added = batch.filter((x) => x?.url && !seen.has(x.url));
+      if (added.length === 0) {
+        searchHasNextPage = false;
+        return;
+      }
+      searchResults = [...searchResults, ...added];
+      searchPage = nextPage;
+      searchHasNextPage = more;
+      catalogSnapshots.set(`${mediaTab}::${activeExtPkg}::${activeSourceId}::${sourceMode}::${browseQuery}`, {
+        results: searchResults,
+        page: searchPage,
+        hasNextPage: searchHasNextPage,
+        filters: activeFilters ? JSON.parse(JSON.stringify(activeFilters)) : [],
+        scrollTop: scrollEl?.scrollTop ?? 0,
+      });
+      const pkgSnap = activeExtPkg;
+      const sidSnap = activeSourceId;
+      const rawUrls = added.map((m) => m.thumbnailUrl).filter((u) => u && !coverCache.has(`t:${u}`));
+      const uniqueUrls = Array.from(new Set<string>(rawUrls));
+      if (uniqueUrls.length > 0) {
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < uniqueUrls.length) {
+            if (gen !== searchGen) return;
+            const nu = uniqueUrls[cursor++];
+            if (nu) await fetchCoverLazy(nu, pkgSnap, sidSnap, true);
+          }
+        };
+        void Promise.all(Array.from({ length: Math.min(4, uniqueUrls.length) }, () => worker()));
+      }
+    } catch (e) {
+      if (gen === searchGen) loadMoreError = typeof e === 'string' ? e : 'Erro carregando próxima página.';
+    } finally {
+      if (gen === searchGen) loadingMoreSearch = false;
+    }
+  }
+
+  $effect(() => {
+    const sentinel = searchSentinelEl;
+    const root = scrollEl;
+    if (!sentinel || !root || !activeSourceId || showWorkDetail || activeTab !== 'browse') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void loadNextSourcePage();
+        }
+      },
+      { root, rootMargin: '600px 0px' }
+    );
+    io.observe(sentinel);
+    return () => io.disconnect();
+  });
 
   async function saveSavedSearchesList(next: SavedSearchEntry[]) {
     savedSearches = next;
@@ -2791,10 +3078,10 @@
     if (ss.sourceId && ss.sourceId !== activeSourceId) {
       const extMatch = installed.find((ex) =>
         (ss.pkgName && ex.pkgName === ss.pkgName) ||
-        ((ex.mediaType || 'manga') === targetMedia && ex.sources.some((s) => String(s.id) === String(ss.sourceId)))
+        ((ex.mediaType || 'manga') === targetMedia && ex.sources.some((s) => String(s.id) === exactSourceId(ss)))
       );
       if (extMatch) {
-        const src = extMatch.sources.find((s) => String(s.id) === String(ss.sourceId)) || extMatch.sources[0];
+        const src = extMatch.sources.find((s) => String(s.id) === exactSourceId(ss)) || extMatch.sources[0];
         if (src) {
           mediaTab = targetMedia;
           activeTab = 'browse';
@@ -2854,19 +3141,20 @@
       showWorkDetail = false;
       return;
     }
+    const itemSid = exactSourceId(item);
     const matchExt = installed.find(
-      (ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId))
+      (ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === itemSid)
     );
     workOriginTab = 'library';
     if (matchExt) {
       activeExtPkg = matchExt.pkgName;
-      activeSourceId = String(item.sourceId);
-      activeSourceName = matchExt.sources.find((s) => String(s.id) === String(item.sourceId))?.name || matchExt.name;
+      activeSourceId = itemSid;
+      activeSourceName = matchExt.sources.find((s) => String(s.id) === itemSid)?.name || matchExt.name;
       openWorkDetails(item, false, true);
     } else {
       activeExtPkg = '';
-      activeSourceId = String(item.sourceId || 'local');
-      activeSourceName = resolveSourceName(item.sourceId, itemMedia);
+      activeSourceId = itemSid || 'local';
+      activeSourceName = resolveSourceName(itemSid, itemMedia);
       selectedWork = item;
       showWorkDetail = true;
       workChapters = localChaptersForWork(item.title, itemMedia);
@@ -3203,6 +3491,23 @@
       novelScrollRatio = resumePosSec;
       novelChapterText = '';
       try {
+        // AD3-09: ALWAYS check valid offline chapter FIRST (zero network dependency!)
+        const offline = await invoke<{ path: string } | null>('resolve_offline_media', {
+          mediaType: 'novel',
+          sourceName: activeSourceName || 'Fonte',
+          workTitle: selectedWork?.title || '',
+          itemName: ch.name || '',
+          itemUrl: ch.url || '',
+        }).catch(() => null);
+        if (offline?.path) {
+          const text = await invoke<string>('read_offline_novel_text', { path: offline.path });
+          if (myGen !== openSessionGen) return;
+          novelChapterText = text;
+          novelRuntimeLabel = 'offline';
+          novelLoading = false;
+          inFlightChapterKey = '';
+          return;
+        }
         const res: any = await invoke('novel_chapter_content', {
           pluginUrl: extObj?.repoUrl || ((activeExtPkg || '').startsWith('http') ? activeExtPkg : ''),
           url: ch.url,
@@ -3244,6 +3549,35 @@
     }
 
     if (mediaTab === 'anime') {
+      // AD3-09: ALWAYS check valid local offline video FIRST (instant open, zero extraction message!)
+      const tClickMs = performance.now();
+      const offline = await invoke<{ path: string; subtitlePaths?: string[] } | null>('resolve_offline_media', {
+        mediaType: 'anime',
+        sourceName: activeSourceName || 'Fonte',
+        workTitle: selectedWork?.title || '',
+        itemName: ch.name || '',
+        itemUrl: ch.url || '',
+      }).catch(() => null);
+      if (offline?.path) {
+        playerModalOpen = true;
+        playerResolving = false;
+        playerOpenUrl = offline.path;
+        playerOpenTitle = selectedWork?.title || activeSourceName || 'Anime';
+        playerEpisodeName = ch.name || '';
+        playerEpisodeUrl = ch.url;
+        playerWorkUrl = selectedWork?.url || '';
+        playerSourcePkg = activeExtPkg;
+        playerSourceId = activeSourceId;
+        playerCoverUrl = coverRefForDb(selectedWork?.thumbnailUrl || selectedWork?.coverUrl) || '';
+        playerStartSec = resumePosSec;
+        playerHeaders = {};
+        playerSubtitlePaths = offline.subtitlePaths || [];
+        playerVideoOptions = [{ url: offline.path, quality: 'Offline' }];
+        playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
+        inFlightChapterKey = '';
+        (window as any).__noxPlayerTimings = { mode: 'offline', clickToLoadMs: Math.round(performance.now() - tClickMs) };
+        return;
+      }
       // Adendo 05 #3: open player shell immediately + parallel prewarm/progress/fast anime_videos
       const pkgSnap = activeExtPkg;
       const sidSnap = activeSourceId;
@@ -3324,31 +3658,39 @@
         playerEpisodes = workChapters.map((e: any) => ({ url: e.url, name: e.name, episodeNumber: e.episodeNumber }));
         playerResolving = false;
         playerOpenUrl = playable.url;
-        // Expand full hoster list in background after playback opens
-        void invoke<any>('anime_videos', {
-          pkgName: pkgSnap,
-          sourceId: sidSnap,
-          url: ch.url,
-          allHosters: true,
-          forceRefresh: false,
-        })
-          .then((allRes) => {
-            if (myGen !== openSessionGen || !playerModalOpen || playerEpisodeUrl !== ch.url) return;
-            const allVids: any[] = (allRes?.videos ?? []).filter((v: any) => v?.url);
-            if (allVids.length === 0) return;
-            const seen = new Set(playerVideoOptions.map((v) => v.url));
-            const merged = [...playerVideoOptions];
-            for (const v of allVids) {
-              if (!seen.has(v.url)) {
-                seen.add(v.url);
-                merged.push({ url: v.url, quality: v.quality, headers: v.headers || {} });
-              }
-            }
-            if (merged.length !== playerVideoOptions.length) {
-              playerVideoOptions = merged;
-            }
+        (window as any).__noxPlayerTimings = {
+          mode: 'online',
+          extractMs: Math.round(performance.now() - tClickMs),
+          bridgeTiming: (res as any)?.timingMs ?? null,
+        };
+        // AD3-02: Defer full hoster expansion until after first-frame startup (2.5s) to avoid bridge/network contention.
+        window.setTimeout(() => {
+          if (myGen !== openSessionGen || !playerModalOpen || playerEpisodeUrl !== ch.url) return;
+          void invoke<any>('anime_videos', {
+            pkgName: pkgSnap,
+            sourceId: sidSnap,
+            url: ch.url,
+            allHosters: true,
+            forceRefresh: false,
           })
-          .catch(() => {});
+            .then((allRes) => {
+              if (myGen !== openSessionGen || !playerModalOpen || playerEpisodeUrl !== ch.url) return;
+              const allVids: any[] = (allRes?.videos ?? []).filter((v: any) => v?.url);
+              if (allVids.length === 0) return;
+              const seen = new Set(playerVideoOptions.map((v) => v.url));
+              const merged = [...playerVideoOptions];
+              for (const v of allVids) {
+                if (!seen.has(v.url)) {
+                  seen.add(v.url);
+                  merged.push({ url: v.url, quality: v.quality, headers: v.headers || {} });
+                }
+              }
+              if (merged.length !== playerVideoOptions.length) {
+                playerVideoOptions = merged;
+              }
+            })
+            .catch(() => {});
+        }, 2500);
       } catch (e) {
         if (myGen !== openSessionGen) return;
         if (retriedAnimeForceRefreshKey !== cacheKey) {
@@ -3400,6 +3742,31 @@
     chapterError = null;
     busy = true;
     try {
+      // AD3-09: ALWAYS check valid local offline manga chapter FIRST (zero network calls!)
+      const offline = await invoke<{ path: string } | null>('resolve_offline_media', {
+        mediaType: 'manga',
+        sourceName: activeSourceName || 'Fonte',
+        workTitle: selectedWork?.title || '',
+        itemName: ch.name || '',
+        itemUrl: ch.url || '',
+      }).catch(() => null);
+      if (offline?.path) {
+        const offPages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>(
+          'read_offline_chapter',
+          { path: offline.path }
+        );
+        if (myGen !== openSessionGen) return;
+        readerPages = offPages.map((p) => ({
+          index: p.index,
+          url: p.name,
+          dataUrl: `data:${p.mime};base64,${p.dataBase64}`,
+        }));
+        readerPageIdx = Math.max(0, Math.min(resumePageIdx, Math.max(0, readerPages.length - 1)));
+        chapterOpening = false;
+        busy = false;
+        inFlightChapterKey = '';
+        return;
+      }
       let initPage = resumePageIdx;
       const pagesPromise = invoke('get_page_list', {
         pkgName: activeExtPkg,
@@ -3679,7 +4046,12 @@
           searchResults = [];
           showSourceFilters = false;
         }
-        if (id === 'more') moreSection = 'root';
+        if (id === 'more' && (activeTab !== 'more' || moreSection !== 'root')) {
+          pushNavHistory();
+          moreSection = 'root';
+        } else if (id !== activeTab) {
+          pushNavHistory();
+        }
         activeTab = id;
         workOriginTab = id;
         navHidden = false;
@@ -3692,6 +4064,10 @@
 
   <!-- Main column -->
   <main class="main-col" class:compact-ui={isCompactViewport}>
+    <GlobalDownloadBar
+      hidden={Boolean(activeChapter || novelReaderOpen || playerModalOpen || playerOpenUrl)}
+      onOpenQueue={() => openMoreSection('downloads')}
+    />
     <!-- Transparent cosmic top bar (aligned with centered content shell!) -->
     <header class="topbar">
       <div class="topbar-inner">
@@ -3724,22 +4100,22 @@
             </button>
           {/if}
           {#if !hideMangas}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : mediaTab === 'manga'} onclick={() => { mediaTab = 'manga'; if (activeTab === 'updates') updatesMediaFilter = 'manga'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : mediaTab === 'manga'} onclick={() => selectMediaTab('manga')}>
               <Icon name="manga" size={16} /> <span>{t.manga}</span>
             </button>
           {/if}
           {#if !hideAnimes}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; if (activeTab === 'updates') updatesMediaFilter = 'anime'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : mediaTab === 'anime'} onclick={() => selectMediaTab('anime')}>
               <Icon name="anime" size={16} /> <span>{t.anime}</span>
             </button>
           {/if}
           {#if !hideNovels}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; if (activeTab === 'updates') updatesMediaFilter = 'novel'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : mediaTab === 'novel'} onclick={() => selectMediaTab('novel')}>
               <Icon name="novel" size={16} /> <span>{t.novel}</span>
             </button>
           {/if}
           {#if !hideStreaming}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'streaming' : mediaTab === 'streaming'} onclick={() => { mediaTab = 'streaming'; if (activeTab === 'updates') updatesMediaFilter = 'streaming'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'streaming' : mediaTab === 'streaming'} onclick={() => selectMediaTab('streaming')}>
               <Icon name="streaming" size={16} /> <span>{t.streaming || 'Streaming'}</span>
             </button>
           {/if}
@@ -3802,8 +4178,8 @@
         <button
           type="button"
           class="icon-btn"
-          title="Perfil e Vitrine (Nível {profileLevel})"
-          aria-label="Perfil e Vitrine"
+          title="Perfil (Nível {profileLevel})"
+          aria-label="Perfil"
           onclick={() => (showShowcaseModal = true)}
           style="width:36px;height:36px;flex-shrink:0;border-radius:999px;background:linear-gradient(145deg,#7e22ce,#581c87);border:1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.75);color:#fff;font-weight:800;font-size:0.86rem"
         >{profileAvatarInitial}</button>
@@ -3879,6 +4255,23 @@
           }}
           onOpenChapter={(ch) => openChapter(ch)}
           onDownloadChapter={(ch) => downloadChapterNow(ch)}
+          onBatchTranslateChapters={(chs) => void runBatchTranslateChapters(chs)}
+          batchTranslateStatus={batchTranslateStatus}
+          onCancelBatchTranslate={() => { batchTranslateCancel = true; }}
+          onDeleteDownloadsBatch={async (chs) => {
+            await invoke('delete_chapter_downloads_batch', {
+              mediaType: mediaTab,
+              sourceName: activeSourceName || 'Fonte',
+              workTitle: selectedWork?.title || '',
+              chapters: chs.map((c) => String(c.name || '')).filter(Boolean),
+            });
+            downloadStore.markDeletedFromDisk(
+              mediaTab,
+              selectedWork?.title || '',
+              chs.map((c) => String(c.name || '')),
+              chs.map((c) => String(c.url || ''))
+            );
+          }}
           onUploadTelegramCloud={(ch) => {
             const lp = ch?.localPath;
             if (!lp) { notify('Baixe este item antes de enviar para o Telegram Cloud.', 'err'); return; }
@@ -4147,22 +4540,25 @@
       {:else if activeTab === 'browse'}
         {#if !activeSourceId}
           <div class="subtabs-bar" role="tablist">
-            <button class="subtab" class:active={browseTab === 'sources'} onclick={() => (browseTab = 'sources')}>
+            <button class="subtab" class:active={browseTab === 'sources'} onclick={() => setBrowseTabForCurrent('sources')}>
               <Icon name="globe" size={16} /> <span>{t.sources}</span>
             </button>
-            <button class="subtab" class:active={browseTab === 'extensions'} onclick={() => (browseTab = 'extensions')}>
-              <Icon name="ext" size={16} /> <span>{t.extensions}</span>
-            </button>
-            <button class="subtab" class:active={browseTab === 'addons'} onclick={() => (browseTab = 'addons')}>
-              <Icon name="addon" size={16} /> <span>{t.addons || 'Addons e Plugins'}</span>
-            </button>
-            <button class="subtab" class:active={browseTab === 'migrate'} onclick={() => (browseTab = 'migrate')}>
-              <Icon name="swap" size={16} /> <span>{t.migrate}</span>
-            </button>
-            {#if !hideFeedTab}
-              <button class="subtab" class:active={browseTab === 'feed'} onclick={() => (browseTab = 'feed')}>
-                <Icon name="rss" size={16} /> <span>{t.feed}</span>
+            {#if mediaTab === 'streaming'}
+              <button class="subtab" class:active={browseTab === 'addons'} onclick={() => setBrowseTabForCurrent('addons')}>
+                <Icon name="addon" size={16} /> <span>{t.addons || 'Addons e Plugins'}</span>
               </button>
+            {:else}
+              <button class="subtab" class:active={browseTab === 'extensions'} onclick={() => setBrowseTabForCurrent('extensions')}>
+                <Icon name="ext" size={16} /> <span>{t.extensions}</span>
+              </button>
+              <button class="subtab" class:active={browseTab === 'migrate'} onclick={() => setBrowseTabForCurrent('migrate')}>
+                <Icon name="swap" size={16} /> <span>{t.migrate}</span>
+              </button>
+              {#if !hideFeedTab}
+                <button class="subtab" class:active={browseTab === 'feed'} onclick={() => setBrowseTabForCurrent('feed')}>
+                  <Icon name="rss" size={16} /> <span>{t.feed}</span>
+                </button>
+              {/if}
             {/if}
           </div>
         {/if}
@@ -4282,28 +4678,38 @@
           {:else if searchResults.length === 0}
             <StatusState mode="empty" icon="search" title="Nenhum resultado encontrado" message="Tente outro termo de pesquisa ou verifique a sessão na WebView." onRetry={runSourceSearch} />
           {:else}
-            <div class="media-grid">
-              {#each searchResults.slice(0, visibleSearchCount) as m (m.url)}
-                {@const cardSrc = coverDisplaySrc(m.thumbnailUrl, true)}
-                <button class="media-card" onclick={() => openWorkDetails(m)}>
-                  <div class="cover-wrap">
-                    {#if cardSrc}
-                      <img src={cardSrc} alt={m.title} loading="lazy" decoding="async" onerror={() => handleCoverError(m.thumbnailUrl, activeExtPkg, activeSourceId, true)} />
-                    {:else}
-                      <div class="cover-fallback">{(m.title || '?').slice(0, 1).toUpperCase()}</div>
-                    {/if}
-                    <div class="cover-scrim">
-                      <span class="cover-title">{m.title}</span>
-                    </div>
-                  </div>
-                </button>
-              {/each}
-            </div>
-            {#if visibleSearchCount < searchResults.length}
-              <div style="text-align:center;margin:18px 0">
-                <button class="btn btn-tonal btn-sm" onclick={() => (visibleSearchCount += 60)}>
-                  Mostrar mais ({searchResults.length - visibleSearchCount} restantes)
-                </button>
+            <VirtualGrid
+              items={searchResults}
+              minItemWidth={168}
+              itemHeight={254}
+              gap={14}
+              {scrollEl}
+              overscanRows={2}
+              className="media-grid"
+              getKey={(m) => m.url}
+            >
+              {#snippet children(m)}
+                <MediaCard
+                  title={m.title}
+                  coverSrc={coverDisplaySrc(m.thumbnailUrl, true)}
+                  onClick={() => openWorkDetails(m)}
+                  onCoverError={() => handleCoverError(m.thumbnailUrl, activeExtPkg, activeSourceId, true)}
+                />
+              {/snippet}
+            </VirtualGrid>
+            <div bind:this={searchSentinelEl} style="height:2px;width:100%" aria-hidden="true"></div>
+            {#if loadingMoreSearch}
+              <div style="text-align:center;margin:16px 0;color:var(--text-dim);font-size:0.86rem">
+                Carregando mais resultados...
+              </div>
+            {:else if loadMoreError}
+              <div style="text-align:center;margin:16px 0;display:flex;flex-direction:column;gap:8px;align-items:center">
+                <span style="font-size:0.84rem;color:#fca5a5">{loadMoreError}</span>
+                <button type="button" class="btn btn-tonal btn-sm" onclick={() => void loadNextSourcePage()}>Tentar novamente</button>
+              </div>
+            {:else if !searchHasNextPage && searchResults.length > 0}
+              <div style="text-align:center;margin:16px 0;color:var(--text-dim);font-size:0.8rem">
+                Fim dos resultados ({searchResults.length} itens carregados)
               </div>
             {/if}
           {/if}
@@ -4313,10 +4719,13 @@
             {externalRepos}
             initialAddonId={initialStreamingAddonId}
             onOpenAddonsStore={() => (browseTab = 'addons')}
-            onPlayStream={(url, title, opts) => {
+            onPlayStream={(url, title, opts, subs, reqHdrs, meta) => {
+              activeTorrentInfoHash = meta?.infoHash || '';
               playerOpenUrl = url;
               playerOpenTitle = title;
               playerVideoOptions = opts || [];
+              playerSubtitlePaths = subs || [];
+              playerHeaders = reqHdrs || {};
               playerModalOpen = true;
             }}
             onAddToLibrary={async (item) => {
@@ -4332,31 +4741,6 @@
           />
 
         {:else if browseTab === 'sources'}
-          {#if mediaTab === 'anime' && externalRepos.some((r) => r.enabled && r.format === 'Stremio')}
-            <div style="margin-bottom:14px">
-              <StreamingView
-                {externalRepos}
-                animeOnly={true}
-                onOpenAddonsStore={() => (browseTab = 'addons')}
-                onPlayStream={(url, title, opts) => {
-                  playerOpenUrl = url;
-                  playerOpenTitle = title;
-                  playerVideoOptions = opts || [];
-                  playerModalOpen = true;
-                }}
-                onAddToLibrary={async (item) => {
-                  try {
-                    await invoke('upsert_library_item', { item });
-                    await refreshLibrary(true);
-                    notify(`"${item.title}" adicionada em Animes.`);
-                  } catch (e) {
-                    notify(typeof e === 'string' ? e : 'Erro ao salvar na biblioteca.', 'err');
-                  }
-                }}
-                onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
-              />
-            </div>
-          {/if}
           <div class="toolbar-row">
             <div class="search-box">
               <Icon name="search" size={18} />
@@ -4649,7 +5033,7 @@
             </div>
           {/if}
 
-        {:else if browseTab === 'addons'}
+        {:else if browseTab === 'addons' && mediaTab === 'streaming'}
           <AddonsStoreView
             {externalRepos}
             onRefreshRepos={async () => {
@@ -4675,7 +5059,7 @@
               workOriginTab = 'browse';
               mediaTab = item.mediaType;
               activeExtPkg = item.pkgName;
-              activeSourceId = String(item.sourceId);
+              activeSourceId = exactSourceId(item);
               activeSourceName = resolveSourceName(item.sourceId, item.mediaType);
               openWorkDetails({
                 url: item.url,
@@ -4703,7 +5087,7 @@
               <button class="pref-row highlight" onclick={() => (showShowcaseModal = true)}>
                 <span class="pref-icon"><Icon name="user" size={24} /></span>
                 <span class="pref-copy">
-                  <span class="pref-title">Perfil e Vitrine</span>
+                  <span class="pref-title">Perfil</span>
                   <span class="pref-sub">Nível {profileLevel} · Conquistas, estatísticas e personalização</span>
                 </span>
                 <Icon name="forward" size={18} />
@@ -4832,57 +5216,56 @@
             />
 
           {:else if moreSection === 'downloads'}
-            {#if downloads.length === 0}
+            {@const queueRows = downloadStore.all}
+            {#if queueRows.length === 0}
               <div class="empty-state">
                 <div class="empty-icon-ring"><Icon name="download" size={32} /></div>
                 <h3>Nenhum download na fila.</h3>
-                <p>Capítulos e episódios em download aparecerão aqui e serão removidos automaticamente ao concluir.</p>
+                <p>Capítulos, episódios, light novels e streams em download aparecerão aqui com progresso em tempo real.</p>
               </div>
             {:else}
+              {@const activeCnt = queueRows.filter((d) => d.status === 'downloading' || d.status === 'preparing' || d.status === 'queued').length}
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
-                <span class="count-pill">{downloadsPaused ? 'Fila pausada' : `${downloads.filter((d) => d.status === 'running' || d.status === 'pending').length} ativo(s)/pendente(s)`} • {downloads.length} total</span>
+                <span class="count-pill">{activeCnt} ativo(s)/na fila • {queueRows.length} total</span>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <button
-                    id="dl-toggle-pause"
-                    type="button"
-                    class="btn {downloadsPaused ? 'btn-primary' : 'btn-tonal'} btn-sm"
-                    onclick={() => (downloadsPaused ? resumeDownloadQueue() : pauseDownloadQueue())}
-                  >
-                    {downloadsPaused ? 'Retomar fila' : 'Pausar fila'}
-                  </button>
-                  <button
-                    id="dl-clear-done"
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    onclick={clearDoneDownloads}
-                  >
-                    Limpar concluídos
-                  </button>
+                  <button type="button" class="btn btn-tonal btn-sm" onclick={() => void downloadStore.pauseAll()}>Pausar todos</button>
+                  <button type="button" class="btn btn-primary btn-sm" onclick={() => void downloadStore.resumeAll()}>Retomar todos</button>
+                  <button id="dl-clear-done" type="button" class="btn btn-ghost btn-sm" onclick={() => void downloadStore.clearDone()}>Limpar concluídos</button>
                 </div>
               </div>
               <div class="chapter-list">
-                {#each downloads as d (d.id)}
+                {#each queueRows as d (d.id)}
                   <div class="chapter-row" data-dl-status={d.status} style="gap:10px;align-items:center">
                     <div style="flex:1;min-width:0">
-                      <strong>{d.title}</strong>
-                      <div style="font-size:12px;color:{d.status === 'error' ? 'var(--danger, #f87171)' : 'var(--text-dim)'};word-break:break-word">{d.error || d.subtitle}</div>
+                      <strong>{d.workTitle} — {d.itemName}</strong>
+                      <div style="font-size:12px;color:{d.status === 'error' ? 'var(--danger, #f87171)' : 'var(--text-dim)'};word-break:break-word">
+                        {d.error || `${d.mediaType.toUpperCase()} • ${d.sourceName}${d.totalUnits ? ` • ${d.unitsDone}/${d.totalUnits}` : ''}`}
+                      </div>
                     </div>
                     <span class="count-pill">
                       {#if d.status === 'done'}Concluído
                       {:else if d.status === 'error'}Erro
                       {:else if d.status === 'paused'}Pausado
                       {:else if d.status === 'canceled'}Cancelado
-                      {:else if d.status === 'pending'}Pendente
-                      {:else}{d.progress}%{/if}
+                      {:else if d.status === 'queued'}Na fila
+                      {:else if d.status === 'preparing'}Preparando
+                      {:else if typeof d.progressPct === 'number'}{Math.round(d.progressPct)}%
+                      {:else}Baixando...{/if}
                     </span>
                     <div style="display:flex;gap:6px;flex-shrink:0">
-                      {#if d.status === 'error' || d.status === 'canceled'}
-                        <button type="button" class="btn btn-tonal btn-sm" onclick={() => retryDownloadTask(d.id)}>Tentar novamente</button>
+                      {#if d.status === 'downloading' || d.status === 'preparing'}
+                        <button type="button" class="btn btn-tonal btn-sm" onclick={() => void downloadStore.pause(d.id)}>Pausar</button>
                       {/if}
-                      {#if d.status === 'pending' || d.status === 'running' || d.status === 'paused'}
-                        <button type="button" class="btn btn-danger btn-sm" onclick={() => cancelDownloadTask(d.id)}>Cancelar</button>
+                      {#if d.status === 'paused'}
+                        <button type="button" class="btn btn-primary btn-sm" onclick={() => void downloadStore.resume(d.id)}>Retomar</button>
+                      {/if}
+                      {#if d.status === 'error' || d.status === 'canceled'}
+                        <button type="button" class="btn btn-tonal btn-sm" onclick={() => void downloadStore.retry(d.id)}>Tentar novamente</button>
+                      {/if}
+                      {#if d.status === 'queued' || d.status === 'preparing' || d.status === 'downloading' || d.status === 'paused'}
+                        <button type="button" class="btn btn-danger btn-sm" onclick={() => void downloadStore.cancel(d.id)}>Cancelar</button>
                       {:else}
-                        <button type="button" class="btn btn-ghost btn-sm" onclick={() => cancelDownloadTask(d.id)}>Remover</button>
+                        <button type="button" class="btn btn-ghost btn-sm" onclick={() => void downloadStore.removeTask(d.id)}>Remover</button>
                       {/if}
                     </div>
                   </div>
@@ -5222,7 +5605,7 @@
             <SettingsView
               {t}
               category={settingsCategory}
-              onCategoryChange={(c) => (settingsCategory = c)}
+              onCategoryChange={(c) => { if (c !== settingsCategory) { pushNavHistory(); settingsCategory = c; } }}
               {theme}
               onThemeChange={(v) => { theme = v; saveSetting('ui.theme', v); }}
               {navPosition}
@@ -5391,6 +5774,11 @@
       }}
       onClose={() => {
         cancelActiveChapterOpen('anime_videos');
+        if (activeTorrentInfoHash) {
+          const ih = activeTorrentInfoHash;
+          activeTorrentInfoHash = '';
+          invoke('torrent_stop_stream', { infoHash: ih }).catch(() => {});
+        }
         retriedAnimeForceRefreshKey = '';
         playerModalOpen = false;
         playerResolving = false;

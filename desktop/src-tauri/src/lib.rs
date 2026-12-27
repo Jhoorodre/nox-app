@@ -4,6 +4,7 @@ mod components;
 mod cred_bundle;
 mod db;
 mod dns_resolver;
+mod downloads;
 mod integrations;
 mod local_source;
 mod mpv_ffi;
@@ -28,7 +29,8 @@ mod win_appcontainer;
 
 use crate::bridge::BridgeManager;
 use crate::cache::{CachedBlob, GlobalCacheManager};
-use crate::db::{infer_extension_media_type, is_extension_update_available, AppDb, ChapterProgressDto, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
+use crate::db::{infer_extension_media_type, is_extension_update_available, AppDb, ChapterProgressDto, ExtensionRepoMeta, ExternalRepoDto, ExternalRepoPluginDto, HistoryEntryDto, InstalledExtension, InstalledExternalPluginDto, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
+use crate::downloads::{DownloadEventPayload, DownloadManager, EnqueueDownloadRequest};
 use crate::integrations::{
     delete_local_secret, load_local_secret, save_local_secret, send_discord_ipc_if_available,
     validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
@@ -53,9 +55,10 @@ use crate::updater::{
 };
 use nox_core_external::{
     canonicalize_stremio_url, compute_external_source_id, execute_nuvio_js_sandboxed,
-    fetch_and_detect_repo, fetch_stremio_catalog, fetch_stremio_meta, fetch_stremio_streams,
-    fetch_stremio_subtitles, parse_stremio_manifest, validate_cs3_archive,
-    validate_nuvio_js_source, ExternalRepoFormat,
+    execute_nuvio_plugin, fetch_and_detect_repo, fetch_cloudstream_repo_plugins,
+    fetch_nuvio_repo_plugins, fetch_stremio_catalog, fetch_stremio_meta, fetch_stremio_streams,
+    fetch_stremio_subtitles, is_resource_supported, normalize_sha256_hex, parse_stremio_manifest,
+    validate_cs3_archive, validate_nuvio_js_source, ExternalRepoFormat, ExternalRepoPluginEntry,
 };
 use nox_core_sync::DiscoveryPeer;
 use serde::{Deserialize, Serialize};
@@ -81,6 +84,7 @@ struct AppState {
     tdlib: Arc<telegram::TdlibClient>,
     tg_cloud_rt: Arc<telegram_cloud::TelegramCloudRuntime>,
     torrent: Arc<nox_core_torrent::TorrentSessionManager>,
+    downloads: Arc<DownloadManager>,
     http_client: reqwest::Client,
     component_cancels: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
     in_flight_downloads: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
@@ -3258,32 +3262,44 @@ async fn add_external_repo(
             }
         }
         ExternalRepoFormat::NuvioJs => {
-            let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            let count = v.get("providers").or_else(|| v.get("plugins")).and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
-            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("Nuvio JS Repo").to_string();
-            ExternalRepoDto {
-                id: format!("nuvio:{}", compute_external_source_id(ExternalRepoFormat::NuvioJs, &safe_url)),
+            let repo_id = format!("nuvio:{}", compute_external_source_id(ExternalRepoFormat::NuvioJs, &safe_url));
+            let (name, plugins) = fetch_nuvio_repo_plugins(&repo_id, &safe_url, Some(&body))
+                .await
+                .map_err(|e| e.to_string())?;
+            let count = plugins.len() as i64;
+            let dto = ExternalRepoDto {
+                id: repo_id.clone(),
                 name,
                 format: "Nuvio JS".into(),
                 url: safe_url,
                 enabled: true,
-                item_count: count as i64,
+                item_count: count,
                 added_at: chrono::Utc::now().to_rfc3339(),
-            }
+            };
+            state.db.upsert_external_repo(&dto)?;
+            let cache_dtos = plugins.into_iter().map(plugin_entry_to_dto).collect::<Vec<_>>();
+            let _ = state.db.replace_external_repo_cache(&repo_id, &cache_dtos);
+            return Ok(dto);
         }
         ExternalRepoFormat::Cloudstream => {
-            let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("CloudStream Repo").to_string();
-            let count = v.get("pluginLists").and_then(|x| x.as_array()).map(|a| a.len()).or_else(|| v.as_array().map(|a| a.len())).unwrap_or(0);
-            ExternalRepoDto {
-                id: format!("cloudstream:{}", compute_external_source_id(ExternalRepoFormat::Cloudstream, &safe_url)),
+            let repo_id = format!("cloudstream:{}", compute_external_source_id(ExternalRepoFormat::Cloudstream, &safe_url));
+            let (name, plugins) = fetch_cloudstream_repo_plugins(&repo_id, &safe_url, Some(&body))
+                .await
+                .map_err(|e| e.to_string())?;
+            let count = plugins.len() as i64;
+            let dto = ExternalRepoDto {
+                id: repo_id.clone(),
                 name,
                 format: "CloudStream".into(),
                 url: safe_url,
                 enabled: true,
-                item_count: count as i64,
+                item_count: count,
                 added_at: chrono::Utc::now().to_rfc3339(),
-            }
+            };
+            state.db.upsert_external_repo(&dto)?;
+            let cache_dtos = plugins.into_iter().map(plugin_entry_to_dto).collect::<Vec<_>>();
+            let _ = state.db.replace_external_repo_cache(&repo_id, &cache_dtos);
+            return Ok(dto);
         }
         ExternalRepoFormat::Aniyomi => ExternalRepoDto {
             id: format!("aniyomi:{safe_url}"),
@@ -3319,14 +3335,381 @@ fn run_nuvio_js(source: String, call_expr: String) -> Result<Value, String> {
     execute_nuvio_js_sandboxed(&source, &call_expr).map_err(|e| e.to_string())
 }
 
+fn plugin_entry_to_dto(e: ExternalRepoPluginEntry) -> ExternalRepoPluginDto {
+    ExternalRepoPluginDto {
+        id: e.id,
+        repo_id: e.repo_id,
+        format: e.format,
+        internal_name: e.internal_name,
+        name: e.name,
+        version: e.version,
+        url: e.url,
+        icon_url: e.icon_url,
+        description: e.description,
+        language: e.language,
+        tv_types: e.tv_types,
+        authors: e.authors,
+        file_hash: e.file_hash,
+        file_size: e.file_size,
+        status: e.status,
+        is_nsfw: e.is_nsfw,
+        source_id: e.source_id,
+    }
+}
+
+#[tauri::command]
+async fn list_external_repo_plugins(
+    state: State<'_, AppState>,
+    repo_id: Option<String>,
+    refresh: Option<bool>,
+) -> Result<Vec<ExternalRepoPluginDto>, String> {
+    let want_refresh = refresh.unwrap_or(false);
+    if !want_refresh {
+        let cached = state.db.list_external_repo_cache(repo_id.as_deref())?;
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
+    }
+    let repos = state.db.list_external_repos()?;
+    for repo in repos {
+        if let Some(ref rid) = repo_id {
+            if repo.id != *rid { continue; }
+        }
+        if repo.format == "CloudStream" {
+            if let Ok((name, plugins)) = fetch_cloudstream_repo_plugins(&repo.id, &repo.url, None).await {
+                let dtos = plugins.into_iter().map(plugin_entry_to_dto).collect::<Vec<_>>();
+                let _ = state.db.replace_external_repo_cache(&repo.id, &dtos);
+                let mut updated = repo.clone();
+                updated.name = name;
+                updated.item_count = dtos.len() as i64;
+                let _ = state.db.upsert_external_repo(&updated);
+            }
+        } else if repo.format == "Nuvio JS" {
+            if let Ok((name, plugins)) = fetch_nuvio_repo_plugins(&repo.id, &repo.url, None).await {
+                let dtos = plugins.into_iter().map(plugin_entry_to_dto).collect::<Vec<_>>();
+                let _ = state.db.replace_external_repo_cache(&repo.id, &dtos);
+                let mut updated = repo.clone();
+                updated.name = name;
+                updated.item_count = dtos.len() as i64;
+                let _ = state.db.upsert_external_repo(&updated);
+            }
+        }
+    }
+    state.db.list_external_repo_cache(repo_id.as_deref())
+}
+
+#[tauri::command]
+async fn install_external_plugin(
+    state: State<'_, AppState>,
+    repo_id: String,
+    plugin_id: String,
+) -> Result<InstalledExternalPluginDto, String> {
+    let entries = state.db.list_external_repo_cache(Some(&repo_id))?;
+    let entry = entries
+        .into_iter()
+        .find(|p| p.id == plugin_id)
+        .ok_or_else(|| "Plugin não encontrado no cache do repositório.".to_string())?;
+    let safe_url = nox_core_external::validate_external_url(&entry.url).map_err(|e| e.to_string())?;
+    let resp = state
+        .http_client
+        .get(&safe_url)
+        .send()
+        .await
+        .map_err(|e| format!("Falha baixando plugin: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} baixando plugin {}", resp.status().as_u16(), entry.name));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.is_empty() || (bytes.len() as u64) > nox_core_external::MAX_PLUGIN_BYTES {
+        return Err("Tamanho do plugin inválido ou excede limite de segurança.".into());
+    }
+    use sha2::{Digest, Sha256};
+    let actual_sha = hex::encode(Sha256::digest(&bytes));
+    let expected_sha = normalize_sha256_hex(&entry.file_hash);
+    if !expected_sha.is_empty() && actual_sha != expected_sha {
+        return Err(format!(
+            "SHA-256 divergente para {}: esperado {}, obtido {}.",
+            entry.name,
+            &expected_sha[..expected_sha.len().min(12)],
+            &actual_sha[..actual_sha.len().min(12)]
+        ));
+    }
+    let plugins_dir = state.data_root.join("external_plugins");
+    std::fs::create_dir_all(&plugins_dir).map_err(|e| e.to_string())?;
+    let safe_name = crate::storage::sanitize_segment(&entry.internal_name);
+
+    let (local_path, plugin_class, provider_names) = if entry.format == "CloudStream" {
+        let cs3_path = plugins_dir.join(format!("{safe_name}.cs3"));
+        std::fs::write(&cs3_path, &bytes).map_err(|e| e.to_string())?;
+        let info = validate_cs3_archive(&cs3_path).map_err(|e| e.to_string())?;
+        if info.has_native_libs {
+            let _ = std::fs::remove_file(&cs3_path);
+            return Err("Plugin .cs3 contém bibliotecas nativas (.so) e foi bloqueado pelo sandbox.".into());
+        }
+        let mut pnames = vec![entry.name.clone()];
+        if let Ok(load_res) = load_cs3_into_bridge(&state, &cs3_path, &info).await {
+            let arr = load_res
+                .get("addedProviders")
+                .or_else(|| load_res.get("providers"))
+                .and_then(|x| x.as_array());
+            if let Some(pa) = arr {
+                let names: Vec<String> = pa
+                    .iter()
+                    .filter_map(|p| p.get("name").and_then(|x| x.as_str()).map(str::to_string))
+                    .collect();
+                if !names.is_empty() {
+                    pnames = names;
+                }
+            }
+        }
+        (cs3_path.to_string_lossy().into_owned(), info.plugin_class_name, pnames)
+    } else if entry.format == "Nuvio JS" {
+        let src = String::from_utf8_lossy(&bytes).into_owned();
+        validate_nuvio_js_source(&src).map_err(|e| e.to_string())?;
+        let js_path = plugins_dir.join(format!("{safe_name}.js"));
+        std::fs::write(&js_path, src.as_bytes()).map_err(|e| e.to_string())?;
+        (js_path.to_string_lossy().into_owned(), String::new(), vec![entry.name.clone()])
+    } else {
+        return Err(format!("Formato de plugin não suportado para instalação direta: {}", entry.format));
+    };
+
+    let dto = InstalledExternalPluginDto {
+        id: entry.id,
+        repo_id: entry.repo_id,
+        format: entry.format,
+        internal_name: entry.internal_name,
+        name: entry.name,
+        version: entry.version,
+        source_url: safe_url,
+        local_path,
+        plugin_class,
+        provider_names,
+        sha256: actual_sha,
+        language: entry.language,
+        icon_url: entry.icon_url,
+        description: entry.description,
+        enabled: true,
+        source_id: entry.source_id,
+        installed_at: chrono::Utc::now().to_rfc3339(),
+    };
+    state.db.upsert_installed_external_plugin(&dto)?;
+    Ok(dto)
+}
+
+#[tauri::command]
+fn list_installed_external_plugins(state: State<'_, AppState>) -> Result<Vec<InstalledExternalPluginDto>, String> {
+    state.db.list_installed_external_plugins()
+}
+
+#[tauri::command]
+fn toggle_external_plugin(state: State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
+    state.db.toggle_installed_external_plugin(&id, enabled)
+}
+
+#[tauri::command]
+fn uninstall_external_plugin(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    if let Some(path) = state.db.remove_installed_external_plugin(&id)? {
+        if !path.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_external_plugin_updates(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let installed = state.db.list_installed_external_plugins()?;
+    let cached = state.db.list_external_repo_cache(None)?;
+    let mut updates = Vec::new();
+    for inst in installed {
+        if let Some(avail) = cached.iter().find(|c| c.id == inst.id || (c.repo_id == inst.repo_id && c.internal_name == inst.internal_name)) {
+            if avail.version != inst.version {
+                updates.push(json!({
+                    "id": inst.id,
+                    "repoId": inst.repo_id,
+                    "name": inst.name,
+                    "format": inst.format,
+                    "installedVersion": inst.version,
+                    "availableVersion": avail.version,
+                }));
+            }
+        }
+    }
+    Ok(updates)
+}
+
+async fn load_cs3_into_bridge(
+    state: &AppState,
+    cs3_path: &std::path::Path,
+    info: &nox_core_external::ValidatedCs3,
+) -> Result<Value, String> {
+    let res = resolve_resources()?;
+    let sandbox = crate::sandbox::check_sandbox();
+    if !sandbox.available {
+        return Err(sandbox.detail);
+    }
+    let origin = format!("cs3:{}", info.plugin_class_name);
+    let origin_hash = BridgeManager::origin_hash(&origin);
+    let out_dir = state.bridge.ext_jars_dir(&origin_hash);
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let jar_name = "plugin.jar";
+    let meta_name = "meta.json";
+    #[cfg(target_os = "windows")]
+    {
+        let res_c = res.clone();
+        let p_c = cs3_path.to_path_buf();
+        let out_c = out_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::win_appcontainer::run_convert_in_appcontainer(&res_c, &p_c, &out_c, jar_name, meta_name)
+        })
+        .await
+        .map_err(|e| format!("Falha thread conversão .cs3 AppContainer: {e}"))??;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = build_convert_command(&res, &sandbox, cs3_path, &out_dir, jar_name, meta_name)?;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let output = cmd.output().await.map_err(|e| format!("Falha convertendo .cs3: {e}"))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Conversão .cs3 falhou: {}", err.chars().take(300).collect::<String>()));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let container_jar = format!("/ext/{jar_name}");
+    #[cfg(not(target_os = "linux"))]
+    let container_jar = out_dir.join(jar_name).to_string_lossy().into_owned();
+    state
+        .bridge
+        .call_rpc(
+            &origin,
+            "cs3_load",
+            json!({
+                "jarPath": container_jar,
+                "pluginClass": info.plugin_class_name,
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn cs3_home(
+    state: State<'_, AppState>,
+    origin: String,
+    provider: String,
+    page: Option<i32>,
+    name: Option<String>,
+    data: Option<String>,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call_rpc(
+            &origin,
+            "cs3_home",
+            json!({
+                "provider": provider,
+                "page": page.unwrap_or(1),
+                "name": name.unwrap_or_default(),
+                "data": data.unwrap_or_default(),
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn nuvio_execute_plugin(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    tmdb_id: String,
+    media_type: String,
+    season: Option<i32>,
+    episode: Option<i32>,
+    settings_json: Option<String>,
+) -> Result<Value, String> {
+    let list = state.db.list_installed_external_plugins()?;
+    let plugin = list
+        .into_iter()
+        .find(|p| p.id == plugin_id && p.format == "Nuvio JS")
+        .ok_or_else(|| "Plugin Nuvio JS não instalado.".to_string())?;
+    let source = std::fs::read_to_string(&plugin.local_path)
+        .map_err(|e| format!("Erro lendo plugin JS local: {e}"))?;
+    let tmdb_key = state.db.get_setting("external.tmdbApiKey").ok().flatten().and_then(|raw| serde_json::from_str::<String>(&raw).ok());
+    let scraper_id = plugin.internal_name.clone();
+    tokio::task::spawn_blocking(move || {
+        execute_nuvio_plugin(
+            &source,
+            &scraper_id,
+            &tmdb_id,
+            &media_type,
+            season,
+            episode,
+            settings_json.as_deref(),
+            tmdb_key.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Falha worker Nuvio JS: {e}"))?
+}
+
+#[tauri::command]
+async fn stremio_aggregate_streams(
+    state: State<'_, AppState>,
+    content_type: String,
+    video_id: String,
+) -> Result<Value, String> {
+    let repos = state.db.list_external_repos()?;
+    let mut all_streams: Vec<Value> = Vec::new();
+    for repo in repos.into_iter().filter(|r| r.enabled && r.format == "Stremio") {
+        let Ok((safe_url, _fmt, body)) = fetch_and_detect_repo(&repo.url).await else { continue };
+        let Ok(manifest) = parse_stremio_manifest(&safe_url, &body) else { continue };
+        if !is_resource_supported(&manifest, "stream", &content_type, Some(&video_id)) { continue; }
+        if let Ok(streams) = fetch_stremio_streams(&repo.url, &content_type, &video_id).await {
+            for s in streams {
+                if let Ok(mut v) = serde_json::to_value(s) {
+                    v["addonName"] = json!(repo.name);
+                    v["addonId"] = json!(repo.id);
+                    all_streams.push(v);
+                }
+            }
+        }
+    }
+    Ok(Value::Array(all_streams))
+}
+
+#[tauri::command]
+async fn stremio_aggregate_subtitles(
+    state: State<'_, AppState>,
+    content_type: String,
+    video_id: String,
+) -> Result<Value, String> {
+    let repos = state.db.list_external_repos()?;
+    let mut all_subs: Vec<Value> = Vec::new();
+    for repo in repos.into_iter().filter(|r| r.enabled && r.format == "Stremio") {
+        let Ok((safe_url, _fmt, body)) = fetch_and_detect_repo(&repo.url).await else { continue };
+        let Ok(manifest) = parse_stremio_manifest(&safe_url, &body) else { continue };
+        if !is_resource_supported(&manifest, "subtitles", &content_type, Some(&video_id)) { continue; }
+        if let Ok(subs) = fetch_stremio_subtitles(&repo.url, &content_type, &video_id).await {
+            for sub in subs {
+                if let Ok(mut v) = serde_json::to_value(sub) {
+                    v["addonName"] = json!(repo.name);
+                    all_subs.push(v);
+                }
+            }
+        }
+    }
+    Ok(Value::Array(all_subs))
+}
+
 #[tauri::command]
 async fn stremio_catalog(
     manifest_url: String,
     content_type: String,
     catalog_id: String,
     search_query: Option<String>,
+    skip: Option<u32>,
 ) -> Result<Value, String> {
-    let items = fetch_stremio_catalog(&manifest_url, &content_type, &catalog_id, search_query.as_deref())
+    let items = fetch_stremio_catalog(&manifest_url, &content_type, &catalog_id, search_query.as_deref(), skip)
         .await
         .map_err(|e| e.to_string())?;
     serde_json::to_value(items).map_err(|e| e.to_string())
@@ -3503,6 +3886,28 @@ async fn torrent_start_stream(
 #[tauri::command]
 async fn torrent_list_sessions(state: State<'_, AppState>) -> Result<Vec<nox_core_torrent::TorrentStreamInfo>, String> {
     Ok(state.torrent.list_sessions().await)
+}
+
+#[tauri::command]
+async fn torrent_list_files(
+    state: State<'_, AppState>,
+    info_hash: String,
+) -> Result<Vec<nox_core_torrent::TorrentFileInfo>, String> {
+    state.torrent.list_files(&info_hash).await
+}
+
+#[tauri::command]
+async fn torrent_stop_stream(
+    state: State<'_, AppState>,
+    info_hash: String,
+) -> Result<(), String> {
+    state.torrent.stop_stream(&info_hash).await
+}
+
+#[tauri::command]
+async fn torrent_stop_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.torrent.stop_all().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3748,7 +4153,7 @@ fn mpv_load(
         .mpv
         .load(&source, &title, start_seconds.unwrap_or(0.0), &subs, &hdrs)?;
     if let Ok(all_prefs) = state.db.get_all_settings() {
-        state.mpv.apply_preferences(&all_prefs);
+        state.mpv.apply_preferences_if_changed(&all_prefs);
     }
     Ok(st)
 }
@@ -4992,7 +5397,7 @@ fn sanitize_tr_token(raw: &str) -> String {
 }
 
 fn match_translation_artifact(file_name: &str, work_tok: &str, chapter_tok: &str) -> bool {
-    let low = file_name.to_ascii_lowercase();
+    let low = sanitize_tr_token(file_name);
     if chapter_tok.is_empty() {
         return false;
     }
@@ -5754,6 +6159,134 @@ fn storage_recover_migration(state: State<'_, AppState>) -> Result<String, Strin
     crate::storage::recover_interrupted_migration(&state.data_root)
 }
 
+#[tauri::command]
+fn storage_preview_migration(
+    state: State<'_, AppState>,
+    new_dir: String,
+) -> Result<crate::storage::MigrationPreviewDto, String> {
+    crate::storage::preview_directory_migration(&state.data_root, &new_dir)
+}
+
+#[tauri::command]
+async fn storage_set_unified_dir(
+    state: State<'_, AppState>,
+    new_dir: String,
+    mode: crate::storage::MigrationMode,
+) -> Result<crate::storage::MigrationResultDto, String> {
+    let dr = state.data_root.clone();
+    tokio::task::spawn_blocking(move || {
+        let res = crate::storage::change_directory(&dr, "base", &new_dir, mode)?;
+        let mut cfg = crate::storage::load_config(&dr);
+        cfg.downloads_override_dir = None;
+        let _ = crate::storage::save_config(&dr, &cfg);
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("Falha na thread de migração: {e}"))?
+}
+
+#[tauri::command]
+fn list_work_downloaded_chapters(
+    state: State<'_, AppState>,
+    media_type: String,
+    source_name: String,
+    work_title: String,
+    chapters: Vec<String>,
+) -> Vec<Value> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    crate::storage::list_work_downloaded_chapters(&cfg, &media_type, &source_name, &work_title, &chapters)
+}
+
+#[tauri::command]
+fn delete_chapter_downloads_batch(
+    state: State<'_, AppState>,
+    media_type: String,
+    source_name: String,
+    work_title: String,
+    chapters: Vec<String>,
+) -> Value {
+    let cfg = crate::storage::load_config(&state.data_root);
+    crate::storage::delete_chapter_downloads_batch(&cfg, &media_type, &source_name, &work_title, &chapters)
+}
+
+#[tauri::command]
+fn resolve_offline_media(
+    state: State<'_, AppState>,
+    media_type: String,
+    source_name: String,
+    work_title: String,
+    item_name: String,
+    item_url: String,
+) -> Option<crate::storage::OfflineMediaMatch> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    crate::storage::resolve_offline_chapter_or_episode(&cfg, &media_type, &source_name, &work_title, &item_name, &item_url)
+}
+
+#[tauri::command]
+async fn download_enqueue(
+    state: State<'_, AppState>,
+    request: EnqueueDownloadRequest,
+) -> Result<DownloadEventPayload, String> {
+    state.downloads.enqueue(request).await
+}
+
+#[tauri::command]
+async fn download_enqueue_batch(
+    state: State<'_, AppState>,
+    requests: Vec<EnqueueDownloadRequest>,
+) -> Result<Vec<DownloadEventPayload>, String> {
+    state.downloads.enqueue_batch(requests).await
+}
+
+#[tauri::command]
+async fn download_pause(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloads.pause(&id).await
+}
+
+#[tauri::command]
+async fn download_resume(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloads.resume(&id).await
+}
+
+#[tauri::command]
+async fn download_pause_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.downloads.pause_all().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn download_resume_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.downloads.resume_all().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn download_cancel(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloads.cancel(&id).await
+}
+
+#[tauri::command]
+async fn download_retry(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloads.retry(&id).await
+}
+
+#[tauri::command]
+async fn download_clear_done(state: State<'_, AppState>) -> Result<(), String> {
+    state.downloads.clear_done().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn download_remove_task(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloads.remove_task(&id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn download_queue_snapshot(state: State<'_, AppState>) -> Result<Vec<DownloadEventPayload>, String> {
+    Ok(state.downloads.snapshot().await)
+}
+
 const DOWNLOAD_MAX_ATTEMPTS: usize = 3;
 const DOWNLOAD_BACKOFF_MS: &[u64] = &[500, 1500, 3000];
 const DOWNLOAD_MAX_CONCURRENT_PAGES: usize = 4;
@@ -6356,6 +6889,14 @@ pub fn run() {
         .tcp_keepalive(std::time::Duration::from_secs(60))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
+    let downloads = Arc::new(DownloadManager::new(
+        db.clone(),
+        cache.clone(),
+        bridge.clone(),
+        http_client.clone(),
+        data_root.clone(),
+    ));
+    let downloads_for_setup = downloads.clone();
     let component_cancels = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let in_flight_downloads = Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new()));
     let bridge_only_cover_sources = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
@@ -6371,10 +6912,13 @@ pub fn run() {
         .setup(move |app| {
             sync_for_setup.start_background();
             let app_handle_wv = app.handle().clone();
+            let dl_handle = app.handle().clone();
+            let dl_mgr = downloads_for_setup.clone();
             let dr_wv = data_root_for_wv.clone();
             let b_wv = bridge_for_setup.clone();
             let slot_wv = wv_rpc_for_setup.clone();
             tauri::async_runtime::spawn(async move {
+                dl_mgr.attach_app_handle(dl_handle).await;
                 match webview_rpc::WebViewRpcServer::start(app_handle_wv, dr_wv).await {
                     Ok(srv) => {
                         b_wv.set_webview_rpc_config(srv.config());
@@ -6506,6 +7050,7 @@ pub fn run() {
             tdlib,
             tg_cloud_rt,
             torrent,
+            downloads,
             http_client,
             component_cancels,
             in_flight_downloads,
@@ -6582,21 +7127,34 @@ pub fn run() {
             add_external_repo,
             toggle_external_repo,
             remove_external_repo,
+            list_external_repo_plugins,
+            install_external_plugin,
+            list_installed_external_plugins,
+            toggle_external_plugin,
+            uninstall_external_plugin,
+            check_external_plugin_updates,
             validate_nuvio_script,
             run_nuvio_js,
+            nuvio_execute_plugin,
             stremio_manifest,
             stremio_catalog,
             stremio_meta,
             stremio_streams,
             stremio_subtitles,
+            stremio_aggregate_streams,
+            stremio_aggregate_subtitles,
             inspect_cs3_file,
             cs3_load_plugin,
+            cs3_home,
             cs3_search,
             cs3_load_details,
             cs3_extract_links,
             torrent_get_policy,
             torrent_set_policy,
             torrent_start_stream,
+            torrent_list_files,
+            torrent_stop_stream,
+            torrent_stop_all,
             torrent_list_sessions,
             torrent_cleanup_cache,
             debrid_list_providers,
@@ -6693,6 +7251,22 @@ pub fn run() {
             storage_open_folder,
             storage_index_downloads,
             storage_recover_migration,
+            storage_preview_migration,
+            storage_set_unified_dir,
+            list_work_downloaded_chapters,
+            delete_chapter_downloads_batch,
+            resolve_offline_media,
+            download_enqueue,
+            download_enqueue_batch,
+            download_pause,
+            download_resume,
+            download_pause_all,
+            download_resume_all,
+            download_cancel,
+            download_retry,
+            download_clear_done,
+            download_remove_task,
+            download_queue_snapshot,
             download_chapter_offline,
             download_chapters_bulk,
             read_offline_chapter,
@@ -6912,6 +7486,16 @@ mod download_tests {
 
         let after = list_translated_chapters_in_dir(&tr_dir, "MyManga", &all_chs);
         assert_eq!(after.len(), 7, "7 unselected translations must remain intact");
+
+        // Spaces in work title and chapter names must match sanitized tokens too
+        let sp_path = tr_dir.join("QA_Independence_Test_Cap 1_traduzido.cbz");
+        std::fs::write(&sp_path, b"TRANSLATED-SPACED-CAP-1").unwrap();
+        let sp_before = list_translated_chapters_in_dir(&tr_dir, "QA_Independence_Test", &["Cap 1".to_string()]);
+        assert_eq!(sp_before.len(), 1, "spaced chapter name must match translated CBZ");
+        let sp_del = delete_translations_in_dir(&tr_dir, "QA_Independence_Test", &["Cap 1".to_string()]);
+        assert_eq!(sp_del["deletedCount"], 1);
+        let sp_after = list_translated_chapters_in_dir(&tr_dir, "QA_Independence_Test", &["Cap 1".to_string()]);
+        assert!(sp_after.is_empty());
 
         for (p, expected_sha) in &orig_hashes {
             let actual = hex::encode(Sha256::digest(std::fs::read(p).unwrap()));

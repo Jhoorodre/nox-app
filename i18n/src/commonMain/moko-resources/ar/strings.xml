@@ -1504,7 +1504,7 @@
     <string name="pref_discord_tutorial_title">دليل (?): إعداد Discord Developer Portal</string>
     <string name="pref_category_performance">الأداء</string>
     <string name="pref_performance_summary">ملفات الأداء والرسوم المتحركة والذاكرة المؤقتة وضبط الأجهزة</string>
-    <string name="label_showcase">الملف الشخصي / المعرض</string>
+    <string name="label_showcase">الملف الشخصي</string>
     <string name="label_anime_download_queue">تنزيلات الأنمي</string>
     <string name="label_animeextensions">إضافات الأنمي</string>
     <string name="label_animesources">مصادر الأنمي</string>

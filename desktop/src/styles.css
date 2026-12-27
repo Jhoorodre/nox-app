@@ -54,11 +54,17 @@ button:hover:not(:disabled) {
   border-color: var(--accent-purple);
 }
 
+button:focus:not(:focus-visible),
+input:focus:not(:focus-visible),
+select:focus:not(:focus-visible) {
+  outline: none;
+}
+
 button:focus-visible,
 input:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--accent-yellow);
-  outline-offset: 1px;
+  outline: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
 }
 
 button:disabled {

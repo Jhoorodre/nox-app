@@ -8,8 +8,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.Closeable
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutionException
@@ -39,6 +42,13 @@ class NuvioJsRuntime(
     @Keep
     interface SandboxHostBridge {
         fun fetchText(url: String, headersJson: String): String
+        fun fetchFull(
+            url: String,
+            method: String,
+            headersJson: String,
+            body: String,
+            followRedirects: Boolean,
+        ): String
     }
 
     @Volatile
@@ -94,13 +104,104 @@ class NuvioJsRuntime(
                         return bytes.toString(StandardCharsets.UTF_8)
                     }
                 }
+
+                override fun fetchFull(
+                    url: String,
+                    method: String,
+                    headersJson: String,
+                    body: String,
+                    followRedirects: Boolean,
+                ): String {
+                    val m = method.trim().uppercase().ifBlank { "GET" }
+                    require(m in setOf("GET", "HEAD", "POST")) { "HTTP method not allowed in Nuvio sandbox: $m" }
+                    var curUrl = ExternalUrlGuard.normalizeAndValidate(url)
+                    var curMethod = m
+                    var curBody = body
+                    var redirected = false
+                    val noRedirectClient = httpClient.newBuilder()
+                        .followRedirects(false)
+                        .followSslRedirects(false)
+                        .build()
+                    val hdrMap = runCatching {
+                        json.parseToJsonElement(headersJson).jsonObject
+                    }.getOrNull()
+                    for (hop in 0..5) {
+                        val rb = Request.Builder().url(curUrl)
+                        var contentType = "application/x-www-form-urlencoded; charset=utf-8"
+                        hdrMap?.forEach { (k, v) ->
+                            val low = k.trim().lowercase()
+                            val value = v.jsonPrimitive.contentOrNull
+                            if (!value.isNullOrBlank() && low != "host") {
+                                if (low == "content-type") contentType = value
+                                rb.header(k.trim(), value)
+                            }
+                        }
+                        when (curMethod) {
+                            "HEAD" -> rb.head()
+                            "POST" -> {
+                                val mt = runCatching { contentType.toMediaTypeOrNull() }.getOrNull()
+                                rb.post(curBody.toByteArray(StandardCharsets.UTF_8).toRequestBody(mt))
+                            }
+                            else -> rb.get()
+                        }
+                        noRedirectClient.newCall(rb.build()).execute().use { resp ->
+                            val code = resp.code
+                            val loc = resp.header("Location")
+                            if (followRedirects && code in listOf(301, 302, 303, 307, 308) && !loc.isNullOrBlank() && hop < 5) {
+                                val resolved = curUrl.toHttpUrlOrNull()?.resolve(loc)?.toString()
+                                    ?: throw IllegalStateException("Invalid redirect URL: $loc")
+                                curUrl = ExternalUrlGuard.normalizeAndValidate(resolved)
+                                redirected = true
+                                if (code == 303 || ((code == 301 || code == 302) && curMethod == "POST")) {
+                                    curMethod = "GET"
+                                    curBody = ""
+                                }
+                                return@use
+                            }
+                            val respBytes = if (curMethod == "HEAD") ByteArray(0) else resp.body.bytes()
+                            require(respBytes.size <= MAX_FETCH_BYTES) {
+                                "Response exceeds ${MAX_FETCH_BYTES / (1024 * 1024)} MiB sandbox limit"
+                            }
+                            val respHeaders = kotlinx.serialization.json.buildJsonObject {
+                                resp.headers.names().forEach { hn ->
+                                    put(hn.lowercase(), kotlinx.serialization.json.JsonPrimitive(resp.header(hn).orEmpty()))
+                                }
+                            }
+                            val b64 = android.util.Base64.encodeToString(respBytes, android.util.Base64.NO_WRAP)
+                            val payload = kotlinx.serialization.json.buildJsonObject {
+                                put("ok", kotlinx.serialization.json.JsonPrimitive(code in 200..299))
+                                put("status", kotlinx.serialization.json.JsonPrimitive(code))
+                                put("statusText", kotlinx.serialization.json.JsonPrimitive(resp.message))
+                                put("url", kotlinx.serialization.json.JsonPrimitive(curUrl))
+                                put("redirected", kotlinx.serialization.json.JsonPrimitive(redirected))
+                                put("headers", respHeaders)
+                                put("body", kotlinx.serialization.json.JsonPrimitive(respBytes.toString(StandardCharsets.UTF_8)))
+                                put("bodyBase64", kotlinx.serialization.json.JsonPrimitive(b64))
+                            }
+                            return payload.toString()
+                        }
+                    }
+                    throw IllegalStateException("Too many redirects (>5)")
+                }
             }
             qjs.set(HOST_BRIDGE_NAME, SandboxHostBridge::class.java, bridge)
             qjs.evaluate(
                 """
+                globalThis.__noxHostFetchFull = function(url, method, headersJson, body, followRedirects) {
+                    return $HOST_BRIDGE_NAME.fetchFull(
+                        String(url),
+                        String(method || 'GET'),
+                        headersJson ? String(headersJson) : '{}',
+                        body ? String(body) : '',
+                        followRedirects !== false
+                    );
+                };
                 globalThis.__noxHostFetchText = function(url, headersJson) {
                     return $HOST_BRIDGE_NAME.fetchText(String(url), headersJson ? String(headersJson) : '{}');
                 };
+                globalThis.SCRAPER_ID = ${kotlinx.serialization.json.JsonPrimitive(pluginId)};
+                globalThis.SCRAPER_SETTINGS = globalThis.SCRAPER_SETTINGS || {};
+                globalThis.TMDB_API_KEY = globalThis.TMDB_API_KEY || '';
                 """.trimIndent(),
                 "nuvio-sandbox-bootstrap.js",
             )

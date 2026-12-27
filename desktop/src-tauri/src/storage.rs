@@ -73,6 +73,8 @@ pub struct StorageUsageBreakdown {
     pub manga_bytes: u64,
     pub anime_bytes: u64,
     pub novel_bytes: u64,
+    #[serde(default)]
+    pub streaming_bytes: u64,
     pub translations_bytes: u64,
     pub backups_bytes: u64,
     pub local_bytes: u64,
@@ -134,8 +136,47 @@ pub struct MigrationResultDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MigrationPreviewDto {
+    pub from_dir: String,
+    pub to_dir: String,
+    pub files_count: usize,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub enough_space: bool,
+    pub conflicts_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadSidecarMeta {
+    pub media_type: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub work_title: String,
+    pub item_name: String,
+    pub item_url: String,
+    #[serde(default)]
+    pub subtitle_paths: Vec<String>,
+    #[serde(default)]
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineMediaMatch {
+    pub media_type: String,
+    pub path: String,
+    pub item_name: String,
+    pub item_url: String,
+    pub size_bytes: u64,
+    pub subtitle_paths: Vec<String>,
+    pub is_archive: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IndexedDownloadDto {
-    pub media_type: String, // "manga" | "anime" | "novel"
+    pub media_type: String, // "manga" | "anime" | "novel" | "streaming"
     pub source_name: String,
     pub work_title: String,
     pub chapter_name: String,
@@ -143,6 +184,10 @@ pub struct IndexedDownloadDto {
     pub is_archive: bool,
     pub size_bytes: u64,
     pub page_count: usize,
+    #[serde(default)]
+    pub item_url: Option<String>,
+    #[serde(default)]
+    pub subtitle_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,11 +271,218 @@ pub fn effective_downloads_root(cfg: &StorageConfig) -> PathBuf {
     }
 }
 
+pub fn media_root_dir(cfg: &StorageConfig, media_type: &str) -> PathBuf {
+    match media_type.to_ascii_lowercase().as_str() {
+        "anime" => PathBuf::from(&cfg.base_dir).join("animes"),
+        "novel" => PathBuf::from(&cfg.base_dir).join("novels"),
+        "streaming" => PathBuf::from(&cfg.base_dir).join("streaming"),
+        _ => effective_downloads_root(cfg),
+    }
+}
+
+pub fn sidecar_path_for(target: &Path) -> PathBuf {
+    let fname = target.file_name().and_then(|s| s.to_str()).unwrap_or("item");
+    target.with_file_name(format!("{fname}.noxmeta.json"))
+}
+
+pub fn write_download_sidecar(target: &Path, meta: &DownloadSidecarMeta) {
+    let sp = sidecar_path_for(target);
+    if let Ok(json) = serde_json::to_string_pretty(meta) {
+        let tmp = sp.with_extension("json.tmp");
+        if std::fs::write(&tmp, json.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, &sp);
+        }
+    }
+}
+
+pub fn read_download_sidecar(target: &Path) -> Option<DownloadSidecarMeta> {
+    let raw = std::fs::read_to_string(sidecar_path_for(target)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn path_size_bytes(target: &Path) -> u64 {
+    if target.is_file() {
+        target.metadata().map(|m| m.len()).unwrap_or(0)
+    } else if target.is_dir() {
+        dir_size_bytes(target)
+    } else {
+        0
+    }
+}
+
+pub fn preview_directory_migration(data_root: &Path, new_dir_raw: &str) -> Result<MigrationPreviewDto, String> {
+    let cfg = load_config(data_root);
+    let from = PathBuf::from(&cfg.base_dir);
+    let to = PathBuf::from(new_dir_raw.trim());
+    if to.as_os_str().is_empty() {
+        return Err("Pasta de destino vazia.".into());
+    }
+    let (avail, _) = disk_space_for(&to);
+    let mut files_count = 0usize;
+    let mut total_bytes = 0u64;
+    let mut conflicts_count = 0usize;
+    if from.is_dir() && from != to {
+        for entry in WalkDir::new(&from).into_iter().filter_map(|e| e.ok()) {
+            if !entry.file_type().is_file() { continue; }
+            let src = entry.path();
+            if src.file_name().and_then(|n| n.to_str()) == Some(WRITE_PROBE_NAME) { continue; }
+            if src.extension().and_then(|e| e.to_str()) == Some("noxtmp") { continue; }
+            files_count += 1;
+            total_bytes += src.metadata().map(|m| m.len()).unwrap_or(0);
+            if let Ok(rel) = src.strip_prefix(&from) {
+                if to.join(rel).exists() {
+                    conflicts_count += 1;
+                }
+            }
+        }
+    }
+    let enough_space = avail == 0 || avail >= total_bytes.saturating_add(MIN_MIGRATION_HEADROOM_BYTES);
+    Ok(MigrationPreviewDto {
+        from_dir: from.to_string_lossy().into_owned(),
+        to_dir: to.to_string_lossy().into_owned(),
+        files_count,
+        total_bytes,
+        available_bytes: avail,
+        enough_space,
+        conflicts_count,
+    })
+}
+
+pub fn resolve_offline_chapter_or_episode(
+    cfg: &StorageConfig,
+    media_type: &str,
+    source_name: &str,
+    work_title: &str,
+    item_name: &str,
+    item_url: &str,
+) -> Option<OfflineMediaMatch> {
+    let root = media_root_dir(cfg, media_type);
+    let work_dir = root.join(sanitize_segment(source_name)).join(sanitize_segment(work_title));
+    if !work_dir.is_dir() {
+        return None;
+    }
+    let target_seg = sanitize_segment(item_name);
+    let target_url = item_url.trim();
+    let entries = std::fs::read_dir(&work_dir).ok()?;
+    let mut name_match: Option<OfflineMediaMatch> = None;
+    for ent in entries.flatten() {
+        let cp = ent.path();
+        let fname = ent.file_name().to_string_lossy().into_owned();
+        if fname.ends_with(".noxmeta.json") || fname.ends_with(".noxtmp") || fname.starts_with('.') {
+            continue;
+        }
+        let ext = cp.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+        let is_valid = if cp.is_dir() {
+            std::fs::read_dir(&cp)
+                .ok()
+                .map(|rd| rd.flatten().any(|f| f.path().is_file() && f.metadata().map(|m| m.len()).unwrap_or(0) > 0))
+                .unwrap_or(false)
+        } else if cp.is_file() {
+            let sz = cp.metadata().map(|m| m.len()).unwrap_or(0);
+            match ext.as_str() {
+                "cbz" | "epub" => sz > 64 && std::fs::File::open(&cp).ok().and_then(|f| ZipArchive::new(f).ok()).map(|z| !z.is_empty()).unwrap_or(false),
+                "mp4" | "mkv" | "webm" | "ts" => sz > 1024,
+                "html" | "htm" | "txt" => sz > 0,
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if !is_valid {
+            continue;
+        }
+        let sc = read_download_sidecar(&cp);
+        let sz = path_size_bytes(&cp);
+        let candidate = OfflineMediaMatch {
+            media_type: media_type.to_ascii_lowercase(),
+            path: cp.to_string_lossy().into_owned(),
+            item_name: sc.as_ref().map(|m| m.item_name.clone()).unwrap_or_else(|| {
+                cp.file_stem().and_then(|s| s.to_str()).unwrap_or(&fname).to_string()
+            }),
+            item_url: sc.as_ref().map(|m| m.item_url.clone()).unwrap_or_default(),
+            size_bytes: sz,
+            subtitle_paths: sc.as_ref().map(|m| m.subtitle_paths.clone()).unwrap_or_default(),
+            is_archive: cp.is_file(),
+        };
+        if !target_url.is_empty() && sc.as_ref().map(|m| m.item_url.trim() == target_url).unwrap_or(false) {
+            return Some(candidate);
+        }
+        let stem = cp.file_stem().and_then(|s| s.to_str()).unwrap_or(&fname);
+        if name_match.is_none() && (fname == target_seg || stem == target_seg) {
+            name_match = Some(candidate);
+        }
+    }
+    name_match
+}
+
+pub fn list_work_downloaded_chapters(
+    cfg: &StorageConfig,
+    media_type: &str,
+    source_name: &str,
+    work_title: &str,
+    chapters: &[String],
+) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for ch in chapters {
+        if let Some(m) = resolve_offline_chapter_or_episode(cfg, media_type, source_name, work_title, ch, "") {
+            out.push(serde_json::json!({
+                "chapter": ch,
+                "path": m.path,
+                "sizeBytes": m.size_bytes,
+                "itemUrl": m.item_url,
+            }));
+        }
+    }
+    out
+}
+
+/// Deletes ONLY downloaded chapter/episode artifacts under the work folder.
+/// NEVER touches `translations/`, library entries, history, or covers.
+pub fn delete_chapter_downloads_batch(
+    cfg: &StorageConfig,
+    media_type: &str,
+    source_name: &str,
+    work_title: &str,
+    chapters: &[String],
+) -> serde_json::Value {
+    let root = media_root_dir(cfg, media_type);
+    let work_dir = root.join(sanitize_segment(source_name)).join(sanitize_segment(work_title));
+    let mut deleted = 0u64;
+    let mut freed_bytes = 0u64;
+    let mut failed: Vec<String> = Vec::new();
+    if work_dir.is_dir() {
+        for ch in chapters {
+            if let Some(m) = resolve_offline_chapter_or_episode(cfg, media_type, source_name, work_title, ch, "") {
+                let p = PathBuf::from(&m.path);
+                let sz = m.size_bytes;
+                let rm = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                match rm {
+                    Ok(()) => {
+                        deleted += 1;
+                        freed_bytes += sz;
+                        let _ = std::fs::remove_file(sidecar_path_for(&p));
+                        for sub in m.subtitle_paths {
+                            let _ = std::fs::remove_file(sub);
+                        }
+                    }
+                    Err(e) => failed.push(format!("{ch}: {e}")),
+                }
+            }
+        }
+    }
+    serde_json::json!({
+        "deletedCount": deleted,
+        "freedBytes": freed_bytes,
+        "failed": failed,
+    })
+}
+
 pub fn ensure_android_layout(base_dir: &Path) -> Result<(), String> {
     for rel in [
         "downloads",
         "animes",
         "novels",
+        "streaming",
         "local",
         "localanime",
         "localnovel",
@@ -369,6 +621,7 @@ pub fn get_status(data_root: &Path) -> StorageStatusDto {
     let manga_bytes = dir_size_bytes(&eff_dl);
     let anime_bytes = dir_size_bytes(&base.join("animes"));
     let novel_bytes = dir_size_bytes(&base.join("novels"));
+    let streaming_bytes = dir_size_bytes(&base.join("streaming"));
     let translations_bytes = dir_size_bytes(&base.join("translations"));
     let backups_bytes = dir_size_bytes(&base.join("autobackup"));
     let local_bytes = dir_size_bytes(&base.join("local"))
@@ -389,12 +642,14 @@ pub fn get_status(data_root: &Path) -> StorageStatusDto {
             manga_bytes,
             anime_bytes,
             novel_bytes,
+            streaming_bytes,
             translations_bytes,
             backups_bytes,
             local_bytes,
             total_nox_bytes: manga_bytes
                 + anime_bytes
                 + novel_bytes
+                + streaming_bytes
                 + translations_bytes
                 + backups_bytes
                 + local_bytes,
@@ -748,6 +1003,7 @@ pub fn index_existing_downloads(cfg: &StorageConfig) -> Vec<IndexedDownloadDto> 
         ("manga", effective_downloads_root(cfg)),
         ("anime", PathBuf::from(&cfg.base_dir).join("animes")),
         ("novel", PathBuf::from(&cfg.base_dir).join("novels")),
+        ("streaming", PathBuf::from(&cfg.base_dir).join("streaming")),
     ];
     for (mtype, root) in roots {
         if !root.is_dir() {
@@ -765,6 +1021,9 @@ pub fn index_existing_downloads(cfg: &StorageConfig) -> Vec<IndexedDownloadDto> 
                 for c_ent in chapters.flatten() {
                     let cp = c_ent.path();
                     let cname = c_ent.file_name().to_string_lossy().into_owned();
+                    if cname.ends_with(".noxmeta.json") || cname.ends_with(".noxtmp") || cname.starts_with('.') {
+                        continue;
+                    }
                     if cp.is_dir() {
                         let mut count = 0usize;
                         let mut bytes = 0u64;
@@ -778,20 +1037,23 @@ pub fn index_existing_downloads(cfg: &StorageConfig) -> Vec<IndexedDownloadDto> 
                             }
                         }
                         if count > 0 {
+                            let sc = read_download_sidecar(&cp);
                             out.push(IndexedDownloadDto {
                                 media_type: mtype.into(),
                                 source_name: source_name.clone(),
                                 work_title: work_title.clone(),
-                                chapter_name: cname,
+                                chapter_name: sc.as_ref().map(|m| m.item_name.clone()).unwrap_or(cname),
                                 path: cp.to_string_lossy().into_owned(),
                                 is_archive: false,
                                 size_bytes: bytes,
                                 page_count: count,
+                                item_url: sc.as_ref().map(|m| m.item_url.clone()).filter(|s| !s.is_empty()),
+                                subtitle_paths: sc.as_ref().map(|m| m.subtitle_paths.clone()).unwrap_or_default(),
                             });
                         }
                     } else if cp.is_file() {
                         let ext = cp.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-                        if matches!(ext.as_str(), "cbz" | "epub" | "txt" | "html" | "htm" | "mp4" | "mkv" | "webm") {
+                        if matches!(ext.as_str(), "cbz" | "epub" | "txt" | "html" | "htm" | "mp4" | "mkv" | "webm" | "ts") {
                             let bytes = cp.metadata().map(|m| m.len()).unwrap_or(0);
                             let page_count = if ext == "cbz" {
                                 std::fs::File::open(&cp)
@@ -802,15 +1064,18 @@ pub fn index_existing_downloads(cfg: &StorageConfig) -> Vec<IndexedDownloadDto> 
                             } else {
                                 1
                             };
+                            let sc = read_download_sidecar(&cp);
                             out.push(IndexedDownloadDto {
                                 media_type: mtype.into(),
                                 source_name: source_name.clone(),
                                 work_title: work_title.clone(),
-                                chapter_name: cname,
+                                chapter_name: sc.as_ref().map(|m| m.item_name.clone()).unwrap_or(cname),
                                 path: cp.to_string_lossy().into_owned(),
                                 is_archive: true,
                                 size_bytes: bytes,
                                 page_count,
+                                item_url: sc.as_ref().map(|m| m.item_url.clone()).filter(|s| !s.is_empty()),
+                                subtitle_paths: sc.as_ref().map(|m| m.subtitle_paths.clone()).unwrap_or_default(),
                             });
                         }
                     }

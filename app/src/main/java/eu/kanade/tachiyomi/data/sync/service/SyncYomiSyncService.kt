@@ -62,6 +62,10 @@ class SyncYomiSyncService(
                     else -> mergeSyncData(local, pulled.backup)
                 }
 
+                if (pulled.backup != null && structurallyEquals(merged, pulled.backup) && attempt == 1) {
+                    return@withIOContext merged
+                }
+
                 when (push(merged, etagToMatch)) {
                     true -> outcome = merged
                     false -> {

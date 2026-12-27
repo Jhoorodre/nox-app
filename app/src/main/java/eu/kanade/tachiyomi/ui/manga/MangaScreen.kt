@@ -226,7 +226,7 @@ class MangaScreen(
                         navigateUp = navigator::pop,
                         onChapterClicked = { openChapter(context, it, successState.source, isAnime) },
                         onDownloadChapter = viewModel::runChapterDownloadActions.takeIf { !successState.source.isLocalOrStub() },
-                        onTranslationChapter = viewModel::runChapterTranslationActions.takeIf { !isNovel && !isAnime && !isLocalReflowableEpub && !isLocalPdf },
+                        onTranslationChapter = viewModel::runChapterTranslationActions.takeIf { !isAnime && !isLocalReflowableEpub && !isLocalPdf },
                         onExportTranslatedChaptersClicked = { items: List<ChapterList.Item> ->
                             viewModel.exportTranslatedChaptersToCbz(items, shareAfter = false)
                         }.takeIf { !isNovel && !isAnime && !isLocalReflowableEpub && !isLocalPdf },

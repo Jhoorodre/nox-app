@@ -27,6 +27,58 @@ class BackupChapter(
     @ProtoNumber(12) var version: Long = 0,
     @ProtoNumber(13) var memo: ByteArray = JsonObjectEmptyBytes,
 ) {
+    fun deepCopy(): BackupChapter = BackupChapter(
+        url = url,
+        name = name,
+        scanlator = scanlator,
+        read = read,
+        bookmark = bookmark,
+        lastPageRead = lastPageRead,
+        dateFetch = dateFetch,
+        dateUpload = dateUpload,
+        chapterNumber = chapterNumber,
+        sourceOrder = sourceOrder,
+        lastModifiedAt = lastModifiedAt,
+        version = version,
+        memo = memo.copyOf(),
+    )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+        other as BackupChapter
+        return url == other.url &&
+            name == other.name &&
+            scanlator == other.scanlator &&
+            read == other.read &&
+            bookmark == other.bookmark &&
+            lastPageRead == other.lastPageRead &&
+            dateFetch == other.dateFetch &&
+            dateUpload == other.dateUpload &&
+            chapterNumber.compareTo(other.chapterNumber) == 0 &&
+            sourceOrder == other.sourceOrder &&
+            lastModifiedAt == other.lastModifiedAt &&
+            version == other.version &&
+            memo.contentEquals(other.memo)
+    }
+
+    override fun hashCode(): Int {
+        var result = url.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + (scanlator?.hashCode() ?: 0)
+        result = 31 * result + read.hashCode()
+        result = 31 * result + bookmark.hashCode()
+        result = 31 * result + lastPageRead.hashCode()
+        result = 31 * result + dateFetch.hashCode()
+        result = 31 * result + dateUpload.hashCode()
+        result = 31 * result + chapterNumber.hashCode()
+        result = 31 * result + sourceOrder.hashCode()
+        result = 31 * result + lastModifiedAt.hashCode()
+        result = 31 * result + version.hashCode()
+        result = 31 * result + memo.contentHashCode()
+        return result
+    }
+
     fun toChapterImpl(): Chapter {
         return Chapter.create().copy(
             url = this@BackupChapter.url,

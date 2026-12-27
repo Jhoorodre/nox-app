@@ -1881,7 +1881,7 @@
     <string name="pref_performance_device_entry">Wykryta klasa urządzenia: Podstawowe / mało RAM (aktywne bezpieczne ustawienia)</string>
     <string name="pref_performance_device_standard">Wykryta klasa urządzenia: Średnia półka lub wyższa</string>
     <string name="onboarding_performance_title">Wydajność i animacje</string>
-    <string name="label_showcase">Profil / Prezentacja</string>
+    <string name="label_showcase">Profil</string>
     <string name="nox_track_activity_name">Project Nox • Logowanie do trackera</string>
     <string name="feed_load_more">Wczytaj więcej źródeł (%1$d/%2$d)</string>
     <string name="feed_failed_sources">Błąd lub przekroczenie czasu źródeł: %1$d</string>

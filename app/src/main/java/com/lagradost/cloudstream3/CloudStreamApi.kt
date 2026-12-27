@@ -1,0 +1,433 @@
+@file:JvmName("MainAPIKt")
+package com.lagradost.cloudstream3
+
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.json.JsonMapper
+import com.fasterxml.jackson.module.kotlin.KotlinModule
+import com.lagradost.cloudstream3.utils.ExtractorApi
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import kotlinx.serialization.json.Json
+import java.util.EnumSet
+
+/**
+ * Clean-room CloudStream 3 runtime contract shim (Issue #92 + Adendo 12) for Project Nox Desktop.
+ * Implements the minimal binary ABI referenced by real plugins without copying GPL-3.0 code.
+ */
+val mapper: JsonMapper = JsonMapper.builder()
+    .addModule(KotlinModule.Builder().build())
+    .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+    .build()
+
+val json: Json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+enum class TvType {
+    Movie, Anime, TvSeries, Cartoon, AnimeMovie, OVA, AsianDrama, Documentary,
+    Live, Audio, AudioBook, Podcast, CustomMedia, NSFW, Others
+}
+
+enum class DubStatus(val id: Int) {
+    None(-1),
+    Subbed(1),
+    Dubbed(2),
+}
+
+enum class ShowStatus {
+    Completed,
+    Ongoing,
+}
+
+data class Score(val value: Double) {
+    companion object {
+        fun from10(v: Double?): Score? = v?.let { Score(it) }
+        fun from10(v: Float?): Score? = v?.let { Score(it.toDouble()) }
+        fun from10(v: String?): Score? = v?.toDoubleOrNull()?.let { Score(it) }
+    }
+}
+
+enum class ActorRole {
+    Main,
+    Supporting,
+    Background,
+}
+
+data class Actor(
+    val name: String,
+    val image: String? = null,
+)
+
+data class ActorData(
+    val actor: Actor,
+    val role: ActorRole? = null,
+    val roleString: String? = null,
+    val voiceActor: Actor? = null,
+)
+
+class ErrorLoadingException(message: String? = null) : RuntimeException(message)
+
+data class MainPageData(
+    val name: String,
+    val data: String,
+    val horizontalImages: Boolean = false,
+)
+
+data class MainPageRequest(
+    val name: String,
+    val data: String,
+    val horizontalImages: Boolean = false,
+)
+
+fun mainPageOf(vararg elements: Pair<String, String>): List<MainPageData> =
+    elements.map { (data, name) -> MainPageData(name = name, data = data) }
+
+interface SearchResponse {
+    val name: String
+    val url: String
+    val apiName: String
+    var type: TvType?
+    var posterUrl: String?
+}
+
+data class BasicSearchResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override var type: TvType? = TvType.Anime,
+    override var posterUrl: String? = null,
+) : SearchResponse
+
+data class MovieSearchResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override var type: TvType? = TvType.Movie,
+    override var posterUrl: String? = null,
+    var year: Int? = null,
+    var score: Score? = null,
+) : SearchResponse
+
+data class AnimeSearchResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override var type: TvType? = TvType.Anime,
+    override var posterUrl: String? = null,
+    var year: Int? = null,
+    var score: Score? = null,
+    var dubStatus: EnumSet<DubStatus>? = null,
+    var episodes: MutableMap<DubStatus, Int> = mutableMapOf(),
+) : SearchResponse
+
+data class HomePageList(
+    val name: String,
+    val list: List<SearchResponse>,
+    val isHorizontalImages: Boolean = false,
+)
+
+data class HomePageResponse(
+    val items: List<HomePageList>,
+    val hasNext: Boolean = false,
+)
+
+data class SearchResponseList(
+    val items: List<SearchResponse>,
+    val hasNext: Boolean = false,
+)
+
+data class Episode(
+    var data: String,
+    var name: String? = null,
+    var season: Int? = null,
+    var episode: Int? = null,
+    var posterUrl: String? = null,
+    var runTime: Int? = null,
+    var description: String? = null,
+    var date: Long? = null,
+)
+
+interface LoadResponse {
+    val name: String
+    val url: String
+    val apiName: String
+    val type: TvType
+    var posterUrl: String?
+    var plot: String?
+    var year: Int?
+    var tags: List<String>?
+    var score: Score?
+    var duration: Int?
+    var actors: List<ActorData>?
+    var recommendations: List<SearchResponse>?
+
+    companion object {
+        fun LoadResponse.addActorNames(names: List<String>?) {
+            if (names.isNullOrEmpty()) return
+            this.actors = names.map { ActorData(actor = Actor(it)) }
+        }
+        fun LoadResponse.addMalId(id: Int?) {
+            // Tracked metadata hook; no-op in minimal bridge shim.
+        }
+    }
+}
+
+data class TvSeriesLoadResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override val type: TvType = TvType.TvSeries,
+    var episodes: List<Episode> = emptyList(),
+    override var posterUrl: String? = null,
+    override var plot: String? = null,
+    override var year: Int? = null,
+    override var tags: List<String>? = null,
+    override var score: Score? = null,
+    override var duration: Int? = null,
+    override var actors: List<ActorData>? = null,
+    override var recommendations: List<SearchResponse>? = null,
+) : LoadResponse
+
+data class MovieLoadResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override val type: TvType = TvType.Movie,
+    var dataUrl: String,
+    override var posterUrl: String? = null,
+    override var plot: String? = null,
+    override var year: Int? = null,
+    override var tags: List<String>? = null,
+    override var score: Score? = null,
+    override var duration: Int? = null,
+    override var actors: List<ActorData>? = null,
+    override var recommendations: List<SearchResponse>? = null,
+) : LoadResponse
+
+data class AnimeLoadResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override val type: TvType = TvType.Anime,
+    var episodes: MutableMap<DubStatus, List<Episode>> = mutableMapOf(),
+    override var posterUrl: String? = null,
+    var backgroundPosterUrl: String? = null,
+    override var plot: String? = null,
+    override var year: Int? = null,
+    override var tags: List<String>? = null,
+    override var score: Score? = null,
+    override var duration: Int? = null,
+    override var actors: List<ActorData>? = null,
+    override var recommendations: List<SearchResponse>? = null,
+    var showStatus: ShowStatus? = null,
+) : LoadResponse
+
+data class SubtitleFile(
+    val lang: String,
+    val url: String,
+)
+
+abstract class MainAPI {
+    open var mainUrl: String = ""
+    open var name: String = ""
+    open var lang: String = "pt-br"
+    open var hasMainPage: Boolean = false
+    open var supportedTypes: Set<TvType> = setOf(TvType.Anime)
+    open val mainPage: List<MainPageData> = emptyList()
+
+    open suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? = null
+
+    open suspend fun search(query: String): List<SearchResponse>? = emptyList()
+
+    open suspend fun search(query: String, page: Int): SearchResponseList? =
+        search(query)?.toNewSearchResponseList(hasNext = false)
+
+    open suspend fun load(url: String): LoadResponse? = null
+
+    open suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ): Boolean = false
+}
+
+object APIHolder {
+    val allProviders: MutableList<MainAPI> = mutableListOf()
+    val allExtractors: MutableList<ExtractorApi> = mutableListOf()
+
+    fun registerProvider(api: MainAPI) {
+        allProviders.removeAll { it.name == api.name && it.lang == api.lang }
+        allProviders.add(api)
+    }
+
+    fun registerExtractor(api: ExtractorApi) {
+        allExtractors.removeAll { it.name == api.name && it.mainUrl == api.mainUrl }
+        allExtractors.add(api)
+    }
+}
+
+fun MainAPI.fixUrl(url: String): String {
+    if (url.isBlank()) return ""
+    if (url.startsWith("http://") || url.startsWith("https://")) return url
+    if (url.startsWith("//")) return "https:$url"
+    val base = mainUrl.trimEnd('/')
+    return if (url.startsWith('/')) "$base$url" else "$base/$url"
+}
+
+fun AnimeSearchResponse.addDubStatus(
+    dubExist: Boolean,
+    subExist: Boolean,
+    dubEpisodes: Int? = null,
+    subEpisodes: Int? = null,
+) {
+    val set = dubStatus ?: EnumSet.noneOf(DubStatus::class.java)
+    if (dubExist) {
+        set.add(DubStatus.Dubbed)
+        if (dubEpisodes != null) episodes[DubStatus.Dubbed] = dubEpisodes
+    }
+    if (subExist) {
+        set.add(DubStatus.Subbed)
+        if (subEpisodes != null) episodes[DubStatus.Subbed] = subEpisodes
+    }
+    dubStatus = set
+}
+
+fun AnimeSearchResponse.addDubStatus(
+    isDub: Boolean,
+    episodes: Int? = null,
+) = addDubStatus(
+    dubExist = isDub,
+    subExist = !isDub,
+    dubEpisodes = if (isDub) episodes else null,
+    subEpisodes = if (!isDub) episodes else null,
+)
+
+fun AnimeSearchResponse.addDubStatus(
+    status: DubStatus,
+    episodes: Int? = null,
+) = addDubStatus(
+    dubExist = status == DubStatus.Dubbed,
+    subExist = status == DubStatus.Subbed,
+    dubEpisodes = if (status == DubStatus.Dubbed) episodes else null,
+    subEpisodes = if (status == DubStatus.Subbed) episodes else null,
+)
+
+fun AnimeLoadResponse.addEpisodes(type: DubStatus, episodes: List<Episode>) {
+    this.episodes[type] = episodes
+}
+
+fun MainAPI.newEpisode(
+    data: Any,
+    initializer: Episode.() -> Unit = {},
+): Episode {
+    val ep = Episode(data = data.toString())
+    ep.initializer()
+    return ep
+}
+
+fun MainAPI.newMovieSearchResponse(
+    name: String,
+    url: String,
+    type: TvType = TvType.Movie,
+    fix: Boolean = true,
+    initializer: MovieSearchResponse.() -> Unit = {},
+): MovieSearchResponse {
+    val res = MovieSearchResponse(
+        name = name,
+        url = if (fix) fixUrl(url) else url,
+        apiName = this.name,
+        type = type,
+    )
+    res.initializer()
+    return res
+}
+
+fun MainAPI.newAnimeSearchResponse(
+    name: String,
+    url: String,
+    type: TvType = TvType.Anime,
+    fix: Boolean = true,
+    initializer: AnimeSearchResponse.() -> Unit = {},
+): AnimeSearchResponse {
+    val res = AnimeSearchResponse(
+        name = name,
+        url = if (fix) fixUrl(url) else url,
+        apiName = this.name,
+        type = type,
+    )
+    res.initializer()
+    return res
+}
+
+suspend fun MainAPI.newMovieLoadResponse(
+    name: String,
+    url: String,
+    type: TvType,
+    dataUrl: String,
+    initializer: suspend MovieLoadResponse.() -> Unit = {},
+): MovieLoadResponse {
+    val res = MovieLoadResponse(
+        name = name,
+        url = fixUrl(url),
+        apiName = this.name,
+        type = type,
+        dataUrl = dataUrl,
+    )
+    res.initializer()
+    return res
+}
+
+suspend fun MainAPI.newTvSeriesLoadResponse(
+    name: String,
+    url: String,
+    type: TvType,
+    episodes: List<Episode>,
+    initializer: suspend TvSeriesLoadResponse.() -> Unit = {},
+): TvSeriesLoadResponse {
+    val res = TvSeriesLoadResponse(
+        name = name,
+        url = fixUrl(url),
+        apiName = this.name,
+        type = type,
+        episodes = episodes,
+    )
+    res.initializer()
+    return res
+}
+
+suspend fun MainAPI.newAnimeLoadResponse(
+    name: String,
+    url: String,
+    type: TvType,
+    fix: Boolean = true,
+    initializer: suspend AnimeLoadResponse.() -> Unit = {},
+): AnimeLoadResponse {
+    val res = AnimeLoadResponse(
+        name = name,
+        url = if (fix) fixUrl(url) else url,
+        apiName = this.name,
+        type = type,
+    )
+    res.initializer()
+    return res
+}
+
+fun newHomePageResponse(list: List<HomePageList>, hasNext: Boolean? = null): HomePageResponse =
+    HomePageResponse(items = list, hasNext = hasNext ?: false)
+
+fun newHomePageResponse(list: HomePageList, hasNext: Boolean? = null): HomePageResponse =
+    HomePageResponse(items = listOf(list), hasNext = hasNext ?: false)
+
+fun newHomePageResponse(name: String, list: List<SearchResponse>, hasNext: Boolean? = null): HomePageResponse =
+    HomePageResponse(items = listOf(HomePageList(name, list)), hasNext = hasNext ?: false)
+
+fun List<SearchResponse>.toNewSearchResponseList(hasNext: Boolean? = null): SearchResponseList =
+    SearchResponseList(items = this, hasNext = hasNext ?: false)
+
+suspend fun newSubtitleFile(
+    lang: String,
+    url: String,
+    initializer: suspend SubtitleFile.() -> Unit = {},
+): SubtitleFile {
+    val sub = SubtitleFile(lang = lang, url = url)
+    sub.initializer()
+    return sub
+}

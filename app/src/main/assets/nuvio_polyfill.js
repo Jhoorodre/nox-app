@@ -1,6 +1,7 @@
-// Clean-room sandboxed JS runtime polyfill for Nuvio JS providers (Project Nox Adendo 12).
+// Clean-room sandboxed JS runtime polyfill for Nuvio JS providers (Project Nox Adendo 12 / R9).
 // Runs inside isolated Boa (Desktop) / QuickJS (Android) with ZERO host fs/process/net access.
-// All outbound requests route strictly through host SSRF-guarded `fetchText(url, headersJson)`.
+// All outbound requests route strictly through host SSRF-guarded `__noxHostFetchFull` (preferred)
+// or fallback `__noxHostFetchText(url, headersJson)`.
 (function (g) {
   'use strict';
 
@@ -10,6 +11,11 @@
   }
 
   g.global = g;
+  g.window = g;
+  g.self = g;
+  if (typeof g.SCRAPER_SETTINGS === 'undefined' || g.SCRAPER_SETTINGS === null) {
+    g.SCRAPER_SETTINGS = {};
+  }
   if (typeof g.module === 'undefined') {
     g.module = { exports: {} };
   }
@@ -71,7 +77,10 @@
         if (!parts[i]) continue;
         var eq = parts[i].indexOf('=');
         if (eq >= 0) {
-          this._pairs.push([decodeURIComponent(parts[i].slice(0, eq).replace(/\+/g, ' ')), decodeURIComponent(parts[i].slice(eq + 1).replace(/\+/g, ' '))]);
+          this._pairs.push([
+            decodeURIComponent(parts[i].slice(0, eq).replace(/\+/g, ' ')),
+            decodeURIComponent(parts[i].slice(eq + 1).replace(/\+/g, ' ')),
+          ]);
         } else {
           this._pairs.push([decodeURIComponent(parts[i].replace(/\+/g, ' ')), '']);
         }
@@ -148,24 +157,101 @@
   g.setInterval = function () { return 0; };
   g.clearInterval = noop;
 
-  // Capture host fetch immediately inside closure so plugins defining `function fetchText()`
-  // can NEVER shadow it or cause infinite mutual recursion with `fetch()`.
+  // Capture host fetch immediately inside closure so plugins cannot shadow it.
+  var __hostFetchFull = typeof g.__noxHostFetchFull === 'function' ? g.__noxHostFetchFull : null;
   var __hostFetchText = typeof g.__noxHostFetchText === 'function' ? g.__noxHostFetchText : g.fetchText;
 
-  // fetch() backed strictly by SSRF-guarded host `__noxHostFetchText(url, headersJson)`
+  function normalizeHeadersInput(h) {
+    var out = {};
+    if (!h) return out;
+    if (typeof h.forEach === 'function' && typeof h.get === 'function') {
+      h.forEach(function (v, k) { out[String(k)] = String(v); });
+      return out;
+    }
+    if (Array.isArray(h)) {
+      for (var i = 0; i < h.length; i++) {
+        if (h[i] && h[i].length >= 2) out[String(h[i][0])] = String(h[i][1]);
+      }
+      return out;
+    }
+    if (typeof h === 'object') {
+      var ks = Object.keys(h);
+      for (var j = 0; j < ks.length; j++) out[ks[j]] = String(h[ks[j]]);
+    }
+    return out;
+  }
+
+  function decodeBase64ToArrayBuffer(b64, fallbackText) {
+    var bin = '';
+    if (b64) {
+      bin = g.atob(String(b64));
+    } else {
+      bin = String(fallbackText || '');
+    }
+    var buf = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i) & 0xff;
+    return buf.buffer;
+  }
+
+  function makeResponse(raw) {
+    var status = typeof raw.status === 'number' ? raw.status : 200;
+    var hdrsLower = {};
+    var srcHdrs = raw.headers || {};
+    var ks = Object.keys(srcHdrs);
+    for (var i = 0; i < ks.length; i++) {
+      hdrsLower[String(ks[i]).toLowerCase()] = String(srcHdrs[ks[i]]);
+    }
+    var bodyText = raw.body !== undefined && raw.body !== null ? String(raw.body) : '';
+    var bodyB64 = raw.bodyBase64 ? String(raw.bodyBase64) : '';
+    return {
+      ok: typeof raw.ok === 'boolean' ? raw.ok : (status >= 200 && status < 300),
+      status: status,
+      statusText: String(raw.statusText || (status === 200 ? 'OK' : '')),
+      url: String(raw.url || ''),
+      redirected: Boolean(raw.redirected),
+      headers: {
+        get: function (k) {
+          var v = hdrsLower[String(k || '').toLowerCase()];
+          return v !== undefined ? v : null;
+        },
+        has: function (k) {
+          return String(k || '').toLowerCase() in hdrsLower;
+        },
+        entries: function () {
+          return Object.keys(hdrsLower).map(function (k) { return [k, hdrsLower[k]]; });
+        },
+      },
+      text: function () { return Promise.resolve(bodyText); },
+      json: function () {
+        try { return Promise.resolve(JSON.parse(bodyText)); }
+        catch (e) { return Promise.reject(e); }
+      },
+      arrayBuffer: function () {
+        try { return Promise.resolve(decodeBase64ToArrayBuffer(bodyB64, bodyText)); }
+        catch (e) { return Promise.reject(e); }
+      },
+    };
+  }
+
+  // fetch() backed strictly by SSRF-guarded host bridge
   g.fetch = function (url, opts) {
-    var hdrs = (opts && opts.headers) ? opts.headers : {};
+    var o = opts || {};
+    var method = String(o.method || 'GET').toUpperCase();
+    var hdrs = normalizeHeadersInput(o.headers);
+    var body = '';
+    if (o.body !== undefined && o.body !== null) {
+      body = (typeof o.body === 'string') ? o.body : (typeof o.body.toString === 'function' ? o.body.toString() : String(o.body));
+    }
+    var follow = String(o.redirect || 'follow').toLowerCase() !== 'manual';
+    var target = (url && typeof url === 'object' && url.url) ? String(url.url) : String(url);
     try {
-      var text = __hostFetchText(String(url), JSON.stringify(hdrs));
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        url: String(url),
-        headers: { get: function () { return ''; } },
-        text: function () { return Promise.resolve(text); },
-        json: function () { return Promise.resolve(JSON.parse(text)); }
-      });
+      if (__hostFetchFull) {
+        var jsonResp = __hostFetchFull(target, method, JSON.stringify(hdrs), body, follow);
+        var parsed = JSON.parse(String(jsonResp));
+        return Promise.resolve(makeResponse(parsed));
+      }
+      var text = __hostFetchText(target, JSON.stringify(hdrs));
+      return Promise.resolve(makeResponse({ ok: true, status: 200, statusText: 'OK', url: target, headers: {}, body: text }));
     } catch (e) {
       return Promise.reject(e);
     }
@@ -189,7 +275,7 @@
   function parseHtmlNodes(html) {
     var nodes = [];
     var voidTags = { area:1, base:1, br:1, col:1, embed:1, hr:1, img:1, input:1, link:1, meta:1, param:1, source:1, track:1, wbr:1 };
-    var root = { tag: '#root', attrs: {}, children: [], text: '', rawHtml: String(html || '') };
+    var root = { tag: '#root', attrs: {}, children: [], parent: null, text: '', rawHtml: String(html || '') };
     var stack = [root];
     var re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9_-]+)\s*>|<([a-zA-Z0-9_-]+)([^>]*)>|([^<]+)/g;
     var m;
@@ -203,13 +289,15 @@
         var tag = m[2].toLowerCase();
         var rawAttr = m[3] || '';
         var selfClose = /\/\s*$/.test(rawAttr) || !!voidTags[tag];
-        var node = { tag: tag, attrs: parseAttrs(rawAttr.replace(/\/\s*$/, '')), children: [], text: '' };
-        stack[stack.length - 1].children.push(node);
+        var parentNode = stack[stack.length - 1];
+        var node = { tag: tag, attrs: parseAttrs(rawAttr.replace(/\/\s*$/, '')), children: [], parent: parentNode, text: '' };
+        parentNode.children.push(node);
         nodes.push(node);
         if (!selfClose) stack.push(node);
       } else if (m[4]) {
         var t = decodeEntities(m[4]);
-        stack[stack.length - 1].children.push({ tag: '#text', text: t, attrs: {}, children: [] });
+        var p = stack[stack.length - 1];
+        p.children.push({ tag: '#text', text: t, attrs: {}, children: [], parent: p });
       }
     }
     return { root: root, nodes: nodes };
@@ -221,10 +309,30 @@
     for (var i = 0; i < n.children.length; i++) out += nodeText(n.children[i]);
     return out;
   }
+  function elementSiblings(n) {
+    if (!n || !n.parent) return [];
+    var out = [];
+    for (var i = 0; i < n.parent.children.length; i++) {
+      var c = n.parent.children[i];
+      if (c.tag !== '#text') out.push(c);
+    }
+    return out;
+  }
   function matchSimple(n, sel) {
     if (!n || n.tag === '#text' || n.tag === '#root') return false;
-    var rest = sel.trim();
+    var rest = String(sel || '').trim();
     if (!rest) return false;
+    var containsFilters = [];
+    rest = rest.replace(/:contains\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g, function (_all, a, b, c) {
+      containsFilters.push(String(a !== undefined ? a : (b !== undefined ? b : (c || ''))));
+      return '';
+    });
+    if (rest === '*') {
+      for (var ci0 = 0; ci0 < containsFilters.length; ci0++) {
+        if (nodeText(n).indexOf(containsFilters[ci0]) < 0) return false;
+      }
+      return true;
+    }
     var tagM = rest.match(/^[a-zA-Z0-9_-]+/);
     if (tagM) {
       if (n.tag !== tagM[0].toLowerCase()) return false;
@@ -232,7 +340,7 @@
     }
     var re = /#([a-zA-Z0-9_-]+)|\.([a-zA-Z0-9_-]+)|\[([a-zA-Z0-9_:-]+)(?:([*^$]?=)(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
     var m;
-    var matchedAny = !!tagM;
+    var matchedAny = !!tagM || containsFilters.length > 0;
     while ((m = re.exec(rest))) {
       matchedAny = true;
       if (m[1]) {
@@ -253,6 +361,9 @@
         }
       }
     }
+    for (var ci = 0; ci < containsFilters.length; ci++) {
+      if (nodeText(n).indexOf(containsFilters[ci]) < 0) return false;
+    }
     return matchedAny;
   }
   function collectDescendants(root, out) {
@@ -268,20 +379,30 @@
     var groups = String(selector || '').split(',');
     var found = [];
     for (var gi = 0; gi < groups.length; gi++) {
-      var parts = groups[gi].trim().split(/\s+/).filter(Boolean);
+      var rawGroup = groups[gi].trim().replace(/\s*>\s*/g, ' > ');
+      var parts = rawGroup.split(/\s+/).filter(Boolean);
       if (!parts.length) continue;
       var cur = roots.slice();
+      var directOnly = false;
       for (var pi = 0; pi < parts.length; pi++) {
+        if (parts[pi] === '>') { directOnly = true; continue; }
         var next = [];
         for (var ri = 0; ri < cur.length; ri++) {
-          var desc = [];
-          collectDescendants(cur[ri], desc);
-          for (var di = 0; di < desc.length; di++) {
-            if (matchSimple(desc[di], parts[pi]) && next.indexOf(desc[di]) < 0) {
-              next.push(desc[di]);
+          var candidates = [];
+          if (directOnly) {
+            for (var dc = 0; dc < cur[ri].children.length; dc++) {
+              if (cur[ri].children[dc].tag !== '#text') candidates.push(cur[ri].children[dc]);
+            }
+          } else {
+            collectDescendants(cur[ri], candidates);
+          }
+          for (var di = 0; di < candidates.length; di++) {
+            if (matchSimple(candidates[di], parts[pi]) && next.indexOf(candidates[di]) < 0) {
+              next.push(candidates[di]);
             }
           }
         }
+        directOnly = false;
         cur = next;
       }
       for (var fi = 0; fi < cur.length; fi++) {
@@ -316,6 +437,62 @@
           }
           return wrap(list.slice());
         },
+        is: function (sel) {
+          if (!sel || !list.length) return false;
+          var groups = String(sel).split(',');
+          for (var i = 0; i < list.length; i++) {
+            for (var gi = 0; gi < groups.length; gi++) {
+              if (matchSimple(list[i], groups[gi].trim())) return true;
+            }
+          }
+          return false;
+        },
+        parent: function (sel) {
+          var out = [];
+          for (var i = 0; i < list.length; i++) {
+            var p = list[i].parent;
+            if (p && p.tag !== '#root' && out.indexOf(p) < 0) {
+              if (!sel || matchSimple(p, sel)) out.push(p);
+            }
+          }
+          return wrap(out);
+        },
+        children: function (sel) {
+          var out = [];
+          for (var i = 0; i < list.length; i++) {
+            for (var j = 0; j < list[i].children.length; j++) {
+              var c = list[i].children[j];
+              if (c.tag !== '#text' && out.indexOf(c) < 0) {
+                if (!sel || matchSimple(c, sel)) out.push(c);
+              }
+            }
+          }
+          return wrap(out);
+        },
+        next: function (sel) {
+          var out = [];
+          for (var i = 0; i < list.length; i++) {
+            var sibs = elementSiblings(list[i]);
+            var idx = sibs.indexOf(list[i]);
+            if (idx >= 0 && idx + 1 < sibs.length) {
+              var nxt = sibs[idx + 1];
+              if ((!sel || matchSimple(nxt, sel)) && out.indexOf(nxt) < 0) out.push(nxt);
+            }
+          }
+          return wrap(out);
+        },
+        prev: function (sel) {
+          var out = [];
+          for (var i = 0; i < list.length; i++) {
+            var sibs = elementSiblings(list[i]);
+            var idx = sibs.indexOf(list[i]);
+            if (idx > 0) {
+              var prv = sibs[idx - 1];
+              if ((!sel || matchSimple(prv, sel)) && out.indexOf(prv) < 0) out.push(prv);
+            }
+          }
+          return wrap(out);
+        },
         attr: function (k) { return list.length ? list[0].attrs[String(k).toLowerCase()] : undefined; },
         text: function () { return list.map(nodeText).join(''); },
         html: function () { return list.length ? (list[0].children || []).map(nodeHtml).join('') : ''; },
@@ -330,7 +507,7 @@
           var out = [];
           for (var i = 0; i < list.length; i++) out.push(fn.call(list[i], i, list[i]));
           return { get: function () { return out; } };
-        }
+        },
       };
       for (var i = 0; i < list.length; i++) obj[i] = list[i];
       return obj;
@@ -347,6 +524,11 @@
       return wrap([]);
     };
     $.text = function () { return nodeText(parsed.root); };
+    $.html = function (el) {
+      if (el && el._nodes && el._nodes.length) return nodeHtml(el._nodes[0]);
+      if (el && el.tag) return nodeHtml(el);
+      return nodeHtml(parsed.root);
+    };
     return $;
   }
   var cheerioShim = { load: function (html) { return makeCheerio(parseHtmlNodes(html)); } };
@@ -359,9 +541,9 @@
           var str = String(s), out = '';
           for (var i = 0; i < str.length; i++) out += ('0' + str.charCodeAt(i).toString(16)).slice(-2);
           return out;
-        }
-      }
-    }
+        },
+      },
+    },
   };
   g.cheerio = cheerioShim;
   g.CryptoJS = cryptoJsShim;
@@ -382,9 +564,9 @@
             if (te === 'base64') return g.btoa(raw);
             if (te === 'hex') return cryptoJsShim.enc.Hex.stringify(raw);
             return raw;
-          }
+          },
         };
-      }
+      },
     };
   }
   g.require = function (mod) {

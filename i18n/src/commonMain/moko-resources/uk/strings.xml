@@ -1873,7 +1873,7 @@
     <string name="pref_performance_device_entry">Визначений клас пристрою: початковий / мало ОЗП (діють ощадні параметри)</string>
     <string name="pref_performance_device_standard">Визначений клас пристрою: середній або вищий</string>
     <string name="onboarding_performance_title">Продуктивність і анімації</string>
-    <string name="label_showcase">Профіль / Вітрина</string>
+    <string name="label_showcase">Профіль</string>
     <string name="nox_track_activity_name">Project Nox • Вхід у трекер</string>
     <string name="feed_load_more">Завантажити ще джерела (%1$d/%2$d)</string>
     <string name="feed_failed_sources">Джерел із помилкою або тайм-аутом: %1$d</string>

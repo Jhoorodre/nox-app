@@ -1883,7 +1883,7 @@
     <string name="pref_performance_device_entry">检测到的设备等级：入门级 / 低内存（已启用保守默认配置）</string>
     <string name="pref_performance_device_standard">检测到的设备等级：中端及以上</string>
     <string name="onboarding_performance_title">性能与动画</string>
-    <string name="label_showcase">个人主页 / 展示柜</string>
+    <string name="label_showcase">个人主页</string>
     <string name="nox_track_activity_name">Project Nox • 追踪器登录</string>
     <string name="feed_load_more">加载更多图源 (%1$d/%2$d)</string>
     <string name="feed_failed_sources">%1$d 个图源失败或超时</string>

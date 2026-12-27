@@ -1612,7 +1612,7 @@
     <string name="pref_discord_tutorial_title">Tutorial (?): Configuración en Discord Developer Portal</string>
     <string name="pref_category_performance">Rendimiento</string>
     <string name="pref_performance_summary">Perfiles, animaciones, caché y ajuste para dispositivos básicos</string>
-    <string name="label_showcase">Perfil / Exhibición</string>
+    <string name="label_showcase">Perfil</string>
     <string name="pref_import_other_formats">Importar de otros formatos</string>
     <string name="pref_import_other_formats_summ">Convierte e importa copias de Tachimanga, Aidoku, Paperback, Mangayomi, Kotatsu y LNReader</string>
     <string name="import_other_formats_title">Importar de otros formatos</string>

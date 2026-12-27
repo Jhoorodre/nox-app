@@ -21,6 +21,11 @@
 -keepclassmembers class * implements eu.kanade.tachiyomi.extension.novel.runtime.NovelJsRuntime$NativeApi { *; }
 -keep class eu.kanade.tachiyomi.extension.novel.runtime.** { *; }
 -keepclassmembers class eu.kanade.tachiyomi.extension.novel.runtime.** { *; }
+-keep class com.lagradost.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-keep interface eu.kanade.tachiyomi.extension.external.NuvioJsRuntime$SandboxHostBridge { *; }
+-keepclassmembers interface eu.kanade.tachiyomi.extension.external.NuvioJsRuntime$SandboxHostBridge { *; }
+-keep class * implements eu.kanade.tachiyomi.extension.external.NuvioJsRuntime$SandboxHostBridge { *; }
 -keep,allowoptimization class uy.kohesive.injekt.** { public protected *; }
 -keep,allowoptimization class com.squareup.zstd.** { public protected *; }
 

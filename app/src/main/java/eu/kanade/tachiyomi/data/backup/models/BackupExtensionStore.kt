@@ -14,7 +14,44 @@ class BackupExtensionStore(
     @ProtoNumber(6) var contactDiscord: String? = null,
     @ProtoNumber(7) var isLegacy: Boolean? = null,
     @ProtoNumber(8) var extensionListUrl: String? = null,
-)
+) {
+    fun deepCopy(): BackupExtensionStore = BackupExtensionStore(
+        indexUrl = indexUrl,
+        name = name,
+        badgeLabel = badgeLabel,
+        signingKey = signingKey,
+        contactWebsite = contactWebsite,
+        contactDiscord = contactDiscord,
+        isLegacy = isLegacy,
+        extensionListUrl = extensionListUrl,
+    )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+        other as BackupExtensionStore
+        return indexUrl == other.indexUrl &&
+            name == other.name &&
+            badgeLabel == other.badgeLabel &&
+            signingKey == other.signingKey &&
+            contactWebsite == other.contactWebsite &&
+            contactDiscord == other.contactDiscord &&
+            isLegacy == other.isLegacy &&
+            extensionListUrl == other.extensionListUrl
+    }
+
+    override fun hashCode(): Int {
+        var result = indexUrl.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + (badgeLabel?.hashCode() ?: 0)
+        result = 31 * result + signingKey.hashCode()
+        result = 31 * result + contactWebsite.hashCode()
+        result = 31 * result + (contactDiscord?.hashCode() ?: 0)
+        result = 31 * result + (isLegacy?.hashCode() ?: 0)
+        result = 31 * result + (extensionListUrl?.hashCode() ?: 0)
+        return result
+    }
+}
 
 val backupExtensionStoreMapper = { store: ExtensionStore ->
     BackupExtensionStore(

@@ -160,7 +160,7 @@
     <button class="btn btn-ghost btn-sm" onclick={onBack}>
       <Icon name="back" size={18} /> <span>Voltar</span>
     </button>
-    <h2 style="margin:0;font-size:1.25rem;flex:1">Perfil e Vitrine</h2>
+    <h2 style="margin:0;font-size:1.25rem;flex:1">Perfil</h2>
     <button class="btn btn-ghost btn-sm" onclick={() => (showPrivacy = true)}>
       <Icon name="lock" size={16} /> <span>Privacidade</span>
     </button>

@@ -277,6 +277,7 @@ dependencies {
     implementation(libs.conscrypt)
     implementation(libs.bundles.serialization)
     implementation(libs.jsoup)
+    implementation(libs.jackson.module.kotlin)
     implementation(libs.diskLruCache)
     implementation(libs.unifile)
     implementation(libs.androidx.preference)

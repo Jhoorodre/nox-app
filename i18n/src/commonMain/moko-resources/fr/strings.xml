@@ -1877,7 +1877,7 @@
     <string name="pref_performance_device_entry">Niveau d\'appareil détecté : Entrée de gamme / faible RAM (réglages conservateurs actifs)</string>
     <string name="pref_performance_device_standard">Niveau d\'appareil détecté : Milieu de gamme ou supérieur</string>
     <string name="onboarding_performance_title">Performances et animations</string>
-    <string name="label_showcase">Profil / Vitrine</string>
+    <string name="label_showcase">Profil</string>
     <string name="nox_track_activity_name">Project Nox • Connexion au tracker</string>
     <string name="feed_load_more">Charger plus de sources (%1$d/%2$d)</string>
     <string name="feed_failed_sources">%1$d source(s) en échec ou hors délai</string>

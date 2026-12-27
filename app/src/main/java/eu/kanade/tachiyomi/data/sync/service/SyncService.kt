@@ -27,66 +27,91 @@ abstract class SyncService(
     abstract suspend fun doSync(local: Backup): Backup?
 
     /**
-     * Puts every list in a stable order.
+     * Returns a structurally independent normalized copy with every list in a stable order.
      *
-     * Several backup lists are built from database maps, whose iteration order is not guaranteed.
-     * Without this the serialized payload differs run to run, so the content hash never matches
-     * and every sync uploads the same data again.
+     * Never mutates the input [backup] or any nested mutable object (Issue #97): comparisons
+     * against `local` or `remote` after `mergeSyncData` depend on input immutability.
      */
-    protected fun normalize(backup: Backup): Backup = Backup(
+    internal fun normalize(backup: Backup): Backup = Backup(
         backupManga = backup.backupManga
             .sortedWith(compareBy({ it.source }, { it.url }))
-            .onEach { manga ->
-                manga.chapters = manga.chapters.sortedBy { it.url }
-                manga.history = manga.history.sortedBy { it.url }
-                manga.tracking = manga.tracking.sortedBy { it.syncId }
-                manga.excludedScanlators = manga.excludedScanlators.sorted()
-                manga.categories = manga.categories.sorted()
+            .map { manga ->
+                manga.deepCopy(
+                    chapters = manga.chapters.sortedBy { it.url }.map { it.deepCopy() },
+                    history = manga.history.sortedBy { it.url }.map { it.copy() },
+                    tracking = manga.tracking.sortedBy { it.syncId }.map { it.copy() },
+                    excludedScanlators = manga.excludedScanlators.sorted(),
+                    categories = manga.categories.sorted(),
+                )
             },
-        backupCategories = backup.backupCategories.sortedBy { it.order },
-        backupSources = backup.backupSources.sortedBy { it.sourceId },
-        backupPreferences = backup.backupPreferences.sortedBy { it.key },
-        backupSourcePreferences = backup.backupSourcePreferences.sortedBy { it.sourceKey },
-        backupExtensionStores = backup.backupExtensionStores.sortedBy { it.indexUrl },
-        backupPrivateExtensions = backup.backupPrivateExtensions.sortedBy { it.name },
-        backupNovelPlugins = backup.backupNovelPlugins.sortedBy { it.id },
+        backupCategories = backup.backupCategories.sortedBy { it.order }.map { it.deepCopy() },
+        backupSources = backup.backupSources.sortedBy { it.sourceId }.map { it.copy() },
+        backupPreferences = backup.backupPreferences.sortedBy { it.key }.map { it.copy() },
+        backupSourcePreferences = backup.backupSourcePreferences
+            .sortedBy { it.sourceKey }
+            .map { sp -> sp.copy(prefs = sp.prefs.sortedBy { it.key }.map { it.copy() }) },
+        backupExtensionStores = backup.backupExtensionStores.sortedBy { it.indexUrl }.map { it.deepCopy() },
+        backupPrivateExtensions = backup.backupPrivateExtensions
+            .sortedBy { it.name }
+            .map { it.copy(data = it.data.copyOf()) },
+        backupNovelPlugins = backup.backupNovelPlugins.sortedBy { it.id }.map { it.copy() },
         backupMergeGroups = backup.backupMergeGroups
-            .onEach { group -> group.members = group.members.sortedWith(compareBy({ it.source }, { it.url })) }
+            .map { group ->
+                group.copy(
+                    members = group.members
+                        .map { it.copy() }
+                        .sortedWith(compareBy({ it.source }, { it.url })),
+                )
+            }
             .sortedWith(
                 compareBy({ it.contentType }, { it.members.joinToString(",") { member -> member.source.toString() } }),
             ),
         backupEntryMediaTypes = backup.backupEntryMediaTypes
-            .sortedWith(compareBy({ it.source }, { it.url })),
+            .sortedWith(compareBy({ it.source }, { it.url }))
+            .map { it.copy() },
     )
 
-    /** Merges [remote] into [local] and returns the backup to keep on both sides. */
+    /** Returns true when two backups have identical normalized structural content. */
+    internal fun structurallyEquals(a: Backup, b: Backup): Boolean = normalize(a) == normalize(b)
+
+    /** Merges [remote] into [local] without mutating either input or sharing mutable objects. */
     protected fun mergeSyncData(local: Backup, remote: Backup): Backup {
         val (categories, categoryRemap) = mergeCategoriesWithRemap(
             local.backupCategories,
             remote.backupCategories,
         )
-        // Remote mangas still point at the remote category order; translate before merging.
+        // Remote mangas still point at the remote category order; translate on fresh copies.
         val remoteMangas = remote.backupManga.map { manga ->
-            manga.categories = manga.categories.mapNotNull { categoryRemap[it] }
-            manga
+            manga.deepCopy(
+                categories = manga.categories.mapNotNull { categoryRemap[it] },
+            )
         }
 
         return Backup(
             backupManga = mergeMangas(local.backupManga, remoteMangas),
             backupCategories = categories,
-            backupSources = (local.backupSources + remote.backupSources).distinctBy { it.sourceId },
-            backupPreferences = (local.backupPreferences + remote.backupPreferences).distinctBy { it.key },
+            backupSources = (local.backupSources + remote.backupSources)
+                .distinctBy { it.sourceId }
+                .map { it.copy() },
+            backupPreferences = (local.backupPreferences + remote.backupPreferences)
+                .distinctBy { it.key }
+                .map { it.copy() },
             backupSourcePreferences = (local.backupSourcePreferences + remote.backupSourcePreferences)
-                .distinctBy { it.sourceKey },
+                .distinctBy { it.sourceKey }
+                .map { sp -> sp.copy(prefs = sp.prefs.map { it.copy() }) },
             backupExtensionStores = (local.backupExtensionStores + remote.backupExtensionStores)
-                .distinctBy { it.indexUrl },
+                .distinctBy { it.indexUrl }
+                .map { it.deepCopy() },
             backupPrivateExtensions = (local.backupPrivateExtensions + remote.backupPrivateExtensions)
-                .distinctBy { it.name },
+                .distinctBy { it.name }
+                .map { it.copy(data = it.data.copyOf()) },
             backupNovelPlugins = (local.backupNovelPlugins + remote.backupNovelPlugins)
-                .distinctBy { it.id },
+                .distinctBy { it.id }
+                .map { it.copy() },
             backupMergeGroups = mergeMergeGroups(local.backupMergeGroups, remote.backupMergeGroups),
             backupEntryMediaTypes = (local.backupEntryMediaTypes + remote.backupEntryMediaTypes)
-                .distinctBy { it.source to it.url },
+                .distinctBy { it.source to it.url }
+                .map { it.copy() },
         )
     }
 
@@ -99,7 +124,7 @@ abstract class SyncService(
         local: List<BackupCategory>,
         remote: List<BackupCategory>,
     ): Pair<List<BackupCategory>, Map<Long, Long>> {
-        val merged = local.toMutableList()
+        val merged = local.map { it.deepCopy() }.toMutableList()
         var nextOrder = (local.maxOfOrNull { it.order } ?: -1L) + 1L
         val remap = HashMap<Long, Long>()
 
@@ -123,9 +148,9 @@ abstract class SyncService(
     ): List<BackupTracking> = (local + remote)
         .groupBy { it.syncId }
         .map { (_, copies) ->
-            copies.maxByOrNull { it.lastChapterRead }!!.apply {
-                lastChapterRead = copies.maxOf { it.lastChapterRead }
-            }
+            copies.maxByOrNull { it.lastChapterRead }!!.copy(
+                lastChapterRead = copies.maxOf { it.lastChapterRead },
+            )
         }
         .sortedBy { it.syncId }
 
@@ -141,15 +166,18 @@ abstract class SyncService(
             group.contentType to group.members.map { it.source to it.url }.sortedBy { "${it.first}|${it.second}" }
         }
         .map { (_, copies) ->
-            copies.first().copy(overrideSourceRanking = copies.any { it.overrideSourceRanking })
+            copies.first().copy(
+                overrideSourceRanking = copies.any { it.overrideSourceRanking },
+                members = copies.first().members.map { it.copy() },
+            )
         }
 
     private fun mergeMangas(local: List<BackupManga>, remote: List<BackupManga>): List<BackupManga> {
         val merged = LinkedHashMap<String, BackupManga>()
-        local.forEach { merged[it.key()] = it }
+        local.forEach { merged[it.key()] = it.deepCopy() }
         remote.forEach { candidate ->
             val current = merged[candidate.key()]
-            merged[candidate.key()] = if (current == null) candidate else mergeManga(current, candidate)
+            merged[candidate.key()] = if (current == null) candidate.deepCopy() else mergeManga(current, candidate)
         }
         return merged.values.toList()
     }
@@ -177,20 +205,20 @@ abstract class SyncService(
                     sourceOrder = base.sourceOrder,
                     lastModifiedAt = copies.maxOf { it.lastModifiedAt },
                     version = base.version,
-                    memo = base.memo,
+                    memo = base.memo.copyOf(),
                 )
             }
 
-        return newer.apply {
-            this.chapters = chapters
-            favorite = local.favorite || remote.favorite
-            categories = (local.categories + remote.categories).distinct()
-            excludedScanlators = (local.excludedScanlators + remote.excludedScanlators).distinct()
-            history = mergeHistory(local.history, remote.history)
-            tracking = mergeTracking(local.tracking, remote.tracking)
-            lastModifiedAt = maxOf(local.lastModifiedAt, remote.lastModifiedAt)
-            favoriteModifiedAt = listOfNotNull(local.favoriteModifiedAt, remote.favoriteModifiedAt).maxOrNull()
-        }
+        return newer.deepCopy(
+            chapters = chapters,
+            favorite = local.favorite || remote.favorite,
+            categories = (local.categories + remote.categories).distinct(),
+            excludedScanlators = (local.excludedScanlators + remote.excludedScanlators).distinct(),
+            history = mergeHistory(local.history, remote.history),
+            tracking = mergeTracking(local.tracking, remote.tracking),
+            lastModifiedAt = maxOf(local.lastModifiedAt, remote.lastModifiedAt),
+            favoriteModifiedAt = listOfNotNull(local.favoriteModifiedAt, remote.favoriteModifiedAt).maxOrNull(),
+        )
     }
 
     /** One entry per chapter URL; the most recent read wins, no progress is lost. */
@@ -199,7 +227,7 @@ abstract class SyncService(
         remote: List<BackupHistory>,
     ): List<BackupHistory> = (local + remote)
         .groupBy { it.url }
-        .map { (_, copies) -> copies.maxBy { it.lastRead } }
+        .map { (_, copies) -> copies.maxBy { it.lastRead }.copy() }
 
     private fun BackupManga.key(): String = "$source|$url"
 }
