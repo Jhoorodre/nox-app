@@ -315,8 +315,19 @@ fn profile_key_for_request(req: &Value, target: Option<&Url>) -> String {
     "default".to_string()
 }
 
-fn is_origin_stub_html(data: &str) -> bool {
-    data.len() <= 512 && !data.to_ascii_lowercase().contains("<script")
+fn is_origin_stub_html(data: &str, base_url: Option<&Url>) -> bool {
+    if data.len() > 512 {
+        return false;
+    }
+    if let Some(u) = base_url {
+        if u.path().contains("__") {
+            return false;
+        }
+    }
+    let low = data.to_ascii_lowercase();
+    !["<script", "<iframe", "<video", "<source", "<embed", "<object", "<meta"]
+        .iter()
+        .any(|tag| low.contains(tag))
 }
 
 fn js_iface_key_set(spec: Option<&Value>) -> HashSet<String> {
@@ -1437,7 +1448,7 @@ impl WebViewRpcServer {
                     .and_then(|s| Url::parse(s).ok())
                     .filter(|u| matches!(u.scheme(), "http" | "https"));
                 let use_doc_store = match base_url_opt {
-                    Some(ref _b) => !is_origin_stub_html(data),
+                    Some(ref b) => !is_origin_stub_html(data, Some(b)),
                     None => true,
                 };
                 let target_url = if use_doc_store {
@@ -1698,11 +1709,17 @@ mod tests {
 
     #[test]
     fn load_data_origin_stub_detection_and_base_url_profile_key() {
-        assert!(is_origin_stub_html(r#"<link rel="icon" href="data:,">"#));
-        assert!(is_origin_stub_html(""));
-        assert!(!is_origin_stub_html(r#"<div id="challenge"></div><script>onLoad()</script>"#));
-        assert!(!is_origin_stub_html(&"a".repeat(513)));
+        assert!(is_origin_stub_html(r#"<link rel="icon" href="data:,">"#, None));
+        assert!(is_origin_stub_html("", None));
+        assert!(!is_origin_stub_html(r#"<div id="challenge"></div><script>onLoad()</script>"#, None));
+        assert!(!is_origin_stub_html(r#"<iframe src="https://player.example/embed"></iframe>"#, None));
+        assert!(!is_origin_stub_html(r#"<video src="https://cdn.example/v.mp4"></video>"#, None));
+        assert!(!is_origin_stub_html(r#"<meta http-equiv="refresh" content="0;url=/x">"#, None));
+        assert!(!is_origin_stub_html(&"a".repeat(513), None));
+        let synthetic = Url::parse("https://streambetter.me/__embed__").unwrap();
+        assert!(!is_origin_stub_html("<html></html>", Some(&synthetic)));
         let base = Url::parse("https://funktoon.com/").unwrap();
+        assert!(is_origin_stub_html("", Some(&base)));
         assert_eq!(profile_key_for_request(&json!({}), Some(&base)), "funktoon_com");
         assert_eq!(
             profile_key_for_request(&json!({ "baseUrl": "https://funktoon.com" }), None),

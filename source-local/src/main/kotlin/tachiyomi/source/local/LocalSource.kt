@@ -319,10 +319,13 @@ class LocalSource(
         manga.copyFromComicInfo(parseComicInfo(stream))
     }
 
-    private fun setChapterDetailsFromComicInfoFile(stream: InputStream, chapter: SChapter) {
+    private fun setChapterDetailsFromComicInfoFile(stream: InputStream, chapter: SChapter, mangaTitle: String) {
         val comicInfo = parseComicInfo(stream)
 
-        comicInfo.title?.let { chapter.name = it.value }
+        // Avoid replacing filename-derived chapter name when ComicInfo.Title just repeats the manga title.
+        comicInfo.title?.value
+            ?.takeIf { it.isNotBlank() && !it.trim().equals(mangaTitle.trim(), ignoreCase = true) }
+            ?.let { chapter.name = it }
         comicInfo.number?.value?.toFloatOrNull()?.let { chapter.chapter_number = it }
         comicInfo.translator?.let { chapter.scanlator = it.value }
     }
@@ -434,9 +437,10 @@ class LocalSource(
                                 .toFloat()
                         }
 
-                        if (format !is Format.Pdf) {
+                        // Avoid opening >50 ZIP/CBZ archives sequentially over Android SAF on large local series.
+                        if (format !is Format.Pdf && supportedFiles.size <= 50) {
                             getComicInfoForChapter(chapterFile) { stream ->
-                                setChapterDetailsFromComicInfoFile(stream, this)
+                                setChapterDetailsFromComicInfoFile(stream, this, manga.title)
                             }
                         }
                     },

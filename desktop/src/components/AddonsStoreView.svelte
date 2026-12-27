@@ -264,7 +264,10 @@
     max-width: 1120px;
     margin: 0 auto;
     width: 100%;
-    padding-bottom: 168px;
+    padding-bottom: 104px;
+  }
+  .addons-store .nox-input {
+    text-overflow: ellipsis;
   }
   .addons-store button:disabled,
   .addons-store .btn-primary:disabled {

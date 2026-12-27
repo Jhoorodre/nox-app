@@ -102,7 +102,7 @@ fun MangaToolbar(
     val telegramPrefs = remember { Injekt.get<TelegramPreferences>() }
     val bgActive = eu.kanade.presentation.theme.background.LocalNoxBackgroundActive.current
     val resolvedToolbarBg = if (bgActive && !isActionMode) {
-        MaterialTheme.colorScheme.background.copy(alpha = 0.86f * backgroundAlphaProvider())
+        MaterialTheme.colorScheme.background.copy(alpha = 0.98f * backgroundAlphaProvider())
     } else {
         MaterialTheme.colorScheme
             .surfaceColorAtElevation(3.dp)

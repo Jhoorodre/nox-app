@@ -168,7 +168,8 @@ object SettingsAppearanceScreen : SearchableSettings {
                     } else {
                         "Oculta Mangás dos seletores principais sem apagar seus dados."
                     },
-                    enabled = hideMangas || visibleCount > 1,
+                    switchEnabled = hideMangas || visibleCount > 1,
+                    onValueChanged = { newHide -> !(newHide && visibleCount <= 1) },
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideAnimes,
@@ -178,7 +179,8 @@ object SettingsAppearanceScreen : SearchableSettings {
                     } else {
                         "Oculta Animes dos seletores principais sem apagar seus dados."
                     },
-                    enabled = hideAnimes || visibleCount > 1,
+                    switchEnabled = hideAnimes || visibleCount > 1,
+                    onValueChanged = { newHide -> !(newHide && visibleCount <= 1) },
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideNovels,
@@ -188,7 +190,8 @@ object SettingsAppearanceScreen : SearchableSettings {
                     } else {
                         stringResource(MR.strings.pref_hide_novels_summary)
                     },
-                    enabled = hideNovels || visibleCount > 1,
+                    switchEnabled = hideNovels || visibleCount > 1,
+                    onValueChanged = { newHide -> !(newHide && visibleCount <= 1) },
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideStreaming,
@@ -198,7 +201,8 @@ object SettingsAppearanceScreen : SearchableSettings {
                     } else {
                         "Oculta Streaming sem apagar dados. Animes de addons continuam na aba Animes."
                     },
-                    enabled = hideStreaming || visibleCount > 1,
+                    switchEnabled = hideStreaming || visibleCount > 1,
+                    onValueChanged = { newHide -> !(newHide && visibleCount <= 1) },
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideFeedTab,

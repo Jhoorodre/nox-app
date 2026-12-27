@@ -15,6 +15,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -28,12 +29,13 @@ fun SwitchPreferenceWidget(
     subtitle: String? = null,
     icon: ImageVector? = null,
     checked: Boolean = false,
+    enabled: Boolean = true,
     onCheckedChanged: (Boolean) -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
     val isDarkSurface = palette.surface.luminance() < 0.5f
     TextPreferenceWidget(
-        modifier = modifier,
+        modifier = modifier.alpha(if (enabled) 1f else 0.58f),
         title = title,
         subtitle = subtitle,
         icon = icon,
@@ -52,6 +54,7 @@ fun SwitchPreferenceWidget(
             Switch(
                 checked = checked,
                 onCheckedChange = null,
+                enabled = enabled,
                 colors = SwitchDefaults.colors(
                     checkedTrackColor = track.value,
                     uncheckedTrackColor = track.value,
@@ -75,7 +78,7 @@ fun SwitchPreferenceWidget(
                 modifier = Modifier.padding(start = TrailingWidgetBuffer),
             )
         },
-        onPreferenceClick = { onCheckedChanged(!checked) },
+        onPreferenceClick = if (enabled) ({ onCheckedChanged(!checked) }) else null,
     )
 }
 
