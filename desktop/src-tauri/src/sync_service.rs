@@ -935,28 +935,43 @@ pub fn apply_delta_to_app_db_with_context(
     let roots = data_root.map(LocalPathTokenRoots::from_data_root);
 
     if selection.library {
-        let mut existing_lib: BTreeMap<String, LibraryItemDto> = db
-            .list_library_items(None)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|it| (it.stable_id.clone(), it))
-            .collect();
+        let mut existing_lib: BTreeMap<String, LibraryItemDto> = BTreeMap::new();
+        let mut existing_by_logical: BTreeMap<(String, i64, String), String> = BTreeMap::new();
+        for it in db.list_library_items(None).unwrap_or_default() {
+            let lkey = (
+                it.content_type.clone(),
+                it.source_id,
+                nox_core_domain::normalize_relative_or_abs_url(&it.url),
+            );
+            existing_by_logical.entry(lkey).or_insert_with(|| it.stable_id.clone());
+            existing_lib.insert(it.stable_id.clone(), it);
+        }
         for w in &delta.works {
-            let sid = w.key.stable_id();
+            let ct = w.key.content_type.as_str();
+            let default_sid = w.key.stable_id();
+            let logical_key = (ct.to_string(), w.key.source_id, w.key.normalized_url.clone());
+            let matched_sid = if existing_lib.contains_key(&default_sid) {
+                Some(default_sid.clone())
+            } else {
+                existing_by_logical.get(&logical_key).cloned()
+            };
             if w.revision.deleted {
-                if existing_lib.contains_key(&sid) && db.remove_library_item(&sid).is_ok() {
-                    existing_lib.remove(&sid);
-                    applied += 1;
+                if let Some(del_sid) = matched_sid {
+                    if db.remove_library_item(&del_sid).is_ok() {
+                        existing_lib.remove(&del_sid);
+                        existing_by_logical.remove(&logical_key);
+                        applied += 1;
+                    }
                 }
                 continue;
             }
+            let target_sid = matched_sid.unwrap_or(default_sid);
             let cat = w
                 .category_ids
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "Default".into());
-            let ct = w.key.content_type.as_str();
-            if let Some(cur) = existing_lib.get(&sid) {
+            if let Some(cur) = existing_lib.get(&target_sid) {
                 if cur.content_type == ct
                     && cur.source_id == w.key.source_id
                     && cur.url == w.key.normalized_url
@@ -970,11 +985,11 @@ pub fn apply_delta_to_app_db_with_context(
                 }
             }
             let existing_counts = existing_lib
-                .get(&sid)
+                .get(&target_sid)
                 .map(|c| (c.chapters_read, c.chapters_total))
                 .unwrap_or((0, 0));
             let dto = LibraryItemDto {
-                stable_id: sid.clone(),
+                stable_id: target_sid.clone(),
                 content_type: ct.to_string(),
                 source_id: w.key.source_id,
                 url: w.key.normalized_url.clone(),
@@ -989,7 +1004,8 @@ pub fn apply_delta_to_app_db_with_context(
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
             if db.upsert_library_item(&dto).is_ok() {
-                existing_lib.insert(sid, dto);
+                existing_lib.insert(target_sid.clone(), dto);
+                existing_by_logical.insert(logical_key, target_sid);
                 applied += 1;
             }
         }
@@ -2705,5 +2721,90 @@ mod tests {
         apply_delta_to_app_db_with_context(&db, None, None, &delta_unread, &sel);
         let items_after = db.list_library_items(Some("manga")).unwrap();
         assert_eq!(items_after[0].chapters_read, 2);
+    }
+
+    #[test]
+    fn apply_delta_matches_desktop_formatted_stable_id_without_duplicating() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("dedup.db")).unwrap();
+        // Exact format written by App.svelte:504,3127
+        db.upsert_library_item(&LibraryItemDto {
+            stable_id: "manga:0:/sync/berserk".into(),
+            content_type: "manga".into(),
+            source_id: 0,
+            url: "/sync/berserk".into(),
+            title: "Berserk".into(),
+            author: Some("Miura".into()),
+            cover_url: None,
+            original_cover_url: None,
+            category: "Lendo".into(),
+            favorite: true,
+            chapters_read: 5,
+            chapters_total: 380,
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        })
+        .unwrap();
+
+        let key = WorkKey::new(ContentType::Manga, 0, "/sync/berserk");
+        assert_ne!(key.stable_id(), "manga:0:/sync/berserk");
+        let sel = SyncCategorySelection::default();
+        let delta_upd = DeltaPayloadData {
+            works: vec![WorkRecord {
+                key: key.clone(),
+                title: "Berserk Atualizado".into(),
+                author: Some("Kentaro Miura".into()),
+                artist: None,
+                description: None,
+                cover_url: None,
+                custom_cover_ref: None,
+                status: 0,
+                favorite: true,
+                category_ids: vec!["Favoritos".into()],
+                genres: vec![],
+                source_name: String::new(),
+                source_lang: String::new(),
+                revision: RevisionMeta {
+                    lamport: 2,
+                    updated_at_ms: 1_700_000_001_000,
+                    updated_by_device: "dev_a".into(),
+                    deleted: false,
+                },
+            }],
+            ..Default::default()
+        };
+        apply_delta_to_app_db_with_context(&db, None, None, &delta_upd, &sel);
+        let after_upd = db.list_library_items(Some("manga")).unwrap();
+        assert_eq!(after_upd.len(), 1, "must not duplicate existing desktop stable_id");
+        assert_eq!(after_upd[0].stable_id, "manga:0:/sync/berserk");
+        assert_eq!(after_upd[0].title, "Berserk Atualizado");
+        assert_eq!(after_upd[0].category, "Favoritos");
+        assert_eq!(after_upd[0].chapters_read, 5);
+
+        let delta_del = DeltaPayloadData {
+            works: vec![WorkRecord {
+                key,
+                title: "Berserk Atualizado".into(),
+                author: None,
+                artist: None,
+                description: None,
+                cover_url: None,
+                custom_cover_ref: None,
+                status: 0,
+                favorite: false,
+                category_ids: vec![],
+                genres: vec![],
+                source_name: String::new(),
+                source_lang: String::new(),
+                revision: RevisionMeta {
+                    lamport: 3,
+                    updated_at_ms: 1_700_000_002_000,
+                    updated_by_device: "dev_a".into(),
+                    deleted: true,
+                },
+            }],
+            ..Default::default()
+        };
+        apply_delta_to_app_db_with_context(&db, None, None, &delta_del, &sel);
+        assert!(db.list_library_items(Some("manga")).unwrap().is_empty());
     }
 }
