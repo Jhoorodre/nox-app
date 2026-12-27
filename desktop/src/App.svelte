@@ -124,6 +124,7 @@
   }
   let showSyncHelp = $state(false);
   let showTrackerModal = $state(false);
+  let workTrackerCount = $state(0);
   let settingsCategory = $state<SettingsCategory>('main');
   let autoCheckExtUpdates = $state(true);
   let extUpdatesList = $state<ExtensionUpdateDto[]>([]);
@@ -2871,6 +2872,8 @@
       workChapters = localChaptersForWork(item.title, itemMedia);
       chaptersError = null;
       detailsLoading = false;
+      workTrackerCount = 0;
+      void refreshWorkTrackerCount(item, activeSourceId);
     }
   }
 
@@ -2943,11 +2946,29 @@
       .catch(() => {});
   }
 
+  function refreshWorkTrackerCount(work: any, sourceIdSnap?: string) {
+    if (!work) {
+      workTrackerCount = 0;
+      return Promise.resolve();
+    }
+    const wk = `${(sourceIdSnap ?? activeSourceId) || 'local'}:${work.url || work.title}`;
+    const targetUrl = work.url || '';
+    const targetTitle = work.title || '';
+    return invoke<any[]>('list_work_trackers', { workKey: wk })
+      .then((rows) => {
+        if (selectedWork && (selectedWork.url || '') === targetUrl && (selectedWork.title || '') === targetTitle) {
+          workTrackerCount = Array.isArray(rows) ? rows.length : 0;
+        }
+      })
+      .catch(() => {});
+  }
+
   async function openWorkDetails(work: any, forceRefresh = false, skipPushNav = false) {
     const gen = ++detailsGen;
     const sameWork = Boolean(showWorkDetail && selectedWork && selectedWork.url === work.url);
     if (!skipPushNav && !sameWork) pushNavHistory();
     selectedWork = sameWork ? { ...selectedWork, ...work } : work;
+    if (!sameWork) workTrackerCount = 0;
     showWorkDetail = true;
     workSynopsisExpanded = false;
     const localPrefetch = localChaptersForWork(work.title, work.contentType || mediaTab);
@@ -2959,6 +2980,7 @@
     busy = true;
     const pkgSnap = activeExtPkg;
     const sidSnap = activeSourceId;
+    void refreshWorkTrackerCount(work, sidSnap);
     const extObj = installed.find((e) => e.pkgName === pkgSnap);
     const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
     const isAnime = !isNovel && (work.contentType || mediaTab) === 'anime';
@@ -3823,6 +3845,7 @@
           sourceLang={installedSourcesList.find((x) => x.sourceId === activeSourceId)?.lang || ''}
           coverSrc={coverDisplaySrc(selectedWork.thumbnailUrl || selectedWork.coverUrl, false)}
           inLibrary={isInLibrary(selectedWork)}
+          trackerCount={workTrackerCount}
           chapters={workChapters}
           {detailsLoading}
           {chaptersError}
@@ -5912,6 +5935,7 @@
       intervalLabel={computedUpdateIntervalLabel}
       onClose={() => (showTrackerModal = false)}
       onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+      onCountChange={(count) => { workTrackerCount = count; }}
     />
   {/if}
 

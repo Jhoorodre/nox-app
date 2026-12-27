@@ -73,6 +73,15 @@ function lightenHex(hex: string, amount = 0.14): string {
   return `#${toHex(mix(rgb[0]))}${toHex(mix(rgb[1]))}${toHex(mix(rgb[2]))}`;
 }
 
+function mixHex(baseHex: string, targetHex: string, ratio: number): string {
+  const a = parseRgb(baseHex) ?? [10, 6, 18];
+  const b = parseRgb(targetHex) ?? [147, 51, 234];
+  const t = Math.max(0, Math.min(1, ratio));
+  const blend = (ca: number, cb: number) => Math.max(0, Math.min(255, Math.round(ca + (cb - ca) * t)));
+  const toHex = (c: number) => c.toString(16).padStart(2, '0');
+  return `#${toHex(blend(a[0], b[0]))}${toHex(blend(a[1], b[1]))}${toHex(blend(a[2], b[2]))}`;
+}
+
 export function applyAccentColorsToDocument(
   primaryHex?: string | null,
   secondaryHex?: string | null
@@ -131,4 +140,22 @@ export function applyAccentColorsToDocument(
     root.style.setProperty('--on-accent', DEFAULT_ON_ACCENT_HEX);
     delete root.dataset.customAccent;
   }
+
+  // Unified active action button tokens (library + tracker) respecting custom primary/secondary accents.
+  const activePrimary = p ?? DEFAULT_PRIMARY_HEX;
+  const activeSecondary = s ?? DEFAULT_SECONDARY_HEX;
+  const isDefaultPrimary = activePrimary === DEFAULT_PRIMARY_HEX;
+  const rawActionBg = isDefaultPrimary ? '#4c1d95' : mixHex('#0a0612', activePrimary, 0.44);
+  const actionBgSolid = contrastRatio(rawActionBg, activeSecondary) < 3.0
+    ? mixHex('#090610', activePrimary, 0.22)
+    : rawActionBg;
+  const actionBgRgb = hexToRgbTuple(actionBgSolid);
+  const actionFg = contrastRatio(actionBgSolid, activeSecondary) >= 3.0
+    ? activeSecondary
+    : pickReadableForeground(actionBgSolid);
+  const actionFgRgb = hexToRgbTuple(actionFg);
+  root.style.setProperty('--primary-action-bg', `rgba(${actionBgRgb}, ${isDefaultPrimary ? '0.86' : '0.88'})`);
+  root.style.setProperty('--primary-action-bg-solid', actionBgSolid);
+  root.style.setProperty('--primary-action-fg', actionFg);
+  root.style.setProperty('--primary-action-border', `rgba(${actionFgRgb}, 0.68)`);
 }

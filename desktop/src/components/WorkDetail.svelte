@@ -612,6 +612,8 @@
           <button
             class="wd-action-btn"
             class:active={inLibrary}
+            data-testid="wd-library-btn"
+            aria-pressed={inLibrary}
             onclick={onToggleLibrary}
           >
             <Icon name={inLibrary ? 'heart' : 'heartOutline'} size={20} />
@@ -620,6 +622,8 @@
           <button
             class="wd-action-btn"
             class:active={customIntervalDays !== null}
+            data-testid="wd-interval-btn"
+            aria-pressed={customIntervalDays !== null}
             onclick={() => (showIntervalDialog = true)}
             title="Intervalo médio de atualização"
           >
@@ -629,13 +633,16 @@
           <button
             class="wd-action-btn"
             class:active={trackerCount > 0}
+            data-testid="wd-tracker-btn"
+            aria-pressed={trackerCount > 0}
             onclick={onOpenTracker}
           >
-            <Icon name="sync" size={20} />
-            <span>{trackerCount > 0 ? `${trackerCount} trackers` : 'Rastreamento'}</span>
+            <Icon name={trackerCount > 0 ? 'trackActive' : 'trackChanges'} size={20} />
+            <span>{trackerCount === 0 ? 'Monitorar' : trackerCount === 1 ? '1 monitorador' : `${trackerCount} monitoradores`}</span>
           </button>
           <button
             class="wd-action-btn"
+            data-testid="wd-webview-btn"
             onclick={onOpenWebView}
             oncontextmenu={(e) => { e.preventDefault(); onOpenWebViewExternal(); }}
             title="Clique para abrir WebView interna; clique direito para navegador externo"
@@ -867,18 +874,20 @@
   .wd-pills { display: flex; gap: 8px; flex-wrap: wrap; }
   .wd-pill { padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: rgba(147,51,234,0.22); border: 1px solid rgba(147,51,234,0.4); color: var(--text); }
   .wd-pill.warn { background: rgba(245,158,11,0.2); border-color: rgba(245,158,11,0.5); color: #fbbf24; }
-  .wd-action-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 10px; max-width: 620px; }
-  .wd-action-btn { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px 8px; border-radius: 14px; border: 1px solid var(--glass-border, var(--outline-variant)); background: rgba(255,255,255,0.05); background-image: var(--glass-sheen, none); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: var(--text); font-size: 0.8rem; font-weight: 600; cursor: pointer; transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease; }
-  .wd-action-btn:hover { border-color: rgba(147,51,234,0.6); background-color: rgba(147,51,234,0.18); }
+  .wd-action-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; max-width: 760px; width: 100%; align-items: stretch; }
+  .wd-action-btn { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 72px; padding: 12px 6px; border-radius: 14px; border: 1px solid var(--glass-border, var(--outline-variant)); background: rgba(255,255,255,0.05); background-image: var(--glass-sheen, none); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: var(--text); font-size: 0.78rem; font-weight: 600; line-height: 1.25; text-align: center; cursor: pointer; transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease; }
+  .wd-action-btn span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
+  .wd-action-btn:hover { border-color: rgba(var(--primary-rgb, 147, 51, 234), 0.6); background-color: rgba(var(--primary-rgb, 147, 51, 234), 0.18); }
   .wd-action-btn:active { transform: scale(0.96); }
-  .wd-action-btn.active { background: rgba(46,16,101,0.88); border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 1px rgba(var(--accent-rgb, 251, 191, 36), 0.22) inset; animation: wd-fav-pulse 260ms cubic-bezier(0.2, 0, 0, 1); }
+  .wd-action-btn.active { background: var(--primary-action-bg, rgba(76, 29, 149, 0.86)); border-color: var(--primary-action-border, rgba(var(--accent-rgb, 251, 191, 36), 0.68)); color: var(--primary-action-fg, var(--accent)); box-shadow: 0 0 0 1px rgba(var(--accent-rgb, 251, 191, 36), 0.22) inset; animation: wd-fav-pulse 260ms cubic-bezier(0.2, 0, 0, 1); }
+  @media (max-width: 560px) { .wd-action-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wd-action-btn span { white-space: normal; word-break: break-word; } }
   @keyframes wd-fav-pulse { 0% { transform: scale(1); } 45% { transform: scale(1.06); } 100% { transform: scale(1); } }
   .wd-synopsis { margin: 0; font-size: 0.95rem; line-height: 1.55; color: rgba(245,243,255,0.92); max-width: 78ch; transition: max-height 240ms cubic-bezier(0.2, 0, 0, 1); }
   .wd-tags { display: flex; gap: 6px; flex-wrap: wrap; }
   .wd-tags :global(.chip) { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-color: var(--glass-border, var(--outline-variant)); }
   :global(.app[data-glass-enabled="false"]) .wd-hero,
   :global(.app[data-glass-enabled="false"]) .wd-action-btn { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface-high); }
-  :global(.app[data-glass-enabled="false"]) .wd-action-btn.active { background: #2e1065; }
+  :global(.app[data-glass-enabled="false"]) .wd-action-btn.active { background: var(--primary-action-bg-solid, #4c1d95); }
   .wd-recs-row { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; }
   .wd-rec-card { all: unset; cursor: pointer; width: 112px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; }
   .wd-rec-cover { width: 112px; height: 158px; border-radius: 12px; background: linear-gradient(145deg,#2e1065,#120720); display: flex; align-items: center; justify-content: center; font-size: 1.6rem; font-weight: 800; color: var(--accent); border: 1px solid var(--outline-variant); }

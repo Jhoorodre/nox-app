@@ -13,10 +13,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -43,6 +47,8 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.TrackChanges
+import androidx.compose.material.icons.rounded.PublishedWithChanges
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -76,6 +82,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -355,8 +362,10 @@ fun MangaActionRow(
     }
 
     Row(
-        modifier = modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .padding(start = 12.dp, top = 8.dp, end = 12.dp)
+            .height(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         MangaActionButton(
             title = if (favorite) {
@@ -392,10 +401,11 @@ fun MangaActionRow(
             } else {
                 pluralStringResource(MR.plurals.num_trackers, count = trackingCount, trackingCount)
             },
-            icon = if (trackingCount == 0) Icons.Outlined.Sync else Icons.Outlined.Done,
+            icon = if (trackingCount == 0) Icons.Outlined.TrackChanges else Icons.Rounded.PublishedWithChanges,
             color = if (trackingCount == 0) defaultActionButtonColor else MaterialTheme.colorScheme.primary,
             onClick = onTrackingClicked,
             isActive = trackingCount > 0,
+            isTrackingAction = true,
         )
         if (onWebViewClicked != null) {
             MangaActionButton(
@@ -1066,44 +1076,73 @@ private fun RowScope.MangaActionButton(
     onLongClick: (() -> Unit)? = null,
     isActive: Boolean = false,
     isLibraryAction: Boolean = false,
+    isTrackingAction: Boolean = false,
 ) {
     val glassEnabled = tachiyomi.presentation.core.components.material.LocalGlassEnabled.current
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val libraryYellow = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val isDefaultNoxPurple = primaryColor == Color(0xFF9333EA)
+    val secondaryAccent = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
+    val isHighlighted = (isLibraryAction && isActive) || (isTrackingAction && isActive)
+
+    val rawHighlightBg = if (isDefaultNoxPurple) {
+        Color(0xFF4C1D95)
+    } else {
+        lerp(Color(0xFF0A0612), primaryColor, if (isDarkSurface) 0.44f else 0.56f)
+    }
+    val highlightBg = if (eu.kanade.presentation.theme.contrastRatio(secondaryAccent, rawHighlightBg) < 3.0f) {
+        lerp(Color(0xFF090610), primaryColor, 0.22f)
+    } else {
+        rawHighlightBg
+    }
+    val highlightContent = if (eu.kanade.presentation.theme.contrastRatio(secondaryAccent, highlightBg) >= 3.0f) {
+        secondaryAccent
+    } else {
+        eu.kanade.presentation.theme.pickReadableForeground(highlightBg)
+    }
+    val inactiveLibraryBg = if (isDefaultNoxPurple) {
+        if (isDarkSurface) Color(0xFF2E1065) else Color(0xFF3B0764)
+    } else {
+        lerp(Color(0xFF0A0612), primaryColor, 0.28f)
+    }
+
     val containerColor = when {
-        isLibraryAction && isActive -> if (isDarkSurface) Color(0xFF4C1D95).copy(alpha = if (glassEnabled) 0.82f else 0.88f) else Color(0xFF4C1D95)
-        isLibraryAction -> if (isDarkSurface) Color(0xFF2E1065).copy(alpha = if (glassEnabled) 0.80f else 0.88f) else Color(0xFF3B0764)
+        isHighlighted -> if (isDarkSurface) highlightBg.copy(alpha = if (glassEnabled) 0.82f else 0.88f) else highlightBg
+        isLibraryAction -> if (isDarkSurface) inactiveLibraryBg.copy(alpha = if (glassEnabled) 0.80f else 0.88f) else inactiveLibraryBg
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glassEnabled) 0.62f else 0.50f)
     }
     val contentColor = when {
-        isLibraryAction -> libraryYellow
+        isHighlighted -> highlightContent
+        isLibraryAction -> highlightContent
         isActive -> MaterialTheme.colorScheme.onSurface
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val borderColor = when {
-        isLibraryAction && isActive -> libraryYellow.copy(alpha = 0.55f)
-        isLibraryAction -> MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+        isHighlighted -> highlightContent.copy(alpha = 0.62f)
+        isLibraryAction -> primaryColor.copy(alpha = 0.42f)
         glassEnabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
         else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
     }
     val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val favScale by animateFloatAsState(
-        targetValue = if (isLibraryAction && isActive) 1.0f else 1.0f,
+        targetValue = 1.0f,
         label = "favPulseIdle",
     )
     val favPulse = remember { androidx.compose.animation.core.Animatable(1f) }
-    LaunchedEffect(isLibraryAction, isActive) {
-        if (isLibraryAction && isActive) {
+    LaunchedEffect(isHighlighted) {
+        if (isHighlighted) {
             favPulse.snapTo(1.16f)
             favPulse.animateTo(1f, androidx.compose.animation.core.tween(240))
         }
     }
 
-    // Adapted from Yōmotsu v0.24.0 (Apache-2.0): glass sheen, press feedback and favorite pulse.
+    // Adapted from Yōmotsu v0.24.0 (Apache-2.0): glass sheen, press feedback and highlight pulse.
     Surface(
         onClick = onClick,
         modifier = Modifier
             .weight(1f)
+            .fillMaxHeight()
+            .defaultMinSize(minHeight = 64.dp)
             .glassPress(interactionSource),
         onLongClick = onLongClick,
         interactionSource = interactionSource,
@@ -1113,8 +1152,8 @@ private fun RowScope.MangaActionButton(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 10.dp, horizontal = 4.dp),
+                .fillMaxSize()
+                .padding(vertical = 10.dp, horizontal = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -1123,22 +1162,32 @@ private fun RowScope.MangaActionButton(
                 contentDescription = null,
                 tint = contentColor,
                 modifier = Modifier
-                    .size(19.dp)
+                    .size(20.dp)
                     .graphicsLayer {
-                        val s = if (isLibraryAction) favPulse.value * favScale else 1f
+                        val s = if (isHighlighted) favPulse.value * favScale else 1f
                         scaleX = s
                         scaleY = s
                     },
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(5.dp))
+            val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            var fittedFontSize by remember(title, fontScale) { mutableStateOf(11.sp) }
             Text(
                 text = title,
                 color = contentColor,
-                fontSize = 11.sp,
-                fontWeight = if (isLibraryAction && isActive) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = fittedFontSize,
+                lineHeight = 13.sp,
+                letterSpacing = (-0.15).sp,
+                fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
+                onTextLayout = { result ->
+                    if (result.hasVisualOverflow && fittedFontSize.value > 7.5f) {
+                        fittedFontSize = (fittedFontSize.value - 0.5f).coerceAtLeast(7.5f).sp
+                    }
+                },
             )
         }
     }

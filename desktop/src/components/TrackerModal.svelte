@@ -36,9 +36,10 @@
     intervalLabel: string;
     onClose: () => void;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
+    onCountChange?: (count: number) => void;
   }
 
-  let { workKey, workTitle, mediaTab, totalUnits, intervalLabel, onClose, onNotify }: Props = $props();
+  let { workKey, workTitle, mediaTab, totalUnits, intervalLabel, onClose, onNotify, onCountChange }: Props = $props();
 
   const FALLBACK_CATALOG: CatalogItem[] = [
     { id: 'mal', name: 'MyAnimeList', desc: '', mediaTypes: ['manga', 'anime', 'novel'], authKind: 'oauth_pkce', oauthHint: '' },
@@ -165,7 +166,9 @@
 
   async function loadItems() {
     try {
-      items = await invoke<WorkTrackerDto[]>('list_work_trackers', { workKey });
+      const next = await invoke<WorkTrackerDto[]>('list_work_trackers', { workKey });
+      items = Array.isArray(next) ? next : [];
+      onCountChange?.(items.length);
     } catch {}
   }
 
