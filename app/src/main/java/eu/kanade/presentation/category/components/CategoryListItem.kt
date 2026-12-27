@@ -72,6 +72,7 @@ fun ReorderableCollectionItemScope.CategoryListItem(
                 val badgeText = when (category.mediaType) {
                     Category.MediaType.ANIME -> stringResource(MR.strings.label_anime)
                     Category.MediaType.NOVEL -> stringResource(MR.strings.label_novels)
+                    Category.MediaType.STREAMING -> "Streaming"
                     else -> stringResource(MR.strings.category_media_manga)
                 }
                 Surface(

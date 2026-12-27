@@ -833,6 +833,26 @@ pub fn load_local_secret(vault_dir: &Path, key: &str) -> Result<Option<String>, 
     load_encrypted_file_secret(vault_dir, key)
 }
 
+/// Securely removes a local-only secret from OS credential storage and disk vault.
+pub fn delete_local_secret(vault_dir: &Path, key: &str) -> Result<(), String> {
+    validate_secret_key(key)?;
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(entry) = keyring::Entry::new("org.projectnox.desktop", key) {
+            let _ = entry.delete_credential();
+        }
+    }
+    let target = vault_dir.join(format!("{key}.secret.enc"));
+    if target.is_file() {
+        let _ = std::fs::remove_file(&target);
+    }
+    let legacy = vault_dir.join(format!("{key}.secret"));
+    if legacy.is_file() {
+        let _ = std::fs::remove_file(&legacy);
+    }
+    Ok(())
+}
+
 /// Validates a `.tachibk` (gzip protobuf) or ZIP backup archive against path traversal.
 pub fn validate_backup_archive(path: &Path) -> Result<u64, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("Backup não encontrado: {e}"))?;
@@ -856,6 +876,25 @@ pub fn validate_backup_archive(path: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_local_secret_removes_encrypted_file() {
+        let dir = std::env::temp_dir().join(format!("nox_vault_del_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        save_local_secret(&dir, "debrid_torbox_api_key", "tb_test_secret_abc").unwrap();
+        assert_eq!(
+            load_local_secret(&dir, "debrid_torbox_api_key").unwrap().as_deref(),
+            Some("tb_test_secret_abc")
+        );
+        let enc_path = dir.join("debrid_torbox_api_key.secret.enc");
+        assert!(enc_path.is_file());
+        let raw_bytes = std::fs::read(&enc_path).unwrap();
+        assert!(!String::from_utf8_lossy(&raw_bytes).contains("tb_test_secret_abc"));
+        delete_local_secret(&dir, "debrid_torbox_api_key").unwrap();
+        assert!(load_local_secret(&dir, "debrid_torbox_api_key").unwrap().is_none());
+        assert!(!enc_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn nsfw_shield_never_leaks_private_title() {

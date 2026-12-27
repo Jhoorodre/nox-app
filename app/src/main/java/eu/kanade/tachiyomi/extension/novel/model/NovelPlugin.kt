@@ -17,6 +17,8 @@ data class NovelPlugin(
     @JsonNames("customCSS") val customCssUrl: String? = null,
     val repoName: String? = null,
     val repoUrl: String? = null,
+    val isLocalDev: Boolean = false,
+    val contentSha256: String = "",
 ) {
     val resolvedRepoName: String?
         get() = repoName?.takeIf { it.isNotBlank() }

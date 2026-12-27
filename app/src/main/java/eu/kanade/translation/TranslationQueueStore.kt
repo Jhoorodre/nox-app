@@ -57,6 +57,7 @@ class TranslationQueueStore(private val queueFile: File) {
         prettyPrint = false
     }
     private var cachedJobs: MutableList<PersistedTranslationJob>? = null
+    private var cachedJobsById: HashMap<Long, PersistedTranslationJob>? = null
 
     private fun ensureLoadedLocked(): MutableList<PersistedTranslationJob> {
         cachedJobs?.let { return it }
@@ -68,7 +69,10 @@ class TranslationQueueStore(private val queueFile: File) {
                 if (raw.isBlank()) mutableListOf() else json.decodeFromString<List<PersistedTranslationJob>>(raw).toMutableList()
             }.getOrDefault(mutableListOf())
         }
+        val byId = HashMap<Long, PersistedTranslationJob>(loaded.size.coerceAtLeast(16))
+        loaded.forEach { byId[it.chapterId] = it }
         cachedJobs = loaded
+        cachedJobsById = byId
         return loaded
     }
 
@@ -77,7 +81,13 @@ class TranslationQueueStore(private val queueFile: File) {
     }
 
     fun findJob(chapterId: Long): PersistedTranslationJob? = synchronized(lock) {
-        ensureLoadedLocked().firstOrNull { it.chapterId == chapterId }
+        ensureLoadedLocked()
+        cachedJobsById?.get(chapterId)
+    }
+
+    fun snapshotByChapterId(): Map<Long, PersistedTranslationJob> = synchronized(lock) {
+        ensureLoadedLocked()
+        cachedJobsById?.toMap().orEmpty()
     }
 
     fun upsert(job: PersistedTranslationJob) = synchronized(lock) {
@@ -85,6 +95,7 @@ class TranslationQueueStore(private val queueFile: File) {
         val idx = list.indexOfFirst { it.chapterId == job.chapterId }
         val stamped = job.copy(updatedAtMs = System.currentTimeMillis())
         if (idx >= 0) list[idx] = stamped else list.add(stamped)
+        cachedJobsById?.put(stamped.chapterId, stamped)
         writeAtomic(list)
     }
 
@@ -125,7 +136,7 @@ class TranslationQueueStore(private val queueFile: File) {
             ) {
                 return@synchronized
             }
-            list[idx] = current.copy(
+            val updated = current.copy(
                 state = state,
                 totalPages = resolvedTotal,
                 completedStagePages = resolvedStagePages,
@@ -134,6 +145,8 @@ class TranslationQueueStore(private val queueFile: File) {
                 errorMessage = errorMessage,
                 updatedAtMs = System.currentTimeMillis(),
             )
+            list[idx] = updated
+            cachedJobsById?.put(chapterId, updated)
             if (forceFlush || current.state != state || (resolvedStagePages % PAGE_CHECKPOINT_BATCH_SIZE == 0)) {
                 writeAtomic(list)
             }
@@ -146,11 +159,13 @@ class TranslationQueueStore(private val queueFile: File) {
         if (idx >= 0) {
             val existing = list[idx]
             val updatedTotal = maxOf(existing.totalPages, totalPages)
-            list[idx] = existing.copy(
+            val updated = existing.copy(
                 completedPages = existing.completedPages + pageIndex,
                 totalPages = updatedTotal,
                 updatedAtMs = System.currentTimeMillis(),
             )
+            list[idx] = updated
+            cachedJobsById?.put(chapterId, updated)
             val shouldFlush = pageIndex == 0 ||
                 (updatedTotal > 0 && pageIndex + 1 >= updatedTotal) ||
                 ((pageIndex + 1) % PAGE_CHECKPOINT_BATCH_SIZE == 0)
@@ -163,6 +178,7 @@ class TranslationQueueStore(private val queueFile: File) {
     fun remove(chapterId: Long) = synchronized(lock) {
         val list = ensureLoadedLocked()
         if (list.removeAll { it.chapterId == chapterId }) {
+            cachedJobsById?.remove(chapterId)
             writeAtomic(list)
         }
     }
@@ -170,6 +186,9 @@ class TranslationQueueStore(private val queueFile: File) {
     fun clearPendingAndPaused() = synchronized(lock) {
         val list = ensureLoadedLocked()
         if (list.removeAll { it.state != PersistedTranslationState.COMPLETED }) {
+            val byId = HashMap<Long, PersistedTranslationJob>(list.size.coerceAtLeast(16))
+            list.forEach { byId[it.chapterId] = it }
+            cachedJobsById = byId
             writeAtomic(list)
         }
     }

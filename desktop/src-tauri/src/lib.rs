@@ -30,7 +30,7 @@ use crate::bridge::BridgeManager;
 use crate::cache::{CachedBlob, GlobalCacheManager};
 use crate::db::{infer_extension_media_type, is_extension_update_available, AppDb, ChapterProgressDto, ExtensionRepoMeta, ExternalRepoDto, HistoryEntryDto, InstalledExtension, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
 use crate::integrations::{
-    load_local_secret, save_local_secret, send_discord_ipc_if_available,
+    delete_local_secret, load_local_secret, save_local_secret, send_discord_ipc_if_available,
     validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
 };
 use crate::local_source::{
@@ -52,9 +52,10 @@ use crate::updater::{
     current_target_key, evaluate_manifest, UpdateCheckResult, UpdateManifest,
 };
 use nox_core_external::{
-    compute_external_source_id, execute_nuvio_js_sandboxed, fetch_and_detect_repo,
-    fetch_stremio_catalog, fetch_stremio_meta, fetch_stremio_streams, parse_stremio_manifest,
-    validate_cs3_archive, validate_nuvio_js_source, ExternalRepoFormat,
+    canonicalize_stremio_url, compute_external_source_id, execute_nuvio_js_sandboxed,
+    fetch_and_detect_repo, fetch_stremio_catalog, fetch_stremio_meta, fetch_stremio_streams,
+    fetch_stremio_subtitles, parse_stremio_manifest, validate_cs3_archive,
+    validate_nuvio_js_source, ExternalRepoFormat,
 };
 use nox_core_sync::DiscoveryPeer;
 use serde::{Deserialize, Serialize};
@@ -187,6 +188,10 @@ struct ConvertedMeta {
     bridge_sha256: String,
     #[serde(default)]
     converter_version: i64,
+    #[serde(default)]
+    signing_cert_sha256: String,
+    #[serde(default)]
+    is_debuggable: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -322,6 +327,22 @@ async fn perform_safe_extension_update(
         .ok_or("Recursos JRE/bridge não encontrados.")?;
 
     let trust_origin = trust_origin_for(&repo_url, &entry.pkg_name);
+    let repo_signing_key = state
+        .db
+        .list_repos(None)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r.url == repo_url)
+        .map(|r| r.signing_key)
+        .unwrap_or_default();
+    if let Ok(existing) = state.db.get_extension(&entry.pkg_name) {
+        if !crate::db::is_installed_compatible_with_repo(&existing, &repo_url, &repo_signing_key) {
+            return Err(format!(
+                "SIGNATURE_CONFLICT::Já existe uma versão local/de desenvolvimento ou com assinatura diferente instalada para \"{}\". Remova a versão atual manualmente antes de instalar a versão oficial.",
+                entry.name
+            ));
+        }
+    }
     let origin_hash = BridgeManager::origin_hash(&trust_origin);
     let tmp_dir = state.data_root.join("tmp").join(&origin_hash);
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Erro criando tmp: {e}"))?;
@@ -504,6 +525,9 @@ async fn perform_safe_extension_update(
             meta.bridge_sha256
         },
         converter_version: meta.converter_version.max(2),
+        signature_sha256: meta.signing_cert_sha256,
+        is_debuggable: meta.is_debuggable,
+        install_origin: "repo".into(),
         sources,
         installed_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -542,24 +566,30 @@ async fn check_extension_updates(
     }
     let installed = state.db.list_extensions()?;
     let catalogs_raw = state.db.load_repo_catalog_caches(None)?;
-    let mut best_by_pkg: std::collections::HashMap<String, (String, RepoExtension)> =
+    let mut best_by_pkg: std::collections::HashMap<String, (String, String, RepoExtension)> =
         std::collections::HashMap::new();
     for raw in catalogs_raw {
         if let Ok(cat) = serde_json::from_str::<RepoCatalog>(&raw) {
             for ext in cat.extensions {
                 let replace = best_by_pkg
                     .get(&ext.pkg_name)
-                    .map(|(_, cur)| ext.version_code > cur.version_code)
+                    .map(|(_, _, cur)| ext.version_code > cur.version_code)
                     .unwrap_or(true);
                 if replace {
-                    best_by_pkg.insert(ext.pkg_name.clone(), (cat.repo_url.clone(), ext));
+                    best_by_pkg.insert(
+                        ext.pkg_name.clone(),
+                        (cat.repo_url.clone(), cat.signing_key.clone(), ext),
+                    );
                 }
             }
         }
     }
     let mut updates = Vec::new();
     for inst in installed {
-        if let Some((repo_url, avail)) = best_by_pkg.get(&inst.pkg_name) {
+        if let Some((repo_url, repo_sig, avail)) = best_by_pkg.get(&inst.pkg_name) {
+            if !crate::db::is_installed_compatible_with_repo(&inst, repo_url, repo_sig) {
+                continue;
+            }
             if is_extension_update_available(
                 inst.version_code,
                 &inst.version_name,
@@ -891,6 +921,22 @@ async fn install_extension(
         .ok_or("Recursos JRE/bridge não encontrados.")?;
 
     let trust_origin = trust_origin_for(&repo_url, &entry.pkg_name);
+    let repo_signing_key = state
+        .db
+        .list_repos(None)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r.url == repo_url)
+        .map(|r| r.signing_key)
+        .unwrap_or_default();
+    if let Ok(existing) = state.db.get_extension(&entry.pkg_name) {
+        if !crate::db::is_installed_compatible_with_repo(&existing, &repo_url, &repo_signing_key) {
+            return Err(format!(
+                "SIGNATURE_CONFLICT::Já existe uma versão local/de desenvolvimento ou com assinatura diferente instalada para \"{}\". Remova a versão atual manualmente antes de instalar a versão oficial.",
+                entry.name
+            ));
+        }
+    }
     let origin_hash = BridgeManager::origin_hash(&trust_origin);
     let tmp_dir = state.data_root.join("tmp").join(&origin_hash);
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Erro criando tmp: {e}"))?;
@@ -981,6 +1027,9 @@ async fn install_extension(
             is_nsfw: entry.is_nsfw,
             bridge_sha256: state.bridge.bridge_sha256.clone(),
             converter_version: 2,
+            signature_sha256: String::new(),
+            is_debuggable: false,
+            install_origin: "repo".into(),
             sources: entry.sources,
             installed_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1146,7 +1195,213 @@ async fn install_extension(
             meta.bridge_sha256
         },
         converter_version: meta.converter_version.max(2),
+        signature_sha256: meta.signing_cert_sha256,
+        is_debuggable: meta.is_debuggable,
+        install_origin: "repo".into(),
         sources,
+        installed_at: chrono::Utc::now().to_rfc3339(),
+    };
+    state.db.upsert_extension(&installed)?;
+    Ok(installed)
+}
+
+#[tauri::command]
+async fn import_local_extension(
+    state: State<'_, AppState>,
+    file_path: String,
+    media_type: Option<String>,
+) -> Result<InstalledExtension, String> {
+    let src = PathBuf::from(file_path.trim());
+    if !src.is_file() {
+        return Err(format!("Arquivo não encontrado: {}", src.display()));
+    }
+    let ext_lower = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let forced_media = media_type.unwrap_or_default().to_ascii_lowercase();
+
+    if ext_lower == "js" || forced_media == "novel" {
+        let bytes = std::fs::read(&src).map_err(|e| format!("Erro lendo plugin JS: {e}"))?;
+        if bytes.len() < 32 {
+            return Err("Plugin JS inválido ou muito curto.".into());
+        }
+        use sha2::{Digest, Sha256};
+        let js_sha = hex::encode(Sha256::digest(&bytes));
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("local_novel")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+            .collect::<String>();
+        let pkg_name = format!("novel.{stem}");
+        if let Ok(existing) = state.db.get_extension(&pkg_name) {
+            if existing.install_origin != "manual_local" {
+                return Err(format!(
+                    "SIGNATURE_CONFLICT::Já existe a versão oficial instalada para \"{}\". Remova a versão instalada manualmente antes de importar este plugin local.",
+                    existing.name
+                ));
+            }
+        }
+        let trust_origin = format!("local:{pkg_name}");
+        let origin_hash = BridgeManager::origin_hash(&trust_origin);
+        let ext_dir = state.bridge.ext_jars_dir(&origin_hash);
+        std::fs::create_dir_all(&ext_dir).map_err(|e| format!("Erro criando dir ext: {e}"))?;
+        let dest_js = ext_dir.join(format!("{stem}.js"));
+        std::fs::write(&dest_js, &bytes).map_err(|e| format!("Erro salvando plugin JS: {e}"))?;
+        let installed = InstalledExtension {
+            pkg_name: pkg_name.clone(),
+            name: stem.clone(),
+            version_name: "local-dev".into(),
+            version_code: 0,
+            apk_sha256: js_sha,
+            trust_origin,
+            jar_path: dest_js.to_string_lossy().to_string(),
+            ext_class: "novel-js".into(),
+            repo_url: "local://manual".into(),
+            icon_url: String::new(),
+            icon_path: String::new(),
+            media_type: "novel".into(),
+            is_nsfw: false,
+            bridge_sha256: state.bridge.bridge_sha256.clone(),
+            converter_version: 2,
+            signature_sha256: String::new(),
+            is_debuggable: true,
+            install_origin: "manual_local".into(),
+            sources: vec![],
+            installed_at: chrono::Utc::now().to_rfc3339(),
+        };
+        state.db.upsert_extension(&installed)?;
+        return Ok(installed);
+    }
+
+    if ext_lower != "apk" {
+        return Err("Formato não suportado. Selecione um arquivo .apk (Mangá/Anime) ou .js (Light Novel).".into());
+    }
+    if !state.bridge.sandbox.available {
+        return Err(format!(
+            "Execução de extensões bloqueada (fail-closed): {}",
+            state.bridge.sandbox.detail
+        ));
+    }
+    let res = state
+        .bridge
+        .resources
+        .as_ref()
+        .ok_or("Recursos JRE/bridge não encontrados.")?;
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("local_ext")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect::<String>();
+    let tmp_dir = state.data_root.join("tmp").join(format!("manual_{stem}"));
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Erro criando tmp: {e}"))?;
+    let local_apk = tmp_dir.join("manual.apk");
+    std::fs::copy(&src, &local_apk).map_err(|e| format!("Erro copiando APK: {e}"))?;
+    let jar_name = format!("{stem}.jar");
+    let meta_name = format!("{stem}.meta.json");
+
+    #[cfg(target_os = "windows")]
+    {
+        let res_c = res.clone();
+        let apk_c = local_apk.clone();
+        let ext_c = tmp_dir.clone();
+        let jn = jar_name.clone();
+        let mn = meta_name.clone();
+        let conv = tokio::task::spawn_blocking(move || {
+            crate::win_appcontainer::run_convert_in_appcontainer(&res_c, &apk_c, &ext_c, &jn, &mn)
+        })
+        .await
+        .map_err(|e| format!("Falha thread conversão AppContainer: {e}"))?;
+        conv?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = build_convert_command(res, &state.bridge.sandbox, &local_apk, &tmp_dir, &jar_name, &meta_name)?;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let out = cmd.output().await.map_err(|e| format!("Falha conversor local: {e}"))?;
+        if !out.status.success() {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err(format!("Conversão falhou: {}", String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
+        }
+    }
+    let meta_raw = std::fs::read_to_string(tmp_dir.join(&meta_name))
+        .map_err(|e| format!("Metadados ausentes: {e}"))?;
+    let meta: ConvertedMeta = serde_json::from_str(&meta_raw)
+        .map_err(|e| format!("Metadados inválidos: {e}"))?;
+    if let Ok(existing) = state.db.get_extension(&meta.package_name) {
+        let same_sig = !existing.signature_sha256.is_empty()
+            && !meta.signing_cert_sha256.is_empty()
+            && existing.signature_sha256.eq_ignore_ascii_case(&meta.signing_cert_sha256);
+        if !same_sig || existing.is_debuggable != meta.is_debuggable {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err(format!(
+                "SIGNATURE_CONFLICT::Já existe outra versão instalada para \"{}\". Remova a versão instalada manualmente antes de importar este APK.",
+                meta.package_name
+            ));
+        }
+    }
+    let trust_origin = format!("local:{}", meta.package_name);
+    let origin_hash = BridgeManager::origin_hash(&trust_origin);
+    let ext_dir = state.bridge.ext_jars_dir(&origin_hash);
+    std::fs::create_dir_all(&ext_dir).map_err(|e| format!("Erro criando dir ext: {e}"))?;
+    let safe_pkg: String = meta
+        .package_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let final_jar = ext_dir.join(format!("{safe_pkg}.jar"));
+    let final_meta = ext_dir.join(format!("{safe_pkg}.meta.json"));
+    std::fs::copy(tmp_dir.join(&jar_name), &final_jar).map_err(|e| format!("Erro copiando jar: {e}"))?;
+    std::fs::copy(tmp_dir.join(&meta_name), &final_meta).map_err(|e| format!("Erro copiando meta: {e}"))?;
+    let _ = std::fs::copy(&local_apk, ext_dir.join(format!("{safe_pkg}.apk")));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    let resolved_media = if forced_media == "anime" || forced_media == "manga" {
+        forced_media
+    } else {
+        infer_extension_media_type(&meta.package_name, "local://manual", &meta.extension_class, "manga")
+    };
+    let resolved_name = state
+        .db
+        .load_repo_catalog_caches(Some(&resolved_media))
+        .ok()
+        .and_then(|cats| {
+            cats.into_iter().find_map(|raw| {
+                serde_json::from_str::<RepoCatalog>(&raw).ok().and_then(|cat| {
+                    cat.extensions
+                        .into_iter()
+                        .find(|e| e.pkg_name == meta.package_name)
+                        .map(|e| e.name)
+                })
+            })
+        })
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| meta.package_name.rsplit('.').next().unwrap_or(&meta.package_name).to_string());
+    let installed = InstalledExtension {
+        pkg_name: meta.package_name.clone(),
+        name: resolved_name,
+        version_name: meta.version_name,
+        version_code: meta.version_code,
+        apk_sha256: meta.apk_sha256,
+        trust_origin,
+        jar_path: final_jar.to_string_lossy().to_string(),
+        ext_class: meta.extension_class,
+        repo_url: "local://manual".into(),
+        icon_url: String::new(),
+        icon_path: String::new(),
+        media_type: resolved_media,
+        is_nsfw: meta.nsfw != 0 || meta.content_warning >= 2,
+        bridge_sha256: state.bridge.bridge_sha256.clone(),
+        converter_version: meta.converter_version.max(2),
+        signature_sha256: meta.signing_cert_sha256,
+        is_debuggable: meta.is_debuggable,
+        install_origin: "manual_local".into(),
+        sources: vec![],
         installed_at: chrono::Utc::now().to_rfc3339(),
     };
     state.db.upsert_extension(&installed)?;
@@ -2983,11 +3238,20 @@ async fn add_external_repo(
     let dto = match effective {
         ExternalRepoFormat::Stremio => {
             let m = parse_stremio_manifest(&safe_url, &body).map_err(|e| e.to_string())?;
+            let canon = canonicalize_stremio_url(&m.manifest_url).unwrap_or_else(|_| m.manifest_url.clone());
+            if let Ok(existing) = state.db.list_external_repos() {
+                if existing.iter().any(|r| {
+                    r.format == "Stremio"
+                        && canonicalize_stremio_url(&r.url).unwrap_or_else(|_| r.url.clone()) == canon
+                }) {
+                    return Err("Este addon Stremio já está instalado (URL duplicada).".into());
+                }
+            }
             ExternalRepoDto {
                 id: format!("stremio:{}", m.id.to_lowercase()),
                 name: m.name,
                 format: "Stremio".into(),
-                url: m.manifest_url,
+                url: canon,
                 enabled: true,
                 item_count: m.catalogs.len() as i64,
                 added_at: chrono::Utc::now().to_rfc3339(),
@@ -3078,6 +3342,25 @@ async fn stremio_meta(
         .await
         .map_err(|e| e.to_string())?;
     serde_json::to_value(meta).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stremio_manifest(manifest_url: String) -> Result<Value, String> {
+    let (safe_url, _fmt, body) = fetch_and_detect_repo(&manifest_url).await.map_err(|e| e.to_string())?;
+    let m = parse_stremio_manifest(&safe_url, &body).map_err(|e| e.to_string())?;
+    serde_json::to_value(m).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stremio_subtitles(
+    manifest_url: String,
+    content_type: String,
+    video_id: String,
+) -> Result<Value, String> {
+    let subs = fetch_stremio_subtitles(&manifest_url, &content_type, &video_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(subs).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3225,6 +3508,161 @@ async fn torrent_list_sessions(state: State<'_, AppState>) -> Result<Vec<nox_cor
 #[tauri::command]
 async fn torrent_cleanup_cache(state: State<'_, AppState>) -> Result<u64, String> {
     state.torrent.cleanup_cache().await
+}
+
+fn parse_debrid_provider(id: &str) -> Result<nox_core_external::debrid::DebridProviderId, String> {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "torbox" => Ok(nox_core_external::debrid::DebridProviderId::Torbox),
+        "real_debrid" | "real-debrid" | "realdebrid" => Ok(nox_core_external::debrid::DebridProviderId::RealDebrid),
+        "alldebrid" | "all-debrid" => Ok(nox_core_external::debrid::DebridProviderId::Alldebrid),
+        "premiumize" => Ok(nox_core_external::debrid::DebridProviderId::Premiumize),
+        "debrid_link" | "debrid-link" | "debridlink" => Ok(nox_core_external::debrid::DebridProviderId::DebridLink),
+        other => Err(format!("Provedor Debrid desconhecido: {other}")),
+    }
+}
+
+fn debrid_vault_key(provider: nox_core_external::debrid::DebridProviderId) -> String {
+    format!("debrid_{}_api_key", provider.id())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebridProviderStatusDto {
+    id: String,
+    display_name: String,
+    official_docs_url: String,
+    supports_instant_cache: bool,
+    instant_cache_note: String,
+    configured: bool,
+}
+
+#[tauri::command]
+fn debrid_list_providers(state: State<'_, AppState>) -> Result<Vec<DebridProviderStatusDto>, String> {
+    let vault_dir = state.data_root.join("vault");
+    let mut out = Vec::with_capacity(nox_core_external::debrid::DebridProviderId::ALL.len());
+    for p in nox_core_external::debrid::DebridProviderId::ALL {
+        let configured = load_local_secret(&vault_dir, &debrid_vault_key(p))
+            .ok()
+            .flatten()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        out.push(DebridProviderStatusDto {
+            id: p.id().to_string(),
+            display_name: p.display_name().to_string(),
+            official_docs_url: p.official_docs_url().to_string(),
+            supports_instant_cache: p.supports_instant_cache(),
+            instant_cache_note: p.instant_cache_note().to_string(),
+            configured,
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn debrid_save_key(state: State<'_, AppState>, provider_id: String, api_key: String) -> Result<(), String> {
+    let provider = parse_debrid_provider(&provider_id)?;
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return Err("A chave de API não pode ficar vazia.".into());
+    }
+    save_local_secret(&state.data_root.join("vault"), &debrid_vault_key(provider), trimmed)
+}
+
+#[tauri::command]
+fn debrid_delete_key(state: State<'_, AppState>, provider_id: String) -> Result<(), String> {
+    let provider = parse_debrid_provider(&provider_id)?;
+    delete_local_secret(&state.data_root.join("vault"), &debrid_vault_key(provider))
+}
+
+#[tauri::command]
+async fn debrid_check_account(
+    state: State<'_, AppState>,
+    provider_id: String,
+    api_key_override: Option<String>,
+    base_url_override: Option<String>,
+) -> Result<nox_core_external::debrid::DebridAccountInfo, String> {
+    let provider = parse_debrid_provider(&provider_id)?;
+    let vault_dir = state.data_root.join("vault");
+    let key = match api_key_override.filter(|s| !s.trim().is_empty()) {
+        Some(k) => k,
+        None => load_local_secret(&vault_dir, &debrid_vault_key(provider))?
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Nenhuma chave configurada para este provedor Debrid.".to_string())?,
+    };
+    tokio::task::spawn_blocking(move || {
+        let mut client = nox_core_external::debrid::DebridClient::new(std::time::Duration::from_secs(15))
+            .map_err(|e| e.to_string())?;
+        if let Some(u) = base_url_override.filter(|s| !s.trim().is_empty()) {
+            let parsed = url::Url::parse(u.trim()).map_err(|_| "base_url_override inválida".to_string())?;
+            let host = parsed.host_str().unwrap_or("");
+            if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+                return Err("Override de endpoint Debrid permitido apenas para localhost em testes.".into());
+            }
+            client.set_base_override(provider, u);
+        }
+        client.check_account(provider, &key).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn debrid_check_cached(
+    state: State<'_, AppState>,
+    provider_id: String,
+    hashes: Vec<String>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    let provider = parse_debrid_provider(&provider_id)?;
+    let vault_dir = state.data_root.join("vault");
+    let key = load_local_secret(&vault_dir, &debrid_vault_key(provider))?
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Nenhuma chave configurada para este provedor Debrid.".to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let client = nox_core_external::debrid::DebridClient::new(std::time::Duration::from_secs(15))
+            .map_err(|e| e.to_string())?;
+        client.check_cached(provider, &key, &hashes).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn debrid_resolve_magnet(
+    state: State<'_, AppState>,
+    provider_id: String,
+    magnet: String,
+    season: Option<u32>,
+    episode: Option<u32>,
+    preferred_file_id: Option<String>,
+) -> Result<nox_core_external::debrid::DebridResolvedStream, String> {
+    let provider = parse_debrid_provider(&provider_id)?;
+    let vault_dir = state.data_root.join("vault");
+    let key = load_local_secret(&vault_dir, &debrid_vault_key(provider))?
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Nenhuma chave configurada para este provedor Debrid.".to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let client = nox_core_external::debrid::DebridClient::new(std::time::Duration::from_secs(20))
+            .map_err(|e| e.to_string())?;
+        let session = client
+            .add_magnet_and_list_files(provider, &key, &magnet)
+            .map_err(|e| e.to_string())?;
+        let chosen = nox_core_external::debrid::select_episode_file(
+            &session.files,
+            season,
+            episode,
+            preferred_file_id.as_deref(),
+        )
+        .ok_or_else(|| "Nenhum arquivo de vídeo compatível encontrado no magnet.".to_string())?;
+        let res = client
+            .resolve_file_download(provider, &key, &session.torrent_id, chosen)
+            .map_err(|e| e.to_string());
+        if res.is_err() && provider == nox_core_external::debrid::DebridProviderId::RealDebrid {
+            let _ = client.cleanup_real_debrid_torrent(&key, &session.torrent_id);
+        }
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4595,12 +5033,19 @@ pub(crate) fn list_translated_chapters_in_dir(
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
-        .map(|e| {
+        .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
+            let norm = sanitize_tr_token(&name);
+            if !work_tok.is_empty() && !norm.contains(&work_tok) {
+                return None;
+            }
             let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
-            (name, sz)
+            Some((name, sz))
         })
         .collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for ch in chapters {
         let ch_tok = sanitize_tr_token(ch);
@@ -6079,6 +6524,7 @@ pub fn run() {
             get_installed_extension_icon,
             list_installed_extensions,
             install_extension,
+            import_local_extension,
             remove_extension,
             check_extension_updates,
             update_extension,
@@ -6138,9 +6584,11 @@ pub fn run() {
             remove_external_repo,
             validate_nuvio_script,
             run_nuvio_js,
+            stremio_manifest,
             stremio_catalog,
             stremio_meta,
             stremio_streams,
+            stremio_subtitles,
             inspect_cs3_file,
             cs3_load_plugin,
             cs3_search,
@@ -6151,6 +6599,12 @@ pub fn run() {
             torrent_start_stream,
             torrent_list_sessions,
             torrent_cleanup_cache,
+            debrid_list_providers,
+            debrid_save_key,
+            debrid_delete_key,
+            debrid_check_account,
+            debrid_check_cached,
+            debrid_resolve_magnet,
             mpv_set_render_size,
             mpv_prewarm,
             scan_local_folder,

@@ -97,6 +97,8 @@ class HttpException(val code: Int) : IllegalStateException("HTTP error $code") {
     fun code(): Int = code
 }
 
+class CloudflareChallengeException(message: String) : IOException(message)
+
 interface ProgressListener {
     fun update(bytesRead: Long, contentLength: Long, done: Boolean)
 }
@@ -248,23 +250,42 @@ class CloudflareInterceptor : okhttp3.Interceptor {
             }
             val afterBody = runCatching { afterWvResp.peekBody(32_768L).string() }.getOrDefault(resolvedHtml)
             afterWvResp.close()
-            if (hasInteractiveChallenge(afterBody) || hasInteractiveChallenge(resolvedHtml) || hasInteractiveChallenge(retryBody)) {
-                throw org.projectnox.desktop.bridge.UnsupportedDesktopApiException(
-                    "SOURCE_CLOUDFLARE_INTERACTIVE",
-                    "Desafio interativo Cloudflare em $urlStr",
-                )
+            var htmlSample = resolvedHtml
+            if (!hasInteractiveChallenge(afterBody) && !hasInteractiveChallenge(htmlSample)) {
+                val settled = runCatching {
+                    Thread.sleep(1500L)
+                    val wv2 = android.webkit.WebView(null)
+                    val wv2Id = wv2.instanceId
+                    try {
+                        val pk = android.webkit.WebViewRpcBridge.deriveProfileKey(urlStr)
+                        wv2.setProfileKey(pk)
+                        val ua = DesktopCookieJar.getUserAgent(host) ?: originalReq.header("User-Agent") ?: ""
+                        val headersMap = mutableMapOf<String, String>()
+                        originalReq.header("Referer")?.let { headersMap["Referer"] = it }
+                        android.webkit.WebViewRpcBridge.loadUrl(wv2, null, null, wv2Id, pk, urlStr, ua, headersMap)
+                        android.webkit.WebViewRpcBridge.evalJs(wv2, wv2Id, "document.documentElement ? document.documentElement.outerHTML.slice(0,32768) : ''")
+                    } finally {
+                        wv2.destroy()
+                    }
+                }.getOrNull().orEmpty()
+                if (settled.isNotBlank()) htmlSample = settled
+                val ua2 = DesktopCookieJar.getUserAgent(host)
+                val cookie2 = DesktopCookieJar.getCookieHeader(urlStr)
+                val retry2 = originalReq.newBuilder().tag(CfRetryTag::class.java, CfRetryTag)
+                if (!ua2.isNullOrBlank()) retry2.header("User-Agent", ua2)
+                if (cookie2.isNotBlank()) retry2.header("Cookie", cookie2)
+                val resp2 = chain.proceed(retry2.build())
+                if (!looksLikeCloudflareChallenge(resp2)) return resp2
+                resp2.close()
             }
-            throw org.projectnox.desktop.bridge.UnsupportedDesktopApiException(
-                "SOURCE_CLOUDFLARE_INTERACTIVE",
-                "Bloqueio Cloudflare persistente em $urlStr",
-            )
+            if (hasInteractiveChallenge(afterBody) || hasInteractiveChallenge(htmlSample) || hasInteractiveChallenge(retryBody)) {
+                throw CloudflareChallengeException("SOURCE_CLOUDFLARE_INTERACTIVE: Desafio interativo Cloudflare em $urlStr")
+            }
+            throw CloudflareChallengeException("SOURCE_CLOUDFLARE_INTERACTIVE: Bloqueio Cloudflare persistente em $urlStr")
         }
 
         // Passo 3: Sem WebView RPC ou desafio interativo visível (Turnstile/CAPTCHA nunca é burlado)
-        throw org.projectnox.desktop.bridge.UnsupportedDesktopApiException(
-            "SOURCE_CLOUDFLARE_INTERACTIVE",
-            "Desafio interativo Cloudflare em $urlStr",
-        )
+        throw CloudflareChallengeException("SOURCE_CLOUDFLARE_INTERACTIVE: Desafio interativo Cloudflare em $urlStr")
     }
 }
 

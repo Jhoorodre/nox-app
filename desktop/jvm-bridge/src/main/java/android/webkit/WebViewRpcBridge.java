@@ -130,7 +130,7 @@ public final class WebViewRpcBridge {
             java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(5000);
-            conn.setReadTimeout(15000);
+            conn.setReadTimeout(35000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             if (RPC_TOKEN != null && !RPC_TOKEN.isEmpty()) {
@@ -182,6 +182,38 @@ public final class WebViewRpcBridge {
 
         if (client != null) {
             try { client.onPageStarted(view, url, null); } catch (Throwable ignored) {}
+            // Honor synthetic main-frame HTML responses returned by WebViewClient.shouldInterceptRequest
+            // (e.g. streambetter /__sb_embed_wrapper) instead of fetching a remote 404 page.
+            try {
+                final java.util.Map<String, String> reqHdrs = headers != null ? new java.util.HashMap<>(headers) : new java.util.HashMap<>();
+                WebResourceRequest mainWr = new WebResourceRequest() {
+                    @Override public android.net.Uri getUrl() { return android.net.Uri.parse(url); }
+                    @Override public boolean isForMainFrame() { return true; }
+                    @Override public boolean isRedirect() { return false; }
+                    @Override public boolean hasGesture() { return false; }
+                    @Override public String getMethod() { return "GET"; }
+                    @Override public Map<String, String> getRequestHeaders() { return reqHdrs; }
+                };
+                WebResourceResponse intercepted = client.shouldInterceptRequest(view, mainWr);
+                if (intercepted == null) intercepted = client.shouldInterceptRequest(view, url);
+                if (intercepted != null && intercepted.getData() != null) {
+                    java.io.InputStream in = intercepted.getData();
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int total = 0;
+                    int n;
+                    while ((n = in.read(buf)) >= 0 && total < 4 * 1024 * 1024) {
+                        baos.write(buf, 0, n);
+                        total += n;
+                    }
+                    try { in.close(); } catch (Throwable ignored) {}
+                    String mime = intercepted.getMimeType() != null ? intercepted.getMimeType() : "text/html";
+                    String enc = intercepted.getEncoding() != null ? intercepted.getEncoding() : "UTF-8";
+                    String body = new String(baos.toByteArray(), java.nio.charset.Charset.forName(enc));
+                    loadData(view, client, chromeClient, id, resolveProfileKey(view, profileKey, url), url, body, mime, enc);
+                    return;
+                }
+            } catch (Throwable ignored) {}
         }
         org.json.JSONObject resp = post(req);
         if (resp == null) {
@@ -237,6 +269,10 @@ public final class WebViewRpcBridge {
     }
 
     public static void loadData(WebView view, WebViewClient client, String id, String profileKey, String baseUrl, String data, String mime, String encoding) {
+        loadData(view, client, null, id, profileKey, baseUrl, data, mime, encoding);
+    }
+
+    public static void loadData(WebView view, WebViewClient client, WebChromeClient chromeClient, String id, String profileKey, String baseUrl, String data, String mime, String encoding) {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "load_data");
         req.put("id", id);
@@ -253,11 +289,32 @@ public final class WebViewRpcBridge {
         if (resp != null && view != null) {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
             replayInterceptedRequests(view, client, resp.optJSONArray("requests"));
+            org.json.JSONArray consoleArr = resp.optJSONArray("console");
+            if (consoleArr != null && chromeClient != null) {
+                for (int i = 0; i < consoleArr.length(); i++) {
+                    org.json.JSONObject c = consoleArr.optJSONObject(i);
+                    if (c == null) continue;
+                    String msg = c.optString("message", "");
+                    String src = c.optString("sourceId", baseUrl != null ? baseUrl : "about:blank");
+                    int line = c.optInt("line", 0);
+                    String lvlRaw = c.optString("level", "LOG").toUpperCase();
+                    ConsoleMessage.MessageLevel lvl = ConsoleMessage.MessageLevel.LOG;
+                    try {
+                        if ("WARNING".equals(lvlRaw) || "WARN".equals(lvlRaw)) lvl = ConsoleMessage.MessageLevel.WARNING;
+                        else if ("ERROR".equals(lvlRaw)) lvl = ConsoleMessage.MessageLevel.ERROR;
+                        else if ("DEBUG".equals(lvlRaw)) lvl = ConsoleMessage.MessageLevel.DEBUG;
+                        else if ("TIP".equals(lvlRaw)) lvl = ConsoleMessage.MessageLevel.TIP;
+                    } catch (Throwable ignored) {}
+                    try {
+                        chromeClient.onConsoleMessage(new ConsoleMessage(msg, src, line, lvl));
+                    } catch (Throwable ignored) {}
+                }
+            }
         }
         if (client != null) {
             try { client.onPageFinished(view, baseUrl != null ? baseUrl : "about:blank"); } catch (Throwable ignored) {}
         }
-        if (view != null && view.describeJsInterfaces().length() > 0) {
+        if (view != null && (view.describeJsInterfaces().length() > 0 || client != null)) {
             startJsCallPoller(view, id, resolveProfileKey(view, profileKey, baseUrl));
         }
     }
@@ -376,7 +433,7 @@ public final class WebViewRpcBridge {
         if (prev != null) prev.set(false);
         Thread t = new Thread(() -> {
             try {
-                long deadline = System.currentTimeMillis() + 10_000L;
+                long deadline = System.currentTimeMillis() + (view.describeJsInterfaces().length() > 0 ? 15_000L : 10_000L);
                 int quietAfterHit = 0;
                 boolean sawCall = false;
                 while (running.get() && System.currentTimeMillis() < deadline) {

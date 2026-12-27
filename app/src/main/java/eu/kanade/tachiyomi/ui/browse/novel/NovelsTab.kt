@@ -177,6 +177,23 @@ fun novelsTab(
                                         onDismiss = viewModel::dismissBatchSummary,
                                     )
                                 }
+                                state.localDevConflict?.let { conflictPlugin ->
+                                    androidx.compose.material3.AlertDialog(
+                                        onDismissRequest = viewModel::dismissLocalDevConflict,
+                                        title = { Text(text = "Conflito de origem") },
+                                        text = {
+                                            Text(
+                                                text = "Já existe uma versão local/de desenvolvimento instalada para \"${conflictPlugin.name}\". " +
+                                                    "Remova manualmente a versão local primeiro antes de instalar a versão oficial do repositório.",
+                                            )
+                                        },
+                                        confirmButton = {
+                                            androidx.compose.material3.TextButton(onClick = viewModel::dismissLocalDevConflict) {
+                                                Text(text = "Entendi")
+                                            }
+                                        },
+                                    )
+                                }
                                 val listContentPadding = PaddingValues(
                                     bottom = contentPadding.calculateBottomPadding(),
                                 )

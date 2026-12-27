@@ -35,6 +35,7 @@ class NovelsViewModel(
     val searchQuery = _searchQuery.asStateFlow()
 
     private val selectedRepoUrlState = MutableStateFlow<String?>(null)
+    private val localDevConflictState = MutableStateFlow<NovelPlugin?>(null)
     private val groupByRepoState = MutableStateFlow(false)
 
     private val _state = MutableStateFlow(State())
@@ -116,8 +117,8 @@ class NovelsViewModel(
                     groupByRepo = groupByRepo,
                 )
             }
-            combine(baseFlow, manager.isRefreshing, manager.lastSyncError) { base, isRefreshing, syncError ->
-                base.copy(isRefreshing = isRefreshing, syncError = syncError)
+            combine(baseFlow, manager.isRefreshing, manager.lastSyncError, localDevConflictState) { base, isRefreshing, syncError, conflict ->
+                base.copy(isRefreshing = isRefreshing, syncError = syncError, localDevConflict = conflict)
             }
                 .flowOn(Dispatchers.Default)
                 .collectLatest { newState ->
@@ -200,6 +201,7 @@ class NovelsViewModel(
     private fun runBatchInstall(targets: List<NovelExtension.Available>, concurrencyLimit: Int) {
         if (batchInstallJob?.isActive == true) return
         val uniqueTargets = targets.distinctBy { it.plugin.id }
+            .filter { manager.checkLocalDevConflict(it.plugin) == null }
         if (uniqueTargets.isEmpty()) return
         val total = uniqueTargets.size
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
@@ -268,9 +270,17 @@ class NovelsViewModel(
     }
 
     fun installExtension(plugin: NovelPlugin) {
+        if (manager.checkLocalDevConflict(plugin) != null) {
+            localDevConflictState.value = plugin
+            return
+        }
         manager.installPlugin(plugin) {
             // Callback when install finishes
         }
+    }
+
+    fun dismissLocalDevConflict() {
+        localDevConflictState.value = null
     }
 
     fun updateExtension(extension: NovelExtension.Installed) {
@@ -299,6 +309,7 @@ class NovelsViewModel(
         val selectedRepoUrl: String? = null,
         val groupByRepo: Boolean = false,
         val syncError: String? = null,
+        val localDevConflict: NovelPlugin? = null,
     )
 }
 

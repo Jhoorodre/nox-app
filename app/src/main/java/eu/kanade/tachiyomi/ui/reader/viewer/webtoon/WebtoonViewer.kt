@@ -325,6 +325,11 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
      */
     private fun onTransitionSelected(transition: ChapterTransition) {
         logcat { "onTransitionSelected: $transition" }
+        // If user scrolled forward past the end of the current chapter into ChapterTransition.Next,
+        // ensure the previous chapter's completion is persisted even if fast scroll skipped its last page.
+        if (transition is ChapterTransition.Next) {
+            activity.viewModel.markChapterCompletedOnForwardTransition(transition.from)
+        }
         val toChapter = transition.to
         if (toChapter != null) {
             logcat { "Request preload destination chapter because we're on the transition" }
@@ -367,10 +372,28 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         val item = adapter.items.getOrNull(position)
         val allowPreload = checkAllowPreload(item as? ReaderPage)
         if (item != null && currentPage != item) {
+            val prevPage = currentPage
             currentPage = item
             when (item) {
-                is ReaderPage -> onPageSelected(item, allowPreload)
+                is ReaderPage -> {
+                    // When fast-scrolling jumps directly from chapter A into chapter B without hitting A's last page,
+                    // finalize chapter A (never touching preloaded chapter B!).
+                    if (prevPage is ReaderPage && prevPage.chapter != item.chapter) {
+                        val prevIdx = adapter.items.indexOf(prevPage)
+                        if (prevIdx >= 0 && position > prevIdx) {
+                            activity.viewModel.markChapterCompletedOnForwardTransition(prevPage.chapter)
+                        }
+                    }
+                    onPageSelected(item, allowPreload)
+                }
                 is ChapterTransition -> onTransitionSelected(item)
+            }
+        }
+        // Also cover very short final page when scroll container reaches the absolute bottom.
+        if (!recycler.canScrollVertically(1) && item is ReaderPage) {
+            val pages = item.chapter.pages
+            if (!pages.isNullOrEmpty() && item.index == pages.lastIndex) {
+                activity.viewModel.markChapterCompletedOnForwardTransition(item.chapter)
             }
         }
     }

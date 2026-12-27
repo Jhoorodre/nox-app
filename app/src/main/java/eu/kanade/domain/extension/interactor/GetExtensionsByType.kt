@@ -84,29 +84,58 @@ internal fun isAnimeExtension(extension: Extension): Boolean {
     return false
 }
 
+internal fun signaturesCompatibleForStore(
+    installedSignatureHash: String,
+    isDebuggable: Boolean,
+    availableStoreSigningKey: String,
+    resolvedStoreIndexUrl: String?,
+    availableStoreIndexUrl: String,
+    allAvailableForPkg: List<Extension.Available>,
+): Boolean {
+    if (isDebuggable) return false
+    val instSig = installedSignatureHash.trim().lowercase()
+    val storeSig = availableStoreSigningKey.trim().lowercase()
+    if (storeSig.isNotEmpty()) {
+        if (instSig.isEmpty() || instSig != storeSig) return false
+        if (!resolvedStoreIndexUrl.isNullOrBlank()) {
+            return resolvedStoreIndexUrl == availableStoreIndexUrl
+        }
+        val matchingSigRepos = allAvailableForPkg.filter {
+            it.store.signingKey.trim().lowercase() == storeSig
+        }
+        return matchingSigRepos.size <= 1
+    }
+    return !resolvedStoreIndexUrl.isNullOrBlank() && resolvedStoreIndexUrl == availableStoreIndexUrl
+}
+
 internal fun isExtensionInstalledOrUntrustedForStore(
     available: Extension.Available,
     installedList: List<Extension.Installed>,
     untrustedList: List<Extension.Untrusted>,
     allAvailable: List<Extension.Available>,
 ): Boolean {
+    val allForPkg = allAvailable.filter { it.pkgName == available.pkgName }
     val installedMatch = installedList.firstOrNull { it.pkgName == available.pkgName }
     if (installedMatch != null) {
-        val installedStoreUrl = installedMatch.resolvedStoreIndexUrl
-        if (!installedStoreUrl.isNullOrBlank()) {
-            return installedStoreUrl == available.store.indexUrl
-        }
-        val repoCountForPkg = allAvailable.count { it.pkgName == available.pkgName }
-        return repoCountForPkg <= 1 && installedMatch.versionCode == available.versionCode
+        return signaturesCompatibleForStore(
+            installedSignatureHash = installedMatch.signatureHash,
+            isDebuggable = installedMatch.isDebuggable,
+            availableStoreSigningKey = available.store.signingKey,
+            resolvedStoreIndexUrl = installedMatch.resolvedStoreIndexUrl,
+            availableStoreIndexUrl = available.store.indexUrl,
+            allAvailableForPkg = allForPkg,
+        )
     }
     val untrustedMatch = untrustedList.firstOrNull { it.pkgName == available.pkgName }
     if (untrustedMatch != null) {
-        val untrustedStoreUrl = untrustedMatch.storeIndexUrl
-        if (!untrustedStoreUrl.isNullOrBlank()) {
-            return untrustedStoreUrl == available.store.indexUrl
-        }
-        val repoCountForPkg = allAvailable.count { it.pkgName == available.pkgName }
-        return repoCountForPkg <= 1
+        return signaturesCompatibleForStore(
+            installedSignatureHash = untrustedMatch.signatureHash,
+            isDebuggable = untrustedMatch.isDebuggable,
+            availableStoreSigningKey = available.store.signingKey,
+            resolvedStoreIndexUrl = untrustedMatch.storeIndexUrl,
+            availableStoreIndexUrl = available.store.indexUrl,
+            allAvailableForPkg = allForPkg,
+        )
     }
     return false
 }

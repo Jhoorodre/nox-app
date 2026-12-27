@@ -135,6 +135,8 @@ private fun classifyBridgeError(t: Throwable): Pair<String, String> {
                 }
                 return code to "HTTP $c: ${msg.take(240)}"
             }
+            cur is eu.kanade.tachiyomi.network.CloudflareChallengeException ->
+                return "SOURCE_CLOUDFLARE_INTERACTIVE" to msg.take(280)
             low.contains("source_cloudflare_interactive") || (low.contains("cloudflare") && low.contains("challenge")) ->
                 return "SOURCE_CLOUDFLARE_INTERACTIVE" to msg.take(280)
             low.contains("login") && (low.contains("required") || low.contains("obrigatório") || low.contains("autentic")) ->
@@ -320,6 +322,7 @@ private fun serve(dataDir: File, idleSec: Long) {
     }
 
     val out = java.io.PrintStream(System.out, true, Charsets.UTF_8)
+    System.setOut(System.err)
     val reader = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
     try {
         while (true) {
@@ -946,7 +949,7 @@ private fun resolveVideosParallelBounded(
     val startedAt = Array(pending.size) { AtomicLong(0L) }
     val futures = arrayOfNulls<java.util.concurrent.CompletableFuture<Void>>(pending.size)
     val results = mutableListOf<eu.kanade.tachiyomi.animesource.model.Video>()
-    val firstSourceError = java.util.concurrent.atomic.AtomicReference<UnsupportedDesktopApiException?>(null)
+    val firstSourceError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
     results.addAll(ready)
 
     fun hasPendingPreferred(): Boolean {
@@ -979,7 +982,9 @@ private fun resolveVideosParallelBounded(
                                 }
                                 r
                             } catch (t: Throwable) {
-                                if (t is UnsupportedDesktopApiException && t.code.startsWith("SOURCE_")) {
+                                if ((t is UnsupportedDesktopApiException && t.code.startsWith("SOURCE_")) ||
+                                    t is eu.kanade.tachiyomi.network.CloudflareChallengeException
+                                ) {
                                     firstSourceError.compareAndSet(null, t)
                                 }
                                 v
@@ -1616,7 +1621,7 @@ private fun isTransientFetchImageError(t: Throwable): Boolean {
     var cur: Throwable? = t
     var depth = 0
     while (cur != null && depth < 5) {
-        if (cur is UnsupportedDesktopApiException || cur is IllegalArgumentException) return false
+        if (cur is UnsupportedDesktopApiException || cur is eu.kanade.tachiyomi.network.CloudflareChallengeException || cur is IllegalArgumentException) return false
         if (cur is eu.kanade.tachiyomi.network.HttpException) {
             return cur.code in setOf(408, 425, 429, 500, 502, 503, 504)
         }
@@ -2177,10 +2182,25 @@ private fun cs3Load(params: JsonObject, appCtx: Application): JsonObject {
     classLoaders.add(cl)
     val cls = Class.forName(pluginClass, true, cl)
     val plugin = cls.getDeclaredConstructor().newInstance()
-    if (plugin is com.lagradost.cloudstream3.plugins.Plugin) {
-        plugin.load(appCtx)
-    } else if (plugin is com.lagradost.cloudstream3.MainAPI) {
-        com.lagradost.cloudstream3.APIHolder.registerProvider(plugin)
+    when (plugin) {
+        is com.lagradost.cloudstream3.plugins.BasePlugin -> plugin.load()
+        is com.lagradost.cloudstream3.plugins.Plugin -> {
+            val zeroArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 0 }
+            if (zeroArgLoad != null) {
+                zeroArgLoad.invoke(plugin)
+            } else {
+                plugin.load(appCtx)
+            }
+        }
+        is com.lagradost.cloudstream3.MainAPI -> com.lagradost.cloudstream3.APIHolder.registerProvider(plugin)
+        else -> {
+            val zeroArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 0 }
+            val oneArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 1 }
+            when {
+                zeroArgLoad != null -> zeroArgLoad.invoke(plugin)
+                oneArgLoad != null -> oneArgLoad.invoke(plugin, appCtx)
+            }
+        }
     }
     return buildJsonObject {
         put("loaded", true)
@@ -2206,7 +2226,9 @@ private fun requireCs3Provider(params: JsonObject): com.lagradost.cloudstream3.M
 private fun cs3Search(params: JsonObject): JsonObject {
     val api = requireCs3Provider(params)
     val query = params["query"]?.jsonPrimitive?.content ?: ""
-    val res = runBlocking { api.search(query) }
+    val res = runBlocking {
+        api.search(query, 1)?.items ?: api.search(query).orEmpty()
+    }
     return buildJsonObject {
         put("items", buildJsonArray {
             for (r in res) {
@@ -2234,7 +2256,20 @@ private fun cs3LoadDetails(params: JsonObject): JsonObject {
         put("plot", detail.plot ?: "")
         put("type", detail.type.name)
         put("episodes", buildJsonArray {
-            if (detail is com.lagradost.cloudstream3.TvSeriesLoadResponse) {
+            if (detail is com.lagradost.cloudstream3.AnimeLoadResponse) {
+                for ((dub, eps) in detail.episodes) {
+                    for (ep in eps) {
+                        add(buildJsonObject {
+                            put("data", ep.data)
+                            put("name", ep.name ?: "")
+                            put("season", ep.season ?: 1)
+                            put("episode", ep.episode ?: 1)
+                            put("posterUrl", ep.posterUrl ?: "")
+                            put("dubStatus", dub.name)
+                        })
+                    }
+                }
+            } else if (detail is com.lagradost.cloudstream3.TvSeriesLoadResponse) {
                 for (ep in detail.episodes) {
                     add(buildJsonObject {
                         put("data", ep.data)
@@ -2259,7 +2294,7 @@ private fun cs3LoadDetails(params: JsonObject): JsonObject {
 private fun cs3ExtractLinks(params: JsonObject): JsonObject {
     val api = requireCs3Provider(params)
     val data = params["data"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing data")
-    val links = mutableListOf<com.lagradost.cloudstream3.ExtractorLink>()
+    val links = mutableListOf<com.lagradost.cloudstream3.utils.ExtractorLink>()
     val subs = mutableListOf<com.lagradost.cloudstream3.SubtitleFile>()
     runBlocking {
         api.loadLinks(data, false, { s -> subs.add(s) }, { l -> links.add(l) })

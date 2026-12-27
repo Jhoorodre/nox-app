@@ -11,8 +11,10 @@ export interface Strings {
   manga: string;
   anime: string;
   novel: string;
+  streaming: string;
   sources: string;
   extensions: string;
+  addons: string;
   migrate: string;
   feed: string;
   search: string;
@@ -114,8 +116,10 @@ const ptBR: Strings = {
   manga: 'Mangá',
   anime: 'Anime',
   novel: 'Light Novel',
+  streaming: 'Streaming',
   sources: 'Fontes',
   extensions: 'Extensões',
+  addons: 'Addons e Plugins',
   migrate: 'Migrar',
   feed: 'Feed',
   search: 'Pesquisar...',
@@ -217,8 +221,10 @@ const en: Strings = {
   manga: 'Manga',
   anime: 'Anime',
   novel: 'Light Novel',
+  streaming: 'Streaming',
   sources: 'Sources',
   extensions: 'Extensions',
+  addons: 'Addons & Plugins',
   migrate: 'Migrate',
   feed: 'Feed',
   search: 'Search...',
@@ -325,8 +331,10 @@ export const LOCALES: Record<LocaleCode, Strings> = {
     manga: 'مانغا',
     anime: 'أنمي',
     novel: 'رواية خفيفة',
+    streaming: 'البث',
     sources: 'المصادر',
     extensions: 'الإضافات',
+    addons: 'الإضافات والملحقات',
     migrate: 'نقل',
     feed: 'الخلاصة',
     search: 'بحث...',

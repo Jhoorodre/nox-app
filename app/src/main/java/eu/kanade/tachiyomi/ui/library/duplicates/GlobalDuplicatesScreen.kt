@@ -282,6 +282,7 @@ private fun DuplicateGroupCard(
         ContentType.MANGA -> stringResource(MR.strings.duplicates_media_manga)
         ContentType.ANIME -> stringResource(MR.strings.duplicates_media_anime)
         ContentType.NOVEL -> stringResource(MR.strings.duplicates_media_novel)
+        ContentType.STREAMING -> "Streaming"
         ContentType.ALL -> stringResource(MR.strings.duplicates_media_all)
     }
     val reasonLabel = when (group.matchReason) {

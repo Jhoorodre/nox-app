@@ -550,6 +550,24 @@ private fun ExtensionItemContent(
                     )
                 }
 
+                val originBadgeText = when {
+                    extension is Extension.Installed && extension.isDebuggable -> "DEV"
+                    extension is Extension.Untrusted && extension.isDebuggable -> "DEV"
+                    extension is Extension.Installed && extension.hasSignatureMismatch -> "ASSINATURA DIFERENTE"
+                    extension is Extension.Installed && extension.isShared && extension.resolvedStoreIndexUrl == null -> "MANUAL"
+                    else -> null
+                }
+                if (originBadgeText != null) {
+                    if (hasAlreadyShownAnElement) DotSeparatorNoSpaceText()
+                    hasAlreadyShownAnElement = true
+                    Text(
+                        text = originBadgeText,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
                 if (extension is Extension.Installed && !extension.isShared) {
                     if (hasAlreadyShownAnElement) DotSeparatorNoSpaceText()
                     hasAlreadyShownAnElement = true

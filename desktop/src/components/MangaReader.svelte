@@ -1002,11 +1002,16 @@
     const mid = rect.top + rect.height * 0.35;
     const nodes = scrollEl.querySelectorAll('[data-page-idx]');
     let best = currentIndex;
-    for (const el of nodes) {
-      const r = el.getBoundingClientRect();
-      if (r.top <= mid && r.bottom >= mid) {
-        best = Number((el as HTMLElement).dataset.pageIdx || 0);
-        break;
+    const atBottom = scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 24;
+    if (atBottom && pages.length > 0) {
+      best = pages.length - 1;
+    } else {
+      for (const el of nodes) {
+        const r = el.getBoundingClientRect();
+        if (r.top <= mid && r.bottom >= mid) {
+          best = Number((el as HTMLElement).dataset.pageIdx || 0);
+          break;
+        }
       }
     }
     if (best !== currentIndex) currentIndex = best;

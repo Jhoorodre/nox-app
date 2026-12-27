@@ -235,11 +235,17 @@ private fun LibraryHeaderOverlay(
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (showMediaSelector) {
                     val uiPrefs = remember { Injekt.get<eu.kanade.domain.ui.UiPreferences>() }
+                    val hideMangas by uiPrefs.hideMangas.collectAsState()
+                    val hideAnimes by uiPrefs.hideAnimes.collectAsState()
                     val hideNovels by uiPrefs.hideNovels.collectAsState()
+                    val hideStreaming by uiPrefs.hideStreaming.collectAsState()
                     TopMediaSelector(
                         selectedMedia = selectedMedia,
                         onSelectMedia = onSelectMedia,
+                        showMangas = !hideMangas,
+                        showAnimes = !hideAnimes,
                         showNovels = !hideNovels,
+                        showStreaming = !hideStreaming,
                     )
                 }
                 if (showPageTabs) {

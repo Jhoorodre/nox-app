@@ -402,12 +402,22 @@ class MangaViewModel(
                     }
                 }
                 .collectLatest { (manga, chapters) ->
+                    val fastItems = chapters.toChapterListItems(manga, includeDiskTranslationScan = false)
                     updateSuccessState {
                         it.copy(
                             manga = manga,
                             source = sourceManager.getOrStub(manga.source),
-                            chapters = chapters.toChapterListItems(manga),
+                            chapters = fastItems,
                         )
+                    }
+                    // Reconcile on-disk translation badges asynchronously so SAF never blocks opening
+                    if (fastItems.isNotEmpty() && !isAnime && !(sourceManager.get(manga.source) is eu.kanade.tachiyomi.source.INovelSource)) {
+                        val enriched = chapters.toChapterListItems(manga, includeDiskTranslationScan = true)
+                        if (enriched != fastItems) {
+                            updateSuccessState { cur ->
+                                if (cur.manga.id == manga.id) cur.copy(chapters = enriched) else cur
+                            }
+                        }
                     }
                 }
         }
@@ -454,8 +464,8 @@ class MangaViewModel(
         viewModelScope.launchIO {
             val manga = getMangaAndChapters.awaitManga(mangaId)
             mergeSnapshot = mergeSnapshot.copy(mangasById = mapOf(manga.id to manga))
-            val chapters = getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = true)
-                .toChapterListItems(manga)
+            val rawChapters = getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = true)
+            val chapters = rawChapters.toChapterListItems(manga, includeDiskTranslationScan = false)
 
             if (!manga.favorite) {
                 setMangaDefaultChapterFlags.await(manga)
@@ -464,7 +474,7 @@ class MangaViewModel(
             val needRefreshInfo = !manga.initialized
             val needRefreshChapter = chapters.isEmpty()
 
-            // Show what we have earlier
+            // Show local metadata + chapter list IMMEDIATELY without waiting for SAF translation scans
             mutableState.update {
                 State.Success(
                     manga = manga,
@@ -479,6 +489,18 @@ class MangaViewModel(
                     autoTranslateEnabled = autoTranslationPreference.get(),
                     isMergeRankingOverridden = mergeManager.isRankingOverridden(mangaId),
                 )
+            }
+
+            // Reconcile on-disk translation badges asynchronously after first paint
+            if (rawChapters.isNotEmpty()) {
+                viewModelScope.launchIO {
+                    val reconciled = rawChapters.toChapterListItems(manga, includeDiskTranslationScan = true)
+                    if (reconciled != chapters) {
+                        updateSuccessState { cur ->
+                            if (cur.manga.id == manga.id) cur.copy(chapters = reconciled) else cur
+                        }
+                    }
+                }
             }
 
             // Start observe tracking since it only needs mangaId
@@ -823,6 +845,14 @@ class MangaViewModel(
             lastError?.let { throw it }
         } catch (_: CancellationException) {
             // ignore
+        } catch (e: LinkageError) {
+            val compat = eu.kanade.tachiyomi.network.ExtensionCompatibilityException(state.source.name, e)
+            logcat(LogPriority.ERROR, e) {
+                "[Issue95] LinkageError in MangaViewModel.fetchAllFromSource for ${state.source.name}: ${compat.technicalDetail}"
+            }
+            viewModelScope.launch {
+                snackbarHostState.showSnackbar(message = compat.friendlyMessage)
+            }
         } catch (e: Throwable) {
             val message = if (e is NoChaptersException) {
                 context.stringResource(MR.strings.no_chapters_error)
@@ -1237,7 +1267,10 @@ class MangaViewModel(
         }
     }
 
-    private fun List<Chapter>.toChapterListItems(manga: Manga): List<ChapterList.Item> {
+    private fun List<Chapter>.toChapterListItems(
+        manga: Manga,
+        includeDiskTranslationScan: Boolean = true,
+    ): List<ChapterList.Item> {
         val mangasById = mergeSnapshot.mangasById
         val isLocal = manga.isLocal()
         val isAnime =
@@ -1254,12 +1287,29 @@ class MangaViewModel(
                 downloadManager.getDownloadedChapterIds(mChapters, mangasById[mId] ?: manga)
             }
         }
+        val translationSnapshotsByChapterId = if (isAnime || isNovel) {
+            emptyMap()
+        } else {
+            val acc = HashMap<Long, TranslationManager.ChapterTranslationSnapshot>(size)
+            groupBy { it.mangaId }.forEach { (mId, mChapters) ->
+                val cm = mangasById[mId] ?: manga
+                acc.putAll(
+                    translationManager.getChapterTranslationSnapshots(
+                        mangaTitle = cm.title,
+                        sourceId = cm.source,
+                        chapters = mChapters,
+                        includeDiskScan = includeDiskTranslationScan,
+                    ),
+                )
+            }
+            acc
+        }
         return map { chapter ->
             val chapterManga = mangasById[chapter.mangaId] ?: manga
             val activeAnimeDownload = if (isAnime) animeDownloadManager.getQueuedDownloadOrNull(chapter.id) else null
             val activeDownload = if (!isAnime) queuedDownloads[chapter.id] else null
-            val isNovelDownloaded = NovelDownloadManager.isChapterDownloaded(chapter.mangaId, chapter.id)
-            val isNovelDownloading = NovelDownloadManager.isChapterDownloading(chapter.id)
+            val isNovelDownloaded = isNovel && NovelDownloadManager.isChapterDownloaded(chapter.mangaId, chapter.id)
+            val isNovelDownloading = isNovel && NovelDownloadManager.isChapterDownloading(chapter.id)
             val isAnimeDownloaded = if (isAnime) {
                 animeDownloadManager.isChapterDownloaded(
                     chapter.name,
@@ -1284,33 +1334,9 @@ class MangaViewModel(
                 downloaded -> Download.State.DOWNLOADED
                 else -> Download.State.NOT_DOWNLOADED
             }
-            val hasLiveTranslation = translationManager.getQueuedTranslationOrNull(chapter.id) != null
-            val translationState = if (!isAnime && !isNovel &&
-                (downloadState == Download.State.DOWNLOADED || hasLiveTranslation)
-            ) {
-                translationManager.getChapterTranslationStatus(
-                    chapter.id,
-                    chapter.name,
-                    chapter.scanlator,
-                    chapterManga.title,
-                    chapterManga.source,
-                )
-            } else {
-                Translation.State.NOT_TRANSLATED
-            }
-            val translationProgress = if (!isAnime && !isNovel &&
-                (downloadState == Download.State.DOWNLOADED || hasLiveTranslation)
-            ) {
-                translationManager.getChapterTranslationProgress(
-                    chapter.id,
-                    chapter.name,
-                    chapter.scanlator,
-                    chapterManga.title,
-                    chapterManga.source,
-                )
-            } else {
-                eu.kanade.translation.model.TranslationProgress()
-            }
+            val snap = translationSnapshotsByChapterId[chapter.id]
+            val translationState = snap?.state ?: Translation.State.NOT_TRANSLATED
+            val translationProgress = snap?.progress ?: eu.kanade.translation.model.TranslationProgress()
 
             ChapterList.Item(
                 chapter = chapter,

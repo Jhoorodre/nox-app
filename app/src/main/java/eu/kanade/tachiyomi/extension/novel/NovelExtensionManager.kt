@@ -69,15 +69,28 @@ class NovelExtensionManager(
         pluginsDir.listFiles { file -> file.extension == "js" }?.forEach { file ->
             val id = file.nameWithoutExtension
             val metaFile = File(pluginsDir, "$id.json")
-            val plugin = if (metaFile.exists()) {
+            val rawPlugin = if (metaFile.exists()) {
                 try {
                     json.decodeFromString<NovelPlugin>(metaFile.readText())
                 } catch (e: Exception) {
-                    NovelPlugin(id, name = id, url = "", lang = "")
+                    NovelPlugin(id, name = id, url = "", lang = "", isLocalDev = true)
                 }
             } else {
-                NovelPlugin(id, name = id, url = "", lang = "")
+                NovelPlugin(id, name = id, url = "", lang = "", isLocalDev = true)
             }
+            val sha = runCatching {
+                eu.kanade.tachiyomi.util.lang.Hash.sha256(file.readBytes())
+            }.getOrDefault("")
+            val repoLower = rawPlugin.repoUrl.orEmpty().trim().lowercase()
+            val inferredLocalDev = rawPlugin.isLocalDev ||
+                repoLower.isBlank() ||
+                repoLower.startsWith("local:") ||
+                repoLower.startsWith("manual:") ||
+                repoLower.startsWith("debug:")
+            val plugin = rawPlugin.copy(
+                isLocalDev = inferredLocalDev,
+                contentSha256 = rawPlugin.contentSha256.ifBlank { sha },
+            )
             installed.add(
                 NovelExtension.Installed(
                     plugin = plugin,
@@ -204,7 +217,17 @@ class NovelExtensionManager(
         return file
     }
 
+    fun checkLocalDevConflict(plugin: NovelPlugin): NovelExtension.Installed? {
+        return _installedExtensions.value.firstOrNull { inst ->
+            inst.plugin.id == plugin.id && inst.plugin.isLocalDev
+        }
+    }
+
     fun installPlugin(plugin: NovelPlugin, onComplete: (Boolean) -> Unit) {
+        if (!plugin.isLocalDev && checkLocalDevConflict(plugin) != null) {
+            onComplete(false)
+            return
+        }
         val pluginToInstall = availablePluginsMap[availableNovelPluginKey(plugin.id, plugin.repoUrl)]
             ?: plugin
         scope.launch {
@@ -213,7 +236,9 @@ class NovelExtensionManager(
                 val metaFile = resolveSafePluginFile(pluginToInstall.id, "json")
                 val response = network.client.newCall(GET(pluginToInstall.url)).awaitSuccess()
                 val code = response.body.string()
-                val metaJson = json.encodeToString(pluginToInstall)
+                val sha = eu.kanade.tachiyomi.util.lang.Hash.sha256(code.toByteArray(Charsets.UTF_8))
+                val stamped = pluginToInstall.copy(isLocalDev = false, contentSha256 = sha)
+                val metaJson = json.encodeToString(stamped)
                 eu.kanade.tachiyomi.util.storage.installNovelFiles(targetFile, metaFile, code, metaJson)
                 loadInstalledExtensions()
                 reconcileInstalledWithAvailableCache()
@@ -261,20 +286,25 @@ internal fun reconcileNovelPluginCatalog(
     val updatedInstalled = installed.map { inst ->
         val candidates = candidatesById[inst.plugin.id].orEmpty()
         val currentRepoUrl = inst.plugin.repoUrl?.takeIf { it.isNotBlank() }
+        val isLocalOrManual = inst.plugin.isLocalDev ||
+            currentRepoUrl == null ||
+            currentRepoUrl.startsWith("local:", ignoreCase = true) ||
+            currentRepoUrl.startsWith("manual:", ignoreCase = true) ||
+            currentRepoUrl.startsWith("debug:", ignoreCase = true)
 
-        val resolvedPlugin = if (currentRepoUrl != null) {
+        if (isLocalOrManual) {
+            return@map inst.copy(
+                plugin = inst.plugin.copy(isLocalDev = true),
+                hasUpdate = false,
+                updateRepoName = null,
+                updateRepoUrl = null,
+            )
+        }
+
+        val resolvedPlugin = run {
             val refreshedName = candidates.firstOrNull { it.repoUrl == currentRepoUrl }?.repoName
                 ?: inst.plugin.resolvedRepoName
             inst.plugin.copy(repoName = refreshedName)
-        } else {
-            // Legacy metadata without repoUrl: attribute only if unambiguously present in a single repo
-            val distinctRepos = candidates.mapNotNull { it.repoUrl?.takeIf { url -> url.isNotBlank() } }.distinct()
-            if (distinctRepos.size == 1) {
-                val sole = candidates.first { it.repoUrl == distinctRepos.first() }
-                inst.plugin.copy(repoName = sole.resolvedRepoName, repoUrl = sole.repoUrl)
-            } else {
-                inst.plugin
-            }
         }
 
         val effectiveRepoUrl = resolvedPlugin.repoUrl?.takeIf { it.isNotBlank() }
@@ -324,13 +354,9 @@ internal fun reconcileNovelPluginCatalog(
     val available = availablePlugins
         .filterNot { plugin ->
             val inst = installedById[plugin.id] ?: return@filterNot false
+            if (inst.plugin.isLocalDev) return@filterNot false
             val instRepoUrl = inst.plugin.repoUrl?.takeIf { it.isNotBlank() }
-            val candidateCount = candidatesById[plugin.id]?.size ?: 0
-            if (instRepoUrl != null) {
-                instRepoUrl == plugin.repoUrl
-            } else {
-                candidateCount <= 1 && inst.plugin.version == plugin.version
-            }
+            instRepoUrl != null && instRepoUrl == plugin.repoUrl
         }
         .map { NovelExtension.Available(it) }
 

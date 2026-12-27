@@ -199,6 +199,30 @@ fun animeExtensionsTab(
                     },
                 )
             }
+
+            state.signatureConflict?.let { conflict ->
+                val installedKind = if (conflict.installedIsDebuggable) {
+                    "uma versão de desenvolvimento (Debug)"
+                } else {
+                    "uma versão com assinatura digital diferente"
+                }
+                AlertDialog(
+                    onDismissRequest = extensionsViewModel::dismissSignatureConflict,
+                    title = { Text(text = "Conflito de assinatura") },
+                    text = {
+                        Text(
+                            text = "Já existe $installedKind instalada para \"${conflict.extensionName}\". " +
+                                "Para instalar a versão oficial de ${conflict.targetRepoName}, remova manualmente a versão instalada primeiro. " +
+                                "O Project Nox não substitui nem desinstala extensões automaticamente.",
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = extensionsViewModel::dismissSignatureConflict) {
+                            Text(text = "Entendi")
+                        }
+                    },
+                )
+            }
         },
     )
 }

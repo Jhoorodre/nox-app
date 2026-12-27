@@ -4,7 +4,8 @@ enum class ContentType(val id: Long) {
     ALL(-1),
     MANGA(0),
     NOVEL(1),
-    ANIME(2);
+    ANIME(2),
+    STREAMING(3);
 
     companion object {
         fun fromId(id: Long) = entries.find { it.id == id } ?: MANGA

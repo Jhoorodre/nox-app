@@ -184,6 +184,32 @@ internal object ExtensionLoader {
         File(getPrivateExtensionDir(context), "$pkgName.$PRIVATE_EXTENSION_EXTENSION").delete()
     }
 
+    enum class InstallConflictReason {
+        DEBUG_BUILD_INSTALLED,
+        SIGNATURE_MISMATCH,
+    }
+
+    fun checkInstallConflict(
+        context: Context,
+        pkgName: String,
+        expectedSigningKey: String,
+    ): InstallConflictReason? {
+        val current = getExtensionPackageInfoFromPkgName(context, pkgName) ?: return null
+        val appInfo = current.applicationInfo
+        val isDebuggable = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable) {
+            return InstallConflictReason.DEBUG_BUILD_INSTALLED
+        }
+        val expected = expectedSigningKey.trim().lowercase()
+        if (expected.isNotEmpty()) {
+            val currentSigs = getSignatures(current).orEmpty().map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            if (currentSigs.isEmpty() || expected !in currentSigs) {
+                return InstallConflictReason.SIGNATURE_MISMATCH
+            }
+        }
+        return null
+    }
+
     /**
      * Return a list of all the available extensions initialized concurrently.
      *
@@ -424,11 +450,13 @@ internal object ExtensionLoader {
             }
 
             val signatures = getSignatures(pkgInfo)
+            val isDebuggable = (appInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
             val origin = ExtensionOriginStore.resolveInstalledExtensionOrigin(
                 pkgName = pkgName,
                 signatureHashes = signatures.orEmpty(),
                 recordedOrigin = ExtensionOriginStore.getRecordedOrigin(context, pkgName),
                 configuredStores = configuredStores,
+                isDebuggable = isDebuggable,
             )
             val isInternalPrivateExt = runCatching {
                 val srcPath = appInfo.sourceDir?.let { File(it).canonicalPath }.orEmpty()
@@ -451,6 +479,7 @@ internal object ExtensionLoader {
                     isAnime = isAnime,
                     storeName = origin?.storeName,
                     storeIndexUrl = origin?.storeIndexUrl,
+                    isDebuggable = isDebuggable,
                 )
                 logcat(LogPriority.WARN) { "Extension $pkgName isn't trusted" }
                 return LoadResult.Untrusted(extension)
@@ -576,6 +605,7 @@ internal object ExtensionLoader {
                 signatureHash = signatures?.lastOrNull().orEmpty(),
                 storeName = origin?.storeName,
                 storeIndexUrl = origin?.storeIndexUrl,
+                isDebuggable = isDebuggable,
             )
             LoadResult.Success(extension)
         } catch (e: Throwable) {

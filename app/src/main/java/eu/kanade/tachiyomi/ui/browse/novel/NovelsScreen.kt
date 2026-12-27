@@ -384,10 +384,20 @@ private fun NovelExtensionItem(
                     }
                     if (isUpdate) {
                         if (hasAlreadyShownAnElement) DotSeparatorNoSpaceText()
+                        hasAlreadyShownAnElement = true
                         Text(
                             text = stringResource(MR.strings.ext_update),
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (extension is NovelExtension.Installed && extension.plugin.isLocalDev) {
+                        if (hasAlreadyShownAnElement) DotSeparatorNoSpaceText()
+                        Text(
+                            text = "LOCAL / DEV",
+                            color = MaterialTheme.colorScheme.tertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

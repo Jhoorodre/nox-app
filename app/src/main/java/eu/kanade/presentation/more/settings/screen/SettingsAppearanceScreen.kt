@@ -152,13 +152,53 @@ object SettingsAppearanceScreen : SearchableSettings {
         uiPreferences: UiPreferences,
     ): Preference.PreferenceGroup {
         val feedPreferences = remember { Injekt.get<FeedPreferences>() }
+        val hideMangas by uiPreferences.hideMangas.collectAsState()
+        val hideAnimes by uiPreferences.hideAnimes.collectAsState()
+        val hideNovels by uiPreferences.hideNovels.collectAsState()
+        val hideStreaming by uiPreferences.hideStreaming.collectAsState()
+        val visibleCount = listOf(!hideMangas, !hideAnimes, !hideNovels, !hideStreaming).count { it }
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_navigation_visibility),
             preferenceItems = listOf(
                 Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.hideMangas,
+                    title = "Ocultar mangás",
+                    subtitle = if (!hideMangas && visibleCount <= 1) {
+                        "Pelo menos uma categoria deve permanecer visível."
+                    } else {
+                        "Oculta Mangás dos seletores principais sem apagar seus dados."
+                    },
+                    enabled = hideMangas || visibleCount > 1,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.hideAnimes,
+                    title = "Ocultar animes",
+                    subtitle = if (!hideAnimes && visibleCount <= 1) {
+                        "Pelo menos uma categoria deve permanecer visível."
+                    } else {
+                        "Oculta Animes dos seletores principais sem apagar seus dados."
+                    },
+                    enabled = hideAnimes || visibleCount > 1,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideNovels,
                     title = stringResource(MR.strings.pref_hide_novels),
-                    subtitle = stringResource(MR.strings.pref_hide_novels_summary),
+                    subtitle = if (!hideNovels && visibleCount <= 1) {
+                        "Pelo menos uma categoria deve permanecer visível."
+                    } else {
+                        stringResource(MR.strings.pref_hide_novels_summary)
+                    },
+                    enabled = hideNovels || visibleCount > 1,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.hideStreaming,
+                    title = "Ocultar streaming",
+                    subtitle = if (!hideStreaming && visibleCount <= 1) {
+                        "Pelo menos uma categoria deve permanecer visível."
+                    } else {
+                        "Oculta Streaming sem apagar dados. Animes de addons continuam na aba Animes."
+                    },
+                    enabled = hideStreaming || visibleCount > 1,
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideFeedTab,

@@ -114,6 +114,12 @@ class EpisodeLoader {
                     }
                 } catch (e: Throwable) {
                     if (e is CancellationException) throw e
+                    if (e is LinkageError) {
+                        logcat(LogPriority.ERROR, e) {
+                            "[Issue95] LinkageError in getHosterList for ${source.name}: ${e::class.simpleName}: ${e.message}"
+                        }
+                        throw eu.kanade.tachiyomi.network.ExtensionCompatibilityException(source.name, e)
+                    }
                     logcat(LogPriority.WARN, e) { "getHosterList failed for ${source.name}, trying getVideoList fallback" }
                 }
             }
@@ -124,6 +130,12 @@ class EpisodeLoader {
                     .toHosterList()
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
+                if (e is LinkageError) {
+                    logcat(LogPriority.ERROR, e) {
+                        "[Issue95] LinkageError in getVideoList for ${source.name}: ${e::class.simpleName}: ${e.message}"
+                    }
+                    throw eu.kanade.tachiyomi.network.ExtensionCompatibilityException(source.name, e)
+                }
                 logcat(LogPriority.ERROR, e) { "Failed to get videos for episode: ${episode.name} on source: ${source.name}" }
                 emptyList()
             }

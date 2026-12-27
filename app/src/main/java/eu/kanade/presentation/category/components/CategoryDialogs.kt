@@ -127,6 +127,11 @@ fun CategoryCreateDialog(
                         onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.NOVEL },
                         label = { Text(stringResource(MR.strings.media_type_novel)) },
                     )
+                    androidx.compose.material3.FilterChip(
+                        selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.STREAMING,
+                        onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.STREAMING },
+                        label = { Text("Streaming") },
+                    )
                 }
             }
         },

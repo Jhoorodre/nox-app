@@ -83,6 +83,23 @@ class TranslationProvider(
     }
 
     /**
+     * Lists translated chapter JSON filenames for a single work in ONE directory listing
+     * instead of issuing O(N) SAF `findFile()` Binder IPC calls when opening works with 100+ chapters.
+     */
+    fun listTranslatedFileNames(mangaTitle: String, source: Source): Set<String> {
+        val mangaDir = findMangaDir(mangaTitle, source) ?: return emptySet()
+        val entries = mangaDir.listFiles() ?: return emptySet()
+        val out = HashSet<String>(entries.size.coerceAtLeast(16))
+        for (entry in entries) {
+            val name = entry.name ?: continue
+            if (entry.isFile && name.endsWith(".json", ignoreCase = true)) {
+                out.add(name)
+            }
+        }
+        return out
+    }
+
+    /**
      * Returns a list of translation directories for the chapters that exist.
      *
      * @param chapters the chapters to query.
@@ -91,8 +108,12 @@ class TranslationProvider(
      */
     fun findChapterFiles(chapters: List<Chapter>, manga: Manga, source: Source): Pair<UniFile?, List<UniFile>> {
         val mangaDir = findMangaDir(manga.title, source) ?: return null to emptyList()
+        val entriesByName = mangaDir.listFiles()
+            ?.mapNotNull { file -> file.name?.let { it to file } }
+            ?.toMap()
+            ?: return mangaDir to emptyList()
         return mangaDir to chapters.mapNotNull { chapter ->
-            mangaDir.findFile(getTranslationFileName(chapter.name, chapter.scanlator))
+            entriesByName[getTranslationFileName(chapter.name, chapter.scanlator)]
         }
     }
 

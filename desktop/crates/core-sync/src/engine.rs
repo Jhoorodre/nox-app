@@ -315,6 +315,7 @@ mod idempotency_tests {
                 wallpaper_rel_path: None,
                 privacy_hide_nsfw: true,
                 updated_at_ms: 1000,
+                ..Default::default()
             }),
             source_prefs: vec![
                 SourcePrefRecord {

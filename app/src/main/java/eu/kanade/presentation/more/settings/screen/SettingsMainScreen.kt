@@ -254,8 +254,8 @@ object SettingsMainScreen : Screen() {
                                         .padding(vertical = 1.5.dp)
                                         .clip(cardShape)
                                         .background(rowBg),
-                                    title = stringResource(item.titleRes),
-                                    subtitle = item.formatSubtitle(),
+                                    title = item.titleOverride ?: stringResource(item.titleRes),
+                                    subtitle = item.subtitleOverride ?: item.formatSubtitle(),
                                     icon = item.icon,
                                     onPreferenceClick = { navigator.navigate(item.screen, twoPane) },
                                 )
@@ -285,6 +285,8 @@ object SettingsMainScreen : Screen() {
         val formatSubtitle: @Composable () -> String? = { subtitleRes?.let { stringResource(it) } },
         val icon: ImageVector,
         val screen: VoyagerScreen,
+        val titleOverride: String? = null,
+        val subtitleOverride: String? = null,
     )
 
     private val items = listOf(
@@ -374,6 +376,14 @@ object SettingsMainScreen : Screen() {
             subtitleRes = MR.strings.pref_discord_summary,
             icon = Icons.Outlined.Forum,
             screen = SettingsDiscordScreen,
+        ),
+        Item(
+            section = Section.SERVICES,
+            titleRes = MR.strings.pref_telegram,
+            icon = Icons.Outlined.CloudUpload,
+            screen = SettingsDebridScreen,
+            titleOverride = "Serviços Debrid",
+            subtitleOverride = "TorBox, Real-Debrid, AllDebrid, Premiumize e Debrid-Link",
         ),
         // System
         Item(

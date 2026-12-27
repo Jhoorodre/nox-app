@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material3.HorizontalDivider
@@ -64,15 +65,28 @@ fun TopMediaSelector(
     selectedMedia: String,
     onSelectMedia: (String) -> Unit,
     modifier: Modifier = Modifier,
+    showMangas: Boolean = true,
+    showAnimes: Boolean = true,
     showNovels: Boolean = true,
+    showStreaming: Boolean = true,
 ) {
     val layoutStyle = LocalAppLayoutStyle.current
-    val items = remember(showNovels) {
+    val items = remember(showMangas, showAnimes, showNovels, showStreaming) {
         buildList {
-            add(MediaItem("Manga", MR.strings.browse_media_manga, Icons.Outlined.MenuBook))
-            add(MediaItem("Anime", MR.strings.browse_media_anime, Icons.Outlined.Movie))
+            if (showMangas) {
+                add(MediaItem("Manga", MR.strings.browse_media_manga, Icons.Outlined.MenuBook))
+            }
+            if (showAnimes) {
+                add(MediaItem("Anime", MR.strings.browse_media_anime, Icons.Outlined.Movie))
+            }
             if (showNovels) {
                 add(MediaItem("Novel", MR.strings.browse_media_novel, Icons.Outlined.AutoStories))
+            }
+            if (showStreaming) {
+                add(MediaItem("Streaming", MR.strings.browse_media_anime, Icons.Outlined.LiveTv, labelText = "Streaming"))
+            }
+            if (isEmpty()) {
+                add(MediaItem("Manga", MR.strings.browse_media_manga, Icons.Outlined.MenuBook))
             }
         }
     }
@@ -175,7 +189,7 @@ private fun NoxIntegratedMediaTabs(
                             )
                             Spacer(modifier = Modifier.width(if (isCompactWidth) 3.dp else 6.dp))
                             Text(
-                                text = stringResource(item.label),
+                                text = item.labelText ?: stringResource(item.label),
                                 style = if (isCompactWidth) {
                                     MaterialTheme.typography.labelMedium
                                 } else {
@@ -279,7 +293,7 @@ private fun TadamiMediaPills(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = stringResource(item.label),
+                        text = item.labelText ?: stringResource(item.label),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         color = contentColor,
@@ -337,7 +351,7 @@ private fun YokaiMediaStrip(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = stringResource(item.label),
+                        text = item.labelText ?: stringResource(item.label),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.onPrimaryContainer
@@ -357,4 +371,5 @@ private data class MediaItem(
     val key: String,
     val label: StringResource,
     val icon: ImageVector,
+    val labelText: String? = null,
 )

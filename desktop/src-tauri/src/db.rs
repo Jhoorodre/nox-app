@@ -153,10 +153,17 @@ fn sanitize_ext_for_backup(ext: &InstalledExtension) -> serde_json::Value {
         "isNsfw": ext.is_nsfw,
         "bridgeSha256": ext.bridge_sha256,
         "converterVersion": ext.converter_version,
+        "signatureSha256": ext.signature_sha256,
+        "isDebuggable": ext.is_debuggable,
+        "installOrigin": ext.install_origin,
         "sources": ext.sources,
         "installedAt": ext.installed_at,
         "status": "synced_pending",
     })
+}
+
+fn default_install_origin() -> String {
+    "repo".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,8 +190,38 @@ pub struct InstalledExtension {
     pub bridge_sha256: String,
     #[serde(default)]
     pub converter_version: i64,
+    #[serde(default)]
+    pub signature_sha256: String,
+    #[serde(default)]
+    pub is_debuggable: bool,
+    #[serde(default = "default_install_origin")]
+    pub install_origin: String,
     pub sources: Vec<RepoSource>,
     pub installed_at: String,
+}
+
+/// Checks whether an installed extension is cryptographically/origin compatible with a repository entry.
+/// A debuggable or differently-signed local build MUST stay independent from the official repo entry.
+pub fn is_installed_compatible_with_repo(
+    inst: &InstalledExtension,
+    repo_url: &str,
+    repo_signing_key: &str,
+) -> bool {
+    if inst.is_debuggable {
+        return false;
+    }
+    let inst_sig = inst.signature_sha256.trim().to_ascii_lowercase();
+    let repo_sig = repo_signing_key.trim().to_ascii_lowercase();
+    if !repo_sig.is_empty() && !inst_sig.is_empty() {
+        return inst_sig == repo_sig;
+    }
+    if inst.install_origin == "manual_local" {
+        return false;
+    }
+    if !repo_url.trim().is_empty() && !inst.repo_url.trim().is_empty() {
+        return inst.repo_url.trim() == repo_url.trim();
+    }
+    false
 }
 
 /// Returns true only when `avail` is genuinely newer than `inst`.
@@ -445,6 +482,9 @@ impl AppDb {
             let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN is_nsfw INTEGER NOT NULL DEFAULT 0", []);
             let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN bridge_sha256 TEXT NOT NULL DEFAULT ''", []);
             let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN converter_version INTEGER NOT NULL DEFAULT 0", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN signature_sha256 TEXT NOT NULL DEFAULT ''", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN is_debuggable INTEGER NOT NULL DEFAULT 0", []);
+            let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN install_origin TEXT NOT NULL DEFAULT 'repo'", []);
             let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN position_sec REAL NOT NULL DEFAULT 0", []);
             let _ = conn.execute("ALTER TABLE reading_history ADD COLUMN duration_sec REAL NOT NULL DEFAULT 0", []);
             // Create index on migrated column only after ALTER TABLE succeeds on legacy DBs
@@ -1220,17 +1260,23 @@ impl AppDb {
             serde_json::to_string(&ext.sources).map_err(|e| format!("JSON error: {e}"))?;
         let media = infer_extension_media_type(&ext.pkg_name, &ext.repo_url, &ext.ext_class, &ext.media_type);
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        // Ensure Adendo 11 columns exist even on DBs already at current user_version
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN signature_sha256 TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN is_debuggable INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE installed_extensions ADD COLUMN install_origin TEXT NOT NULL DEFAULT 'repo'", []);
         conn.execute(
             "INSERT INTO installed_extensions (
                 pkg_name, name, version_name, version_code, apk_sha256,
                 trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
-                icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version,
+                signature_sha256, is_debuggable, install_origin
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             ON CONFLICT(pkg_name) DO UPDATE SET
                 name=?2, version_name=?3, version_code=?4, apk_sha256=?5,
                 trust_origin=?6, jar_path=?7, ext_class=?8, repo_url=?9,
                 sources_json=?10, installed_at=?11, icon_url=?12, icon_path=?13,
-                media_type=?14, is_nsfw=?15, bridge_sha256=?16, converter_version=?17",
+                media_type=?14, is_nsfw=?15, bridge_sha256=?16, converter_version=?17,
+                signature_sha256=?18, is_debuggable=?19, install_origin=?20",
             params![
                 ext.pkg_name,
                 ext.name,
@@ -1248,7 +1294,10 @@ impl AppDb {
                 media,
                 if ext.is_nsfw { 1i64 } else { 0i64 },
                 ext.bridge_sha256,
-                ext.converter_version
+                ext.converter_version,
+                ext.signature_sha256,
+                if ext.is_debuggable { 1i64 } else { 0i64 },
+                if ext.install_origin.is_empty() { "repo" } else { ext.install_origin.as_str() }
             ],
         )
         .map_err(|e| format!("Erro salvando extensão: {e}"))?;
@@ -1286,6 +1335,9 @@ impl AppDb {
                 is_nsfw: row.get::<_, i64>(14).unwrap_or(0) != 0,
                 bridge_sha256: row.get(15).unwrap_or_default(),
                 converter_version: row.get(16).unwrap_or(0),
+                signature_sha256: row.get(17).unwrap_or_default(),
+                is_debuggable: row.get::<_, i64>(18).unwrap_or(0) != 0,
+                install_origin: row.get::<_, String>(19).unwrap_or_else(|_| "repo".into()),
             })
         };
         let mut out = Vec::new();
@@ -1294,7 +1346,8 @@ impl AppDb {
                 .prepare(
                     "SELECT pkg_name, name, version_name, version_code, apk_sha256,
                             trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
-                            icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version
+                            icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version,
+                            signature_sha256, is_debuggable, install_origin
                      FROM installed_extensions WHERE media_type = ?1 ORDER BY name ASC",
                 )
                 .map_err(|e| format!("Erro preparando query: {e}"))?;
@@ -1305,7 +1358,8 @@ impl AppDb {
                 .prepare(
                     "SELECT pkg_name, name, version_name, version_code, apk_sha256,
                             trust_origin, jar_path, ext_class, repo_url, sources_json, installed_at,
-                            icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version
+                            icon_url, icon_path, media_type, is_nsfw, bridge_sha256, converter_version,
+                            signature_sha256, is_debuggable, install_origin
                      FROM installed_extensions ORDER BY name ASC",
                 )
                 .map_err(|e| format!("Erro preparando query: {e}"))?;
@@ -3208,6 +3262,50 @@ mod tests {
     }
 
     #[test]
+    fn adendo11_debug_and_mismatched_signature_keep_official_repo_separate() {
+        let official_sig = "aaaa1111bbbb2222";
+        let debug_sig = "9999888877776666";
+        let repo_url = "https://raw.githubusercontent.com/ProjectNox-org/manga-extensoes/repo/index.pb";
+
+        let base = InstalledExtension {
+            pkg_name: "eu.kanade.tachiyomi.extension.pt.portalyaoi".into(),
+            name: "Portal Yaoi".into(),
+            version_name: "1.6.71".into(),
+            version_code: 71,
+            apk_sha256: "deadbeef".into(),
+            trust_origin: "local:eu.kanade.tachiyomi.extension.pt.portalyaoi".into(),
+            jar_path: "/tmp/p.jar".into(),
+            ext_class: "Generated".into(),
+            repo_url: "local://manual".into(),
+            icon_url: String::new(),
+            icon_path: String::new(),
+            media_type: "manga".into(),
+            is_nsfw: true,
+            bridge_sha256: String::new(),
+            converter_version: 2,
+            signature_sha256: debug_sig.into(),
+            is_debuggable: true,
+            install_origin: "manual_local".into(),
+            sources: vec![],
+            installed_at: "2026-12-26T00:00:00Z".into(),
+        };
+        assert!(!is_installed_compatible_with_repo(&base, repo_url, official_sig));
+
+        let release_wrong_sig = InstalledExtension {
+            is_debuggable: false,
+            ..base.clone()
+        };
+        assert!(!is_installed_compatible_with_repo(&release_wrong_sig, repo_url, official_sig));
+
+        let release_official_local = InstalledExtension {
+            is_debuggable: false,
+            signature_sha256: official_sig.into(),
+            ..base
+        };
+        assert!(is_installed_compatible_with_repo(&release_official_local, repo_url, official_sig));
+    }
+
+    #[test]
     fn issue94_tomato_manga_and_anime_coexist_independently() {
         let tmp = tempfile::tempdir().unwrap();
         let db = AppDb::open(&tmp.path().join("nox_issue94.db")).unwrap();
@@ -3236,6 +3334,9 @@ mod tests {
             is_nsfw: true,
             bridge_sha256: "test".into(),
             converter_version: 2,
+            signature_sha256: String::new(),
+            is_debuggable: false,
+            install_origin: "repo".into(),
         };
         let tomato_anime = InstalledExtension {
             pkg_name: "eu.kanade.tachiyomi.animeextension.pt.tomato".into(),
@@ -3260,6 +3361,9 @@ mod tests {
             is_nsfw: false,
             bridge_sha256: "test".into(),
             converter_version: 2,
+            signature_sha256: String::new(),
+            is_debuggable: false,
+            install_origin: "repo".into(),
         };
 
         // Scenario 1 (Manga -> Anime) & Scenario 2 (Anime -> Manga)
@@ -3511,6 +3615,9 @@ mod tests {
                 is_nsfw: false,
                 bridge_sha256: String::new(),
                 converter_version: 0,
+                signature_sha256: String::new(),
+                is_debuggable: false,
+                install_origin: "repo".into(),
                 sources: vec![],
                 installed_at: "2026-01-01T00:00:00Z".into(),
             })
@@ -3606,6 +3713,9 @@ mod tests {
             is_nsfw: false,
             bridge_sha256: String::new(),
             converter_version: 0,
+            signature_sha256: String::new(),
+            is_debuggable: false,
+            install_origin: "repo".into(),
             sources: vec![],
             installed_at: "2026-01-02T00:00:00Z".into(),
         };

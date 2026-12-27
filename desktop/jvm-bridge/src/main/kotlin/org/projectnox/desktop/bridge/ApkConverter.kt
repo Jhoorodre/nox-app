@@ -71,6 +71,8 @@ data class ConvertedExtensionMeta(
     val iconPath: String? = null,
     val converterVersion: Int = 2,
     val bridgeSha256: String = "",
+    val signingCertSha256: String = "",
+    val isDebuggable: Boolean = false,
 )
 
 object ApkConverter {
@@ -258,6 +260,7 @@ object ApkConverter {
             }
 
             val jarSha = sha256(outJar)
+            val signingCertSha = extractSigningCertSha256(apkFile)
             val selfBridgeSha = runCatching {
                 val loc = ApkConverter::class.java.protectionDomain?.codeSource?.location
                 if (loc != null) {
@@ -282,6 +285,8 @@ object ApkConverter {
                 iconPath = extractedIconPath,
                 converterVersion = 2,
                 bridgeSha256 = selfBridgeSha,
+                signingCertSha256 = signingCertSha,
+                isDebuggable = manifestMeta.isDebuggable,
             )
             outMeta.parentFile?.mkdirs()
             outMeta.writeText(gson.toJson(meta), Charsets.UTF_8)
@@ -289,6 +294,102 @@ object ApkConverter {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    /**
+     * Extracts the SHA-256 hex digest of the APK's signing certificate (v1 META-INF certs
+     * or APK Signing Block v2/v3 first signer certificate), matching Android ExtensionLoader.getSignatures.
+     */
+    internal fun extractSigningCertSha256(apkFile: File): String {
+        // 1. Try v1 JAR signature certificate block (META-INF RSA, DSA, EC)
+        runCatching {
+            val cf = java.security.cert.CertificateFactory.getInstance("X.509")
+            ZipFile(apkFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val e = entries.nextElement()
+                    val upper = e.name.uppercase()
+                    if (upper.startsWith("META-INF/") && (upper.endsWith(".RSA") || upper.endsWith(".DSA") || upper.endsWith(".EC"))) {
+                        val certs = zip.getInputStream(e).use { cf.generateCertificates(it) }
+                        val first = certs.firstOrNull()
+                        if (first != null) {
+                            return sha256Bytes(first.encoded)
+                        }
+                    }
+                }
+            }
+        }
+        // 2. Fallback: scan APK Signing Block (v2 ID 0x7109871a / v3 ID 0xf05368c0) before EOCD Central Directory
+        return runCatching {
+            java.io.RandomAccessFile(apkFile, "r").use { raf ->
+                val len = raf.length()
+                if (len < 64) return@use ""
+                val searchLen = minOf(len, 65557L).toInt()
+                raf.seek(len - searchLen)
+                val tail = ByteArray(searchLen)
+                raf.readFully(tail)
+                var eocdOff = -1
+                for (i in searchLen - 22 downTo 0) {
+                    if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() && tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()) {
+                        eocdOff = i
+                        break
+                    }
+                }
+                if (eocdOff < 0) return@use ""
+                val cdOffset = java.nio.ByteBuffer.wrap(tail, eocdOff + 16, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                if (cdOffset < 32L) return@use ""
+                raf.seek(cdOffset - 24L)
+                val footer = ByteArray(24)
+                raf.readFully(footer)
+                val magic = String(footer, 8, 16, Charsets.US_ASCII)
+                if (magic != "APK Sig Block 42") return@use ""
+                val blockSize = java.nio.ByteBuffer.wrap(footer, 0, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).long
+                val blockStart = cdOffset - blockSize - 8L
+                if (blockStart < 0L || blockSize > 8L * 1024L * 1024L) return@use ""
+                raf.seek(blockStart + 8L)
+                val body = ByteArray((blockSize - 24L).toInt())
+                raf.readFully(body)
+                val bb = java.nio.ByteBuffer.wrap(body).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                val cf = java.security.cert.CertificateFactory.getInstance("X.509")
+                while (bb.remaining() >= 12) {
+                    val pairLen = bb.long
+                    if (pairLen < 4 || pairLen > bb.remaining()) break
+                    val id = bb.int
+                    val valLen = (pairLen - 4).toInt()
+                    val valBytes = ByteArray(valLen)
+                    bb.get(valBytes)
+                    if (id == 0x7109871a || id == 0xf05368c0.toInt()) {
+                        val sb = java.nio.ByteBuffer.wrap(valBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        if (sb.remaining() < 16) continue
+                        val signersLen = sb.int
+                        if (signersLen <= 0 || sb.remaining() < 4) continue
+                        sb.int // first signer len
+                        val signedDataLen = sb.int
+                        if (signedDataLen <= 0 || signedDataLen > sb.remaining()) continue
+                        val sd = ByteArray(signedDataLen)
+                        sb.get(sd)
+                        val db = java.nio.ByteBuffer.wrap(sd).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        val digestsLen = db.int
+                        if (digestsLen < 0 || digestsLen > db.remaining()) continue
+                        db.position(db.position() + digestsLen)
+                        if (db.remaining() < 8) continue
+                        db.int // certs seq len
+                        val certLen = db.int
+                        if (certLen <= 0 || certLen > db.remaining()) continue
+                        val certBytes = ByteArray(certLen)
+                        db.get(certBytes)
+                        val cert = cf.generateCertificate(java.io.ByteArrayInputStream(certBytes))
+                        return@use sha256Bytes(cert.encoded)
+                    }
+                }
+                ""
+            }
+        }.getOrDefault("")
+    }
+
+    private fun sha256Bytes(bytes: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     private class DexFileNodeReader(private val node: DexFileNode) : BaseDexFileReader {

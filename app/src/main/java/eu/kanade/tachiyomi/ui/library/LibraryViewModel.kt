@@ -157,6 +157,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                         when (media) {
                             "Anime" -> type == tachiyomi.domain.category.model.Category.MediaType.ANIME
                             "Novel" -> type == tachiyomi.domain.category.model.Category.MediaType.NOVEL
+                            "Streaming" -> type == tachiyomi.domain.category.model.Category.MediaType.STREAMING
                             else -> type == tachiyomi.domain.category.model.Category.MediaType.MANGA
                         }
                     }
@@ -637,6 +638,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
     private fun ContentType.toBucket(): String = when (this) {
         ContentType.ANIME -> "Anime"
         ContentType.NOVEL -> "Novel"
+        ContentType.STREAMING -> "Streaming"
         else -> "Manga"
     }
 
@@ -708,6 +710,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                     categoryBucketById[cat.id] = when (cat.mediaType) {
                         Category.MediaType.ANIME -> "Anime"
                         Category.MediaType.NOVEL -> "Novel"
+                        Category.MediaType.STREAMING -> "Streaming"
                         else -> "Manga"
                     }
                 }
@@ -715,6 +718,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
             val targetBucket = when (media) {
                 "Anime" -> "Anime"
                 "Novel" -> "Novel"
+                "Streaming" -> "Streaming"
                 else -> "Manga"
             }
             val needsDownloadCount = preferences.downloadBadge ||

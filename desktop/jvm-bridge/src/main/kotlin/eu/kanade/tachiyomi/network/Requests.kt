@@ -76,8 +76,34 @@ fun PUT(
     .build()
 
 @JvmOverloads
+fun PUT(
+    url: HttpUrl,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .put(body)
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
+@JvmOverloads
 fun DELETE(
     url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .delete(body)
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
+@JvmOverloads
+fun DELETE(
+    url: HttpUrl,
     headers: Headers = DEFAULT_HEADERS,
     body: RequestBody = DEFAULT_BODY,
     cache: CacheControl = DEFAULT_CACHE_CONTROL,
@@ -102,8 +128,33 @@ fun PATCH(
     .build()
 
 @JvmOverloads
+fun PATCH(
+    url: HttpUrl,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .patch(body)
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
+@JvmOverloads
 fun HEAD(
     url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .head()
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
+@JvmOverloads
+fun HEAD(
+    url: HttpUrl,
     headers: Headers = DEFAULT_HEADERS,
     cache: CacheControl = DEFAULT_CACHE_CONTROL,
 ): Request = Request.Builder()
@@ -142,3 +193,57 @@ suspend fun OkHttpClient.post(
     body: RequestBody = DEFAULT_BODY,
     cache: CacheControl = DEFAULT_CACHE_CONTROL,
 ): Response = newCall(POST(url, headers, body, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.put(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(PUT(url, headers, body, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.put(
+    url: HttpUrl,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(PUT(url, headers, body, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.patch(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(PATCH(url, headers, body, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.patch(
+    url: HttpUrl,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(PATCH(url, headers, body, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.delete(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(DELETE(url, headers, body, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.delete(
+    url: HttpUrl,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(DELETE(url, headers, body, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.head(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(HEAD(url, headers, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.head(
+    url: HttpUrl,
+    headers: Headers = DEFAULT_HEADERS,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(HEAD(url, headers, cache)).awaitSuccess()

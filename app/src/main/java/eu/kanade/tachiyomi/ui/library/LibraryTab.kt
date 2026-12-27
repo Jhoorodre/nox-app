@@ -117,12 +117,23 @@ data object LibraryTab : Tab {
 
         val uiPreferences = remember { Injekt.get<eu.kanade.domain.ui.UiPreferences>() }
         val libraryPreferences = remember { Injekt.get<LibraryPreferences>() }
+        val hideMangas by uiPreferences.hideMangas.collectAsState()
+        val hideAnimes by uiPreferences.hideAnimes.collectAsState()
         val hideNovels by uiPreferences.hideNovels.collectAsState()
+        val hideStreaming by uiPreferences.hideStreaming.collectAsState()
+        val visibleMediaList = remember(hideMangas, hideAnimes, hideNovels, hideStreaming) {
+            buildList {
+                if (!hideMangas) add("Manga")
+                if (!hideAnimes) add("Anime")
+                if (!hideNovels) add("Novel")
+                if (!hideStreaming) add("Streaming")
+            }.ifEmpty { listOf("Manga") }
+        }
         val rawSelectedMedia by uiPreferences.lastUsedLibraryMedia.collectAsState()
-        val selectedMedia = if (hideNovels && rawSelectedMedia == "Novel") "Manga" else rawSelectedMedia
-        LaunchedEffect(hideNovels, rawSelectedMedia) {
-            if (hideNovels && rawSelectedMedia == "Novel") {
-                uiPreferences.lastUsedLibraryMedia.set("Manga")
+        val selectedMedia = if (rawSelectedMedia in visibleMediaList) rawSelectedMedia else visibleMediaList.first()
+        LaunchedEffect(visibleMediaList, rawSelectedMedia) {
+            if (rawSelectedMedia !in visibleMediaList) {
+                uiPreferences.lastUsedLibraryMedia.set(visibleMediaList.first())
             }
         }
         val seriesMergingEnabled by libraryPreferences.seriesMergingEnabled.collectAsState()
@@ -144,7 +155,7 @@ data object LibraryTab : Tab {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 runCatching {
                     val screen = when (selectedMedia) {
-                        "Anime" -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.LIBRARY_ANIME
+                        "Anime", "Streaming" -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.LIBRARY_ANIME
                         "Novel" -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.LIBRARY_NOVEL
                         else -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.LIBRARY_MANGA
                     }
@@ -211,13 +222,14 @@ data object LibraryTab : Tab {
                 MaterialTheme.colorScheme.background
             },
             topBar = { scrollBehavior ->
-                val defaultTitleRes = when (selectedMedia) {
-                    "Anime" -> MR.strings.browse_media_anime
-                    "Novel" -> MR.strings.browse_media_novel
-                    else -> MR.strings.browse_media_manga
+                val defaultTitle = when (selectedMedia) {
+                    "Anime" -> stringResource(MR.strings.browse_media_anime)
+                    "Novel" -> stringResource(MR.strings.browse_media_novel)
+                    "Streaming" -> "Streaming"
+                    else -> stringResource(MR.strings.browse_media_manga)
                 }
                 val title = state.getToolbarTitle(
-                    defaultTitle = stringResource(defaultTitleRes),
+                    defaultTitle = defaultTitle,
                     defaultCategoryTitle = stringResource(MR.strings.label_default),
                     page = state.coercedActiveCategoryIndex,
                 )

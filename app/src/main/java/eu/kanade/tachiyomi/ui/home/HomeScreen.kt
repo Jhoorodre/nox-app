@@ -401,6 +401,43 @@ object HomeScreen : Screen() {
                             onDismissRequest = { showYokaiOverflow = false },
                         )
                     }
+
+                    // Adendo 12 Sec. 5: One-time category customization popup after onboarding.
+                    val shownOnboardingFlow by basePreferences.shownOnboardingFlow.collectAsState()
+                    val categoryPopupShown by uiPreferences.categoryCustomizationPopupShown.collectAsState()
+                    var dismissCategoryPopupSession by rememberSaveable { mutableStateOf(false) }
+                    if (shownOnboardingFlow && !categoryPopupShown && !dismissCategoryPopupSession) {
+                        LaunchedEffect(Unit) {
+                            // Persist immediately on display so Back, tap outside, force-stop, or crash counts as shown.
+                            uiPreferences.categoryCustomizationPopupShown.set(true)
+                        }
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { dismissCategoryPopupSession = true },
+                            title = { Text("Personalize sua experiência") },
+                            text = {
+                                Text(
+                                    "O Project Nox agora conta com quatro categorias visíveis por padrão: Mangás, Animes, Light Novels e Streaming. Você pode ocultar qualquer uma delas sem perder dados em Configurações → Aparência → Navegação e visibilidade.",
+                                )
+                            },
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        dismissCategoryPopupSession = true
+                                        navigator.push(SettingsScreen(SettingsScreen.Destination.Appearance))
+                                    },
+                                ) {
+                                    Text("Personalizar agora")
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = { dismissCategoryPopupSession = true },
+                                ) {
+                                    Text("Entendi")
+                                }
+                            },
+                        )
+                    }
                 }
             }
 

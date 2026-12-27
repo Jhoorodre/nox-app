@@ -492,7 +492,10 @@ class NoxSyncScreen : Screen() {
                         "pref_panorama_cover" to JsonPrimitive(uiPreferences.panoramaCover.get()),
                         "pref_theme_cover_based" to JsonPrimitive(uiPreferences.themeCoverBased.get()),
                         "pref_group_updates_by_title" to JsonPrimitive(uiPreferences.groupUpdatesByTitle.get()),
+                        "pref_hide_mangas" to JsonPrimitive(uiPreferences.hideMangas.get()),
+                        "pref_hide_animes" to JsonPrimitive(uiPreferences.hideAnimes.get()),
                         "pref_hide_novels" to JsonPrimitive(uiPreferences.hideNovels.get()),
+                        "pref_hide_streaming" to JsonPrimitive(uiPreferences.hideStreaming.get()),
                         "pref_hide_feed_tab" to JsonPrimitive(uiPreferences.hideFeedTab.get()),
                         "pref_move_history_to_more" to JsonPrimitive(uiPreferences.moveHistoryToMore.get()),
                         "show_translations" to JsonPrimitive(readerPreferences.showTranslations.get()),
@@ -855,7 +858,13 @@ class NoxSyncScreen : Screen() {
                                         applyBool("pref_panorama_cover", uiPreferences.panoramaCover::get, uiPreferences.panoramaCover::set)
                                         applyBool("pref_theme_cover_based", uiPreferences.themeCoverBased::get, uiPreferences.themeCoverBased::set)
                                         applyBool("pref_group_updates_by_title", uiPreferences.groupUpdatesByTitle::get, uiPreferences.groupUpdatesByTitle::set)
+                                        applyBool("pref_hide_mangas", uiPreferences.hideMangas::get, uiPreferences.hideMangas::set)
+                                        applyBool("pref_hide_animes", uiPreferences.hideAnimes::get, uiPreferences.hideAnimes::set)
                                         applyBool("pref_hide_novels", uiPreferences.hideNovels::get, uiPreferences.hideNovels::set)
+                                        applyBool("pref_hide_streaming", uiPreferences.hideStreaming::get, uiPreferences.hideStreaming::set)
+                                        if (uiPreferences.hideMangas.get() && uiPreferences.hideAnimes.get() && uiPreferences.hideNovels.get() && uiPreferences.hideStreaming.get()) {
+                                            uiPreferences.hideMangas.set(false)
+                                        }
                                         applyBool("pref_hide_feed_tab", uiPreferences.hideFeedTab::get, uiPreferences.hideFeedTab::set)
                                         applyBool("pref_move_history_to_more", uiPreferences.moveHistoryToMore::get, uiPreferences.moveHistoryToMore::set)
                                         applyBool("show_translations", readerPreferences.showTranslations::get, readerPreferences.showTranslations::set)

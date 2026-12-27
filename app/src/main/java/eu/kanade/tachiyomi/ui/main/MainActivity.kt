@@ -869,6 +869,22 @@ class MainActivity : BaseActivity() {
                 }
                 null
             }
+            "org.projectnox.nox.RUN_EXT_PARITY" -> {
+                val mode = intent.getStringExtra("mode") ?: "trust_and_audit"
+                val outDir = intent.getStringExtra("out_dir")
+                lifecycleScope.launchIO {
+                    runCatching {
+                        eu.kanade.translation.benchmark.ExtensionParityDeviceHarness.runMode(
+                            context = applicationContext,
+                            mode = mode,
+                            outDirPath = outDir,
+                        )
+                    }.onFailure { err ->
+                        logcat(LogPriority.ERROR, err) { "[NoxExtParity] Mode $mode failed" }
+                    }
+                }
+                null
+            }
             "org.projectnox.nox.RUN_CHAPTER_SPEED_BENCHMARK" -> {
                 val corpusDir = intent.getStringExtra("corpus_dir")
                 val authenticDir = intent.getStringExtra("authentic_dir")

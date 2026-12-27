@@ -10,6 +10,7 @@
     installedIcon?: string;
     hasUpdate?: boolean;
     busy?: boolean;
+    originBadge?: string;
     installLabel: string;
     updateLabel: string;
     removeLabel: string;
@@ -24,6 +25,7 @@
     installedIcon = '',
     hasUpdate = false,
     busy = false,
+    originBadge = '',
     installLabel,
     updateLabel,
     removeLabel,
@@ -106,6 +108,9 @@
     </div>
     <div class="ext-sub-row">
       <span class="lang-chip" title={langDisplayName(ext.lang)}>{langBadge(ext.lang)}</span>
+      {#if originBadge}
+        <span class="mini-badge origin-badge">{originBadge}</span>
+      {/if}
       <span class="ext-ver">v{ext.versionName}</span>
       {#if ext.repoName}
         <span class="ext-dot" aria-hidden="true">•</span>
@@ -205,7 +210,8 @@
   .ext-sub-row {
     display: flex;
     align-items: center;
-    gap: 7px;
+    flex-wrap: wrap;
+    gap: 5px 7px;
     font-size: 0.82rem;
     line-height: 1.2;
     color: var(--text-dim);
@@ -263,6 +269,10 @@
   .mini-badge.private {
     background: var(--accent-soft);
     color: var(--accent);
+  }
+  .mini-badge.origin-badge {
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--secondary, #f59e0b);
   }
   .ext-actions {
     flex-shrink: 0;

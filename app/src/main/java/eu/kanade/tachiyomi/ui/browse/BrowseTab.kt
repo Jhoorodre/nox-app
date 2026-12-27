@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -60,6 +61,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.browse
 import tachiyomi.i18n.browse_media_anime
@@ -102,13 +104,24 @@ data object BrowseTab : Tab {
     @Composable
     override fun Content() {
         val uiPreferences = androidx.compose.runtime.remember { Injekt.get<eu.kanade.domain.ui.UiPreferences>() }
+        val hideMangas by uiPreferences.hideMangas.collectAsState()
+        val hideAnimes by uiPreferences.hideAnimes.collectAsState()
         val hideNovels by uiPreferences.hideNovels.collectAsState()
+        val hideStreaming by uiPreferences.hideStreaming.collectAsState()
         val hideFeedTab by uiPreferences.hideFeedTab.collectAsState()
+        val visibleMediaList = remember(hideMangas, hideAnimes, hideNovels, hideStreaming) {
+            buildList {
+                if (!hideMangas) add("Manga")
+                if (!hideAnimes) add("Anime")
+                if (!hideNovels) add("Novel")
+                if (!hideStreaming) add("Streaming")
+            }.ifEmpty { listOf("Manga") }
+        }
         val rawSelectedMedia by uiPreferences.lastUsedBrowseMedia.collectAsState()
-        val selectedMedia = if (hideNovels && rawSelectedMedia == "Novel") "Manga" else rawSelectedMedia
-        LaunchedEffect(hideNovels, rawSelectedMedia) {
-            if (hideNovels && rawSelectedMedia == "Novel") {
-                uiPreferences.lastUsedBrowseMedia.set("Manga")
+        val selectedMedia = if (rawSelectedMedia in visibleMediaList) rawSelectedMedia else visibleMediaList.first()
+        LaunchedEffect(visibleMediaList, rawSelectedMedia) {
+            if (rawSelectedMedia !in visibleMediaList) {
+                uiPreferences.lastUsedBrowseMedia.set(visibleMediaList.first())
             }
         }
 
@@ -117,7 +130,8 @@ data object BrowseTab : Tab {
 
         // Lazily create only the ViewModels for the currently selected media so opening Browse
         // never triggers 7 ViewModel/DB subscriptions simultaneously on the main thread.
-        val sourcesViewModel = if (selectedMedia != "Anime" && selectedMedia != "Novel") {
+        val isStreaming = selectedMedia == "Streaming"
+        val sourcesViewModel = if (selectedMedia == "Manga") {
             viewModel<eu.kanade.tachiyomi.ui.browse.source.SourcesViewModel>()
         } else {
             null
@@ -133,7 +147,7 @@ data object BrowseTab : Tab {
             null
         }
 
-        val extensionsViewModel = if (selectedMedia != "Anime" && selectedMedia != "Novel") {
+        val extensionsViewModel = if (selectedMedia == "Manga") {
             viewModel<ExtensionsViewModel>()
         } else {
             null
@@ -149,7 +163,7 @@ data object BrowseTab : Tab {
         } else {
             null
         }
-        val feedViewModel = if (!hideFeedTab) {
+        val feedViewModel = if (!hideFeedTab && !isStreaming) {
             viewModel<eu.kanade.tachiyomi.ui.browse.feed.FeedViewModel>()
         } else {
             null
@@ -160,31 +174,50 @@ data object BrowseTab : Tab {
             null
         }
 
-        val activeSourcesTab = when (selectedMedia) {
-            "Anime" -> animeSourcesTab(animeSourcesViewModel!!)
-            "Novel" -> novelSourcesTab(novelSourcesViewModel!!)
-            else -> sourcesTab(sourcesViewModel!!)
+        val scope = rememberCoroutineScope()
+        val tabsCount = when {
+            isStreaming -> 2
+            hideFeedTab -> 4
+            else -> 5
         }
-        val activeExtensionsTab = when (selectedMedia) {
-            "Anime" -> animeExtensionsTab(animeExtensionsViewModel!!)
-            "Novel" -> novelsTab(novelsViewModel!!)
-            else -> extensionsTab(extensionsViewModel!!)
-        }
-
-        val tabsCount = if (hideFeedTab) 3 else 4
+        val addonsPageIndex = if (isStreaming) 1 else 2
+        val feedPageIndex = if (isStreaming || hideFeedTab) -1 else 4
         val state = rememberPagerState { tabsCount }
         LaunchedEffect(hideFeedTab, tabsCount) {
             if (state.currentPage >= tabsCount) {
                 state.scrollToPage(0)
             }
         }
+        val addonsTab = eu.kanade.tachiyomi.ui.browse.external.addonsStoreTab()
 
-        val tabs = buildList {
-            add(activeSourcesTab)
-            add(activeExtensionsTab)
-            add(migrateSourceTab(selectedMedia))
-            if (!hideFeedTab && feedViewModel != null) {
-                add(feedTab(selectedMedia, isActive = isTabActive && state.currentPage == 3, feedViewModel = feedViewModel))
+        val tabs = if (isStreaming) {
+            listOf(
+                eu.kanade.tachiyomi.ui.browse.external.streamingSourcesTab(
+                    onOpenAddonsStore = {
+                        scope.launch { state.animateScrollToPage(addonsPageIndex) }
+                    },
+                ),
+                addonsTab,
+            )
+        } else {
+            val activeSourcesTab = when (selectedMedia) {
+                "Anime" -> animeSourcesTab(animeSourcesViewModel!!)
+                "Novel" -> novelSourcesTab(novelSourcesViewModel!!)
+                else -> sourcesTab(sourcesViewModel!!)
+            }
+            val activeExtensionsTab = when (selectedMedia) {
+                "Anime" -> animeExtensionsTab(animeExtensionsViewModel!!)
+                "Novel" -> novelsTab(novelsViewModel!!)
+                else -> extensionsTab(extensionsViewModel!!)
+            }
+            buildList {
+                add(activeSourcesTab)
+                add(activeExtensionsTab)
+                add(addonsTab)
+                add(migrateSourceTab(selectedMedia))
+                if (!hideFeedTab && feedViewModel != null) {
+                    add(feedTab(selectedMedia, isActive = isTabActive && state.currentPage == feedPageIndex, feedViewModel = feedViewModel))
+                }
             }
         }
 
@@ -206,7 +239,7 @@ data object BrowseTab : Tab {
                     "Novel" -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.BROWSE_NOVEL_EXTENSIONS
                     else -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.BROWSE_MANGA_EXTENSIONS
                 }
-                3 -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.FEED
+                feedPageIndex -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.FEED
                 else -> eu.kanade.tachiyomi.data.discord.DiscordAppScreen.BROWSE
             }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -261,6 +294,7 @@ data object BrowseTab : Tab {
             title = when (selectedMedia) {
                 "Anime" -> stringResource(MR.strings.browse_media_anime)
                 "Novel" -> stringResource(MR.strings.browse_media_novel)
+                "Streaming" -> "Streaming"
                 else -> stringResource(MR.strings.browse_media_manga)
             },
             tabs = tabs,
@@ -268,11 +302,11 @@ data object BrowseTab : Tab {
             searchQuery = when {
                 // Sources (page 0) and Extensions (page 1) manage their own single inline SourcesSearchBox
                 // below the tabs so typing never mirrors or opens the top bar search.
-                !hideFeedTab && state.currentPage == 3 -> feedSearchQuery
+                !hideFeedTab && state.currentPage == feedPageIndex -> feedSearchQuery
                 else -> null
             },
             onChangeSearchQuery = { query ->
-                if (!hideFeedTab && state.currentPage == 3) {
+                if (!hideFeedTab && state.currentPage == feedPageIndex) {
                     feedViewModel?.search(query)
                 }
             },
@@ -280,7 +314,10 @@ data object BrowseTab : Tab {
                 TopMediaSelector(
                     selectedMedia = selectedMedia,
                     onSelectMedia = { uiPreferences.lastUsedBrowseMedia.set(it) },
+                    showMangas = !hideMangas,
+                    showAnimes = !hideAnimes,
                     showNovels = !hideNovels,
+                    showStreaming = !hideStreaming,
                 )
             },
             nestedScrollConnection = nestedScrollConnection,

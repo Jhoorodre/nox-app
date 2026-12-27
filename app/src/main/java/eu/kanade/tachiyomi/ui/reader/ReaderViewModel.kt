@@ -686,6 +686,39 @@ class ReaderViewModel @JvmOverloads constructor(
         }
     }
 
+    private val progressMutex = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Marks [readerChapter] as read when the user advances past its end via a forward chapter
+     * transition or hits the absolute bottom of a continuous strip, preventing missed reads caused
+     * by fast scrolling. Never touches preloaded chapters, respects incognito mode, and is idempotent.
+     */
+    fun markChapterCompletedOnForwardTransition(readerChapter: ReaderChapter) {
+        if (incognitoMode) return
+        val pages = readerChapter.pages ?: return
+        if (pages.isEmpty()) return
+        val chapterId = readerChapter.chapter.id ?: return
+        if (readerChapter.chapter.read) return
+        val lastIdx = pages.lastIndex
+        viewModelScope.launchNonCancellable {
+            progressMutex.lock()
+            try {
+                if (readerChapter.chapter.read) return@launchNonCancellable
+                readerChapter.chapter.last_page_read = lastIdx
+                updateChapterProgressOnComplete(readerChapter)
+                updateChapter.await(
+                    ChapterUpdate(
+                        id = chapterId,
+                        read = true,
+                        lastPageRead = lastIdx.toLong(),
+                    ),
+                )
+            } finally {
+                progressMutex.unlock()
+            }
+        }
+    }
+
     /**
      * Saves the chapter progress (last read page and whether it's read)
      * if incognito mode isn't on.
@@ -700,19 +733,24 @@ class ReaderViewModel @JvmOverloads constructor(
         chapterPageIndex = pageIndex
 
         if (!incognitoMode && page.status !is Page.State.Error) {
-            readerChapter.chapter.last_page_read = pageIndex
+            progressMutex.lock()
+            try {
+                readerChapter.chapter.last_page_read = pageIndex
 
-            if (readerChapter.pages?.lastIndex == pageIndex) {
-                updateChapterProgressOnComplete(readerChapter)
+                if (readerChapter.pages?.lastIndex == pageIndex) {
+                    updateChapterProgressOnComplete(readerChapter)
+                }
+
+                updateChapter.await(
+                    ChapterUpdate(
+                        id = readerChapter.chapter.id!!,
+                        read = readerChapter.chapter.read,
+                        lastPageRead = readerChapter.chapter.last_page_read.toLong(),
+                    ),
+                )
+            } finally {
+                progressMutex.unlock()
             }
-
-            updateChapter.await(
-                ChapterUpdate(
-                    id = readerChapter.chapter.id!!,
-                    read = readerChapter.chapter.read,
-                    lastPageRead = readerChapter.chapter.last_page_read.toLong(),
-                ),
-            )
 
             runCatching {
                 val activeManga = mergedGroup.mangaById[readerChapter.chapter.manga_id] ?: manga
@@ -731,15 +769,18 @@ class ReaderViewModel @JvmOverloads constructor(
     }
 
     private suspend fun updateChapterProgressOnComplete(readerChapter: ReaderChapter) {
+        val alreadyRead = readerChapter.chapter.read
         readerChapter.chapter.read = true
-        updateTrackChapterRead(readerChapter)
-        deleteChapterIfNeeded(readerChapter)
-        runCatching {
-            val domainCh = readerChapter.chapter.toDomainChapter()?.copy(read = true)
-            if (domainCh != null) {
-                Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>().onChaptersMarkedRead(
-                    listOf(domainCh),
-                )
+        if (!alreadyRead) {
+            updateTrackChapterRead(readerChapter)
+            deleteChapterIfNeeded(readerChapter)
+            runCatching {
+                val domainCh = readerChapter.chapter.toDomainChapter()?.copy(read = true)
+                if (domainCh != null) {
+                    Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>().onChaptersMarkedRead(
+                        listOf(domainCh),
+                    )
+                }
             }
         }
 

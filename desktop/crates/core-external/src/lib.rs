@@ -11,6 +11,8 @@ use std::path::Path;
 use thiserror::Error;
 use url::Url;
 
+pub mod debrid;
+
 pub const MAX_MANIFEST_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_PLUGIN_BYTES: u64 = 32 * 1024 * 1024;
 pub const ANIME_NAMESPACE_BIT: u64 = 1u64 << 63;
@@ -148,6 +150,28 @@ pub struct StremioCatalog {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub supports_search: bool,
+    #[serde(default)]
+    pub extra_required: Vec<String>,
+    #[serde(default)]
+    pub extra_supported: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StremioResourceSpec {
+    pub name: String,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub id_prefixes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StremioSubtitle {
+    pub id: String,
+    pub url: String,
+    pub lang: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +184,10 @@ pub struct StremioManifestSummary {
     #[serde(default)]
     pub types: Vec<String>,
     #[serde(default)]
+    pub id_prefixes: Vec<String>,
+    #[serde(default)]
+    pub resources: Vec<StremioResourceSpec>,
+    #[serde(default)]
     pub catalogs: Vec<StremioCatalog>,
     pub manifest_url: String,
     pub source_id: i64,
@@ -170,8 +198,33 @@ pub struct StremioStream {
     pub title: String,
     pub url: String,
     pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub info_hash: Option<String>,
+    #[serde(default)]
+    pub file_idx: Option<u32>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub video_size: Option<u64>,
+    #[serde(default)]
+    pub binge_group: Option<String>,
     pub is_torrent_info_hash: bool,
     pub unsupported_reason: Option<String>,
+}
+
+/// Canonicalize Stremio addon manifest URL for deduplication (lowercase scheme/host,
+/// `stremio://` -> `https://`, preserve `/:config?/` segments, ensure `/manifest.json`).
+pub fn canonicalize_stremio_url(raw: &str) -> Result<String, ExternalError> {
+    let valid = validate_external_url(raw)?;
+    let mut parsed = Url::parse(&valid).map_err(|e| ExternalError::InvalidUrl(e.to_string()))?;
+    let trimmed_path = parsed.path().trim_end_matches('/').to_string();
+    let final_path = if trimmed_path.to_ascii_lowercase().ends_with("/manifest.json") {
+        trimmed_path
+    } else {
+        format!("{trimmed_path}/manifest.json")
+    };
+    parsed.set_path(&final_path);
+    Ok(parsed.to_string())
 }
 
 pub fn parse_stremio_manifest(manifest_url: &str, body: &str) -> Result<StremioManifestSummary, ExternalError> {
@@ -182,10 +235,49 @@ pub fn parse_stremio_manifest(manifest_url: &str, body: &str) -> Result<StremioM
     if id.is_empty() || name.is_empty() || version.is_empty() {
         return Err(ExternalError::Policy("Stremio manifest missing id/name/version".into()));
     }
-    let types = v
+    let types: Vec<String> = v
         .get("types")
         .and_then(|x| x.as_array())
         .map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let id_prefixes: Vec<String> = v
+        .get("idPrefixes")
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let resources: Vec<StremioResourceSpec> = v
+        .get("resources")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|el| {
+                    if let Some(s) = el.as_str() {
+                        Some(StremioResourceSpec {
+                            name: s.to_string(),
+                            types: types.clone(),
+                            id_prefixes: id_prefixes.clone(),
+                        })
+                    } else if let Some(obj) = el.as_object() {
+                        let rname = obj.get("name")?.as_str()?.to_string();
+                        let rtypes = obj
+                            .get("types")
+                            .and_then(|x| x.as_array())
+                            .map(|arr| arr.iter().filter_map(|i| i.as_str().map(str::to_string)).collect::<Vec<_>>())
+                            .filter(|vv| !vv.is_empty())
+                            .unwrap_or_else(|| types.clone());
+                        let rpref = obj
+                            .get("idPrefixes")
+                            .and_then(|x| x.as_array())
+                            .map(|arr| arr.iter().filter_map(|i| i.as_str().map(str::to_string)).collect::<Vec<_>>())
+                            .filter(|vv| !vv.is_empty())
+                            .unwrap_or_else(|| id_prefixes.clone());
+                        Some(StremioResourceSpec { name: rname, types: rtypes, id_prefixes: rpref })
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let catalogs = v
         .get("catalogs")
@@ -193,10 +285,51 @@ pub fn parse_stremio_manifest(manifest_url: &str, body: &str) -> Result<StremioM
         .map(|a| {
             a.iter()
                 .filter_map(|c| {
+                    let extras = c.get("extra").and_then(|x| x.as_array());
+                    let mut extra_required = Vec::new();
+                    let mut extra_supported = Vec::new();
+                    let mut supports_search = false;
+                    if let Some(earr) = extras {
+                        for e in earr {
+                            if let Some(en) = e.get("name").and_then(|x| x.as_str()) {
+                                extra_supported.push(en.to_string());
+                                if en.eq_ignore_ascii_case("search") {
+                                    supports_search = true;
+                                }
+                                if e.get("isRequired").and_then(|x| x.as_bool()) == Some(true) {
+                                    extra_required.push(en.to_string());
+                                }
+                            }
+                        }
+                    }
+                    if let Some(es) = c.get("extraSupported").and_then(|x| x.as_array()) {
+                        for e in es {
+                            if let Some(en) = e.as_str() {
+                                if !extra_supported.iter().any(|x| x == en) {
+                                    extra_supported.push(en.to_string());
+                                }
+                                if en.eq_ignore_ascii_case("search") {
+                                    supports_search = true;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(er) = c.get("extraRequired").and_then(|x| x.as_array()) {
+                        for e in er {
+                            if let Some(en) = e.as_str() {
+                                if !extra_required.iter().any(|x| x == en) {
+                                    extra_required.push(en.to_string());
+                                }
+                            }
+                        }
+                    }
                     Some(StremioCatalog {
                         r#type: c.get("type")?.as_str()?.to_string(),
                         id: c.get("id")?.as_str()?.to_string(),
                         name: c.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        supports_search,
+                        extra_required,
+                        extra_supported,
                     })
                 })
                 .collect()
@@ -209,6 +342,8 @@ pub fn parse_stremio_manifest(manifest_url: &str, body: &str) -> Result<StremioM
         name,
         description: v.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         types,
+        id_prefixes,
+        resources,
         catalogs,
         manifest_url: manifest_url.to_string(),
     })
@@ -492,15 +627,21 @@ pub async fn fetch_stremio_streams(
                     StremioStream {
                         title: s
                             .get("title")
+                            .or_else(|| s.get("description"))
                             .or_else(|| s.get("name"))
                             .and_then(|x| x.as_str())
                             .unwrap_or("Stream")
                             .to_string(),
                         url: raw_url,
                         headers,
+                        info_hash: if info_hash.is_empty() { None } else { Some(info_hash.to_string()) },
+                        file_idx: s.get("fileIdx").and_then(|x| x.as_u64()).map(|n| n as u32),
+                        filename: s.pointer("/behaviorHints/filename").and_then(|x| x.as_str()).map(str::to_string),
+                        video_size: s.pointer("/behaviorHints/videoSize").and_then(|x| x.as_u64()),
+                        binge_group: s.pointer("/behaviorHints/bingeGroup").and_then(|x| x.as_str()).map(str::to_string),
                         is_torrent_info_hash: is_torrent,
                         unsupported_reason: if is_torrent {
-                            Some("Torrent/infoHash requer motor externo não incluído".into())
+                            Some("Fonte P2P/infoHash requer ativação opcional de BitTorrent ou serviço Debrid configurado.".into())
                         } else {
                             None
                         },
@@ -510,6 +651,36 @@ pub async fn fetch_stremio_streams(
         })
         .unwrap_or_default();
     Ok(streams)
+}
+
+pub async fn fetch_stremio_subtitles(
+    manifest_url: &str,
+    content_type: &str,
+    video_id: &str,
+) -> Result<Vec<StremioSubtitle>, ExternalError> {
+    let base = manifest_base_url(manifest_url)?;
+    let url = format!("{base}/subtitles/{content_type}/{video_id}.json");
+    let safe = validate_external_url(&url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+    let v: serde_json::Value = client.get(&safe).send().await?.error_for_status()?.json().await?;
+    let subs = v
+        .get("subtitles")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    Some(StremioSubtitle {
+                        id: s.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        url: s.get("url")?.as_str()?.to_string(),
+                        lang: s.get("lang").and_then(|x| x.as_str()).unwrap_or("und").to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(subs)
 }
 
 /// Validates that an outbound HTTP URL does not target loopback, RFC1918, link-local,
@@ -635,9 +806,11 @@ fn boa_fetch_text(
     })
 }
 
+const NUVIO_POLYFILL_JS: &str = include_str!("nuvio_polyfill.js");
+
 /// Runs a Nuvio JS plugin inside an isolated embedded pure-Rust Boa JS engine
 /// (ZERO Node.js, ZERO filesystem/env/process globals, strict loop iteration cap,
-/// SSRF-guarded `fetchText(url, headersJson)` host helper).
+/// SSRF-guarded `fetchText(url, headersJson)` + `fetch`/`URL`/`atob`/`btoa`/`cheerio`/`CryptoJS` shims).
 pub fn execute_nuvio_js_sandboxed(source: &str, call_expr: &str) -> Result<serde_json::Value, ExternalError> {
     validate_nuvio_js_source(source)?;
     use boa_engine::{Context, NativeFunction, Source};
@@ -650,6 +823,8 @@ pub fn execute_nuvio_js_sandboxed(source: &str, call_expr: &str) -> Result<serde
         NativeFunction::from_fn_ptr(boa_fetch_text),
     )
     .map_err(|e| ExternalError::Policy(format!("JS register fetchText error: {e}")))?;
+    ctx.eval(Source::from_bytes(NUVIO_POLYFILL_JS.as_bytes()))
+        .map_err(|e| ExternalError::Policy(format!("JS polyfill error: {e}")))?;
     ctx.eval(Source::from_bytes(source.as_bytes()))
         .map_err(|e| ExternalError::Policy(format!("JS eval error: {e}")))?;
     let wrapped = format!("JSON.stringify({call_expr})");
@@ -751,5 +926,55 @@ mod tests {
         assert!(!is_ip_ssrf_blocked("1.1.1.1".parse().unwrap()));
         assert!(ssrf_guarded_fetch_text("http://169.254.169.254/latest/meta-data", None, false).is_err());
         assert!(ssrf_guarded_fetch_text("https://127.0.0.1:9999/secret", None, false).is_err());
+    }
+
+    #[test]
+    fn nuvio_polyfill_supports_url_base64_cheerio_and_blocks_fs() {
+        let plugin = r#"
+            const cheerio = require('cheerio');
+            const CryptoJS = require('crypto-js');
+            function extractDemo() {
+                const u = new URL('/watch?ep=3&lang=pt', 'https://demo.example/base');
+                const enc = btoa('nox-test');
+                const dec = atob(enc);
+                const $ = cheerio.load('<div class="card"><a href="/v/1" data-q="1080p">Ep 3</a></div>');
+                const first = $('.card a').first();
+                return {
+                    href: u.toString(),
+                    ep: u.searchParams.get('ep'),
+                    b64ok: dec === 'nox-test',
+                    hex: CryptoJS.enc.Hex.stringify('AB'),
+                    link: first.attr('href'),
+                    quality: first.attr('data-q'),
+                    label: first.text(),
+                };
+            }
+            module.exports = { extractDemo };
+        "#;
+        let out = execute_nuvio_js_sandboxed(plugin, "module.exports.extractDemo()").unwrap();
+        assert_eq!(out["href"], "https://demo.example/watch?ep=3&lang=pt");
+        assert_eq!(out["ep"], "3");
+        assert_eq!(out["b64ok"], true);
+        assert_eq!(out["hex"], "4142");
+        assert_eq!(out["link"], "/v/1");
+        assert_eq!(out["quality"], "1080p");
+        assert_eq!(out["label"], "Ep 3");
+        assert!(execute_nuvio_js_sandboxed("function bad(){ return require('fs'); }", "bad()").is_err());
+    }
+
+    #[test]
+    fn stremio_manifest_supports_full_resources_extras_and_canonical_url() {
+        let c1 = canonicalize_stremio_url("stremio://Example.COM/cfg/manifest.json").unwrap();
+        let c2 = canonicalize_stremio_url("https://example.com/cfg/").unwrap();
+        assert_eq!(c1, "https://example.com/cfg/manifest.json");
+        assert_eq!(c1, c2);
+        let m = parse_stremio_manifest(
+            &c1,
+            r#"{"id":"org.demo","name":"Demo","version":"1.2.3","types":["movie","series"],"idPrefixes":["tt"],"resources":[{"name":"stream","types":["movie"],"idPrefixes":["tt"]},{"name":"subtitles"}],"catalogs":[{"type":"movie","id":"top","name":"Top","extra":[{"name":"search","isRequired":false},{"name":"genre","isRequired":true}]}]}"#,
+        ).unwrap();
+        assert_eq!(m.resources.len(), 2);
+        assert_eq!(m.resources[0].types, vec!["movie"]);
+        assert_eq!(m.catalogs[0].supports_search, true);
+        assert_eq!(m.catalogs[0].extra_required, vec!["genre"]);
     }
 }

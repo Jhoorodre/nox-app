@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.extension.novel.NovelExtensionManager
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.ui.browse.source.SourceSearchMatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,8 +33,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import logcat.LogPriority
 import mihon.domain.manga.model.toDomainManga
 import tachiyomi.core.common.util.lang.launchIO
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.interactor.GetLibraryManga
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
@@ -274,7 +277,18 @@ class FeedViewModel(
                             try {
                                 semaphore.withPermit {
                                     row = withTimeoutOrNull(sourceTimeoutMs) {
-                                        runCatching { loadSection(section) }.getOrNull()
+                                        try {
+                                            loadSection(section)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: LinkageError) {
+                                            logcat(LogPriority.ERROR, e) {
+                                                "[Issue95] LinkageError in FeedViewModel.loadSection source=${section.sourceName}: ${e::class.simpleName}: ${e.message}"
+                                            }
+                                            null
+                                        } catch (_: Throwable) {
+                                            null
+                                        }
                                     }
                                 }
                             } finally {
@@ -421,12 +435,21 @@ class FeedViewModel(
                     try {
                         semaphore.withPermit {
                             row = withTimeoutOrNull(sourceTimeoutMs) {
-                                runCatching {
+                                try {
                                     when (candidate) {
                                         is SourceCandidate.Standard -> loadRow(candidate.source, popular)
                                         is SourceCandidate.Novel -> loadNovelRow(candidate.catalogue, popular)
                                     }
-                                }.getOrNull()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: LinkageError) {
+                                    logcat(LogPriority.ERROR, e) {
+                                        "[Issue95] LinkageError in FeedViewModel.fetchBatch: ${e::class.simpleName}: ${e.message}"
+                                    }
+                                    null
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
                         }
                     } finally {

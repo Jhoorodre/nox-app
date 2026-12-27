@@ -215,7 +215,10 @@ fun TabbedScreen(
                                         .padding(horizontal = 10.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    TabText(text = stringResource(tab.titleRes), badgeCount = tab.badgeNumber)
+                                    TabText(
+                                        text = tab.titleOverride ?: stringResource(tab.titleRes),
+                                        badgeCount = tab.badgeNumber,
+                                    )
                                 }
                             }
                         }
@@ -246,5 +249,6 @@ data class TabContent(
     val badgeNumber: Int? = null,
     val searchEnabled: Boolean = false,
     val actions: List<AppBar.AppBarAction> = listOf(),
+    val titleOverride: String? = null,
     val content: @Composable (contentPadding: PaddingValues, snackbarHostState: SnackbarHostState) -> Unit,
 )

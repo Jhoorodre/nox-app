@@ -13,6 +13,7 @@ data class AxmlMetadata(
     val contentWarning: Int = 0,
     val extensionLib: String = "",
     val iconResId: Int = 0,
+    val isDebuggable: Boolean = false,
 )
 
 /**
@@ -42,6 +43,7 @@ object AxmlParser {
         var versionName = ""
         var appLabel = ""
         var iconResId = 0
+        var isDebuggable = false
         var extClass = ""
         var nsfw = 0
         var contentWarning = 0
@@ -109,6 +111,10 @@ object AxmlParser {
                                 else if (iconVal is String && iconVal.startsWith("@")) {
                                     iconVal.removePrefix("@").toIntOrNull()?.let { iconResId = it }
                                 }
+                                val dbg = attrs["debuggable"]
+                                if (dbg is Boolean) isDebuggable = dbg
+                                else if (dbg is Number) isDebuggable = dbg.toInt() != 0
+                                else if (dbg is String) isDebuggable = dbg.equals("true", ignoreCase = true) || dbg == "-1" || dbg == "1"
                             }
                             "meta-data" -> {
                                 val k = attrs["name"]?.toString() ?: ""
@@ -137,6 +143,7 @@ object AxmlParser {
             nsfw = nsfw,
             contentWarning = contentWarning,
             extensionLib = extLib,
+            isDebuggable = isDebuggable,
         )
     }
 

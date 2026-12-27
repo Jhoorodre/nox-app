@@ -176,6 +176,7 @@ class ExtensionsViewModel(
     private fun runBatchInstall(targets: List<Extension.Available>, concurrencyLimit: Int) {
         if (batchInstallJob?.isActive == true) return
         val uniqueTargets = targets.distinctBy { it.pkgName }
+            .filter { extensionManager.checkSignatureConflictForInstall(it) == null }
         if (uniqueTargets.isEmpty()) return
         val total = uniqueTargets.size
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
@@ -250,9 +251,18 @@ class ExtensionsViewModel(
     }
 
     fun installExtension(extension: Extension.Available) {
+        val conflict = extensionManager.checkSignatureConflictForInstall(extension)
+        if (conflict != null) {
+            mutableState.update { it.copy(signatureConflict = conflict) }
+            return
+        }
         viewModelScope.launchIO {
             extensionManager.installExtension(extension).collectToInstallUpdate(extension)
         }
+    }
+
+    fun dismissSignatureConflict() {
+        mutableState.update { it.copy(signatureConflict = null) }
     }
 
     fun updateExtension(extension: Extension.Installed) {
@@ -318,6 +328,7 @@ class ExtensionsViewModel(
         val availableRepos: List<RepoFilterOption> = emptyList(),
         val selectedRepoUrl: String? = null,
         val groupByRepo: Boolean = false,
+        val signatureConflict: ExtensionManager.SignatureConflictInfo? = null,
     ) {
         val isEmpty = items.isEmpty()
     }

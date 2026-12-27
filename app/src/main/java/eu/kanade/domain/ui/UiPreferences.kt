@@ -106,6 +106,9 @@ class UiPreferences(
         ambientEffect.set(0)
         ambientIntensity.set(2)
         hideNovels.set(false)
+        hideMangas.set(false)
+        hideAnimes.set(false)
+        hideStreaming.set(false)
         hideFeedTab.set(false)
         moveHistoryToMore.set(false)
     }
@@ -130,7 +133,18 @@ class UiPreferences(
 
     val lastUsedBrowseMedia: Preference<String> = preferenceStore.getString("last_used_browse_media", "Manga")
 
+    // Adendo 12: all 4 primary categories visible by default (1. Mangás, 2. Animes, 3. Light Novels, 4. Streaming)
+    val hideMangas: Preference<Boolean> = preferenceStore.getBoolean("pref_hide_mangas", false)
+
+    val hideAnimes: Preference<Boolean> = preferenceStore.getBoolean("pref_hide_animes", false)
+
     val hideNovels: Preference<Boolean> = preferenceStore.getBoolean("pref_hide_novels", false)
+
+    val hideStreaming: Preference<Boolean> = preferenceStore.getBoolean("pref_hide_streaming", false)
+
+    // Adendo 12 Sec. 5: one-time first-launch popup ("Personalize sua experiência"), marked shown immediately on display
+    val categoryCustomizationPopupShown: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_category_customization_popup_shown", false)
 
     val hideFeedTab: Preference<Boolean> = preferenceStore.getBoolean("pref_hide_feed_tab", false)
 

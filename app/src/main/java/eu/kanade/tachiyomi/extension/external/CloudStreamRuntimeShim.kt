@@ -49,21 +49,40 @@ object CloudStreamRuntimeShim {
             )
         }
         return try {
-            val optDir = File(context.cacheDir, "cs3_odex_${archive.sha256.take(12)}").apply { mkdirs() }
+            val roFile = File(context.codeCacheDir, "cs3_ro_${archive.sha256.take(16)}.cs3")
+            if (!roFile.exists() || roFile.length() != cs3File.length()) {
+                val tmp = File(context.codeCacheDir, "cs3_ro_${archive.sha256.take(16)}.tmp")
+                cs3File.copyTo(tmp, overwrite = true)
+                tmp.setReadOnly()
+                if (roFile.exists()) {
+                    roFile.setWritable(true)
+                    roFile.delete()
+                }
+                if (!tmp.renameTo(roFile)) {
+                    cs3File.copyTo(roFile, overwrite = true)
+                }
+            }
+            // Android 14+ (API 34–37) requires DEX/JAR/CS3 files loaded by DexClassLoader to be read-only.
+            roFile.setReadOnly()
+            val optDir = File(context.codeCacheDir, "cs3_odex_${archive.sha256.take(16)}").apply { mkdirs() }
             val loader = DexClassLoader(
-                cs3File.absolutePath,
+                roFile.absolutePath,
                 optDir.absolutePath,
                 null,
                 CloudStreamRuntimeShim::class.java.classLoader,
             )
             val cls = loader.loadClass(archive.pluginClassName)
             val instance = cls.getDeclaredConstructor().newInstance()
-            val loadMethod = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 1 }
-            loadMethod?.invoke(instance, context)
+            val zeroArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 0 }
+            val oneArgLoad = cls.methods.firstOrNull { it.name == "load" && it.parameterCount == 1 }
+            when {
+                zeroArgLoad != null -> zeroArgLoad.invoke(instance)
+                oneArgLoad != null -> oneArgLoad.invoke(instance, context)
+            }
             CloudStreamLoadResult(
                 validated = archive,
                 status = CloudStreamLoadResult.CompatibilityStatus.LOADED,
-                message = "Plugin '${archive.pluginClassName}' carregado via DexClassLoader isolado (SHA-256 ${archive.sha256.take(12)}...).",
+                message = "Plugin '${archive.pluginClassName}' carregado via DexClassLoader somente-leitura (SHA-256 ${archive.sha256.take(12)}...).",
                 registeredProviders = listOf(archive.pluginClassName),
             )
         } catch (t: Throwable) {

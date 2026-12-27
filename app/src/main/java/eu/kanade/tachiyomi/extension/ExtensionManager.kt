@@ -252,6 +252,11 @@ class ExtensionManager(
             .filterIsInstance<LoadResult.Untrusted>()
             .associate { it.extension.pkgName to it.extension }
 
+        ExtensionOriginStore.pruneMissingPackages(
+            context = context,
+            activePkgNames = successExtensions.keys + untrustedExtensionMapFlow.value.keys,
+        )
+
         _isInitialized.value = true
     }
 
@@ -347,6 +352,62 @@ class ExtensionManager(
         updatePendingUpdatesCount()
     }
 
+    data class SignatureConflictInfo(
+        val pkgName: String,
+        val extensionName: String,
+        val targetRepoName: String,
+        val installedIsDebuggable: Boolean,
+        val installedIsShared: Boolean,
+    )
+
+    private val pendingInstallOrigins = java.util.concurrent.ConcurrentHashMap<String, ExtensionOriginStore.RecordedOrigin>()
+
+    fun checkSignatureConflictForInstall(extension: Extension.Available): SignatureConflictInfo? {
+        val canonicalPkg = ExtensionInstaller.canonicalPackageKey(extension.pkgName)
+        val expectedSig = extension.store.signingKey.trim().lowercase()
+        val inst = installedExtensionMapFlow.value[canonicalPkg]
+        if (inst != null) {
+            val instSig = inst.signatureHash.trim().lowercase()
+            val sigDiffers = expectedSig.isNotEmpty() && (instSig.isEmpty() || instSig != expectedSig)
+            if (inst.isDebuggable || sigDiffers) {
+                return SignatureConflictInfo(
+                    pkgName = canonicalPkg,
+                    extensionName = extension.name,
+                    targetRepoName = extension.resolvedStoreName,
+                    installedIsDebuggable = inst.isDebuggable,
+                    installedIsShared = inst.isShared,
+                )
+            }
+            return null
+        }
+        val unt = untrustedExtensionMapFlow.value[canonicalPkg]
+        if (unt != null) {
+            val untSig = unt.signatureHash.trim().lowercase()
+            val sigDiffers = expectedSig.isNotEmpty() && (untSig.isEmpty() || untSig != expectedSig)
+            if (unt.isDebuggable || sigDiffers) {
+                return SignatureConflictInfo(
+                    pkgName = canonicalPkg,
+                    extensionName = extension.name,
+                    targetRepoName = extension.resolvedStoreName,
+                    installedIsDebuggable = unt.isDebuggable,
+                    installedIsShared = true,
+                )
+            }
+            return null
+        }
+        val loaderConflict = ExtensionLoader.checkInstallConflict(context, canonicalPkg, extension.store.signingKey)
+        if (loaderConflict != null) {
+            return SignatureConflictInfo(
+                pkgName = canonicalPkg,
+                extensionName = extension.name,
+                targetRepoName = extension.resolvedStoreName,
+                installedIsDebuggable = loaderConflict == ExtensionLoader.InstallConflictReason.DEBUG_BUILD_INSTALLED,
+                installedIsShared = true,
+            )
+        }
+        return null
+    }
+
     /**
      * Returns a flow of the installation process for the given extension. It will complete
      * once the extension is installed or throws an error. The process will be canceled if
@@ -355,10 +416,13 @@ class ExtensionManager(
      * @param extension The extension to be installed.
      */
     fun installExtension(extension: Extension.Available): Flow<InstallStep> {
-        ExtensionOriginStore.recordInstall(
-            context = context,
-            pkgName = extension.pkgName,
-            store = extension.store,
+        if (checkSignatureConflictForInstall(extension) != null) {
+            return kotlinx.coroutines.flow.flowOf(InstallStep.Error)
+        }
+        val canonicalPkg = ExtensionInstaller.canonicalPackageKey(extension.pkgName)
+        pendingInstallOrigins[canonicalPkg] = ExtensionOriginStore.RecordedOrigin(
+            storeIndexUrl = extension.store.indexUrl,
+            storeName = extension.store.displayRepoName(),
             signatureHash = extension.store.signingKey,
             versionCode = extension.versionCode,
         )
@@ -373,6 +437,9 @@ class ExtensionManager(
      * @param extension The extension to be updated.
      */
     fun updateExtension(extension: Extension.Installed): Flow<InstallStep> {
+        if (extension.isDebuggable || extension.hasSignatureMismatch) {
+            return kotlinx.coroutines.flow.flowOf(InstallStep.Error)
+        }
         val canonicalPkg = ExtensionInstaller.canonicalPackageKey(extension.pkgName)
         val targetStoreUrl = extension.updateStoreIndexUrl ?: extension.resolvedStoreIndexUrl
         val map = availableExtensionMapFlow.value
@@ -386,10 +453,12 @@ class ExtensionManager(
                     ?.takeIf { hasExtensionUpdate(extension, it, isAnimeExt) }
             }
             ?: return emptyFlow()
-        ExtensionOriginStore.recordInstall(
-            context = context,
-            pkgName = canonicalPkg,
-            store = availableExt.store,
+        if (checkSignatureConflictForInstall(availableExt) != null) {
+            return kotlinx.coroutines.flow.flowOf(InstallStep.Error)
+        }
+        pendingInstallOrigins[canonicalPkg] = ExtensionOriginStore.RecordedOrigin(
+            storeIndexUrl = availableExt.store.indexUrl,
+            storeName = availableExt.store.displayRepoName(),
             signatureHash = availableExt.store.signingKey,
             versionCode = availableExt.versionCode,
         )
@@ -525,8 +594,26 @@ class ExtensionManager(
     }
 
     private suspend fun handlePrivateExtensionInstalled(pkgName: String): Boolean {
+        val pendingOrigin = pendingInstallOrigins.remove(ExtensionInstaller.canonicalPackageKey(pkgName))
         return when (val result = ExtensionLoader.loadExtensionFromPkgName(context, pkgName)) {
             is LoadResult.Success -> {
+                if (pendingOrigin != null && !result.extension.isDebuggable) {
+                    val sigMatch = pendingOrigin.signatureHash.isBlank() ||
+                        result.extension.signatureHash.isBlank() ||
+                        result.extension.signatureHash.equals(pendingOrigin.signatureHash, ignoreCase = true)
+                    if (sigMatch) {
+                        val matchedStore = cachedConfiguredStores.firstOrNull { it.indexUrl == pendingOrigin.storeIndexUrl }
+                        if (matchedStore != null) {
+                            ExtensionOriginStore.recordInstall(
+                                context = context,
+                                pkgName = pkgName,
+                                store = matchedStore,
+                                signatureHash = result.extension.signatureHash.ifBlank { pendingOrigin.signatureHash },
+                                versionCode = result.extension.versionCode,
+                            )
+                        }
+                    }
+                }
                 invalidateExtensionCaches(result.extension.pkgName, result.extension.sources)
                 installedExtensionMapFlow.update { it + result.extension.withUpdateCheck() }
                 untrustedExtensionMapFlow.update { it - pkgName }
@@ -664,14 +751,18 @@ internal fun selectUpdateCandidateForInstalled(
     candidates: List<Extension.Available>,
     isAnime: Boolean,
 ): Extension.Available? {
-    if (candidates.isEmpty()) return null
+    if (candidates.isEmpty() || installed.isDebuggable) return null
     val originUrl = installed.resolvedStoreIndexUrl
+    val installedSig = installed.signatureHash.trim().lowercase()
     val sameStore = originUrl?.let { url -> candidates.firstOrNull { it.store.indexUrl == url } }
-    if (sameStore != null && hasExtensionUpdate(installed, sameStore, isAnime)) {
-        return sameStore
+    if (sameStore != null) {
+        val storeSig = sameStore.store.signingKey.trim().lowercase()
+        val sameStoreSigOk = storeSig.isEmpty() || (installedSig.isNotEmpty() && installedSig == storeSig)
+        if (sameStoreSigOk && hasExtensionUpdate(installed, sameStore, isAnime)) {
+            return sameStore
+        }
     }
 
-    val installedSig = installed.signatureHash.trim().lowercase()
     if (installedSig.isNotEmpty()) {
         val compatibleNewer = candidates
             .filter {
@@ -687,15 +778,13 @@ internal fun selectUpdateCandidateForInstalled(
             return compatibleNewer
         }
         if (sameStore != null) {
-            return sameStore
+            val storeSig = sameStore.store.signingKey.trim().lowercase()
+            if (storeSig.isEmpty() || installedSig == storeSig) return sameStore
         }
         return candidates.firstOrNull { it.store.signingKey.trim().lowercase() == installedSig }
     }
 
-    if (sameStore != null) {
-        return sameStore
-    }
-    return candidates.takeIf { it.size == 1 && originUrl == null }?.firstOrNull()
+    return null
 }
 
 internal fun reconcileInstalledExtension(
@@ -711,25 +800,54 @@ internal fun reconcileInstalledExtension(
         recordedOrigin = recordedOrigin,
         configuredStores = configuredStores,
         availableCandidatesForPkg = candidatesForPkg,
+        isDebuggable = extension.isDebuggable,
     )
 
-    val effectiveStore = extension.store ?: resolvedOrigin?.store
-    val effectiveStoreName = extension.storeName?.takeIf { it.isNotBlank() }
-        ?: resolvedOrigin?.storeName
-        ?: effectiveStore?.displayRepoName()
-    val effectiveStoreIndexUrl = extension.storeIndexUrl?.takeIf { it.isNotBlank() }
-        ?: resolvedOrigin?.storeIndexUrl
-        ?: effectiveStore?.indexUrl
+    val effectiveStore = if (extension.isDebuggable) null else (extension.store ?: resolvedOrigin?.store)
+    val effectiveStoreName = if (extension.isDebuggable) {
+        null
+    } else {
+        extension.storeName?.takeIf { it.isNotBlank() }
+            ?: resolvedOrigin?.storeName
+            ?: effectiveStore?.displayRepoName()
+    }
+    val effectiveStoreIndexUrl = if (extension.isDebuggable) {
+        null
+    } else {
+        extension.storeIndexUrl?.takeIf { it.isNotBlank() }
+            ?: resolvedOrigin?.storeIndexUrl
+            ?: effectiveStore?.indexUrl
+    }
+
+    val installedSig = extension.signatureHash.trim().lowercase()
+    val hasAnySigningKey = candidatesForPkg.any { it.store.signingKey.isNotBlank() }
+    val hasMatchingCandidate = !extension.isDebuggable && candidatesForPkg.any { cand ->
+        val storeSig = cand.store.signingKey.trim().lowercase()
+        storeSig.isNotEmpty() && installedSig.isNotEmpty() && storeSig == installedSig
+    }
+    val hasSignatureMismatch = candidatesForPkg.isNotEmpty() && (
+        extension.isDebuggable || (hasAnySigningKey && !hasMatchingCandidate)
+        )
 
     val withOrigin = extension.copy(
         store = effectiveStore,
         storeName = effectiveStoreName,
         storeIndexUrl = effectiveStoreIndexUrl,
+        hasSignatureMismatch = hasSignatureMismatch,
     )
 
     if (candidatesForPkg.isEmpty()) {
         return withOrigin.copy(
-            isObsolete = if (hasLoadedCatalog) true else withOrigin.isObsolete,
+            isObsolete = if (hasLoadedCatalog && !extension.isDebuggable) true else false,
+            hasUpdate = false,
+            updateStoreName = null,
+            updateStoreIndexUrl = null,
+        )
+    }
+
+    if (extension.isDebuggable || hasSignatureMismatch) {
+        return withOrigin.copy(
+            isObsolete = false,
             hasUpdate = false,
             updateStoreName = null,
             updateStoreIndexUrl = null,

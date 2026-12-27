@@ -1,0 +1,367 @@
+// Clean-room sandboxed JS runtime polyfill for Nuvio JS providers (Project Nox Adendo 12).
+// Runs inside isolated Boa (Desktop) / QuickJS (Android) with ZERO host fs/process/net access.
+// All outbound requests route strictly through host SSRF-guarded `fetchText(url, headersJson)`.
+(function (g) {
+  'use strict';
+
+  var noop = function () {};
+  if (typeof g.console === 'undefined') {
+    g.console = { log: noop, info: noop, warn: noop, error: noop, debug: noop };
+  }
+
+  g.global = g;
+  if (typeof g.module === 'undefined') {
+    g.module = { exports: {} };
+  }
+  if (typeof g.exports === 'undefined') {
+    g.exports = g.module.exports;
+  }
+
+  // Base64 (atob / btoa)
+  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+  g.btoa = function (input) {
+    var str = String(input == null ? '' : input);
+    var out = '';
+    for (var i = 0; i < str.length; ) {
+      var c1 = str.charCodeAt(i++);
+      var c2 = str.charCodeAt(i++);
+      var c3 = str.charCodeAt(i++);
+      if (c1 > 255 || (c2 === c2 && c2 > 255) || (c3 === c3 && c3 > 255)) {
+        throw new Error('btoa: Latin1 out of range');
+      }
+      var e1 = c1 >> 2;
+      var e2 = ((c1 & 3) << 4) | (c2 >> 4);
+      var e3 = ((c2 & 15) << 2) | (c3 >> 6);
+      var e4 = c3 & 63;
+      if (isNaN(c2)) { e3 = e4 = 64; } else if (isNaN(c3)) { e4 = 64; }
+      out += B64.charAt(e1) + B64.charAt(e2) + B64.charAt(e3) + B64.charAt(e4);
+    }
+    return out;
+  };
+  g.atob = function (input) {
+    var str = String(input == null ? '' : input).replace(/[\t\n\f\r =]+/g, '');
+    var out = '';
+    for (var i = 0; i < str.length; ) {
+      var c1 = str.charAt(i++), c2 = str.charAt(i++), c3 = str.charAt(i++), c4 = str.charAt(i++);
+      var e1 = c1 ? B64.indexOf(c1) : -1;
+      var e2 = c2 ? B64.indexOf(c2) : -1;
+      var e3 = c3 ? B64.indexOf(c3) : -1;
+      var e4 = c4 ? B64.indexOf(c4) : -1;
+      var b1 = (e1 << 2) | (e2 >> 4);
+      out += String.fromCharCode(b1);
+      if (e3 !== -1 && e3 !== 64) {
+        out += String.fromCharCode(((e2 & 15) << 4) | (e3 >> 2));
+      }
+      if (e4 !== -1 && e4 !== 64) {
+        out += String.fromCharCode(((e3 & 3) << 6) | e4);
+      }
+    }
+    return out;
+  };
+
+  // URLSearchParams
+  function URLSearchParams(init) {
+    this._pairs = [];
+    if (!init) return;
+    if (typeof init === 'string') {
+      var s = init.charAt(0) === '?' ? init.slice(1) : init;
+      if (!s) return;
+      var parts = s.split('&');
+      for (var i = 0; i < parts.length; i++) {
+        if (!parts[i]) continue;
+        var eq = parts[i].indexOf('=');
+        if (eq >= 0) {
+          this._pairs.push([decodeURIComponent(parts[i].slice(0, eq).replace(/\+/g, ' ')), decodeURIComponent(parts[i].slice(eq + 1).replace(/\+/g, ' '))]);
+        } else {
+          this._pairs.push([decodeURIComponent(parts[i].replace(/\+/g, ' ')), '']);
+        }
+      }
+    } else if (typeof init === 'object') {
+      var keys = Object.keys(init);
+      for (var j = 0; j < keys.length; j++) {
+        this._pairs.push([keys[j], String(init[keys[j]])]);
+      }
+    }
+  }
+  URLSearchParams.prototype.append = function (k, v) { this._pairs.push([String(k), String(v)]); };
+  URLSearchParams.prototype.set = function (k, v) {
+    k = String(k); v = String(v);
+    var replaced = false;
+    var next = [];
+    for (var i = 0; i < this._pairs.length; i++) {
+      if (this._pairs[i][0] === k) {
+        if (!replaced) { next.push([k, v]); replaced = true; }
+      } else {
+        next.push(this._pairs[i]);
+      }
+    }
+    if (!replaced) next.push([k, v]);
+    this._pairs = next;
+  };
+  URLSearchParams.prototype.get = function (k) {
+    for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === k) return this._pairs[i][1];
+    return null;
+  };
+  URLSearchParams.prototype.toString = function () {
+    return this._pairs.map(function (p) {
+      return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]);
+    }).join('&');
+  };
+  g.URLSearchParams = URLSearchParams;
+
+  // URL
+  function URLPoly(raw, base) {
+    var s = String(raw || '').trim();
+    if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) {
+      var b = new URLPoly(String(base));
+      if (s.indexOf('//') === 0) s = b.protocol + s;
+      else if (s.charAt(0) === '/') s = b.origin + s;
+      else s = b.origin + b.pathname.replace(/\/[^/]*$/, '/') + s;
+    }
+    var m = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/);
+    if (!m) throw new Error('Invalid URL: ' + s);
+    this.protocol = m[1].toLowerCase();
+    this.host = m[2].toLowerCase();
+    var colon = this.host.indexOf(':');
+    this.hostname = colon >= 0 ? this.host.slice(0, colon) : this.host;
+    this.port = colon >= 0 ? this.host.slice(colon + 1) : '';
+    this.pathname = m[3] || '/';
+    this.search = m[4] || '';
+    this.hash = m[5] || '';
+    this.origin = this.protocol + '//' + this.host;
+    this.searchParams = new URLSearchParams(this.search);
+  }
+  URLPoly.prototype.toString = function () {
+    var q = this.searchParams.toString();
+    return this.origin + this.pathname + (q ? '?' + q : '') + this.hash;
+  };
+  if (typeof g.URL === 'undefined') g.URL = URLPoly;
+
+  // AbortController / timers (bounded no-op timers so plugins cannot stall sandbox)
+  g.AbortController = function () {
+    this.signal = { aborted: false, addEventListener: noop, removeEventListener: noop };
+    var self = this;
+    this.abort = function () { self.signal.aborted = true; };
+  };
+  g.setTimeout = function (fn) { if (typeof fn === 'function') { try { fn(); } catch (_) {} } return 0; };
+  g.clearTimeout = noop;
+  g.setInterval = function () { return 0; };
+  g.clearInterval = noop;
+
+  // fetch() backed strictly by SSRF-guarded host `fetchText(url, headersJson)`
+  g.fetch = function (url, opts) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var hdrs = (opts && opts.headers) ? opts.headers : {};
+        var text = g.fetchText(String(url), JSON.stringify(hdrs));
+        resolve({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          url: String(url),
+          headers: { get: function () { return ''; } },
+          text: function () { return Promise.resolve(text); },
+          json: function () { return Promise.resolve(JSON.parse(text)); }
+        });
+      } catch (e) {
+        reject(e);
+      }
+    });
+  };
+
+  // Minimal clean-room HTML selector engine (`cheerio.load`)
+  function parseAttrs(raw) {
+    var attrs = {};
+    var re = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    var m;
+    while ((m = re.exec(raw))) {
+      attrs[m[1].toLowerCase()] = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : ''));
+    }
+    return attrs;
+  }
+  function decodeEntities(s) {
+    return String(s || '')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ');
+  }
+  function parseHtmlNodes(html) {
+    var nodes = [];
+    var voidTags = { area:1, base:1, br:1, col:1, embed:1, hr:1, img:1, input:1, link:1, meta:1, param:1, source:1, track:1, wbr:1 };
+    var root = { tag: '#root', attrs: {}, children: [], text: '', rawHtml: String(html || '') };
+    var stack = [root];
+    var re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9_-]+)\s*>|<([a-zA-Z0-9_-]+)([^>]*)>|([^<]+)/g;
+    var m;
+    while ((m = re.exec(root.rawHtml))) {
+      if (m[1]) {
+        var closeTag = m[1].toLowerCase();
+        for (var k = stack.length - 1; k > 0; k--) {
+          if (stack[k].tag === closeTag) { stack.length = k; break; }
+        }
+      } else if (m[2]) {
+        var tag = m[2].toLowerCase();
+        var rawAttr = m[3] || '';
+        var selfClose = /\/\s*$/.test(rawAttr) || !!voidTags[tag];
+        var node = { tag: tag, attrs: parseAttrs(rawAttr.replace(/\/\s*$/, '')), children: [], text: '' };
+        stack[stack.length - 1].children.push(node);
+        nodes.push(node);
+        if (!selfClose) stack.push(node);
+      } else if (m[4]) {
+        var t = decodeEntities(m[4]);
+        stack[stack.length - 1].children.push({ tag: '#text', text: t, attrs: {}, children: [] });
+      }
+    }
+    return { root: root, nodes: nodes };
+  }
+  function nodeText(n) {
+    if (!n) return '';
+    if (n.tag === '#text') return n.text;
+    var out = '';
+    for (var i = 0; i < n.children.length; i++) out += nodeText(n.children[i]);
+    return out;
+  }
+  function matchSimple(n, sel) {
+    if (!n || n.tag === '#text' || n.tag === '#root') return false;
+    var rest = sel.trim();
+    if (!rest) return false;
+    var tagM = rest.match(/^[a-zA-Z0-9_-]+/);
+    if (tagM) {
+      if (n.tag !== tagM[0].toLowerCase()) return false;
+      rest = rest.slice(tagM[0].length);
+    }
+    var re = /#([a-zA-Z0-9_-]+)|\.([a-zA-Z0-9_-]+)|\[([a-zA-Z0-9_:-]+)(?:([*^$]?=)(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+    var m;
+    var matchedAny = !!tagM;
+    while ((m = re.exec(rest))) {
+      matchedAny = true;
+      if (m[1]) {
+        if (n.attrs.id !== m[1]) return false;
+      } else if (m[2]) {
+        var cls = ' ' + (n.attrs['class'] || '') + ' ';
+        if (cls.indexOf(' ' + m[2] + ' ') < 0) return false;
+      } else if (m[3]) {
+        var aName = m[3].toLowerCase();
+        if (!(aName in n.attrs)) return false;
+        if (m[4]) {
+          var expected = m[5] !== undefined ? m[5] : (m[6] !== undefined ? m[6] : m[7]);
+          var actual = n.attrs[aName] || '';
+          if (m[4] === '=' && actual !== expected) return false;
+          if (m[4] === '*=' && actual.indexOf(expected) < 0) return false;
+          if (m[4] === '^=' && actual.indexOf(expected) !== 0) return false;
+          if (m[4] === '$=' && actual.slice(-expected.length) !== expected) return false;
+        }
+      }
+    }
+    return matchedAny;
+  }
+  function collectDescendants(root, out) {
+    for (var i = 0; i < root.children.length; i++) {
+      var c = root.children[i];
+      if (c.tag !== '#text') {
+        out.push(c);
+        collectDescendants(c, out);
+      }
+    }
+  }
+  function selectFrom(roots, selector) {
+    var groups = String(selector || '').split(',');
+    var found = [];
+    for (var gi = 0; gi < groups.length; gi++) {
+      var parts = groups[gi].trim().split(/\s+/).filter(Boolean);
+      if (!parts.length) continue;
+      var cur = roots.slice();
+      for (var pi = 0; pi < parts.length; pi++) {
+        var next = [];
+        for (var ri = 0; ri < cur.length; ri++) {
+          var desc = [];
+          collectDescendants(cur[ri], desc);
+          for (var di = 0; di < desc.length; di++) {
+            if (matchSimple(desc[di], parts[pi]) && next.indexOf(desc[di]) < 0) {
+              next.push(desc[di]);
+            }
+          }
+        }
+        cur = next;
+      }
+      for (var fi = 0; fi < cur.length; fi++) {
+        if (found.indexOf(cur[fi]) < 0) found.push(cur[fi]);
+      }
+    }
+    return found;
+  }
+  function makeCheerio(parsed) {
+    function wrap(list) {
+      var obj = {
+        length: list.length,
+        _nodes: list,
+        find: function (sel) { return wrap(selectFrom(list, sel)); },
+        attr: function (k) { return list.length ? list[0].attrs[String(k).toLowerCase()] : undefined; },
+        text: function () { return list.map(nodeText).join(''); },
+        first: function () { return wrap(list.length ? [list[0]] : []); },
+        last: function () { return wrap(list.length ? [list[list.length - 1]] : []); },
+        eq: function (idx) { return wrap(list[idx] ? [list[idx]] : []); },
+        each: function (fn) {
+          for (var i = 0; i < list.length; i++) fn.call(list[i], i, list[i]);
+          return obj;
+        },
+        map: function (fn) {
+          var out = [];
+          for (var i = 0; i < list.length; i++) out.push(fn.call(list[i], i, list[i]));
+          return { get: function () { return out; } };
+        }
+      };
+      for (var i = 0; i < list.length; i++) obj[i] = list[i];
+      return obj;
+    }
+    var $ = function (sel) {
+      if (typeof sel === 'string') return wrap(selectFrom([parsed.root], sel));
+      if (sel && sel.tag) return wrap([sel]);
+      return wrap([]);
+    };
+    $.text = function () { return nodeText(parsed.root); };
+    return $;
+  }
+  var cheerioShim = { load: function (html) { return makeCheerio(parseHtmlNodes(html)); } };
+  var cryptoJsShim = {
+    enc: {
+      Utf8: { parse: function (s) { return String(s); }, stringify: function (w) { return String(w); } },
+      Base64: { parse: function (s) { return g.atob(s); }, stringify: function (w) { return g.btoa(String(w)); } },
+      Hex: {
+        stringify: function (s) {
+          var str = String(s), out = '';
+          for (var i = 0; i < str.length; i++) out += ('0' + str.charCodeAt(i).toString(16)).slice(-2);
+          return out;
+        }
+      }
+    }
+  };
+  g.cheerio = cheerioShim;
+  g.CryptoJS = cryptoJsShim;
+  if (typeof g.Buffer === 'undefined') {
+    g.Buffer = {
+      from: function (input, enc) {
+        var e = String(enc || 'utf8').toLowerCase();
+        var raw = (e === 'base64') ? g.atob(String(input || '')) : String(input || '');
+        if (e === 'hex') {
+          var hs = raw.replace(/[^0-9a-fA-F]/g, '');
+          var out = '';
+          for (var i = 0; i + 1 < hs.length; i += 2) out += String.fromCharCode(parseInt(hs.slice(i, i + 2), 16));
+          raw = out;
+        }
+        return {
+          toString: function (targetEnc) {
+            var te = String(targetEnc || 'utf8').toLowerCase();
+            if (te === 'base64') return g.btoa(raw);
+            if (te === 'hex') return cryptoJsShim.enc.Hex.stringify(raw);
+            return raw;
+          }
+        };
+      }
+    };
+  }
+  g.require = function (mod) {
+    var m = String(mod || '').toLowerCase();
+    if (m === 'cheerio' || m === 'cheerio-without-node-native') return cheerioShim;
+    if (m === 'crypto-js') return cryptoJsShim;
+    throw new Error('Module blocked by Project Nox sandbox: ' + mod);
+  };
+})(globalThis);

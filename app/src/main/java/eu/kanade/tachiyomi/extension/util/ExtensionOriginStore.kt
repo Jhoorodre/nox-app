@@ -77,6 +77,23 @@ object ExtensionOriginStore {
     }
 
     /**
+     * Removes persisted origin entries for packages that are no longer installed
+     * (e.g. uninstalled via ADB while the app was closed).
+     */
+    fun pruneMissingPackages(context: Context, activePkgNames: Set<String>) {
+        val canonicalActive = activePkgNames.map { ExtensionInstaller.canonicalPackageKey(it) }.toSet()
+        val p = prefs(context)
+        val staleKeys = p.all.keys.filter { key ->
+            key.startsWith(KEY_PREFIX) && key.removePrefix(KEY_PREFIX) !in canonicalActive
+        }
+        if (staleKeys.isNotEmpty()) {
+            val editor = p.edit()
+            staleKeys.forEach(editor::remove)
+            editor.apply()
+        }
+    }
+
+    /**
      * Resolves an installed extension's true repository origin cleanly:
      * 1. Exact recorded install origin (provided any non-empty signature matches).
      * 2. Unambiguous signing-key match against configured stores (narrowed by available
@@ -89,18 +106,28 @@ object ExtensionOriginStore {
         recordedOrigin: RecordedOrigin?,
         configuredStores: List<ExtensionStore>,
         availableCandidatesForPkg: List<Extension.Available> = emptyList(),
+        isDebuggable: Boolean = false,
     ): ResolvedOrigin? {
+        // A debuggable build must never be attributed to an official repository catalog.
+        if (isDebuggable) {
+            return null
+        }
+
         val normalizedSigs = signatureHashes
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .toSet()
 
         if (recordedOrigin != null && recordedOrigin.storeIndexUrl.isNotBlank()) {
-            val sigMatches = recordedOrigin.signatureHash.isBlank() ||
-                normalizedSigs.isEmpty() ||
-                normalizedSigs.contains(recordedOrigin.signatureHash.trim().lowercase())
+            val configured = configuredStores.firstOrNull { it.indexUrl == recordedOrigin.storeIndexUrl }
+            val expectedSig = recordedOrigin.signatureHash.trim().lowercase()
+                .ifBlank { configured?.signingKey?.trim()?.lowercase().orEmpty() }
+            val sigMatches = if (expectedSig.isNotEmpty()) {
+                normalizedSigs.isNotEmpty() && normalizedSigs.contains(expectedSig)
+            } else {
+                true
+            }
             if (sigMatches) {
-                val configured = configuredStores.firstOrNull { it.indexUrl == recordedOrigin.storeIndexUrl }
                 val displayName = configured?.displayRepoName()
                     ?: recordedOrigin.storeName.takeIf { it.isNotBlank() }
                     ?: recordedOrigin.storeIndexUrl

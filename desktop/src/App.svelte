@@ -57,6 +57,9 @@
   import WorkDetail from './components/WorkDetail.svelte';
   import ProfileShowcaseView from './components/ProfileShowcaseView.svelte';
   import FeedView from './components/FeedView.svelte';
+  import AddonsStoreView from './components/AddonsStoreView.svelte';
+  import StreamingView from './components/StreamingView.svelte';
+  import CategoryVisibilityPopup from './components/CategoryVisibilityPopup.svelte';
   import AchievementUnlockBanner from './components/AchievementUnlockBanner.svelte';
   import { applyAccentColorsToDocument } from './lib/colorContrast';
   import VirtualGrid from './components/VirtualGrid.svelte';
@@ -86,7 +89,39 @@
   let moveHistoryToMore = $state(false);
   let hideFeedTab = $state(false);
   let showSavedSearches = $state(true);
+  let hideMangas = $state(false);
+  let hideAnimes = $state(false);
   let hideNovels = $state(false);
+  let hideStreaming = $state(false);
+  let categoryCustomizationPopupShown = $state(true);
+  let showCategoryPopup = $state(false);
+  let settingsLoadedForPopup = false;
+  let initialStreamingAddonId = $state('');
+
+  function visibleMediaOrder(): MediaTab[] {
+    const out: MediaTab[] = [];
+    if (!hideMangas) out.push('manga');
+    if (!hideAnimes) out.push('anime');
+    if (!hideNovels) out.push('novel');
+    if (!hideStreaming) out.push('streaming');
+    return out;
+  }
+
+  function ensureVisibleMediaTab() {
+    const vis = visibleMediaOrder();
+    if (vis.length > 0 && !vis.includes(mediaTab)) {
+      mediaTab = vis[0];
+    }
+    if (vis.length > 0 && updatesMediaFilter !== 'all' && !vis.includes(updatesMediaFilter)) {
+      updatesMediaFilter = 'all';
+    }
+  }
+
+  function maybeOpenCategoryPopup() {
+    if (settingsLoadedForPopup && !categoryCustomizationPopupShown && !showStorageOnboarding && !appLocked) {
+      showCategoryPopup = true;
+    }
+  }
   let showSyncHelp = $state(false);
   let showTrackerModal = $state(false);
   let settingsCategory = $state<SettingsCategory>('main');
@@ -281,6 +316,9 @@
   let srcSearch = $state('');
   let showExtMenu = $state(false);
   let showRepoModal = $state(false);
+  let showImportLocalModal = $state(false);
+  let importLocalPath = $state('');
+  let signatureConflictMsg = $state('');
   let showBatchModal = $state(false);
   let showLangFilterModal = $state(false);
   let newRepoUrl = $state('');
@@ -362,7 +400,7 @@
   let historySearch = $state('');
   let historyCtxItem = $state<HistoryEntry | null>(null);
   let historyScrollTop = 0;
-  let updatesMediaFilter = $state<'all' | 'manga' | 'anime' | 'novel'>('all');
+  let updatesMediaFilter = $state<'all' | MediaTab>('all');
 
   // R4 Library Duplicates & Source Migration state
   let showDuplicatesModal = $state(false);
@@ -902,6 +940,35 @@
     return map;
   });
 
+  const repoSigningKeyByUrl = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const cat of cachedCatalogs) {
+      if (cat.repoUrl) map.set(cat.repoUrl, (cat.signingKey || '').trim().toLowerCase());
+    }
+    return map;
+  });
+
+  function isExtInstalledCompatible(ext: RepoExtension, inst: InstalledExt | undefined): boolean {
+    if (!inst) return false;
+    if (inst.isDebuggable) return false;
+    const instSig = (inst.signatureSha256 || '').trim().toLowerCase();
+    const repoSig = (repoSigningKeyByUrl.get(ext.repoUrl) || '').trim().toLowerCase();
+    if (repoSig && instSig) return instSig === repoSig;
+    if (inst.installOrigin === 'manual_local') return false;
+    if (ext.repoUrl && inst.repoUrl) return inst.repoUrl === ext.repoUrl;
+    return false;
+  }
+
+  function installedOriginBadge(inst: InstalledExt | undefined): string {
+    if (!inst) return '';
+    if (inst.isDebuggable) return 'DEV';
+    if (inst.installOrigin === 'manual_local') return 'MANUAL';
+    const instSig = (inst.signatureSha256 || '').trim().toLowerCase();
+    const repoSig = (repoSigningKeyByUrl.get(inst.repoUrl) || '').trim().toLowerCase();
+    if (repoSig && instSig && instSig !== repoSig) return 'ASSINATURA DIFERENTE';
+    return '';
+  }
+
   const availableExtLangs = $derived.by(() => {
     const counts = new Map<string, number>();
     for (const e of allExtensionsForMedia) {
@@ -932,14 +999,39 @@
     });
   });
 
-  const installedExtensionsFiltered = $derived(
-    filteredExtensions.filter((e) => installedByPkg.has(e.pkgName))
-  );
+  const installedExtensionsFiltered = $derived.by(() => {
+    const q = extSearch.trim().toLowerCase();
+    const compatItems = filteredExtensions.filter((e) => isExtInstalledCompatible(e, installedByPkg.get(e.pkgName)));
+    const coveredPkgs = new Set(compatItems.map((e) => e.pkgName));
+    const localOrDivergent = installedForMedia
+      .filter((inst) => !coveredPkgs.has(inst.pkgName))
+      .filter((inst) => {
+        if ((!showNsfw || extContentRating === 'safe') && inst.isNsfw) return false;
+        if (q && !inst.name.toLowerCase().includes(q) && !inst.pkgName.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .map((inst): RepoExtension => ({
+        name: inst.name,
+        pkgName: inst.pkgName,
+        apkUrl: '',
+        iconUrl: inst.iconUrl || '',
+        versionName: inst.versionName,
+        versionCode: inst.versionCode,
+        lang: inst.sources?.[0]?.lang || 'all',
+        isNsfw: !!inst.isNsfw,
+        isPrivate: false,
+        repoUrl: inst.repoUrl,
+        repoName: inst.isDebuggable ? 'Build de desenvolvimento' : (inst.installOrigin === 'manual_local' ? 'Instalada manualmente' : 'Instalada'),
+        mediaType: inst.mediaType || mediaTab,
+        sources: inst.sources || [],
+      }));
+    return [...localOrDivergent, ...compatItems];
+  });
 
   const updatesExtensionsFiltered = $derived(
     filteredExtensions.filter((e) => {
       const inst = installedByPkg.get(e.pkgName);
-      if (!inst) return false;
+      if (!isExtInstalledCompatible(e, inst) || !inst) return false;
       if (e.versionName && inst.versionName && e.versionName.trim() === inst.versionName.trim()) return false;
       if (e.versionCode >= 100000 && inst.versionCode < 100000 && e.versionCode % 100000 === inst.versionCode) return false;
       return e.versionCode > inst.versionCode;
@@ -948,8 +1040,9 @@
 
   // FIXED CRITICAL BUG (Sec. 8): NEVER slice before grouping by language!
   // ALL eligible extensions are grouped with TRUE total counts and remain reachable via normal scrolling.
+  // Adendo 11: keep official catalog entry visible when only a debug/different-signature local build is installed!
   const availableExtensionsGrouped = $derived.by(() => {
-    const avail = filteredExtensions.filter((e) => !installedByPkg.has(e.pkgName));
+    const avail = filteredExtensions.filter((e) => !isExtInstalledCompatible(e, installedByPkg.get(e.pkgName)));
     const groups = new Map<string, RepoExtension[]>();
     for (const e of avail) {
       const k = canonicalizeLang(e.lang);
@@ -975,7 +1068,7 @@
   });
 
   const totalAvailableUninstalled = $derived(
-    filteredExtensions.filter((e) => !installedByPkg.has(e.pkgName)).length
+    filteredExtensions.filter((e) => !isExtInstalledCompatible(e, installedByPkg.get(e.pkgName))).length
   );
 
   // Batch install dynamic counts (not yet installed, matching current media & NSFW setting)
@@ -983,7 +1076,7 @@
     const counts = new Map<string, number>();
     for (const e of allExtensionsForMedia) {
       if (!showNsfw && e.isNsfw) continue;
-      if (installedByPkg.has(e.pkgName)) continue;
+      if (isExtInstalledCompatible(e, installedByPkg.get(e.pkgName))) continue;
       const code = canonicalizeLang(e.lang);
       counts.set(code, (counts.get(code) ?? 0) + 1);
     }
@@ -1368,8 +1461,20 @@
       if (typeof vShowSS === 'boolean') showSavedSearches = vShowSS;
       const vSaved = get('feed.savedSearches');
       if (Array.isArray(vSaved)) savedSearches = vSaved;
+      const vHideMangas = get('ui.hideMangas');
+      if (typeof vHideMangas === 'boolean') hideMangas = vHideMangas;
+      const vHideAnimes = get('ui.hideAnimes');
+      if (typeof vHideAnimes === 'boolean') hideAnimes = vHideAnimes;
       const vHideNovels = get('ui.hideNovels');
-      if (typeof vHideNovels === 'boolean') { hideNovels = vHideNovels; if (vHideNovels && mediaTab === 'novel') mediaTab = 'manga'; }
+      if (typeof vHideNovels === 'boolean') hideNovels = vHideNovels;
+      const vHideStreaming = get('ui.hideStreaming');
+      if (typeof vHideStreaming === 'boolean') hideStreaming = vHideStreaming;
+      if (hideMangas && hideAnimes && hideNovels && hideStreaming) hideMangas = false;
+      ensureVisibleMediaTab();
+      const vCatPopup = get('ui.categoryCustomizationPopupShown');
+      categoryCustomizationPopupShown = vCatPopup === true;
+      settingsLoadedForPopup = true;
+      maybeOpenCategoryPopup();
       const vDlOnly = get('ui.downloadedOnly');
       if (typeof vDlOnly === 'boolean') downloadedOnly = vDlOnly;
       const vIncog = get('ui.incognitoMode');
@@ -1743,6 +1848,8 @@
         onboardDir = st.config.baseDir || st.recommendedDefaultDir;
         onboardCbz = st.config.saveAsCbz;
         showStorageOnboarding = true;
+      } else {
+        maybeOpenCategoryPopup();
       }
       const idx = await invoke<IndexedDownloadDto[]>('storage_index_downloads');
       indexedDownloads = idx;
@@ -1760,6 +1867,7 @@
       storageStatus = st;
       showStorageOnboarding = false;
       notify('Pasta de armazenamento configurada com sucesso!');
+      maybeOpenCategoryPopup();
       await refreshStorage(false);
     } catch (e) {
       onboardErr = typeof e === 'string' ? e : 'Diretório inválido ou sem permissão de escrita.';
@@ -2325,8 +2433,35 @@
       notify(`${ext.name} instalada.`);
     } catch (e) {
       const msg = typeof e === 'string' ? e : 'Falha ao instalar extensão.';
-      extInstallTasks = extInstallTasks.map((d) => (d.id === taskId ? { ...d, status: 'error', error: msg } : d));
-      notify(msg, 'err');
+      if (msg.startsWith('SIGNATURE_CONFLICT::')) {
+        signatureConflictMsg = msg.replace('SIGNATURE_CONFLICT::', '');
+        extInstallTasks = extInstallTasks.filter((d) => d.id !== taskId);
+      } else {
+        extInstallTasks = extInstallTasks.map((d) => (d.id === taskId ? { ...d, status: 'error', error: msg } : d));
+        notify(msg, 'err');
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function importLocalExtFile() {
+    const path = importLocalPath.trim();
+    if (!path) return;
+    busy = true;
+    try {
+      await invoke<InstalledExt>('import_local_extension', { filePath: path, mediaType: mediaTab });
+      installed = await invoke<InstalledExt[]>('list_installed_extensions');
+      importLocalPath = '';
+      showImportLocalModal = false;
+      notify('Extensão local importada com sucesso.');
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : 'Falha ao importar extensão local.';
+      if (msg.startsWith('SIGNATURE_CONFLICT::')) {
+        signatureConflictMsg = msg.replace('SIGNATURE_CONFLICT::', '');
+      } else {
+        notify(msg, 'err');
+      }
     } finally {
       busy = false;
     }
@@ -2681,9 +2816,43 @@
     }
   }
 
+  function localChaptersForWork(title: string | undefined | null, contentType: string | undefined | null): any[] {
+    const clean = String(title || '').trim().toLowerCase();
+    if (!clean || indexedDownloads.length === 0) return [];
+    const targetMedia = String(contentType || mediaTab || 'manga').toLowerCase();
+    const out: any[] = [];
+    for (let i = 0; i < indexedDownloads.length; i++) {
+      const d = indexedDownloads[i];
+      if ((d.mediaType || 'manga').toLowerCase() !== targetMedia) continue;
+      if ((d.workTitle || '').trim().toLowerCase() !== clean) continue;
+      out.push({
+        url: d.path,
+        name: d.chapterName,
+        scanlator: d.sourceName || 'Local',
+        dateUpload: 0,
+        isLocal: true,
+        localPath: d.path,
+      });
+    }
+    out.sort((a, b) => titleCollator.compare(a.name, b.name));
+    return out;
+  }
+
   function openLibraryWork(item: LibraryItem) {
     pushNavHistory();
     const itemMedia = (item.contentType || mediaTab || 'manga') as MediaTab;
+    if ((item.url || '').startsWith('stremio://')) {
+      const rest = item.url.slice('stremio://'.length);
+      const addonId = rest.split('/')[0] || '';
+      initialStreamingAddonId = addonId;
+      mediaTab = itemMedia === 'streaming' && !hideStreaming ? 'streaming' : (!hideAnimes ? 'anime' : mediaTab);
+      activeTab = 'browse';
+      browseTab = 'sources';
+      activeSourceId = '';
+      selectedWork = null;
+      showWorkDetail = false;
+      return;
+    }
     const matchExt = installed.find(
       (ex) => (ex.mediaType || 'manga') === itemMedia && ex.sources.some((s) => String(s.id) === String(item.sourceId))
     );
@@ -2699,7 +2868,7 @@
       activeSourceName = resolveSourceName(item.sourceId, itemMedia);
       selectedWork = item;
       showWorkDetail = true;
-      workChapters = [];
+      workChapters = localChaptersForWork(item.title, itemMedia);
       chaptersError = null;
       detailsLoading = false;
     }
@@ -2781,11 +2950,12 @@
     selectedWork = sameWork ? { ...selectedWork, ...work } : work;
     showWorkDetail = true;
     workSynopsisExpanded = false;
+    const localPrefetch = localChaptersForWork(work.title, work.contentType || mediaTab);
     if (!forceRefresh || !sameWork) {
-      workChapters = [];
+      workChapters = localPrefetch;
     }
     chaptersError = null;
-    detailsLoading = true;
+    detailsLoading = workChapters.length === 0;
     busy = true;
     const pkgSnap = activeExtPkg;
     const sidSnap = activeSourceId;
@@ -2871,10 +3041,10 @@
           : (Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : null);
         if (nextChs) workChapters = nextChs;
       } else {
-        if (!forceRefresh || workChapters.length === 0) {
+        if (workChapters.length === 0) {
           chaptersError = toFriendlyError(chSettled.reason);
         } else {
-          notify('Falha ao atualizar; mantendo dados em cache.', 'err');
+          notify('Sem conexão com a fonte; exibindo capítulos locais disponíveis.', 'err');
         }
       }
     } catch (e) {
@@ -3531,15 +3701,24 @@
               <Icon name="layers" size={16} /> <span>Todos</span>
             </button>
           {/if}
-          <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : mediaTab === 'manga'} onclick={() => { mediaTab = 'manga'; if (activeTab === 'updates') updatesMediaFilter = 'manga'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
-            <Icon name="manga" size={16} /> <span>{t.manga}</span>
-          </button>
-          <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; if (activeTab === 'updates') updatesMediaFilter = 'anime'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
-            <Icon name="anime" size={16} /> <span>{t.anime}</span>
-          </button>
+          {#if !hideMangas}
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : mediaTab === 'manga'} onclick={() => { mediaTab = 'manga'; if (activeTab === 'updates') updatesMediaFilter = 'manga'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
+              <Icon name="manga" size={16} /> <span>{t.manga}</span>
+            </button>
+          {/if}
+          {#if !hideAnimes}
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : mediaTab === 'anime'} onclick={() => { mediaTab = 'anime'; if (activeTab === 'updates') updatesMediaFilter = 'anime'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
+              <Icon name="anime" size={16} /> <span>{t.anime}</span>
+            </button>
+          {/if}
           {#if !hideNovels}
             <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : mediaTab === 'novel'} onclick={() => { mediaTab = 'novel'; if (activeTab === 'updates') updatesMediaFilter = 'novel'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
               <Icon name="novel" size={16} /> <span>{t.novel}</span>
+            </button>
+          {/if}
+          {#if !hideStreaming}
+            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'streaming' : mediaTab === 'streaming'} onclick={() => { mediaTab = 'streaming'; if (activeTab === 'updates') updatesMediaFilter = 'streaming'; selectedWork = null; showWorkDetail = false; activeSourceId = ''; }}>
+              <Icon name="streaming" size={16} /> <span>{t.streaming || 'Streaming'}</span>
             </button>
           {/if}
         </div>
@@ -3557,6 +3736,9 @@
             <div class="dropdown-menu">
               <button class="dropdown-item" onclick={() => { showExtMenu = false; showRepoModal = true; }}>
                 <Icon name="plus" size={18} /> <span>{t.manageRepos}</span>
+              </button>
+              <button class="dropdown-item" onclick={() => { showExtMenu = false; showImportLocalModal = true; }}>
+                <Icon name="upload" size={18} /> <span>Importar local (.apk / .js)</span>
               </button>
               <button class="dropdown-item" onclick={() => {
                 showExtMenu = false;
@@ -3948,6 +4130,9 @@
             <button class="subtab" class:active={browseTab === 'extensions'} onclick={() => (browseTab = 'extensions')}>
               <Icon name="ext" size={16} /> <span>{t.extensions}</span>
             </button>
+            <button class="subtab" class:active={browseTab === 'addons'} onclick={() => (browseTab = 'addons')}>
+              <Icon name="addon" size={16} /> <span>{t.addons || 'Addons e Plugins'}</span>
+            </button>
             <button class="subtab" class:active={browseTab === 'migrate'} onclick={() => (browseTab = 'migrate')}>
               <Icon name="swap" size={16} /> <span>{t.migrate}</span>
             </button>
@@ -4100,7 +4285,55 @@
             {/if}
           {/if}
 
+        {:else if browseTab === 'sources' && mediaTab === 'streaming'}
+          <StreamingView
+            {externalRepos}
+            initialAddonId={initialStreamingAddonId}
+            onOpenAddonsStore={() => (browseTab = 'addons')}
+            onPlayStream={(url, title, opts) => {
+              playerOpenUrl = url;
+              playerOpenTitle = title;
+              playerVideoOptions = opts || [];
+              playerModalOpen = true;
+            }}
+            onAddToLibrary={async (item) => {
+              try {
+                await invoke('upsert_library_item', { item });
+                await refreshLibrary(true);
+                notify(`"${item.title}" adicionada em ${item.contentType === 'anime' ? 'Animes' : 'Streaming'}.`);
+              } catch (e) {
+                notify(typeof e === 'string' ? e : 'Erro ao salvar na biblioteca.', 'err');
+              }
+            }}
+            onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+          />
+
         {:else if browseTab === 'sources'}
+          {#if mediaTab === 'anime' && externalRepos.some((r) => r.enabled && r.format === 'Stremio')}
+            <div style="margin-bottom:14px">
+              <StreamingView
+                {externalRepos}
+                animeOnly={true}
+                onOpenAddonsStore={() => (browseTab = 'addons')}
+                onPlayStream={(url, title, opts) => {
+                  playerOpenUrl = url;
+                  playerOpenTitle = title;
+                  playerVideoOptions = opts || [];
+                  playerModalOpen = true;
+                }}
+                onAddToLibrary={async (item) => {
+                  try {
+                    await invoke('upsert_library_item', { item });
+                    await refreshLibrary(true);
+                    notify(`"${item.title}" adicionada em Animes.`);
+                  } catch (e) {
+                    notify(typeof e === 'string' ? e : 'Erro ao salvar na biblioteca.', 'err');
+                  }
+                }}
+                onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+              />
+            </div>
+          {/if}
           <div class="toolbar-row">
             <div class="search-box">
               <Icon name="search" size={18} />
@@ -4217,43 +4450,7 @@
             </div>
           {/if}
 
-          <!-- External audiovisual ecosystems (strictly inside Anime -> Extensions, clean & discreet!) -->
-          {#if mediaTab === 'anime' && externalRepos.length > 0}
-            <div class="section-heading"><span>Add-ons externos ({externalRepos.length})</span></div>
-            <div class="ext-grid" style="margin-bottom:14px">
-              {#each externalRepos as er}
-                <div class="surface-card" style="display:flex;align-items:center;gap:12px;padding:12px 14px">
-                  <div style="flex:1;min-width:0">
-                    <div style="font-weight:600;font-size:14px">{er.name}</div>
-                    <div style="font-size:12px;color:var(--text-dim)">{er.format} • {er.itemCount} itens</div>
-                  </div>
-                  {#if er.format === 'Stremio'}
-                    <button class="btn btn-tonal btn-sm" onclick={async () => {
-                      try {
-                        const items = await invoke<any[]>('stremio_catalog', { manifestUrl: er.url, contentType: 'series', catalogId: 'top', searchQuery: null });
-                        notify(`${er.name}: ${items.length} títulos carregados.`);
-                        if (items.length > 0) {
-                          const meta = await invoke<any>('stremio_meta', { manifestUrl: er.url, contentType: items[0].type || 'series', itemId: items[0].id });
-                          if (meta?.videos?.length) {
-                            const streams = await invoke<any[]>('stremio_streams', { manifestUrl: er.url, contentType: meta.type || 'series', videoId: meta.videos[0].id });
-                            const playable = streams.find((s: any) => s.url && !s.is_torrent_info_hash);
-                            if (playable) {
-                              playerOpenUrl = playable.url;
-                              playerOpenTitle = `${meta.name} — ${meta.videos[0].title}`;
-                            }
-                          }
-                        }
-                      } catch (e) { notify(typeof e === 'string' ? e : 'Erro consultando add-on Stremio.', 'err'); }
-                    }}>Explorar</button>
-                  {/if}
-                  <button class="btn btn-danger btn-sm" onclick={async () => {
-                    await invoke('remove_external_repo', { id: er.id });
-                    externalRepos = await invoke<ExternalRepo[]>('list_external_repos');
-                  }}>{t.remove}</button>
-                </div>
-              {/each}
-            </div>
-          {/if}
+          <!-- External audiovisual addons now live in the independent Explorar -> Addons e Plugins store (Adendo 12). -->
 
           {#if allExtensionsForMedia.length === 0 && installed.length === 0}
             <div class="empty-state">
@@ -4298,6 +4495,7 @@
                     {ext}
                     isInstalled={true}
                     installedIcon={sourceIconCache[ext.pkgName] || ''}
+                    originBadge={installedOriginBadge(installedByPkg.get(ext.pkgName))}
                     {busy}
                     installLabel={t.install}
                     updateLabel={t.update}
@@ -4427,6 +4625,22 @@
               {/if}
             </div>
           {/if}
+
+        {:else if browseTab === 'addons'}
+          <AddonsStoreView
+            {externalRepos}
+            onRefreshRepos={async () => {
+              externalRepos = await invoke<ExternalRepo[]>('list_external_repos').catch(() => externalRepos);
+            }}
+            onExploreAddon={(repo) => {
+              initialStreamingAddonId = repo.id;
+              if (!hideStreaming) {
+                mediaTab = 'streaming';
+              }
+              browseTab = 'sources';
+            }}
+            onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+          />
 
         {:else if browseTab === 'feed'}
           <FeedView
@@ -5005,8 +5219,34 @@
               onHideFeedChange={(v) => { hideFeedTab = v; if (v && browseTab === 'feed') browseTab = 'sources'; saveSetting('ui.hideFeedTab', v); }}
               {showSavedSearches}
               onShowSavedSearchesChange={(v) => { showSavedSearches = v; saveSetting('feed.showSavedSearches', v); }}
+              {hideMangas}
+              onHideMangasChange={(v) => {
+                if (v && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1) return;
+                hideMangas = v;
+                ensureVisibleMediaTab();
+                saveSetting('ui.hideMangas', v);
+              }}
+              {hideAnimes}
+              onHideAnimesChange={(v) => {
+                if (v && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1) return;
+                hideAnimes = v;
+                ensureVisibleMediaTab();
+                saveSetting('ui.hideAnimes', v);
+              }}
               {hideNovels}
-              onHideNovelsChange={(v) => { hideNovels = v; if (v && mediaTab === 'novel') mediaTab = 'manga'; saveSetting('ui.hideNovels', v); }}
+              onHideNovelsChange={(v) => {
+                if (v && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1) return;
+                hideNovels = v;
+                ensureVisibleMediaTab();
+                saveSetting('ui.hideNovels', v);
+              }}
+              {hideStreaming}
+              onHideStreamingChange={(v) => {
+                if (v && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1) return;
+                hideStreaming = v;
+                ensureVisibleMediaTab();
+                saveSetting('ui.hideStreaming', v);
+              }}
               {skipDuplicates}
               onSkipDuplicatesChange={(v) => { skipDuplicates = v; saveSetting('lib.skipDuplicates', v); }}
               {showNsfw}
@@ -5354,6 +5594,49 @@
     />
   {/if}
 
+  <!-- Modal: Import Local Extension (.apk / .js) -->
+  {#if showImportLocalModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>Importar extensão local</h2>
+          <button class="icon-btn" onclick={() => (showImportLocalModal = false)}><Icon name="close" /></button>
+        </div>
+        <p style="margin:0;color:var(--text-dim);font-size:13px">
+          Informe o caminho completo de um arquivo <code>.apk</code> (Mangá/Anime) ou <code>.js</code> (Light Novel).
+          Versões de desenvolvimento permanecem separadas do catálogo oficial.
+        </p>
+        <div style="display:flex;gap:8px">
+          <input
+            class="nox-input"
+            placeholder="/caminho/para/extensao.apk ou plugin.js"
+            bind:value={importLocalPath}
+            onkeydown={(e) => e.key === 'Enter' && importLocalExtFile()}
+          />
+          <button class="btn btn-primary" onclick={importLocalExtFile} disabled={busy || !importLocalPath.trim()}>
+            Importar
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Modal: Signature Conflict (Adendo 11) -->
+  {#if signatureConflictMsg}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>Conflito de assinatura</h2>
+          <button class="icon-btn" onclick={() => (signatureConflictMsg = '')}><Icon name="close" /></button>
+        </div>
+        <p style="margin:0;line-height:1.5;font-size:14px">{signatureConflictMsg}</p>
+        <div style="display:flex;justify-content:flex-end;margin-top:8px">
+          <button class="btn btn-primary" onclick={() => (signatureConflictMsg = '')}>Entendi</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
   <!-- Modal: Manage Repositories -->
   {#if showRepoModal}
     <div class="modal-backdrop" role="dialog" aria-modal="true">
@@ -5578,6 +5861,26 @@
         </div>
       </div>
     </div>
+  {/if}
+
+  {#if showCategoryPopup && !showStorageOnboarding && !appLocked}
+    <CategoryVisibilityPopup
+      onMarkShown={() => {
+        if (!categoryCustomizationPopupShown) {
+          categoryCustomizationPopupShown = true;
+          saveSetting('ui.categoryCustomizationPopupShown', true);
+        }
+      }}
+      onCustomize={() => {
+        showCategoryPopup = false;
+        activeTab = 'more';
+        openMoreSection('settings');
+        settingsCategory = 'appearance';
+      }}
+      onDismiss={() => {
+        showCategoryPopup = false;
+      }}
+    />
   {/if}
 
   {#if showSyncHelp}

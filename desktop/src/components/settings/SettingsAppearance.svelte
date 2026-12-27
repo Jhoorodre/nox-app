@@ -35,8 +35,14 @@
     onHideFeedChange: (v: boolean) => void;
     showSavedSearches: boolean;
     onShowSavedSearchesChange: (v: boolean) => void;
+    hideMangas: boolean;
+    onHideMangasChange: (v: boolean) => void;
+    hideAnimes: boolean;
+    onHideAnimesChange: (v: boolean) => void;
     hideNovels: boolean;
     onHideNovelsChange: (v: boolean) => void;
+    hideStreaming: boolean;
+    onHideStreamingChange: (v: boolean) => void;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   }
 
@@ -60,8 +66,14 @@
     onHideFeedChange,
     showSavedSearches,
     onShowSavedSearchesChange,
+    hideMangas,
+    onHideMangasChange,
+    hideAnimes,
+    onHideAnimesChange,
     hideNovels,
     onHideNovelsChange,
+    hideStreaming,
+    onHideStreamingChange,
     onNotify,
   }: Props = $props();
 
@@ -986,8 +998,23 @@
         {/each}
       </div>
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar barra automaticamente ao rolar</span></div><button class="nox-switch" class:on={navAutoHide} onclick={() => onNavAutoHideChange(!navAutoHide)}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar Light Novels</span><span class="pref-sub">Esconde a aba Light Novel dos seletores principais</span></div><button class="nox-switch" class:on={hideNovels} onclick={() => onHideNovelsChange(!hideNovels)}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar barra automaticamente ao rolar</span></div><button type="button" aria-label="Ocultar barra automaticamente ao rolar" class="nox-switch" class:on={navAutoHide} onclick={() => onNavAutoHideChange(!navAutoHide)}></button></div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Ocultar mangás</span><span class="pref-sub">{!hideMangas && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Mangás dos seletores principais sem apagar seus dados'}</span></div>
+      <button type="button" aria-label="Ocultar mangás" class="nox-switch" class:on={hideMangas} disabled={!hideMangas && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideMangasChange(!hideMangas)}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Ocultar animes</span><span class="pref-sub">{!hideAnimes && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Animes dos seletores principais sem apagar seus dados'}</span></div>
+      <button type="button" aria-label="Ocultar animes" class="nox-switch" class:on={hideAnimes} disabled={!hideAnimes && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideAnimesChange(!hideAnimes)}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Ocultar light novels</span><span class="pref-sub">{!hideNovels && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Light Novels dos seletores principais sem apagar seus dados'}</span></div>
+      <button type="button" aria-label="Ocultar light novels" class="nox-switch" class:on={hideNovels} disabled={!hideNovels && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideNovelsChange(!hideNovels)}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Ocultar streaming</span><span class="pref-sub">{!hideStreaming && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Streaming sem apagar dados; animes de addons seguem em Animes'}</span></div>
+      <button type="button" aria-label="Ocultar streaming" class="nox-switch" class:on={hideStreaming} disabled={!hideStreaming && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideStreamingChange(!hideStreaming)}></button>
+    </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar aba Feed</span><span class="pref-sub">Remove a aba Feed da tela Explorar</span></div><button class="nox-switch" class:on={hideFeedTab} onclick={() => onHideFeedChange(!hideFeedTab)}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir pesquisas anteriores no Feed</span><span class="pref-sub">Mantém os dados salvos mesmo quando desativado</span></div><button class="nox-switch" class:on={showSavedSearches} onclick={() => onShowSavedSearchesChange(!showSavedSearches)}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mover Histórico para Mais</span></div><button class="nox-switch" class:on={moveHistoryToMore} onclick={() => onMoveHistoryChange(!moveHistoryToMore)}></button></div>

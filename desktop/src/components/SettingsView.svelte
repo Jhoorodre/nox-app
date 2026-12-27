@@ -22,6 +22,7 @@
   import SettingsPlayer from './settings/SettingsPlayer.svelte';
   import SettingsDownloads from './settings/SettingsDownloads.svelte';
   import SettingsTelegram from './settings/SettingsTelegram.svelte';
+  import SettingsDebrid from './settings/SettingsDebrid.svelte';
   import SettingsDiscord from './settings/SettingsDiscord.svelte';
   import SettingsTracking from './settings/SettingsTracking.svelte';
   import SettingsSecurity from './settings/SettingsSecurity.svelte';
@@ -56,8 +57,14 @@
     onHideFeedChange: (v: boolean) => void;
     showSavedSearches: boolean;
     onShowSavedSearchesChange: (v: boolean) => void;
+    hideMangas: boolean;
+    onHideMangasChange: (v: boolean) => void;
+    hideAnimes: boolean;
+    onHideAnimesChange: (v: boolean) => void;
     hideNovels: boolean;
     onHideNovelsChange: (v: boolean) => void;
+    hideStreaming: boolean;
+    onHideStreamingChange: (v: boolean) => void;
     // Library / Browse / Extensions
     skipDuplicates: boolean;
     onSkipDuplicatesChange: (v: boolean) => void;
@@ -115,8 +122,14 @@
     onHideFeedChange,
     showSavedSearches,
     onShowSavedSearchesChange,
+    hideMangas,
+    onHideMangasChange,
+    hideAnimes,
+    onHideAnimesChange,
     hideNovels,
     onHideNovelsChange,
+    hideStreaming,
+    onHideStreamingChange,
     skipDuplicates,
     onSkipDuplicatesChange,
     showNsfw,
@@ -272,6 +285,7 @@
     { id: 'translation', group: 'services', icon: 'translate', title: 'Traduções e OCR', subtitle: 'OCR local, provedores IA, glossário e detecção de idioma' },
     { id: 'tracking', group: 'services', icon: 'sync', title: 'Rastreamento', subtitle: 'AniList, MyAnimeList, Kitsu e mais 12 serviços' },
     { id: 'discord', group: 'services', icon: 'shield', title: 'Discord', subtitle: 'Rich Presence e escudo de privacidade +18' },
+    { id: 'debrid', group: 'services', icon: 'cloud', title: 'Serviços Debrid', subtitle: 'TorBox, Real-Debrid, AllDebrid, Premiumize e Debrid-Link (opcional)' },
     { id: 'data', group: 'system', icon: 'storage', title: 'Dados e armazenamento', subtitle: 'Pastas, cache, migração e backups' },
     { id: 'sync', group: 'system', icon: 'sync', title: 'Sincronização', subtitle: 'Sincronize biblioteca, histórico e progresso na rede local' },
     { id: 'security', group: 'system', icon: 'lock', title: 'Segurança e privacidade', subtitle: 'Cofre local, modo anônimo e isolamento' },
@@ -360,7 +374,10 @@
         {moveHistoryToMore} {onMoveHistoryChange}
         {hideFeedTab} {onHideFeedChange}
         {showSavedSearches} {onShowSavedSearchesChange}
+        {hideMangas} {onHideMangasChange}
+        {hideAnimes} {onHideAnimesChange}
         {hideNovels} {onHideNovelsChange}
+        {hideStreaming} {onHideStreamingChange}
         {onNotify}
       />
 
@@ -395,6 +412,9 @@
 
     {:else if category === 'discord'}
       <SettingsDiscord {t} {discordShieldNsfw} {onDiscordShieldChange} {onNotify} />
+
+    {:else if category === 'debrid'}
+      <SettingsDebrid {onNotify} />
 
     {:else if category === 'browse'}
       <SettingsBrowse

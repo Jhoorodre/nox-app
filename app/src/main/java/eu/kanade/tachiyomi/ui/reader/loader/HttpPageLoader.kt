@@ -62,9 +62,19 @@ internal class HttpPageLoader(
             }
             try {
                 source.getPageList(chapter.chapter)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LinkageError) {
+                throw eu.kanade.tachiyomi.network.ExtensionCompatibilityException(source.name, e)
             } catch (npe: NullPointerException) {
                 val recovered = tryRecoverChapterWithMemo() ?: throw npe
-                source.getPageList(recovered)
+                try {
+                    source.getPageList(recovered)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: LinkageError) {
+                    throw eu.kanade.tachiyomi.network.ExtensionCompatibilityException(source.name, e)
+                }
             }
         }
         return pages.mapIndexed { index, page ->

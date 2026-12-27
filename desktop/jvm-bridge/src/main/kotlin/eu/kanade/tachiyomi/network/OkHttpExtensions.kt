@@ -92,8 +92,35 @@ suspend fun Call.awaitSuccess(): Response {
     return response
 }
 
-fun OkHttpClient.newCachelessCallWithProgress(request: Request, listener: ProgressListener): Call {
-    return newCall(request)
+@JvmOverloads
+fun OkHttpClient.newCachelessCallWithProgress(
+    request: Request,
+    listener: ProgressListener,
+    existingSize: Long = 0L,
+): Call {
+    val progressClient = newBuilder()
+        .cache(null)
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+                .newBuilder()
+                .apply {
+                    if (existingSize > 0 && chain.request().header("Range") == null) {
+                        header("Range", "bytes=$existingSize-")
+                    }
+                }
+                .build()
+            chain.proceed(req)
+        }
+        .build()
+    return progressClient.newCall(request)
+}
+
+fun <T> decodeFromJsonResponse(
+    json: Json,
+    deserializer: DeserializationStrategy<T>,
+    response: Response,
+): T = response.body.source().use {
+    json.decodeFromBufferedSource(deserializer, it)
 }
 
 inline fun <reified T> Response.parseAs(json: Json = Json { ignoreUnknownKeys = true }): T = use {

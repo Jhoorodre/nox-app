@@ -38,6 +38,8 @@ sealed class Extension {
         val storeIndexUrl: String? = null,
         val updateStoreName: String? = null,
         val updateStoreIndexUrl: String? = null,
+        val isDebuggable: Boolean = false,
+        val hasSignatureMismatch: Boolean = false,
     ) : Extension() {
         val resolvedStoreName: String?
             get() = storeName?.takeIf { it.isNotBlank() } ?: store?.displayRepoName()
@@ -93,5 +95,6 @@ sealed class Extension {
         override val isAnime: Boolean = false,
         val storeName: String? = null,
         val storeIndexUrl: String? = null,
+        val isDebuggable: Boolean = false,
     ) : Extension()
 }

@@ -135,6 +135,10 @@ fn map_incoming_pref_key(key: &str) -> String {
         "profile_effects" => "ui.profileEffects".to_string(),
         "pref_custom_accent_hex" => "ui.accentPrimaryHex".to_string(),
         "pref_custom_secondary_accent_hex" => "ui.accentSecondaryHex".to_string(),
+        "pref_hide_mangas" => "ui.hideMangas".to_string(),
+        "pref_hide_animes" => "ui.hideAnimes".to_string(),
+        "pref_hide_novels" => "ui.hideNovels".to_string(),
+        "pref_hide_streaming" => "ui.hideStreaming".to_string(),
         "auto_translate_after_download" => "tr.autoTranslateAfterDownload".to_string(),
         "nox_live_translate_online" => "tr.liveTranslateOnline".to_string(),
         "auto_translate_novels" => "tr.autoTranslateNovels".to_string(),
@@ -817,7 +821,17 @@ pub fn export_app_db_delta_with_store(
                 }
             }
             if selection.preferences {
-                let safe = sanitize_shared_prefs(&entries);
+                let mut safe = sanitize_shared_prefs(&entries);
+                for (desk_k, and_k) in [
+                    ("ui.hideMangas", "pref_hide_mangas"),
+                    ("ui.hideAnimes", "pref_hide_animes"),
+                    ("ui.hideNovels", "pref_hide_novels"),
+                    ("ui.hideStreaming", "pref_hide_streaming"),
+                ] {
+                    if let Some(val) = safe.get(desk_k).cloned() {
+                        safe.entry(and_k.to_string()).or_insert(val);
+                    }
+                }
                 delta.prefs = Some(SharedPreferencesPatch {
                     entries: safe,
                     revision: Some(mk_rev(0)),
@@ -1316,6 +1330,21 @@ pub fn apply_delta_to_app_db_with_context(
                         applied += 1;
                     }
                 }
+            }
+            // Adendo 12 Sec. 4: never leave all 4 primary categories hidden after sync.
+            let is_hidden = |k: &str| {
+                db.get_setting(k)
+                    .ok()
+                    .flatten()
+                    .and_then(|s| serde_json::from_str::<bool>(&s).ok())
+                    .unwrap_or(false)
+            };
+            if is_hidden("ui.hideMangas")
+                && is_hidden("ui.hideAnimes")
+                && is_hidden("ui.hideNovels")
+                && is_hidden("ui.hideStreaming")
+            {
+                let _ = db.set_setting("ui.hideMangas", "false");
             }
         }
     }

@@ -314,6 +314,118 @@ class TranslationManager(
         translator.clearSkippedState(chapterId)
     }
 
+    data class ChapterTranslationSnapshot(
+        val state: Translation.State,
+        val progress: TranslationProgress,
+    )
+
+    /**
+     * Batch translation status + progress lookup for all chapters of one manga.
+     * Performs at most ONE directory listing on the manga's translation folder instead of
+     * 2 * N SAF `findFile()` Binder IPC calls when opening works with 100-1000+ chapters.
+     */
+    fun getChapterTranslationSnapshots(
+        mangaTitle: String,
+        sourceId: Long,
+        chapters: List<tachiyomi.domain.chapter.model.Chapter>,
+        includeDiskScan: Boolean = true,
+    ): Map<Long, ChapterTranslationSnapshot> {
+        val source = sourceManager.get(sourceId)
+        if (source == null || source is AnimeSource || source is INovelSource || chapters.isEmpty()) {
+            return emptyMap()
+        }
+        val queuedById = queueState.value.associateBy { it.chapter.id }
+        val persistedById = translator.getPersistedJobsByChapterId()
+        val translatedFiles = if (includeDiskScan) {
+            provider.listTranslatedFileNames(mangaTitle, source)
+        } else {
+            emptySet()
+        }
+        val targetLangCode = eu.kanade.translation.language.ChapterLanguageDetector.normalizeCode(
+            translationPreferences.translateToLanguage().get(),
+        )
+        val langCache = eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context)
+        val out = HashMap<Long, ChapterTranslationSnapshot>(chapters.size)
+        for (ch in chapters) {
+            val live = queuedById[ch.id]
+            if (live != null) {
+                out[ch.id] = ChapterTranslationSnapshot(live.status, live.progress)
+                continue
+            }
+            val persisted = persistedById[ch.id]
+            val isTranslated = translatedFiles.isNotEmpty() &&
+                provider.getTranslationFileName(ch.name, ch.scanlator) in translatedFiles
+            if (isTranslated) {
+                val pages = persisted?.totalPages?.takeIf { it > 0 } ?: 0
+                out[ch.id] = ChapterTranslationSnapshot(
+                    state = Translation.State.TRANSLATED,
+                    progress = TranslationProgress(
+                        stage = TranslationStage.COMPLETED,
+                        completedPages = pages,
+                        totalPages = pages,
+                        progressPercent = 100,
+                    ),
+                )
+                continue
+            }
+            if (persisted != null &&
+                persisted.state != PersistedTranslationState.CANCELLED &&
+                persisted.state != PersistedTranslationState.COMPLETED
+            ) {
+                val st = when (persisted.state) {
+                    PersistedTranslationState.PENDING,
+                    PersistedTranslationState.EXTRACTING_OCR,
+                    PersistedTranslationState.TRANSLATING,
+                    PersistedTranslationState.RENDERING,
+                    PersistedTranslationState.FINALIZING,
+                    PersistedTranslationState.WAITING_NETWORK,
+                    PersistedTranslationState.WAITING_TRANSLATOR,
+                    PersistedTranslationState.PAUSED,
+                    -> Translation.State.QUEUE
+                    PersistedTranslationState.FAILED -> Translation.State.ERROR
+                    PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> Translation.State.SKIPPED_SAME_LANGUAGE
+                    PersistedTranslationState.COMPLETED,
+                    PersistedTranslationState.CANCELLED,
+                    -> Translation.State.NOT_TRANSLATED
+                }
+                val stage = when (persisted.state) {
+                    PersistedTranslationState.PENDING -> TranslationStage.QUEUED
+                    PersistedTranslationState.EXTRACTING_OCR -> TranslationStage.RECOGNIZING_TEXT
+                    PersistedTranslationState.TRANSLATING -> TranslationStage.TRANSLATING
+                    PersistedTranslationState.RENDERING -> TranslationStage.APPLYING_TRANSLATION
+                    PersistedTranslationState.FINALIZING -> TranslationStage.FINALIZING
+                    PersistedTranslationState.WAITING_NETWORK -> TranslationStage.WAITING_NETWORK
+                    PersistedTranslationState.WAITING_TRANSLATOR -> TranslationStage.WAITING_TRANSLATOR
+                    PersistedTranslationState.PAUSED -> TranslationStage.PAUSED
+                    PersistedTranslationState.FAILED -> TranslationStage.FAILED
+                    PersistedTranslationState.COMPLETED -> TranslationStage.COMPLETED
+                    PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> TranslationStage.SKIPPED_SAME_LANGUAGE
+                    PersistedTranslationState.CANCELLED -> TranslationStage.IDLE
+                }
+                val completed = persisted.completedStagePages.takeIf { it > 0 } ?: persisted.completedPages.size
+                out[ch.id] = ChapterTranslationSnapshot(
+                    state = st,
+                    progress = TranslationProgress(
+                        stage = stage,
+                        completedPages = completed.coerceIn(0, persisted.totalPages.coerceAtLeast(completed)),
+                        totalPages = persisted.totalPages,
+                        progressPercent = persisted.progressPercent,
+                        resumeAtMs = persisted.resumeAtMs,
+                        detailMessage = persisted.errorMessage,
+                    ),
+                )
+                continue
+            }
+            if (langCache.isSkippedSameLanguage(ch.id, targetLangCode)) {
+                out[ch.id] = ChapterTranslationSnapshot(
+                    state = Translation.State.SKIPPED_SAME_LANGUAGE,
+                    progress = TranslationProgress(stage = TranslationStage.SKIPPED_SAME_LANGUAGE),
+                )
+            }
+        }
+        return out
+    }
+
     fun getChapterTranslationStatus(
         chapterId: Long,
         chapterName: String,

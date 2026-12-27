@@ -15,9 +15,10 @@ data class Category(
         ALL(0L),
         MANGA(0x01000000L),
         ANIME(0x02000000L),
-        NOVEL(0x04000000L);
+        NOVEL(0x04000000L),
+        STREAMING(0x08000000L);
 
-        override val mask: Long = 0x07000000L
+        override val mask: Long = 0x0F000000L
     }
 
     val mediaType: MediaType

@@ -291,6 +291,8 @@ class ChapterTranslator(
 
     fun getPersistedJobOrNull(chapterId: Long): PersistedTranslationJob? = queueStore.findJob(chapterId)
 
+    fun getPersistedJobsByChapterId(): Map<Long, PersistedTranslationJob> = queueStore.snapshotByChapterId()
+
     fun start(): Boolean {
         if (isRunning || queueState.value.isEmpty()) return false
         val now = System.currentTimeMillis()

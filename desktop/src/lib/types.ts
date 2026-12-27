@@ -3,8 +3,8 @@ export type LocaleCode =
   | 'ja' | 'ko' | 'pl' | 'ru' | 'tr' | 'uk' | 'vi' | 'zh-CN' | 'zh-TW';
 
 export type NavTab = 'library' | 'updates' | 'history' | 'browse' | 'more';
-export type BrowseSubTab = 'sources' | 'extensions' | 'migrate' | 'feed';
-export type MediaTab = 'manga' | 'anime' | 'novel';
+export type BrowseSubTab = 'sources' | 'extensions' | 'addons' | 'migrate' | 'feed';
+export type MediaTab = 'manga' | 'anime' | 'novel' | 'streaming';
 export type ContentType = MediaTab;
 export type LayoutStyle = 'Nox' | 'Yōkai' | 'Tadami' | 'Komikku' | 'Mihon';
 export type ThemeMode = 'amoled' | 'obsidian' | 'light';
@@ -24,6 +24,7 @@ export type SettingsCategory =
   | 'translation'
   | 'tracking'
   | 'discord'
+  | 'debrid'
   | 'browse'
   | 'data'
   | 'security'
@@ -112,6 +113,9 @@ export interface InstalledExt {
   iconPath?: string;
   mediaType?: ContentType;
   isNsfw?: boolean;
+  signatureSha256?: string;
+  isDebuggable?: boolean;
+  installOrigin?: string;
   sources: RepoSource[];
   installedAt: string;
 }
