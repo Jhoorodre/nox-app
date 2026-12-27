@@ -98,7 +98,7 @@ class NuvioJsRuntime(
             qjs.set(HOST_BRIDGE_NAME, SandboxHostBridge::class.java, bridge)
             qjs.evaluate(
                 """
-                globalThis.fetchText = function(url, headersJson) {
+                globalThis.__noxHostFetchText = function(url, headersJson) {
                     return $HOST_BRIDGE_NAME.fetchText(String(url), headersJson ? String(headersJson) : '{}');
                 };
                 """.trimIndent(),
@@ -123,6 +123,47 @@ class NuvioJsRuntime(
             val qjs = handle ?: throw IllegalStateException("QuickJS handle unavailable for '$pluginId'")
             qjs.evaluate(script, fileName)
         }
+    }
+
+    /**
+     * Evaluates a sync or Promise-returning JS expression (e.g. `getStreams(...)`),
+     * drains QuickJS pending microtasks/jobs (matching `NovelJsRuntime`), and returns
+     * the JSON-encoded result string.
+     */
+    fun evaluateAsync(callExpr: String, timeoutMs: Long = defaultTimeoutMs): String {
+        check(!closed) { "NuvioJsRuntime for '$pluginId' is closed" }
+        return runOnSandboxThread(timeoutMs) {
+            val qjs = handle ?: throw IllegalStateException("QuickJS handle unavailable for '$pluginId'")
+            qjs.evaluate(buildAsyncWrapperScript(callExpr), "nuvio-async-eval.js")
+            drainNativePendingJobs(qjs)
+            val done = (qjs.evaluate("Boolean(globalThis.__nox_done)", "nuvio-async-done.js") as? Boolean) ?: false
+            if (!done) {
+                throw IllegalStateException("Nuvio JS Promise did not settle within sandbox job queue")
+            }
+            val ok = (qjs.evaluate("Boolean(globalThis.__nox_ok)", "nuvio-async-ok.js") as? Boolean) ?: false
+            if (!ok) {
+                val err = qjs.evaluate("String(globalThis.__nox_err || 'unknown JS rejection')", "nuvio-async-err.js")?.toString()
+                    ?: "unknown JS rejection"
+                throw IllegalStateException("Nuvio JS rejected: $err")
+            }
+            qjs.evaluate("String(globalThis.__nox_val || 'null')", "nuvio-async-val.js")?.toString() ?: "null"
+        }
+    }
+
+    private fun drainNativePendingJobs(qjs: QuickJs): Int {
+        val method = executePendingJobMethod ?: return 0
+        var count = 0
+        while (count < 10_000) {
+            val res = runCatching { method.invoke(qjs) }.getOrNull() ?: break
+            val ran = when (res) {
+                is Boolean -> res
+                is Number -> res.toInt() > 0
+                else -> false
+            }
+            if (!ran) break
+            count++
+        }
+        return count
     }
 
     @Synchronized
@@ -163,6 +204,46 @@ class NuvioJsRuntime(
         private const val HOST_BRIDGE_NAME = "__noxNuvioHost"
         private const val MAX_FETCH_BYTES = 4 * 1024 * 1024
         const val DEFAULT_TIMEOUT_MS = 15_000L
+
+        private val executePendingJobMethod = runCatching {
+            QuickJs::class.java.methods.firstOrNull {
+                (it.name == "executePendingJob" || it.name == "executePendingJobs") && it.parameterCount == 0
+            }
+        }.getOrNull()
+
+        internal fun buildAsyncWrapperScript(callExpr: String): String =
+            """
+            (function() {
+              globalThis.__nox_done = false;
+              globalThis.__nox_ok = false;
+              globalThis.__nox_val = 'null';
+              globalThis.__nox_err = '';
+              try {
+                var __r = ($callExpr);
+                if (__r && typeof __r.then === 'function') {
+                  __r.then(
+                    function(v) {
+                      globalThis.__nox_val = JSON.stringify(v === undefined ? null : v);
+                      globalThis.__nox_ok = true;
+                      globalThis.__nox_done = true;
+                    },
+                    function(e) {
+                      globalThis.__nox_err = String(e && e.stack ? e.stack : e);
+                      globalThis.__nox_done = true;
+                    }
+                  );
+                } else {
+                  globalThis.__nox_val = JSON.stringify(__r === undefined ? null : __r);
+                  globalThis.__nox_ok = true;
+                  globalThis.__nox_done = true;
+                }
+              } catch (e) {
+                globalThis.__nox_err = String(e && e.stack ? e.stack : e);
+                globalThis.__nox_done = true;
+              }
+            })()
+            """.trimIndent()
+
         private val ALLOWED_HEADERS = setOf("accept", "accept-language", "referer", "origin", "user-agent", "x-requested-with")
         private val MINIMAL_POLYFILL_FALLBACK = """
             if (typeof globalThis.module === 'undefined') { globalThis.module = { exports: {} }; }

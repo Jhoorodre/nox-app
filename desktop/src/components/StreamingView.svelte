@@ -165,14 +165,14 @@
       if (configured && s.info_hash) {
         try {
           const magnet = `magnet:?xt=urn:btih:${s.info_hash}`;
-          const resolved = await invoke<string>('debrid_resolve_magnet', {
+          const resolved = await invoke<{ url?: string; filename?: string }>('debrid_resolve_magnet', {
             providerId: configured.id,
             magnet,
             season: selectedVideo?.season ?? null,
             episode: selectedVideo?.episode ?? null,
           });
-          if (resolved) {
-            onPlayStream(resolved, title, [], []);
+          if (resolved?.url) {
+            onPlayStream(resolved.url, title, [], []);
             return;
           }
         } catch (e) {
@@ -402,5 +402,6 @@
     max-width: 1120px;
     margin: 0 auto;
     width: 100%;
+    padding-bottom: 120px;
   }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
   import type { ExternalRepo } from '../lib/types';
 
@@ -32,6 +33,10 @@
     invoke<{ p2pEnabled?: boolean; enabled?: boolean; privacyAcknowledged?: boolean }>('torrent_get_policy')
       .then((p) => (torrentPolicy = p))
       .catch(() => {});
+  });
+
+  onMount(() => {
+    void onRefreshRepos().catch(() => {});
   });
 
   async function addAddon() {
@@ -259,5 +264,11 @@
     max-width: 1120px;
     margin: 0 auto;
     width: 100%;
+    padding-bottom: 120px;
+  }
+  .addons-store button:disabled {
+    opacity: 0.72;
+    color: var(--text-muted, #cbd5e1);
+    border-color: rgba(255, 255, 255, 0.16);
   }
 </style>

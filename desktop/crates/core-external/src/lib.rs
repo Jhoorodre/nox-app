@@ -815,22 +815,76 @@ pub fn execute_nuvio_js_sandboxed(source: &str, call_expr: &str) -> Result<serde
     validate_nuvio_js_source(source)?;
     use boa_engine::{Context, NativeFunction, Source};
     let mut ctx = Context::default();
-    ctx.runtime_limits_mut().set_loop_iteration_limit(200_000);
+    ctx.runtime_limits_mut().set_loop_iteration_limit(2_000_000);
     ctx.runtime_limits_mut().set_recursion_limit(256);
     ctx.register_global_builtin_callable(
-        boa_engine::js_string!("fetchText"),
+        boa_engine::js_string!("__noxHostFetchText"),
         2,
         NativeFunction::from_fn_ptr(boa_fetch_text),
     )
-    .map_err(|e| ExternalError::Policy(format!("JS register fetchText error: {e}")))?;
+    .map_err(|e| ExternalError::Policy(format!("JS register __noxHostFetchText error: {e}")))?;
     ctx.eval(Source::from_bytes(NUVIO_POLYFILL_JS.as_bytes()))
         .map_err(|e| ExternalError::Policy(format!("JS polyfill error: {e}")))?;
     ctx.eval(Source::from_bytes(source.as_bytes()))
         .map_err(|e| ExternalError::Policy(format!("JS eval error: {e}")))?;
-    let wrapped = format!("JSON.stringify({call_expr})");
-    let res = ctx
-        .eval(Source::from_bytes(wrapped.as_bytes()))
+    let wrapped = format!(
+        r#"(function() {{
+  globalThis.__nox_done = false;
+  globalThis.__nox_ok = false;
+  globalThis.__nox_val = 'null';
+  globalThis.__nox_err = '';
+  try {{
+    var __r = ({call_expr});
+    if (__r && typeof __r.then === 'function') {{
+      __r.then(
+        function(v) {{
+          globalThis.__nox_val = JSON.stringify(v === undefined ? null : v);
+          globalThis.__nox_ok = true;
+          globalThis.__nox_done = true;
+        }},
+        function(e) {{
+          globalThis.__nox_err = String(e && e.stack ? e.stack : e);
+          globalThis.__nox_done = true;
+        }}
+      );
+    }} else {{
+      globalThis.__nox_val = JSON.stringify(__r === undefined ? null : __r);
+      globalThis.__nox_ok = true;
+      globalThis.__nox_done = true;
+    }}
+  }} catch (e) {{
+    globalThis.__nox_err = String(e && e.stack ? e.stack : e);
+    globalThis.__nox_done = true;
+  }}
+}})()"#
+    );
+    ctx.eval(Source::from_bytes(wrapped.as_bytes()))
         .map_err(|e| ExternalError::Policy(format!("JS call error: {e}")))?;
+    // Drive microtask / Promise queue so async Nuvio `getStreams()` calls resolve cleanly.
+    let _ = ctx.run_jobs();
+    let global = ctx.global_object();
+    let done = global
+        .get(boa_engine::js_string!("__nox_done"), &mut ctx)
+        .map(|v| v.to_boolean())
+        .unwrap_or(false);
+    if !done {
+        return Err(ExternalError::Policy("JS Promise did not settle within sandbox job queue".into()));
+    }
+    let ok = global
+        .get(boa_engine::js_string!("__nox_ok"), &mut ctx)
+        .map(|v| v.to_boolean())
+        .unwrap_or(false);
+    if !ok {
+        let err_s = global
+            .get(boa_engine::js_string!("__nox_err"), &mut ctx)
+            .ok()
+            .and_then(|v| v.as_string().map(|s| s.to_std_string_escaped()))
+            .unwrap_or_else(|| "unknown JS rejection".into());
+        return Err(ExternalError::Policy(format!("JS rejected: {err_s}")));
+    }
+    let res = global
+        .get(boa_engine::js_string!("__nox_val"), &mut ctx)
+        .map_err(|e| ExternalError::Policy(format!("JS result read error: {e}")))?;
     let json_str = res
         .as_string()
         .map(|s| s.to_std_string_escaped())
@@ -960,6 +1014,16 @@ mod tests {
         assert_eq!(out["quality"], "1080p");
         assert_eq!(out["label"], "Ep 3");
         assert!(execute_nuvio_js_sandboxed("function bad(){ return require('fs'); }", "bad()").is_err());
+
+        // Async Promise resolution via run_jobs()
+        let async_plugin = r#"
+            async function getStreams(id) {
+                const v = await Promise.resolve({ title: "Async " + id, url: "https://example.test/a.m3u8" });
+                return [v];
+            }
+        "#;
+        let aout = execute_nuvio_js_sandboxed(async_plugin, r#"getStreams("ep-7")"#).unwrap();
+        assert_eq!(aout[0]["title"], "Async ep-7");
     }
 
     #[test]

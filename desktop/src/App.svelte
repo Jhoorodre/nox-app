@@ -2266,7 +2266,7 @@
       invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null })
         .then((v) => (cachedCatalogs = v))
         .catch(() => {});
-      if (mediaTab === 'anime') {
+      if (mediaTab === 'anime' || mediaTab === 'streaming' || browseTab === 'addons') {
         invoke<ExternalRepo[]>('list_external_repos')
           .then((v) => (externalRepos = v))
           .catch(() => {});

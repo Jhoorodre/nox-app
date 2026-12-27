@@ -126,7 +126,7 @@
 {#if loading}
   <div class="surface-card settings-section-card"><span class="pref-sub">Carregando provedores...</span></div>
 {:else}
-  <div style="display:flex;flex-direction:column;gap:12px">
+  <div class="debrid-list" style="display:flex;flex-direction:column;gap:12px;padding-bottom:120px">
     {#each providers as p (p.id)}
       {@const info = accountInfo[p.id]}
       {@const err = lastError[p.id]}
@@ -191,3 +191,11 @@
     {/each}
   </div>
 {/if}
+
+<style>
+  .debrid-list button:disabled {
+    opacity: 0.72;
+    color: var(--text-muted, #cbd5e1);
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+</style>

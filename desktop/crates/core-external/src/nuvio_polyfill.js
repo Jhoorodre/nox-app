@@ -148,25 +148,27 @@
   g.setInterval = function () { return 0; };
   g.clearInterval = noop;
 
-  // fetch() backed strictly by SSRF-guarded host `fetchText(url, headersJson)`
+  // Capture host fetch immediately inside closure so plugins defining `function fetchText()`
+  // can NEVER shadow it or cause infinite mutual recursion with `fetch()`.
+  var __hostFetchText = typeof g.__noxHostFetchText === 'function' ? g.__noxHostFetchText : g.fetchText;
+
+  // fetch() backed strictly by SSRF-guarded host `__noxHostFetchText(url, headersJson)`
   g.fetch = function (url, opts) {
-    return new Promise(function (resolve, reject) {
-      try {
-        var hdrs = (opts && opts.headers) ? opts.headers : {};
-        var text = g.fetchText(String(url), JSON.stringify(hdrs));
-        resolve({
-          ok: true,
-          status: 200,
-          statusText: 'OK',
-          url: String(url),
-          headers: { get: function () { return ''; } },
-          text: function () { return Promise.resolve(text); },
-          json: function () { return Promise.resolve(JSON.parse(text)); }
-        });
-      } catch (e) {
-        reject(e);
-      }
-    });
+    var hdrs = (opts && opts.headers) ? opts.headers : {};
+    try {
+      var text = __hostFetchText(String(url), JSON.stringify(hdrs));
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        url: String(url),
+        headers: { get: function () { return ''; } },
+        text: function () { return Promise.resolve(text); },
+        json: function () { return Promise.resolve(JSON.parse(text)); }
+      });
+    } catch (e) {
+      return Promise.reject(e);
+    }
   };
 
   // Minimal clean-room HTML selector engine (`cheerio.load`)
@@ -288,14 +290,35 @@
     }
     return found;
   }
+  function nodeHtml(n) {
+    if (!n) return '';
+    if (n.tag === '#text') return n.text;
+    if (n.tag === '#root') return n.rawHtml || n.children.map(nodeHtml).join('');
+    var attrs = Object.keys(n.attrs || {}).map(function (k) {
+      return ' ' + k + '="' + String(n.attrs[k]).replace(/"/g, '&quot;') + '"';
+    }).join('');
+    return '<' + n.tag + attrs + '>' + (n.children || []).map(nodeHtml).join('') + '</' + n.tag + '>';
+  }
   function makeCheerio(parsed) {
     function wrap(list) {
       var obj = {
         length: list.length,
         _nodes: list,
         find: function (sel) { return wrap(selectFrom(list, sel)); },
+        filter: function (fn) {
+          if (typeof fn === 'function') {
+            var out = [];
+            for (var i = 0; i < list.length; i++) if (fn.call(list[i], i, list[i])) out.push(list[i]);
+            return wrap(out);
+          }
+          if (typeof fn === 'string') {
+            return wrap(list.filter(function (n) { return matchSimple(n, fn); }));
+          }
+          return wrap(list.slice());
+        },
         attr: function (k) { return list.length ? list[0].attrs[String(k).toLowerCase()] : undefined; },
         text: function () { return list.map(nodeText).join(''); },
+        html: function () { return list.length ? (list[0].children || []).map(nodeHtml).join('') : ''; },
         first: function () { return wrap(list.length ? [list[0]] : []); },
         last: function () { return wrap(list.length ? [list[list.length - 1]] : []); },
         eq: function (idx) { return wrap(list[idx] ? [list[idx]] : []); },
@@ -312,8 +335,14 @@
       for (var i = 0; i < list.length; i++) obj[i] = list[i];
       return obj;
     }
-    var $ = function (sel) {
-      if (typeof sel === 'string') return wrap(selectFrom([parsed.root], sel));
+    var $ = function (sel, ctx) {
+      if (typeof sel === 'string') {
+        if (ctx) {
+          var roots = ctx._nodes ? ctx._nodes : (ctx.tag ? [ctx] : [parsed.root]);
+          return wrap(selectFrom(roots, sel));
+        }
+        return wrap(selectFrom([parsed.root], sel));
+      }
       if (sel && sel.tag) return wrap([sel]);
       return wrap([]);
     };

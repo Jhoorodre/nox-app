@@ -232,6 +232,17 @@ class ExternalEcosystemsTest {
         }
     }
 
+    @Test
+    fun `nuvio async wrapper handles sync values promises and rejections`() {
+        val script = NuvioJsRuntime.buildAsyncWrapperScript("""getStreams("ep-1")""")
+        assertTrue(script.contains("__nox_done"))
+        assertTrue(script.contains("__nox_ok"))
+        assertTrue(script.contains("__nox_val"))
+        assertTrue(script.contains("__nox_err"))
+        assertTrue(script.contains("typeof __r.then === 'function'"))
+        assertTrue(script.contains("""getStreams("ep-1")"""))
+    }
+
     private fun respondJson(ex: com.sun.net.httpserver.HttpExchange, json: String) {
         val b = json.toByteArray(StandardCharsets.UTF_8)
         ex.responseHeaders.add("Content-Type", "application/json")
