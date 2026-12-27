@@ -189,7 +189,7 @@
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
             {#if repo.format === 'Stremio'}
-              <button type="button" class="btn btn-ghost btn-sm" onclick={() => inspectManifest(repo)}>Manifesto</button>
+              <button type="button" class="btn btn-tonal btn-sm" onclick={() => inspectManifest(repo)}>Manifesto</button>
               {#if repo.enabled}
                 <button type="button" class="btn btn-tonal btn-sm" onclick={() => onExploreAddon(repo)}>Explorar</button>
               {/if}
@@ -264,11 +264,14 @@
     max-width: 1120px;
     margin: 0 auto;
     width: 100%;
-    padding-bottom: 120px;
+    padding-bottom: 168px;
   }
-  .addons-store button:disabled {
-    opacity: 0.72;
+  .addons-store button:disabled,
+  .addons-store .btn-primary:disabled {
+    opacity: 0.78;
+    background: rgba(255, 255, 255, 0.08);
     color: var(--text-muted, #cbd5e1);
-    border-color: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: none;
   }
 </style>
