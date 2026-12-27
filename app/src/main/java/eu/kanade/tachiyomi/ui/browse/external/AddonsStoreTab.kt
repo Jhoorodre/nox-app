@@ -209,7 +209,7 @@ fun addonsStoreTab(): TabContent {
 
     return TabContent(
         titleRes = MR.strings.label_extensions,
-        titleOverride = "Addons e Plugins",
+        titleOverride = "Addons",
         content = { contentPadding, _ ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),

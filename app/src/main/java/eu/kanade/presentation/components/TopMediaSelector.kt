@@ -142,7 +142,7 @@ private fun NoxIntegratedMediaTabs(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
         ) {
-            val isCompactWidth = maxWidth < 380.dp
+            val isCompactWidth = maxWidth < 380.dp || items.size >= 4
             val tabWidth = maxWidth / items.size
             val indicatorOffset by animateDpAsState(
                 targetValue = tabWidth * selectedIndex,
@@ -185,12 +185,14 @@ private fun NoxIntegratedMediaTabs(
                                 imageVector = item.icon,
                                 contentDescription = null,
                                 tint = tint,
-                                modifier = Modifier.size(if (isCompactWidth) 14.dp else 16.dp),
+                                modifier = Modifier.size(if (isCompactWidth) 13.dp else 16.dp),
                             )
                             Spacer(modifier = Modifier.width(if (isCompactWidth) 3.dp else 6.dp))
                             Text(
                                 text = item.labelText ?: stringResource(item.label),
-                                style = if (isCompactWidth) {
+                                style = if (items.size >= 4) {
+                                    MaterialTheme.typography.labelSmall
+                                } else if (isCompactWidth) {
                                     MaterialTheme.typography.labelMedium
                                 } else {
                                     MaterialTheme.typography.labelLarge

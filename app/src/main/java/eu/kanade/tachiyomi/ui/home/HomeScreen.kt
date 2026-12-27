@@ -403,16 +403,21 @@ object HomeScreen : Screen() {
                     }
 
                     // Adendo 12 Sec. 5: One-time category customization popup after onboarding.
+                    // Latch visibility in `showCategoryPopupThisSession` so flipping the persisted pref
+                    // immediately on display does NOT auto-dismiss the AlertDialog on the next frame!
                     val shownOnboardingFlow by basePreferences.shownOnboardingFlow.collectAsState()
                     val categoryPopupShown by uiPreferences.categoryCustomizationPopupShown.collectAsState()
-                    var dismissCategoryPopupSession by rememberSaveable { mutableStateOf(false) }
-                    if (shownOnboardingFlow && !categoryPopupShown && !dismissCategoryPopupSession) {
-                        LaunchedEffect(Unit) {
+                    var showCategoryPopupThisSession by rememberSaveable { mutableStateOf(false) }
+                    LaunchedEffect(shownOnboardingFlow, categoryPopupShown) {
+                        if (shownOnboardingFlow && !categoryPopupShown && !showCategoryPopupThisSession) {
+                            showCategoryPopupThisSession = true
                             // Persist immediately on display so Back, tap outside, force-stop, or crash counts as shown.
                             uiPreferences.categoryCustomizationPopupShown.set(true)
                         }
+                    }
+                    if (showCategoryPopupThisSession) {
                         androidx.compose.material3.AlertDialog(
-                            onDismissRequest = { dismissCategoryPopupSession = true },
+                            onDismissRequest = { showCategoryPopupThisSession = false },
                             title = { Text("Personalize sua experiência") },
                             text = {
                                 Text(
@@ -422,7 +427,7 @@ object HomeScreen : Screen() {
                             confirmButton = {
                                 androidx.compose.material3.TextButton(
                                     onClick = {
-                                        dismissCategoryPopupSession = true
+                                        showCategoryPopupThisSession = false
                                         navigator.push(SettingsScreen(SettingsScreen.Destination.Appearance))
                                     },
                                 ) {
@@ -431,7 +436,7 @@ object HomeScreen : Screen() {
                             },
                             dismissButton = {
                                 androidx.compose.material3.TextButton(
-                                    onClick = { dismissCategoryPopupSession = true },
+                                    onClick = { showCategoryPopupThisSession = false },
                                 ) {
                                     Text("Entendi")
                                 }
