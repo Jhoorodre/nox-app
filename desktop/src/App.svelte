@@ -3139,8 +3139,8 @@
 
   $effect(() => {
     if (searchLoading) return; // P0-07: never compete with active source search
-    // Hydrate remote HTTP covers inside Library & History lazily using thumbs
-    const libBatch = filteredLibrary.slice(0, visibleLibCount).filter((x) => x.coverUrl && /^https?:\/\//i.test(x.coverUrl) && !coverCache.has(`t:${x.coverUrl}`));
+    // Hydrate remote HTTP (and un-offloaded data:) covers inside Library & History lazily using thumbs
+    const libBatch = filteredLibrary.slice(0, visibleLibCount).filter((x) => x.coverUrl && /^(?:https?:\/\/|data:image\/)/i.test(x.coverUrl) && !coverCache.has(`t:${x.coverUrl}`));
     for (const it of libBatch.slice(0, 8)) {
       fetchCoverLazy(it.coverUrl || undefined, '', it.sourceIdStr || String(it.sourceId || 'local'), true);
     }
@@ -6017,7 +6017,11 @@
     overflow-x: hidden;
   }
   :global(.main-col.compact-ui .topbar) {
-    padding: 10px 14px 6px;
+    padding: 10px calc(14px + 8px) 6px;
+  }
+  :global(.main-col.compact-ui .content-scroll) {
+    padding-left: 14px;
+    padding-right: 14px;
   }
   :global(.main-col.compact-ui .topbar-inner) {
     min-width: 0;
@@ -6031,7 +6035,20 @@
   }
   :global(.main-col.compact-ui .subtabs-bar) {
     max-width: 100%;
-    justify-content: center;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    justify-content: flex-start;
+    margin: 0 auto 12px;
+    padding: 4px;
+    gap: 4px;
+    scrollbar-width: none;
+  }
+  :global(.main-col.compact-ui .subtabs-bar .subtab) {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 7px 12px;
+    font-size: 0.84rem;
+    gap: 6px;
   }
   :global(.main-col.compact-ui .toolbar-row) {
     flex-wrap: wrap;
@@ -6045,7 +6062,11 @@
   }
   @media (max-width: 820px) {
     :global(.topbar) {
-      padding: 10px 14px 6px;
+      padding: 10px calc(14px + 8px) 6px;
+    }
+    :global(.content-scroll) {
+      padding-left: 14px;
+      padding-right: 14px;
     }
     :global(.ext-grid) {
       grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));

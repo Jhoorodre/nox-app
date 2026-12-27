@@ -594,7 +594,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .content-scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow-y: scroll;
   overflow-x: hidden;
   scrollbar-gutter: stable both-edges;
   padding: 6px clamp(16px, 2.2vw, 36px) clamp(148px, 16vh, 192px);
@@ -758,6 +758,8 @@ input[type="radio"]:checked::before {
   color: var(--text-dim);
   font-size: 0.94rem;
   font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast);
 }
 .subtab:hover {

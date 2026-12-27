@@ -106,7 +106,7 @@
 </script>
 
 <div class="addons-store" data-testid="addons-plugins-store">
-  <div class="surface-card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
+  <div class="surface-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
       <div>
         <h3 style="margin:0;font-size:1rem;font-weight:700">Addons e Plugins</h3>
@@ -201,7 +201,7 @@
     </div>
   {/if}
 
-  <div class="surface-card" style="padding:14px;display:flex;flex-direction:column;gap:8px">
+  <div class="surface-card" style="padding:12px 16px;display:flex;flex-direction:column;gap:8px">
     <div style="font-weight:650;font-size:0.88rem">Inspecionar plugin local CloudStream (.cs3)</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <input
@@ -260,14 +260,40 @@
   .addons-store {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     max-width: 1120px;
     margin: 0 auto;
     width: 100%;
-    padding-bottom: 104px;
+    padding-bottom: 8px;
+  }
+  .addons-store :global(.empty-state) {
+    min-height: 0;
+    padding: 14px 16px;
+    gap: 6px;
+  }
+  .addons-store :global(.empty-icon-ring) {
+    width: 52px;
+    height: 52px;
+    margin-bottom: 2px;
+  }
+  .addons-store :global(.empty-state h3) {
+    font-size: 17px;
+  }
+  .addons-store :global(.empty-state p) {
+    font-size: 0.85rem;
+    line-height: 1.4;
   }
   .addons-store .nox-input {
     text-overflow: ellipsis;
+  }
+  @media (max-height: 520px) {
+    .addons-store {
+      gap: 10px;
+    }
+    .addons-store > .surface-card {
+      padding: 12px !important;
+      gap: 8px !important;
+    }
   }
   .addons-store button:disabled,
   .addons-store .btn-primary:disabled {
