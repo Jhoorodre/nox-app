@@ -325,7 +325,7 @@ pub fn collect_cookies_and_ua_for_url(
             let s2 = slot.clone();
             let _ = win.with_webview(move |wv| {
                 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
-                use webview2_com::windows::core::{Interface, PWSTR};
+                use windows_core::{Interface, PWSTR};
                 unsafe {
                     if let Ok(core) = wv.controller().CoreWebView2() {
                         if let Ok(settings) = core.Settings() {

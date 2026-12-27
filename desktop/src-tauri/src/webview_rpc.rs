@@ -185,7 +185,7 @@ fn navigate_with_native_headers(
             use webview2_com::Microsoft::Web::WebView2::Win32::{
                 ICoreWebView2Environment2, ICoreWebView2_2,
             };
-            use webview2_com::windows::core::{Interface, HSTRING, PCWSTR};
+            use windows_core::{Interface, HSTRING, PCWSTR};
             unsafe {
                 if let Ok(core) = webview.controller().CoreWebView2() {
                     if let (Ok(core2), Ok(env_raw)) = (
