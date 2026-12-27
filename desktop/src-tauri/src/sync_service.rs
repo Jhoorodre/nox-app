@@ -1021,6 +1021,7 @@ pub fn apply_delta_to_app_db_with_context(
     }
 
     if selection.progress {
+        let mut touched_progress_works: BTreeMap<(String, String), bool> = BTreeMap::new();
         for p in &delta.progress {
             let ct = p.work_key.content_type.as_str();
             let source_pkg = p.scanlator.clone().unwrap_or_else(|| "sync".into());
@@ -1080,8 +1081,15 @@ pub fn apply_delta_to_app_db_with_context(
                 db.upsert_chapter_progress(&dto)
             };
             if write_res.is_ok() {
+                let entry = touched_progress_works
+                    .entry((ct.to_string(), p.work_key.normalized_url.clone()))
+                    .or_insert(false);
+                *entry |= is_explicit_unread;
                 applied += 1;
             }
+        }
+        for ((ct, manga_url), has_explicit_unread) in touched_progress_works {
+            let _ = db.recompute_library_chapters_read(&ct, &manga_url, has_explicit_unread);
         }
     }
 
@@ -2625,5 +2633,77 @@ mod tests {
         // Secret-looking hints must be stripped cleanly
         assert!(sanitize_connected_services_hint(&["AniList".into(), "token=abc".into(), "foo:bar".into()])
             == vec!["AniList".to_string()]);
+    }
+
+    #[test]
+    fn apply_delta_recomputes_chapters_read_and_handles_explicit_unread() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("recompute.db")).unwrap();
+        let key = WorkKey::new(ContentType::Manga, 0, "/sync/berserk");
+        db.upsert_library_item(&LibraryItemDto {
+            stable_id: key.stable_id(),
+            content_type: "manga".into(),
+            source_id: 0,
+            url: key.normalized_url.clone(),
+            title: "Berserk".into(),
+            author: Some("Miura".into()),
+            cover_url: None,
+            original_cover_url: None,
+            category: "Favoritos".into(),
+            favorite: true,
+            chapters_read: 0,
+            chapters_total: 10,
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        })
+        .unwrap();
+
+        let mk_prog = |url: &str, name: &str, read: bool, kind: ReadStateChange| {
+            ChapterOrEpisodeProgress {
+                work_key: key.clone(),
+                item_url: url.into(),
+                name: name.into(),
+                number: 1.0,
+                scanlator: Some("local".into()),
+                read_or_watched: read,
+                bookmark: false,
+                last_page_or_ms: 10,
+                total_pages_or_ms: 0,
+                novel_pos: None,
+                change_kind: kind,
+                last_read_at_ms: 1_700_000_000_000,
+                revision: RevisionMeta {
+                    lamport: 1,
+                    updated_at_ms: 1_700_000_000_000,
+                    updated_by_device: "dev_a".into(),
+                    deleted: false,
+                },
+            }
+        };
+
+        let sel = SyncCategorySelection::default();
+        let delta_add = DeltaPayloadData {
+            progress: vec![
+                mk_prog("/sync/berserk/ch-1", "Cap 1", true, ReadStateChange::ExplicitMarkRead),
+                mk_prog("/sync/berserk/ch-2", "Cap 2", true, ReadStateChange::ExplicitMarkRead),
+                mk_prog("/sync/berserk/ch-3", "Cap 3", true, ReadStateChange::ExplicitMarkRead),
+            ],
+            ..Default::default()
+        };
+        apply_delta_to_app_db_with_context(&db, None, None, &delta_add, &sel);
+        let items = db.list_library_items(Some("manga")).unwrap();
+        assert_eq!(items[0].chapters_read, 3);
+
+        let delta_unread = DeltaPayloadData {
+            progress: vec![mk_prog(
+                "/sync/berserk/ch-3",
+                "Cap 3",
+                false,
+                ReadStateChange::ExplicitMarkUnreadReset,
+            )],
+            ..Default::default()
+        };
+        apply_delta_to_app_db_with_context(&db, None, None, &delta_unread, &sel);
+        let items_after = db.list_library_items(Some("manga")).unwrap();
+        assert_eq!(items_after[0].chapters_read, 2);
     }
 }

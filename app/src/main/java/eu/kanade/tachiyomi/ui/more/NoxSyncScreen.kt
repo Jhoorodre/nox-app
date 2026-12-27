@@ -1016,17 +1016,24 @@ class NoxSyncScreen : Screen() {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Switch(
-                                checked = state.enabled,
-                                onCheckedChange = { store.setEnabled(it) },
-                                colors = androidx.compose.material3.SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                    uncheckedThumbColor = Color(0xFFB8B0C8),
-                                    uncheckedTrackColor = Color(0xFF2B2438),
-                                    uncheckedBorderColor = Color(0xFF5A4F70),
-                                ),
-                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Switch(
+                                    checked = state.enabled,
+                                    onCheckedChange = { store.setEnabled(it) },
+                                    colors = androidx.compose.material3.SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                        uncheckedThumbColor = Color(0xFFB8B0C8),
+                                        uncheckedTrackColor = Color(0xFF2B2438),
+                                        uncheckedBorderColor = Color(0xFF5A4F70),
+                                    ),
+                                )
+                                Text(
+                                    text = if (state.enabled) "Ativo" else "Desativado",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (state.enabled) accentYellow else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -1230,30 +1237,43 @@ class NoxSyncScreen : Screen() {
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(peer.displayName, fontWeight = FontWeight.Medium)
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        peer.displayName,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
                                     Text(
                                         text = "${peer.platform} • ${peer.lastHost}:${peer.lastPort}" + if (peer.revoked) " ($revokedLabel)" else "",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (peer.revoked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     )
                                 }
                                 if (!peer.revoked) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
                                         Button(
+                                            modifier = Modifier.weight(1f),
                                             enabled = !isBusy,
                                             onClick = {
                                                 scope.launch { syncPeerLive(peer, "manual_sync") }
                                             },
                                         ) {
-                                            Text("Sincronizar agora")
+                                            Text("Sincronizar agora", maxLines = 1)
                                         }
                                         OutlinedButton(onClick = { store.revokePeer(peer.deviceId) }) {
-                                            Text(stringResource(MR.strings.nox_sync_revoke))
+                                            Text(stringResource(MR.strings.nox_sync_revoke), maxLines = 1)
                                         }
                                     }
                                 }
@@ -1278,7 +1298,7 @@ class NoxSyncScreen : Screen() {
                         ) {
                             Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("${snap.snapshotId} — ${snap.reason}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            Text("${snap.snapshotId} — ${formatSyncSnapshotReason(snap.reason)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -1432,4 +1452,13 @@ class NoxSyncScreen : Screen() {
             }
         }
     }
+}
+
+private fun formatSyncSnapshotReason(reason: String): String = when (reason) {
+    "pre_first_sync_prefer_a" -> "Backup pré-sync (manter este dispositivo)"
+    "pre_first_sync_prefer_b" -> "Backup pré-sync (usar outro dispositivo)"
+    "pre_first_sync_unify" -> "Backup pré-sync (mesclar dispositivos)"
+    "manual_sync" -> "Sincronização manual"
+    "auto_sync" -> "Sincronização automática"
+    else -> reason.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }

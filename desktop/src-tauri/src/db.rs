@@ -1017,6 +1017,32 @@ impl AppDb {
         Ok(out)
     }
 
+    pub fn recompute_library_chapters_read(
+        &self,
+        content_type: &str,
+        manga_url: &str,
+        allow_decrease: bool,
+    ) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let completed_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT chapter_url) FROM chapter_progress
+                 WHERE content_type = ?1 AND manga_url = ?2 AND completed = 1",
+                params![content_type, manga_url],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let sql = if allow_decrease {
+            "UPDATE library_items SET chapters_read = ?1 WHERE content_type = ?2 AND url = ?3"
+        } else {
+            "UPDATE library_items SET chapters_read = MAX(chapters_read, ?1) WHERE content_type = ?2 AND url = ?3"
+        };
+        let changed = conn
+            .execute(sql, params![completed_count, content_type, manga_url])
+            .map_err(|e| e.to_string())?;
+        Ok(changed)
+    }
+
     /// Safe, one-time WAL-backed repair of legacy history & Base64 covers:
     /// 1. Saves `<db_path>.pre_history_repair.bak` via SQLite backup API.
     /// 2. Reclassifies media type (`animeextension` / `"episódio"` -> `anime`).

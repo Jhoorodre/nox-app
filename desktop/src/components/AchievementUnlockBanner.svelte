@@ -463,13 +463,14 @@
 <style>
   .ach-banner-host {
     position: fixed;
-    top: max(14px, env(safe-area-inset-top, 14px));
-    left: 0;
-    right: 0;
+    top: calc(var(--topbar-h, 64px) + 10px);
+    right: 16px;
+    left: auto;
+    max-width: min(420px, calc(100vw - 32px));
     z-index: 99999;
     display: flex;
-    justify-content: center;
-    padding: 0 14px;
+    justify-content: flex-end;
+    padding: 0;
     pointer-events: none;
   }
 
@@ -734,9 +735,14 @@
     }
   }
 
-  @media (max-width: 480px) {
+  @media (max-width: 640px) {
     .ach-banner-host {
-      padding: 0 10px;
+      top: calc(var(--topbar-h, 64px) + 8px);
+      left: 10px;
+      right: 10px;
+      max-width: none;
+      justify-content: center;
+      padding: 0;
     }
 
     .ach-banner-card {
