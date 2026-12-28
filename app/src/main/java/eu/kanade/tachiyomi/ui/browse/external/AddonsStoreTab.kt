@@ -13,7 +13,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.SortByAlpha
+import androidx.compose.material.icons.outlined.TravelExplore
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -38,7 +45,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import eu.kanade.domain.source.interactor.SourceLanguageMatcher
+import eu.kanade.domain.source.model.SourceFilterCategory
+import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.TabContent
+import eu.kanade.tachiyomi.util.system.LocaleHelper
+import tachiyomi.i18n.action_filter
+import tachiyomi.i18n.action_global_search
+import tachiyomi.presentation.core.i18n.stringResource
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import eu.kanade.tachiyomi.extension.external.CloudStreamPluginEntry
 import eu.kanade.tachiyomi.extension.external.CloudStreamRepoParser
 import eu.kanade.tachiyomi.extension.external.CloudStreamRuntimeShim
@@ -701,12 +718,54 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val revision by ExternalAddonsStore.revision.collectAsState()
+    val sourcePrefs = remember { Injekt.get<SourcePreferences>() }
+    val enabledStreamingLangs by sourcePrefs.installedSourceLanguages(SourceFilterCategory.STREAMING).changes().collectAsState(
+        initial = sourcePrefs.installedSourceLanguages(SourceFilterCategory.STREAMING).get(),
+    )
+    val disabledStreamingIds by sourcePrefs.disabledSourcesFor(SourceFilterCategory.STREAMING).changes().collectAsState(
+        initial = sourcePrefs.disabledSourcesFor(SourceFilterCategory.STREAMING).get(),
+    )
+    val streamingFormats by sourcePrefs.streamingAllowedFormats.changes().collectAsState(
+        initial = sourcePrefs.streamingAllowedFormats.get(),
+    )
+    val streamingSortMode by sourcePrefs.sourceSortMode(SourceFilterCategory.STREAMING).changes().collectAsState(
+        initial = sourcePrefs.sourceSortMode(SourceFilterCategory.STREAMING).get(),
+    )
+    var showStreamingFilterDialog by remember { mutableStateOf(false) }
+    var showStreamingGlobalSearch by remember { mutableStateOf(false) }
+    var streamingGlobalQuery by remember { mutableStateOf("") }
     val stremioClient = remember { StremioAddonClient() }
-    val activeStremioAddons = remember(revision) {
+    val allStremioAddons = remember(revision) {
         ExternalAddonsStore.list(context).filter { it.enabled && it.format == "Stremio" }
     }
-    val activePlugins = remember(revision) {
+    val allPlugins = remember(revision) {
         ExternalAddonsStore.listPlugins(context).filter { it.enabled }
+    }
+    val availableStreamingLangs = remember(allPlugins) {
+        (listOf("pt-BR", "pt", "en", "es", "all") + allPlugins.map { LocaleHelper.canonicalizeLanguageCode(it.language) })
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    val activeStremioAddons = remember(allStremioAddons, disabledStreamingIds, streamingFormats, streamingSortMode, enabledStreamingLangs) {
+        val base = allStremioAddons.filter {
+            it.id !in disabledStreamingIds &&
+                "Stremio" in streamingFormats &&
+                SourceLanguageMatcher.matchesInstalledSource("all", enabledStreamingLangs)
+        }
+        if (streamingSortMode == "name_desc") base.sortedByDescending { it.name.lowercase() }
+        else base.sortedBy { it.name.lowercase() }
+    }
+    val activePlugins = remember(allPlugins, disabledStreamingIds, streamingFormats, streamingSortMode, enabledStreamingLangs) {
+        val base = allPlugins.filter {
+            it.id !in disabledStreamingIds &&
+                it.format in streamingFormats &&
+                SourceLanguageMatcher.matchesInstalledSource(it.language.ifBlank { "all" }, enabledStreamingLangs)
+        }
+        when (streamingSortMode) {
+            "name_desc" -> base.sortedByDescending { it.name.lowercase() }
+            "lang_asc" -> base.sortedWith(compareBy({ LocaleHelper.canonicalizeLanguageCode(it.language) }, { it.name.lowercase() }))
+            else -> base.sortedBy { it.name.lowercase() }
+        }
     }
 
     var selectedSourceKey by remember { mutableStateOf<String?>(null) }
@@ -725,12 +784,202 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
     var loading by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
+    val hasAnyInstalled = allStremioAddons.isNotEmpty() || allPlugins.isNotEmpty()
     val hasAnySource = activeStremioAddons.isNotEmpty() || activePlugins.isNotEmpty()
 
     return TabContent(
         titleRes = MR.strings.label_extensions,
         titleOverride = "Streaming",
+        actions = listOf(
+            AppBar.Action(
+                title = stringResource(MR.strings.action_global_search),
+                icon = Icons.Outlined.TravelExplore,
+                onClick = { showStreamingGlobalSearch = true },
+            ),
+            AppBar.Action(
+                title = stringResource(MR.strings.action_filter),
+                icon = Icons.Outlined.FilterList,
+                onClick = { showStreamingFilterDialog = true },
+            ),
+        ),
         content = { contentPadding, _ ->
+            if (showStreamingGlobalSearch) {
+                AlertDialog(
+                    onDismissRequest = { showStreamingGlobalSearch = false },
+                    title = { Text("Busca global em Streaming") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = streamingGlobalQuery,
+                                onValueChange = { streamingGlobalQuery = it },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Título, filme ou série") },
+                            )
+                            Text(
+                                "${activeStremioAddons.size + activePlugins.size} fonte(s) visível(is) serão pesquisadas.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showStreamingGlobalSearch = false
+                                search = streamingGlobalQuery
+                                val firstAddon = activeStremioAddons.firstOrNull()
+                                if (firstAddon != null && streamingGlobalQuery.isNotBlank()) {
+                                    selectedSourceKey = firstAddon.id
+                                    selectedPlugin = null
+                                    loading = true; statusMsg = null
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val m = stremioClient.fetchManifest(firstAddon.url)
+                                                val cat = m.catalogs.firstOrNull()
+                                                val list = if (cat != null) stremioClient.fetchCatalog(m, cat.type, cat.id, search = streamingGlobalQuery.trim()) else emptyList()
+                                                m to list
+                                            }
+                                        }
+                                        loading = false
+                                        res.onSuccess { (m, list) -> selectedManifest = m; stremioItems = list }
+                                            .onFailure { statusMsg = it.message ?: "Erro na busca global." }
+                                    }
+                                }
+                            },
+                        ) { Text("Buscar") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showStreamingGlobalSearch = false }) { Text("Fechar") }
+                    },
+                )
+            }
+            if (showStreamingFilterDialog) {
+                AlertDialog(
+                    onDismissRequest = { showStreamingFilterDialog = false },
+                    title = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Filtrar Streaming", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton(
+                                onClick = {
+                                    val next = when (streamingSortMode) {
+                                        "name_asc" -> "name_desc"
+                                        "name_desc" -> "lang_asc"
+                                        else -> "name_asc"
+                                    }
+                                    sourcePrefs.sourceSortMode(SourceFilterCategory.STREAMING).set(next)
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    when (streamingSortMode) {
+                                        "name_desc" -> "Z→A"
+                                        "lang_asc" -> "Idioma"
+                                        else -> "A→Z"
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    },
+                    text = {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            item {
+                                Text("Formatos", style = MaterialTheme.typography.labelLarge)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("Stremio", "Nuvio JS", "CloudStream").forEach { fmt ->
+                                        val sel = fmt in streamingFormats
+                                        FilterChip(
+                                            selected = sel,
+                                            onClick = {
+                                                val next = if (sel) streamingFormats - fmt else streamingFormats + fmt
+                                                sourcePrefs.streamingAllowedFormats.set(next)
+                                            },
+                                            label = { Text(fmt, maxLines = 1, softWrap = false) },
+                                        )
+                                    }
+                                }
+                            }
+                            item {
+                                Text("Idiomas", style = MaterialTheme.typography.labelLarge)
+                            }
+                            items(availableStreamingLangs, key = { "st-lang-$it" }) { lang ->
+                                val checked = SourceLanguageMatcher.matchesInstalledSource(lang, enabledStreamingLangs)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            sourcePrefs.installedSourceLanguages(SourceFilterCategory.STREAMING).set(
+                                                SourceLanguageMatcher.toggleLanguage(
+                                                    current = enabledStreamingLangs,
+                                                    language = lang,
+                                                    availableLanguages = availableStreamingLangs.toSet(),
+                                                ),
+                                            )
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = checked, onCheckedChange = null)
+                                    Text(LocaleHelper.getSourceDisplayName(lang, context), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (hasAnyInstalled) {
+                                item {
+                                    Text("Visibilidade (sem desinstalar)", style = MaterialTheme.typography.labelLarge)
+                                }
+                                items(allStremioAddons, key = { "st-vis-${it.id}" }) { entry ->
+                                    val visible = entry.id !in disabledStreamingIds
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val next = if (visible) disabledStreamingIds + entry.id else disabledStreamingIds - entry.id
+                                                sourcePrefs.disabledSourcesFor(SourceFilterCategory.STREAMING).set(next)
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Checkbox(checked = visible, onCheckedChange = null)
+                                        Text("${entry.name} (Stremio)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                items(allPlugins, key = { "pl-vis-${it.id}" }) { plugin ->
+                                    val visible = plugin.id !in disabledStreamingIds
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val next = if (visible) disabledStreamingIds + plugin.id else disabledStreamingIds - plugin.id
+                                                sourcePrefs.disabledSourcesFor(SourceFilterCategory.STREAMING).set(next)
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Checkbox(checked = visible, onCheckedChange = null)
+                                        Text("${plugin.name} (${plugin.format})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = { showStreamingFilterDialog = false }) { Text("Fechar") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { sourcePrefs.resetInstalledSourceFilters(SourceFilterCategory.STREAMING) }) {
+                            Text("Restaurar padrões", maxLines = 1, softWrap = false)
+                        }
+                    },
+                )
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -741,7 +990,32 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (!hasAnySource) {
+                if (!hasAnySource && hasAnyInstalled) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Nenhuma fonte visível com os filtros atuais", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Altere os idiomas, formatos ou visibilidade no botão de filtro acima ou restaure os padrões.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { showStreamingFilterDialog = true }) { Text("Abrir filtros") }
+                                    OutlinedButton(onClick = { sourcePrefs.resetInstalledSourceFilters(SourceFilterCategory.STREAMING) }) {
+                                        Text("Restaurar padrões")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (!hasAnySource) {
                     item {
                         Surface(
                             shape = RoundedCornerShape(16.dp),

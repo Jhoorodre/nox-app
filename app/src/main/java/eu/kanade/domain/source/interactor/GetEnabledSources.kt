@@ -1,6 +1,8 @@
 package eu.kanade.domain.source.interactor
 
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.tachiyomi.util.system.LocaleHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -20,18 +22,33 @@ class GetEnabledSources(
 ) {
 
     fun subscribe(): Flow<List<Source>> {
+        val langPref = preferences.installedSourceLanguages(SourceFilterCategory.MANGA)
+        val disabledPref = preferences.disabledSourcesFor(SourceFilterCategory.MANGA)
+        val sortPref = preferences.sourceSortMode(SourceFilterCategory.MANGA)
         return combine(
             preferences.pinnedSources.changes(),
-            preferences.enabledLanguages.changes(),
-            preferences.disabledSources.changes(),
+            langPref.changes(),
+            disabledPref.changes(),
+            sortPref.changes(),
             preferences.lastUsedSource.changes(),
             repository.getSources(),
-        ) { pinnedSourceIds, enabledLanguages, disabledSources, lastUsedSource, sources ->
+        ) { values ->
+            @Suppress("UNCHECKED_CAST")
+            val pinnedSourceIds = values[0] as Set<String>
+            @Suppress("UNCHECKED_CAST")
+            val enabledLanguages = values[1] as Set<String>
+            @Suppress("UNCHECKED_CAST")
+            val disabledSources = values[2] as Set<String>
+            val sortMode = values[3] as String
+            val lastUsedSource = values[4] as Long
+            @Suppress("UNCHECKED_CAST")
+            val sources = values[5] as List<Source>
             formatEnabledSources(
                 sources = sources,
                 pinnedSourceIds = pinnedSourceIds,
                 enabledLanguages = enabledLanguages,
                 disabledSources = disabledSources,
+                sortMode = sortMode,
                 lastUsedSource = lastUsedSource,
             )
         }
@@ -63,8 +80,9 @@ class GetEnabledSources(
         return formatEnabledSources(
             sources = domainSources,
             pinnedSourceIds = preferences.pinnedSources.get(),
-            enabledLanguages = preferences.enabledLanguages.get(),
-            disabledSources = preferences.disabledSources.get(),
+            enabledLanguages = preferences.installedSourceLanguages(SourceFilterCategory.MANGA).get(),
+            disabledSources = preferences.disabledSourcesFor(SourceFilterCategory.MANGA).get(),
+            sortMode = preferences.sourceSortMode(SourceFilterCategory.MANGA).get(),
             lastUsedSource = preferences.lastUsedSource.get(),
         )
     }
@@ -74,20 +92,24 @@ class GetEnabledSources(
         pinnedSourceIds: Set<String>,
         enabledLanguages: Set<String>,
         disabledSources: Set<String>,
+        sortMode: String,
         lastUsedSource: Long,
     ): List<Source> {
-        val enabledCanonical = enabledLanguages
-            .map { eu.kanade.tachiyomi.util.system.LocaleHelper.canonicalizeLanguageCode(it) }
-            .toSet()
+        val comparator = when (sortMode) {
+            "name_desc" -> compareByDescending<Source, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+            "lang_asc" -> compareBy<Source, String>(LocaleHelper.comparator) { LocaleHelper.canonicalizeLanguageCode(it.lang) }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            else -> compareBy<Source, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+        }
         return sources
             .filter { !it.isNovel && !it.isAnime }
             .filter {
-                val canonLang = eu.kanade.tachiyomi.util.system.LocaleHelper.canonicalizeLanguageCode(it.lang)
-                canonLang in enabledCanonical || it.isLocal() || it.id == 9876543210L
+                it.isLocal() || it.id == 9876543210L ||
+                    SourceLanguageMatcher.matchesInstalledSource(it.lang, enabledLanguages)
             }
             .filterNot { it.id.toString() in disabledSources }
             .distinctBy { it.id }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            .sortedWith(comparator)
             .flatMap {
                 val flag = if ("${it.id}" in pinnedSourceIds) Pins.pinned else Pins.unpinned
                 val source = it.copy(pin = flag)

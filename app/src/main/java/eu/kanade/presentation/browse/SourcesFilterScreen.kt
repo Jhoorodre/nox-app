@@ -3,10 +3,15 @@ package eu.kanade.presentation.browse
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.SortByAlpha
 import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import eu.kanade.domain.source.interactor.SourceLanguageMatcher
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.presentation.browse.components.BaseSourceItem
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.more.settings.widget.SwitchPreferenceWidget
@@ -27,12 +32,38 @@ fun SourcesFilterScreen(
     state: SourcesFilterViewModel.State.Success,
     onClickLanguage: (String) -> Unit,
     onClickSource: (Source) -> Unit,
+    onCycleSort: () -> Unit = {},
+    onResetDefaults: () -> Unit = {},
 ) {
+    val sortLabel = when (state.sortMode) {
+        "name_desc" -> "Z → A"
+        "lang_asc" -> "Idioma"
+        else -> "A → Z"
+    }
+    val title = when (state.category) {
+        SourceFilterCategory.ANIME -> "${stringResource(MR.strings.label_sources)} — Animes"
+        SourceFilterCategory.NOVEL -> "${stringResource(MR.strings.label_sources)} — Light Novels"
+        SourceFilterCategory.STREAMING -> "${stringResource(MR.strings.label_sources)} — Streaming"
+        SourceFilterCategory.MANGA -> stringResource(MR.strings.label_sources)
+    }
     Scaffold(
         topBar = { scrollBehavior ->
             AppBar(
-                title = stringResource(MR.strings.label_sources),
+                title = title,
+                subtitle = "Ordem: $sortLabel",
                 navigateUp = navigateUp,
+                actions = {
+                    AppBar.Action(
+                        title = "Ordenar ($sortLabel)",
+                        icon = Icons.Outlined.SortByAlpha,
+                        onClick = onCycleSort,
+                    )
+                    AppBar.Action(
+                        title = "Restaurar padrões",
+                        icon = Icons.Outlined.RestartAlt,
+                        onClick = onResetDefaults,
+                    )
+                },
                 scrollBehavior = scrollBehavior,
             )
         },
@@ -64,10 +95,10 @@ private fun SourcesFilterContent(
         contentPadding = contentPadding,
     ) {
         state.items.forEach { (language, sources) ->
-            val canonical = LocaleHelper.canonicalizeLanguageCode(language)
-            val enabled = state.enabledLanguages.any {
-                LocaleHelper.canonicalizeLanguageCode(it).equals(canonical, ignoreCase = true)
-            }
+            val enabled = SourceLanguageMatcher.matchesInstalledSource(
+                sourceLang = language,
+                enabledLanguages = state.enabledLanguages,
+            )
             item(
                 key = language,
                 contentType = "source-filter-header",

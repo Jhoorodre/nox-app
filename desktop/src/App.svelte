@@ -349,6 +349,29 @@
   let discordShieldNsfw = $state(true);
   let enabledExtLangs = $state<string[]>(defaultEnabledExtLangs('pt-BR'));
   let enabledExtLangsByMedia = $state<Record<string, string[]>>({});
+  // Adendo 05 (AD5-01): Filtro independente de fontes instaladas por categoria (separado da loja de extensões!)
+  let srcFilterLangsByMedia = $state<Record<string, string[]>>({
+    manga: defaultEnabledExtLangs('pt-BR'),
+    anime: defaultEnabledExtLangs('pt-BR'),
+    novel: defaultEnabledExtLangs('pt-BR'),
+    streaming: ['*'],
+  });
+  let srcHiddenByMedia = $state<Record<string, string[]>>({
+    manga: [],
+    anime: [],
+    novel: [],
+    streaming: [],
+  });
+  let srcSortByMedia = $state<Record<string, string>>({
+    manga: 'name_asc',
+    anime: 'name_asc',
+    novel: 'name_asc',
+    streaming: 'name_asc',
+  });
+  let srcStreamingFormats = $state<string[]>(['Stremio', 'CloudStream', 'Nuvio JS']);
+  let showInstalledSourcesFilterModal = $state(false);
+  let showGlobalSearchModal = $state(false);
+  let srcGlobalSearchQuery = $state('');
   let motionPaused = $state(false);
   let showYokaiOverflow = $state(false);
   let scrollEl: HTMLElement | undefined = $state();
@@ -1193,12 +1216,71 @@
     })
   );
 
-  const installedSourcesList = $derived.by(() => {
-    const q = srcSearch.trim().toLowerCase();
+  function srcMatchesLangFilter(rawLang: string, selectedLangs: string[]): boolean {
+    if (!selectedLangs || selectedLangs.includes('*')) return true;
+    const eff = selectedLangs.filter((x) => x !== '__multi_off__');
+    if (eff.length === 0) return false;
+    const multiOff = selectedLangs.includes('__multi_off__');
+    const c = canonicalizeLang(rawLang || 'all');
+    const effCanon = eff.map((x) => canonicalizeLang(x));
+    if (effCanon.includes(c)) {
+      if (c === 'all' && multiOff) return false;
+      return true;
+    }
+    return false;
+  }
+
+  function toggleSrcFilterLang(code: string) {
+    const mt = mediaTab;
+    const availCodes = srcFilterAvailableLangs.map((x) => x.code);
+    const cur = srcFilterLangsByMedia[mt] || (mt === 'streaming' ? ['*'] : defaultEnabledExtLangs('pt-BR'));
+    const canon = canonicalizeLang(code);
+    const expanded = cur.includes('*') ? [...availCodes] : [...cur];
+    const wasOn = expanded.map((x) => (x === '__multi_off__' ? x : canonicalizeLang(x))).includes(canon) && !(canon === 'all' && expanded.includes('__multi_off__'));
+    const next = expanded.filter((x) => x !== '*' && (x === '__multi_off__' || canonicalizeLang(x) !== canon));
+    if (wasOn) {
+      if (canon === 'all') next.push('__multi_off__');
+    } else {
+      next.push(canon);
+      const idxOff = next.indexOf('__multi_off__');
+      if (canon === 'all' && idxOff >= 0) next.splice(idxOff, 1);
+    }
+    srcFilterLangsByMedia = { ...srcFilterLangsByMedia, [mt]: next };
+    saveSetting(`src.filter.langs.${mt}`, next);
+  }
+
+  function toggleSrcHidden(sourceId: string) {
+    const mt = mediaTab;
+    const cur = srcHiddenByMedia[mt] || [];
+    const next = cur.includes(sourceId) ? cur.filter((x) => x !== sourceId) : [...cur, sourceId];
+    srcHiddenByMedia = { ...srcHiddenByMedia, [mt]: next };
+    saveSetting(`src.filter.hidden.${mt}`, next);
+  }
+
+  function setSrcSortMode(mode: string) {
+    const mt = mediaTab;
+    srcSortByMedia = { ...srcSortByMedia, [mt]: mode };
+    saveSetting(`src.filter.sort.${mt}`, mode);
+  }
+
+  function resetSrcFilterForMedia(mt: string = mediaTab) {
+    const defLangs = mt === 'streaming' ? ['*'] : defaultEnabledExtLangs('pt-BR');
+    srcFilterLangsByMedia = { ...srcFilterLangsByMedia, [mt]: defLangs };
+    srcHiddenByMedia = { ...srcHiddenByMedia, [mt]: [] };
+    srcSortByMedia = { ...srcSortByMedia, [mt]: 'name_asc' };
+    saveSetting(`src.filter.langs.${mt}`, defLangs);
+    saveSetting(`src.filter.hidden.${mt}`, []);
+    saveSetting(`src.filter.sort.${mt}`, 'name_asc');
+    if (mt === 'streaming') {
+      srcStreamingFormats = ['Stremio', 'CloudStream', 'Nuvio JS'];
+      saveSetting('src.filter.formats.streaming', srcStreamingFormats);
+    }
+  }
+
+  const installedSourcesAllForMedia = $derived.by(() => {
     const rows: { pkgName: string; sourceId: string; name: string; lang: string; baseUrl: string; iconUrl: string; mediaType: string }[] = [];
     for (const ex of installedForMedia) {
       for (const s of ex.sources) {
-        if (q && !s.name.toLowerCase().includes(q) && !ex.name.toLowerCase().includes(q)) continue;
         rows.push({
           pkgName: ex.pkgName,
           sourceId: s.id,
@@ -1211,6 +1293,52 @@
       }
     }
     return rows;
+  });
+
+  const srcFilterAvailableLangs = $derived.by(() => {
+    const counts = new Map<string, number>();
+    if (mediaTab === 'streaming') {
+      for (const c of ['pt-BR', 'pt', 'en', 'es', 'all']) counts.set(c, 0);
+    } else {
+      for (const s of installedSourcesAllForMedia) {
+        const c = canonicalizeLang(s.lang || 'all');
+        counts.set(c, (counts.get(c) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([code, count]) => ({ code, count, label: langDisplayName(code) }))
+      .sort((a, b) => {
+        if (a.code === 'pt-BR') return -1;
+        if (b.code === 'pt-BR') return 1;
+        if (a.code === 'all') return -1;
+        if (b.code === 'all') return 1;
+        return b.count - a.count || a.label.localeCompare(b.label);
+      });
+  });
+
+  const installedSourcesList = $derived.by(() => {
+    const q = srcSearch.trim().toLowerCase();
+    const langs = srcFilterLangsByMedia[mediaTab] || defaultEnabledExtLangs('pt-BR');
+    const hidden = new Set(srcHiddenByMedia[mediaTab] || []);
+    const sortMode = srcSortByMedia[mediaTab] || 'name_asc';
+    const rows = installedSourcesAllForMedia.filter((s) => {
+      if (hidden.has(s.sourceId)) return false;
+      if (!srcMatchesLangFilter(s.lang, langs)) return false;
+      if (q && !s.name.toLowerCase().includes(q) && !s.pkgName.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (sortMode === 'name_desc') return [...rows].sort((a, b) => b.name.localeCompare(a.name));
+    if (sortMode === 'lang_asc') return [...rows].sort((a, b) => canonicalizeLang(a.lang).localeCompare(canonicalizeLang(b.lang)) || a.name.localeCompare(b.name));
+    return [...rows].sort((a, b) => a.name.localeCompare(b.name));
+  });
+
+  const srcFilterActiveCount = $derived.by(() => {
+    const hiddenN = (srcHiddenByMedia[mediaTab] || []).length;
+    const sortMode = srcSortByMedia[mediaTab] || 'name_asc';
+    const fmtChanged = mediaTab === 'streaming' && srcStreamingFormats.length < 3 ? 1 : 0;
+    const langs = srcFilterLangsByMedia[mediaTab];
+    const langChanged = mediaTab === 'streaming' ? Boolean(langs && !langs.includes('*')) : Boolean(langs && langs.length > 0 && langs.includes('__multi_off__'));
+    return hiddenN + (sortMode !== 'name_asc' ? 1 : 0) + fmtChanged + (langChanged ? 1 : 0);
   });
 
   // Load real persisted icons for all installed extensions so Fontes never falls back to a generic book icon!
@@ -1587,6 +1715,16 @@
         const mv = get(`ext.enabledLangs.${mt}`);
         if (Array.isArray(mv) && mv.length > 0) enabledExtLangsByMedia = { ...enabledExtLangsByMedia, [mt]: mv };
       }
+      for (const mt of ['manga', 'anime', 'novel', 'streaming']) {
+        const fl = get(`src.filter.langs.${mt}`);
+        if (Array.isArray(fl)) srcFilterLangsByMedia = { ...srcFilterLangsByMedia, [mt]: fl };
+        const hd = get(`src.filter.hidden.${mt}`);
+        if (Array.isArray(hd)) srcHiddenByMedia = { ...srcHiddenByMedia, [mt]: hd };
+        const sm = get(`src.filter.sort.${mt}`);
+        if (typeof sm === 'string' && sm) srcSortByMedia = { ...srcSortByMedia, [mt]: sm };
+      }
+      const stFmts = get('src.filter.formats.streaming');
+      if (Array.isArray(stFmts)) srcStreamingFormats = stFmts;
       const vRating = get('ext.contentRating');
       if (typeof vRating === 'string' && vRating) extContentRating = vRating;
       const vNsfw = get('ext.showNsfw');
@@ -4124,6 +4262,29 @@
       {/if}
 
       <div class="topbar-actions">
+        {#if activeTab === 'browse' && browseTab === 'sources' && !activeSourceId}
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="sources-global-search-btn"
+            onclick={() => { srcGlobalSearchQuery = srcSearch; showGlobalSearchModal = true; }}
+            title="Busca global"
+            aria-label="Busca global"
+          >
+            <Icon name="globe" size={20} />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="sources-filter-btn"
+            style={srcFilterActiveCount > 0 ? 'color:var(--accent)' : ''}
+            onclick={() => (showInstalledSourcesFilterModal = true)}
+            title="Filtrar fontes instaladas"
+            aria-label="Filtrar fontes instaladas"
+          >
+            <Icon name="filter" size={20} />
+          </button>
+        {/if}
         {#if activeTab === 'browse' && browseTab === 'extensions'}
           <button class="icon-btn" onclick={() => (showLangFilterModal = true)} title={t.selectedLanguages}>
             <Icon name="globe" size={20} />
@@ -4719,7 +4880,13 @@
           <StreamingView
             {externalRepos}
             initialAddonId={initialStreamingAddonId}
+            filterLangs={srcFilterLangsByMedia.streaming || ['*']}
+            hiddenIds={srcHiddenByMedia.streaming || []}
+            sortMode={srcSortByMedia.streaming || 'name_asc'}
+            filterFormats={srcStreamingFormats}
             onOpenAddonsStore={() => (browseTab = 'addons')}
+            onOpenFilter={() => (showInstalledSourcesFilterModal = true)}
+            onResetFilter={() => resetSrcFilterForMedia('streaming')}
             onPlayStream={(url, title, opts, subs, reqHdrs, meta) => {
               activeTorrentInfoHash = meta?.infoHash || '';
               playerOpenUrl = url;
@@ -4766,7 +4933,17 @@
             </div>
           {/if}
 
-          {#if installedSourcesList.length === 0 && !srcSearch.trim()}
+          {#if installedSourcesList.length === 0 && !srcSearch.trim() && installedSourcesAllForMedia.length > 0}
+            <div class="empty-state" style="min-height:240px" data-testid="sources-filtered-empty">
+              <div class="empty-icon-ring"><Icon name="filter" size={32} /></div>
+              <h3>Nenhuma fonte corresponde aos filtros ativos</h3>
+              <p>Suas fontes continuam instaladas. Ajuste os idiomas ou a visibilidade no painel de filtros.</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                <button class="btn btn-primary" onclick={() => (showInstalledSourcesFilterModal = true)}>Abrir filtros</button>
+                <button class="btn btn-tonal" onclick={() => resetSrcFilterForMedia(mediaTab)}>Restaurar padrões</button>
+              </div>
+            </div>
+          {:else if installedSourcesList.length === 0 && !srcSearch.trim()}
             <div class="ext-grid" style="margin-bottom:14px">
               <button class="surface-card" style="display:flex;align-items:center;gap:12px;text-align:start;cursor:pointer" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
                 <div class="empty-icon-ring" style="width:42px;height:42px;margin:0">
@@ -6121,6 +6298,104 @@
       saveSetting('library.filters', libFilters);
     }}
   />
+
+  <!-- Modal: Installed Sources Filter (Adendo 05 AD5-01 — independent per mediaTab!) -->
+  {#if showInstalledSourcesFilterModal}
+    {@const activeLangs = srcFilterLangsByMedia[mediaTab] || (mediaTab === 'streaming' ? ['*'] : defaultEnabledExtLangs('pt-BR'))}
+    {@const activeHidden = srcHiddenByMedia[mediaTab] || []}
+    {@const activeSort = srcSortByMedia[mediaTab] || 'name_asc'}
+    {@const mediaLabel = mediaTab === 'anime' ? 'Animes' : mediaTab === 'novel' ? 'Light Novels' : mediaTab === 'streaming' ? 'Streaming' : 'Mangás'}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="installed-sources-filter-modal">
+      <div class="modal-card" style="max-width:520px">
+        <div class="modal-head">
+          <h2>Filtrar fontes — {mediaLabel}</h2>
+          <button class="icon-btn" aria-label="Fechar" onclick={() => (showInstalledSourcesFilterModal = false)}><Icon name="close" /></button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <span style="font-size:0.82rem;color:var(--text-dim);margin-inline-end:4px">Ordenação:</span>
+          {#each [{ id: 'name_asc', label: 'A → Z' }, { id: 'name_desc', label: 'Z → A' }, { id: 'lang_asc', label: 'Idioma' }] as opt}
+            <button type="button" class="chip" class:active={activeSort === opt.id} onclick={() => setSrcSortMode(opt.id)}>{opt.label}</button>
+          {/each}
+        </div>
+        {#if mediaTab === 'streaming'}
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <div style="font-size:0.82rem;font-weight:600;color:var(--text-dim)">Formatos</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              {#each ['Stremio', 'CloudStream', 'Nuvio JS'] as fmt}
+                <button
+                  type="button"
+                  class="chip"
+                  class:active={srcStreamingFormats.includes(fmt)}
+                  onclick={() => {
+                    const next = srcStreamingFormats.includes(fmt) ? srcStreamingFormats.filter((x) => x !== fmt) : [...srcStreamingFormats, fmt];
+                    srcStreamingFormats = next;
+                    saveSetting('src.filter.formats.streaming', next);
+                  }}
+                >{fmt}</button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+        <div style="display:flex;flex-direction:column;gap:4px;max-height:220px;overflow-y:auto">
+          <div style="font-size:0.82rem;font-weight:600;color:var(--text-dim)">Idiomas</div>
+          {#each srcFilterAvailableLangs as opt}
+            <label class="chapter-row" style="cursor:pointer">
+              <span style="display:flex;align-items:center;gap:10px">
+                <input
+                  type="checkbox"
+                  checked={srcMatchesLangFilter(opt.code, activeLangs)}
+                  onchange={() => toggleSrcFilterLang(opt.code)}
+                />
+                <span>{opt.label}</span>
+              </span>
+              {#if opt.count > 0}<span class="count-pill">{opt.count}</span>{/if}
+            </label>
+          {/each}
+        </div>
+        {#if mediaTab !== 'streaming' && installedSourcesAllForMedia.length > 0}
+          <div style="display:flex;flex-direction:column;gap:4px;max-height:200px;overflow-y:auto">
+            <div style="font-size:0.82rem;font-weight:600;color:var(--text-dim)">Fontes instaladas (ocultar sem desinstalar)</div>
+            {#each installedSourcesAllForMedia as s (s.sourceId)}
+              <label class="chapter-row" style="cursor:pointer">
+                <span style="display:flex;align-items:center;gap:10px;min-width:0">
+                  <input
+                    type="checkbox"
+                    checked={!activeHidden.includes(s.sourceId)}
+                    onchange={() => toggleSrcHidden(s.sourceId)}
+                  />
+                  <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{s.name}</span>
+                </span>
+                <span class="count-pill">{langBadge(s.lang)}</span>
+              </label>
+            {/each}
+          </div>
+        {/if}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => resetSrcFilterForMedia(mediaTab)}>Restaurar padrões</button>
+          <button type="button" class="btn btn-primary" onclick={() => (showInstalledSourcesFilterModal = false)}>{t.close}</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Modal: Global Source Search (Adendo 05 AD5-01) -->
+  {#if showGlobalSearchModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="sources-global-search-modal">
+      <div class="modal-card" style="max-width:460px">
+        <div class="modal-head">
+          <h2>Busca global</h2>
+          <button class="icon-btn" aria-label="Fechar" onclick={() => (showGlobalSearchModal = false)}><Icon name="close" /></button>
+        </div>
+        <input class="nox-input" bind:value={srcGlobalSearchQuery} placeholder="Buscar nas fontes visíveis..." onkeydown={(e) => {
+          if (e.key === 'Enter') { srcSearch = srcGlobalSearchQuery; showGlobalSearchModal = false; }
+        }} />
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => { srcSearch = ''; srcGlobalSearchQuery = ''; showGlobalSearchModal = false; }}>Limpar</button>
+          <button type="button" class="btn btn-primary" onclick={() => { srcSearch = srcGlobalSearchQuery; showGlobalSearchModal = false; }}>Buscar</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <!-- Modal: Language Filter -->
   {#if showLangFilterModal}

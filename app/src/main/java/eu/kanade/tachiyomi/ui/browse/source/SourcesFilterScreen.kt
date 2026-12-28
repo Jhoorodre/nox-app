@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.presentation.browse.SourcesFilterScreen
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.util.system.toast
@@ -15,12 +16,17 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.internal_error
 import tachiyomi.presentation.core.screens.LoadingScreen
 
-class SourcesFilterScreen : Screen() {
+class SourcesFilterScreen(
+    val category: SourceFilterCategory = SourceFilterCategory.MANGA,
+) : Screen() {
 
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
-        val viewModel = viewModel<SourcesFilterViewModel>()
+        val viewModel = viewModel<SourcesFilterViewModel>(
+            key = "sources_filter_${category.key}",
+            factory = SourcesFilterViewModel.factory(category),
+        )
         val state by viewModel.state.collectAsState()
 
         if (state is SourcesFilterViewModel.State.Loading) {
@@ -44,6 +50,8 @@ class SourcesFilterScreen : Screen() {
             state = successState,
             onClickLanguage = viewModel::toggleLanguage,
             onClickSource = viewModel::toggleSource,
+            onCycleSort = viewModel::cycleSortMode,
+            onResetDefaults = viewModel::resetDefaults,
         )
     }
 }

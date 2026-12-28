@@ -1,6 +1,8 @@
 package eu.kanade.domain.source.service
 
 import eu.kanade.domain.source.interactor.SetMigrateSorting
+import eu.kanade.domain.source.interactor.SourceLanguageMatcher
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.tachiyomi.util.system.LocaleHelper
 import mihon.domain.migration.models.MigrationFlag
 import eu.kanade.domain.source.model.ContentRating
@@ -118,4 +120,117 @@ class SourcePreferences(
         "migration_hide_without_updates",
         false,
     )
+
+    // --- Adendo 05 (AD5-01): Preferências independentes de filtro de fontes instaladas por categoria ---
+    // Separadas das preferências da loja de extensões (enabledLanguages / enabledAnimeLanguages / enabledNovelLanguages).
+    private val mangaInstalledLanguagesMigrated: Preference<Boolean> = preferenceStore.getBoolean(
+        "manga_installed_source_languages_v1",
+        false,
+    )
+
+    val mangaInstalledSourceLanguages: Preference<Set<String>> = preferenceStore.getStringSet(
+        "manga_installed_source_languages",
+        LocaleHelper.getDefaultEnabledLanguages(),
+    )
+
+    val animeInstalledSourceLanguages: Preference<Set<String>> = preferenceStore.getStringSet(
+        "anime_installed_source_languages",
+        LocaleHelper.getDefaultEnabledLanguages(),
+    )
+
+    val novelInstalledSourceLanguages: Preference<Set<String>> = preferenceStore.getStringSet(
+        "novel_installed_source_languages",
+        LocaleHelper.getDefaultEnabledLanguages(),
+    )
+
+    val streamingInstalledSourceLanguages: Preference<Set<String>> = preferenceStore.getStringSet(
+        "streaming_installed_source_languages",
+        setOf(SourceLanguageMatcher.ALL_WILDCARD),
+    )
+
+    val disabledAnimeSources: Preference<Set<String>> = preferenceStore.getStringSet(
+        "hidden_anime_catalogues",
+        emptySet(),
+    )
+
+    val disabledNovelSources: Preference<Set<String>> = preferenceStore.getStringSet(
+        "hidden_novel_catalogues",
+        emptySet(),
+    )
+
+    val disabledStreamingSources: Preference<Set<String>> = preferenceStore.getStringSet(
+        "hidden_streaming_catalogues",
+        emptySet(),
+    )
+
+    val streamingAllowedFormats: Preference<Set<String>> = preferenceStore.getStringSet(
+        "streaming_filter_formats",
+        setOf("Stremio", "Nuvio JS", "CloudStream"),
+    )
+
+    val mangaSourceSortMode: Preference<String> = preferenceStore.getString("manga_source_sort_mode", "name_asc")
+    val animeSourceSortMode: Preference<String> = preferenceStore.getString("anime_source_sort_mode", "name_asc")
+    val novelSourceSortMode: Preference<String> = preferenceStore.getString("novel_source_sort_mode", "name_asc")
+    val streamingSourceSortMode: Preference<String> = preferenceStore.getString("streaming_source_sort_mode", "name_asc")
+
+    fun ensureMangaInstalledSourceMigration() {
+        if (!mangaInstalledLanguagesMigrated.get()) {
+            val legacy = SourceLanguageMatcher.canonicalizeSet(enabledLanguages.get())
+            if (legacy.isNotEmpty()) {
+                mangaInstalledSourceLanguages.set(legacy)
+            }
+            mangaInstalledLanguagesMigrated.set(true)
+        }
+    }
+
+    fun installedSourceLanguages(category: SourceFilterCategory): Preference<Set<String>> = when (category) {
+        SourceFilterCategory.MANGA -> {
+            ensureMangaInstalledSourceMigration()
+            mangaInstalledSourceLanguages
+        }
+        SourceFilterCategory.ANIME -> animeInstalledSourceLanguages
+        SourceFilterCategory.NOVEL -> novelInstalledSourceLanguages
+        SourceFilterCategory.STREAMING -> streamingInstalledSourceLanguages
+    }
+
+    fun disabledSourcesFor(category: SourceFilterCategory): Preference<Set<String>> = when (category) {
+        SourceFilterCategory.MANGA -> disabledSources
+        SourceFilterCategory.ANIME -> disabledAnimeSources
+        SourceFilterCategory.NOVEL -> disabledNovelSources
+        SourceFilterCategory.STREAMING -> disabledStreamingSources
+    }
+
+    fun sourceSortMode(category: SourceFilterCategory): Preference<String> = when (category) {
+        SourceFilterCategory.MANGA -> mangaSourceSortMode
+        SourceFilterCategory.ANIME -> animeSourceSortMode
+        SourceFilterCategory.NOVEL -> novelSourceSortMode
+        SourceFilterCategory.STREAMING -> streamingSourceSortMode
+    }
+
+    fun resetInstalledSourceFilters(category: SourceFilterCategory) {
+        when (category) {
+            SourceFilterCategory.MANGA -> {
+                mangaInstalledSourceLanguages.set(LocaleHelper.getDefaultEnabledLanguages())
+                disabledSources.set(emptySet())
+                mangaSourceSortMode.set("name_asc")
+                mangaInstalledLanguagesMigrated.set(true)
+            }
+            SourceFilterCategory.ANIME -> {
+                animeInstalledSourceLanguages.set(LocaleHelper.getDefaultEnabledLanguages())
+                disabledAnimeSources.set(emptySet())
+                animeSourceSortMode.set("name_asc")
+            }
+            SourceFilterCategory.NOVEL -> {
+                novelInstalledSourceLanguages.set(LocaleHelper.getDefaultEnabledLanguages())
+                disabledNovelSources.set(emptySet())
+                novelSourceSortMode.set("name_asc")
+            }
+            SourceFilterCategory.STREAMING -> {
+                streamingInstalledSourceLanguages.set(setOf(SourceLanguageMatcher.ALL_WILDCARD))
+                disabledStreamingSources.set(emptySet())
+                streamingAllowedFormats.set(setOf("Stremio", "Nuvio JS", "CloudStream"))
+                streamingSourceSortMode.set("name_asc")
+            }
+        }
+    }
 }

@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import eu.kanade.domain.source.interactor.GetEnabledNovelSources
 import eu.kanade.domain.source.interactor.ToggleSource
 import eu.kanade.domain.source.interactor.ToggleSourcePin
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.tachiyomi.ui.browse.source.SourceSearchMatcher
 import eu.kanade.tachiyomi.ui.browse.source.SourcesViewModel
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +76,7 @@ class NovelSourcesViewModel(
     }
 
     fun toggleSource(source: Source) {
-        toggleSource.await(source)
+        toggleSource.await(source, category = SourceFilterCategory.NOVEL)
     }
 
     fun togglePin(source: Source) {

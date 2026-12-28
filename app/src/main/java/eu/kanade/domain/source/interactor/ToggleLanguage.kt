@@ -1,20 +1,24 @@
 package eu.kanade.domain.source.interactor
 
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
-import eu.kanade.tachiyomi.util.system.LocaleHelper
 import tachiyomi.core.common.preference.getAndSet
 
 class ToggleLanguage(
     val preferences: SourcePreferences,
 ) {
 
-    fun await(language: String) {
-        val canonical = LocaleHelper.canonicalizeLanguageCode(language)
-        val isEnabled = preferences.enabledLanguages.get()
-            .any { LocaleHelper.canonicalizeLanguageCode(it).equals(canonical, ignoreCase = true) }
-        preferences.enabledLanguages.getAndSet { enabled ->
-            val cleaned = enabled.filterNot { LocaleHelper.canonicalizeLanguageCode(it).equals(canonical, ignoreCase = true) }.toSet()
-            if (isEnabled) cleaned else cleaned.plus(canonical)
+    fun await(
+        language: String,
+        category: SourceFilterCategory = SourceFilterCategory.MANGA,
+        availableLanguages: Set<String> = emptySet(),
+    ) {
+        preferences.installedSourceLanguages(category).getAndSet { enabled ->
+            SourceLanguageMatcher.toggleLanguage(
+                current = enabled,
+                language = language,
+                availableLanguages = availableLanguages,
+            )
         }
     }
 }

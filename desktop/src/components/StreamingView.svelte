@@ -43,7 +43,13 @@
     externalRepos,
     animeOnly = false,
     initialAddonId = '',
+    filterLangs = ['*'],
+    hiddenIds = [],
+    sortMode = 'name_asc',
+    filterFormats = ['Stremio', 'CloudStream', 'Nuvio JS'],
     onOpenAddonsStore,
+    onOpenFilter,
+    onResetFilter,
     onPlayStream,
     onAddToLibrary,
     onNotify,
@@ -51,7 +57,13 @@
     externalRepos: ExternalRepo[];
     animeOnly?: boolean;
     initialAddonId?: string;
+    filterLangs?: string[];
+    hiddenIds?: string[];
+    sortMode?: string;
+    filterFormats?: string[];
     onOpenAddonsStore: () => void;
+    onOpenFilter?: () => void;
+    onResetFilter?: () => void;
     onPlayStream: (
       url: string,
       title: string,
@@ -68,7 +80,7 @@
   let torrentPolicy = $state<{ p2pEnabled?: boolean; privacyAcknowledged?: boolean } | null>(null);
 
   const allInstalledRepos = $derived(externalRepos);
-  const activeProviders = $derived.by<UnifiedProvider[]>(() => {
+  const allActiveBeforeFilter = $derived.by<UnifiedProvider[]>(() => {
     const out: UnifiedProvider[] = [];
     for (const r of externalRepos) {
       if (r.enabled && r.format === 'Stremio') {
@@ -83,9 +95,40 @@
     return out;
   });
 
-  // Distinguish all 7 states (R9 §5.4)
-  const emptyStateKind = $derived.by<'none_added' | 'repos_only' | 'all_disabled' | 'ready'>(() => {
+  const activeProviders = $derived.by<UnifiedProvider[]>(() => {
+    const normLang = (s: string) => {
+      const c = (s || 'all').trim().toLowerCase().replace('_', '-');
+      if (c === 'pt-br') return 'pt-BR';
+      if (c === 'pt-pt' || c === 'pt') return 'pt';
+      return c || 'all';
+    };
+    const matchLang = (raw: string) => {
+      if (!filterLangs || filterLangs.includes('*')) return true;
+      const eff = filterLangs.filter((x) => x !== '__multi_off__');
+      if (eff.length === 0) return false;
+      const multiOff = filterLangs.includes('__multi_off__');
+      const c = normLang(raw);
+      if (eff.map(normLang).includes(c)) {
+        if (c === 'all' && multiOff) return false;
+        return true;
+      }
+      return false;
+    };
+    const out = allActiveBeforeFilter.filter((p) => {
+      if (hiddenIds.includes(p.id)) return false;
+      if (filterFormats.length > 0 && !filterFormats.includes(p.format)) return false;
+      if (!matchLang(p.plugin?.language || 'all')) return false;
+      return true;
+    });
+    if (sortMode === 'name_desc') return [...out].sort((a, b) => b.name.localeCompare(a.name));
+    if (sortMode === 'lang_asc') return [...out].sort((a, b) => (a.plugin?.language || 'all').localeCompare(b.plugin?.language || 'all') || a.name.localeCompare(b.name));
+    return [...out].sort((a, b) => a.name.localeCompare(b.name));
+  });
+
+  // Distinguish all states including filtered_out (Adendo 05 AD5-01)
+  const emptyStateKind = $derived.by<'none_added' | 'repos_only' | 'all_disabled' | 'filtered_out' | 'ready'>(() => {
     if (activeProviders.length > 0) return 'ready';
+    if (allActiveBeforeFilter.length > 0) return 'filtered_out';
     const hasAnyInstalledPlugin = installedPlugins.length > 0;
     const hasAnyStremio = externalRepos.some((r) => r.format === 'Stremio');
     const hasAnyRepo = externalRepos.some((r) => r.format === 'CloudStream' || r.format === 'Nuvio JS');
@@ -497,7 +540,20 @@
     {#if !animeOnly}
       <div class="empty-state" style="padding:40px 16px" data-state={emptyStateKind}>
         <div class="empty-icon-ring"><Icon name="streaming" size={32} /></div>
-        {#if emptyStateKind === 'repos_only'}
+        {#if emptyStateKind === 'filtered_out'}
+          <h3>Nenhuma fonte corresponde aos filtros ativos</h3>
+          <p style="max-width:480px">
+            Seus addons e plugins continuam instalados. Ajuste os filtros de idioma/formato/visibilidade ou restaure os padrões.
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+            {#if onOpenFilter}
+              <button type="button" class="btn btn-primary" onclick={onOpenFilter}>Abrir filtros</button>
+            {/if}
+            {#if onResetFilter}
+              <button type="button" class="btn btn-tonal" onclick={onResetFilter}>Restaurar padrões</button>
+            {/if}
+          </div>
+        {:else if emptyStateKind === 'repos_only'}
           <h3>Repositório adicionado, mas nenhum plugin instalado</h3>
           <p style="max-width:480px">
             Você já adicionou um repositório CloudStream ou Nuvio JS. Abra-o na aba <strong>Addons e Plugins</strong> e instale os plugins desejados.
