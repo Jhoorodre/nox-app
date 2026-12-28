@@ -30,13 +30,17 @@ pub struct PlayRequest {
 }
 
 pub fn detect_player_capabilities() -> PlayerCapabilities {
-    let mpv_path = find_in_path("mpv");
+    let mpv_path = find_in_path("mpv").or_else(|| {
+        crate::mpv_ffi::is_libmpv_available().map(|p| p.to_string_lossy().to_string())
+    });
     let vaapi_device_present = std::path::Path::new("/dev/dri/renderD128").exists();
     PlayerCapabilities {
         mpv_available: mpv_path.is_some(),
         mpv_path,
         vaapi_device_present,
-        preferred_hwdec: if vaapi_device_present {
+        preferred_hwdec: if cfg!(target_os = "windows") {
+            "auto-safe (D3D11VA/DXVA2 -> software fallback)".into()
+        } else if vaapi_device_present {
             "auto-safe (VA-API/Vulkan -> software fallback)".into()
         } else {
             "software".into()

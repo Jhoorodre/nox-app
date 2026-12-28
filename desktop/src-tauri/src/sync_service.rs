@@ -1663,6 +1663,7 @@ pub async fn handle_sync_session(
     let mut total_app_applied = 0usize;
     let mut total_store_applied = 0u64;
     let mut last_sel = SyncCategorySelection::default();
+    let mut pre_sync_snapshot_taken = false;
     while let Ok(Ok((_bid, store_applied, is_final, rx))) = tokio::time::timeout(
         Duration::from_secs(30),
         recv_and_apply_delta_batch(&mut stream, &mut ch, &store),
@@ -1673,6 +1674,16 @@ pub async fn handle_sync_session(
         let sel = rx.selection.clone().unwrap_or_default();
         last_sel = sel.clone();
         if let Ok(app_db) = AppDb::open(&db_path) {
+            if !pre_sync_snapshot_taken {
+                let _ = store.create_safety_snapshot("pre_incoming_sync");
+                if db_path.is_file() {
+                    let _ = app_db.create_wal_safe_backup(
+                        &db_path,
+                        &db_path.with_extension("db.pre_sync.bak"),
+                    );
+                }
+                pre_sync_snapshot_taken = true;
+            }
             total_app_applied +=
                 apply_delta_to_app_db_with_context(&app_db, Some(&data_root), Some(&store), &rx, &sel);
             if is_final {

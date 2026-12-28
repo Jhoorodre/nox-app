@@ -4036,6 +4036,7 @@
         if (searchLoading) { ++searchGen; searchLoading = false; }
         selectedWork = null;
         showWorkDetail = false;
+        showShowcaseModal = false;
         activeSourceId = '';
         if (id === 'browse') {
           browseTab = 'sources';
@@ -6233,10 +6234,11 @@
         </p>
         <div style="display:flex;flex-direction:column;gap:6px">
           <div style="font-size:0.78rem;color:var(--text-dim)">Pasta recomendada: {storageStatus.recommendedDefaultDir}</div>
-          <div style="display:flex;gap:8px">
+          <div style="display:flex;align-items:center;gap:8px">
             <input class="nox-input" style="flex:1" bind:value={onboardDir} placeholder="Ex.: /home/usuario/Project Nox" />
             <button
               class="btn btn-tonal btn-sm"
+              style="flex-shrink:0;white-space:nowrap"
               onclick={async () => {
                 const chosen = await invoke<string | null>('storage_pick_folder', {
                   title: 'Selecionar pasta principal do Project Nox',

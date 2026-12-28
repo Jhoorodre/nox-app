@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -1117,7 +1118,7 @@ class NoxSyncScreen : Screen() {
                                 ),
                             ) {
                                 if (isBusy) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = accentYellow)
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
                                 Text(stringResource(MR.strings.nox_sync_manual_connect))
@@ -1276,6 +1277,15 @@ class NoxSyncScreen : Screen() {
                                             Text(stringResource(MR.strings.nox_sync_revoke), maxLines = 1)
                                         }
                                     }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        OutlinedButton(onClick = { store.removePeer(peer.deviceId) }) {
+                                            Text("Remover", maxLines = 1)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1385,10 +1395,22 @@ class NoxSyncScreen : Screen() {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Categorias ($activeCount/16)", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    "Categorias ($activeCount/16)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 Row {
-                                    TextButton(onClick = { for (i in checkedCats.indices) checkedCats[i] = true }) { Text("Tudo") }
-                                    TextButton(onClick = { for (i in checkedCats.indices) checkedCats[i] = i < 15 }) { Text("Personalizar") }
+                                    TextButton(
+                                        onClick = { for (i in checkedCats.indices) checkedCats[i] = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    ) { Text("Tudo", maxLines = 1, softWrap = false) }
+                                    TextButton(
+                                        onClick = { for (i in checkedCats.indices) checkedCats[i] = i < 15 },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    ) { Text("Personalizar", maxLines = 1, softWrap = false) }
                                 }
                             }
                         }

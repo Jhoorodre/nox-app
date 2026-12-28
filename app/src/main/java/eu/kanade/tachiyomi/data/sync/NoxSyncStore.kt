@@ -115,6 +115,12 @@ class NoxSyncStore(private val context: Context) {
         }
     }
 
+    fun removePeer(deviceId: String) {
+        updateState { cur ->
+            cur.copy(peers = cur.peers.filterNot { it.deviceId == deviceId })
+        }
+    }
+
     fun markFirstSyncDone(deviceId: String) {
         updateState { cur ->
             cur.copy(

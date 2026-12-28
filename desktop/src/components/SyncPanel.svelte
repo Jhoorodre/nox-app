@@ -238,7 +238,11 @@
       onNotify('Dispositivo conectado! Escolha como deseja fazer a primeira sincronização.', 'ok');
       showFirstSyncModal = true;
     } catch (e) {
-      onNotify(typeof e === 'string' ? e : 'Não foi possível conectar ao dispositivo.', 'err');
+      const raw = typeof e === 'string' ? e : 'Não foi possível conectar ao dispositivo.';
+      const msg = /Tempo esgotado|timed out/i.test(raw)
+        ? `${raw} (No Windows, libere o Project Nox / porta TCP 49210 no Firewall do Windows.)`
+        : raw;
+      onNotify(msg, 'err');
     } finally {
       pairing = false;
     }
