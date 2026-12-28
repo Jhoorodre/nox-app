@@ -7,6 +7,8 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import kotlinx.coroutines.CoroutineScope
+import com.hippo.unifile.UniFile
+import mihon.core.archive.MobiEpubConverter
 import mihon.core.archive.archiveReader
 import mihon.core.archive.epubReader
 import tachiyomi.core.common.i18n.stringResource
@@ -140,6 +142,10 @@ class ChapterLoader(
                         translationLookup = { key -> lazyTranslations[key] },
                     )
                     is Format.Epub -> EpubPageLoader(format.file.epubReader(context))
+                    is Format.Mobi -> EpubPageLoader(
+                        UniFile.fromFile(MobiEpubConverter.convertUniFileToCachedEpub(context, format.file))!!
+                            .epubReader(context),
+                    )
                     is Format.Pdf -> PdfPageLoader(context, format.file)
                 }
             }

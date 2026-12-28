@@ -898,7 +898,7 @@ pub fn validate_single_file_upload(
         CloudMediaType::Novel => {
             let e = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
             match e.as_str() {
-                "epub" | "html" | "htm" | "txt" | "pdf" | "azw3" | "fb2" => e,
+                "epub" | "mobi" | "azw" | "azw3" | "html" | "htm" | "txt" | "pdf" | "fb2" => e,
                 "tmp" | "part" => return Err("Capítulo de novel incompleto não pode ser enviado.".into()),
                 _ => e,
             }

@@ -16,4 +16,5 @@ dependencies {
     implementation(libs.jsoup)
     implementation(libs.archive)
     implementation(libs.unifile)
+    implementation(libs.bundles.serialization)
 }

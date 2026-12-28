@@ -21,6 +21,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import logcat.LogPriority
 import mihon.core.archive.EpubBookParser
+import mihon.core.archive.MobiDrmProtectedException
+import mihon.core.archive.MobiEpubConverter
 import mihon.core.archive.archiveReader
 import mihon.core.archive.epubReader
 import tachiyomi.source.local.io.PdfCoverHelper
@@ -99,6 +101,7 @@ class LocalSource(
                             Archive.isSupported(it) ||
                             it.extension.equals("pdf", true) ||
                             it.extension.equals("epub", true) ||
+                            Format.isMobiExtension(it.extension) ||
                             it.extension.orEmpty().lowercase() in LocalSourceFileSystem.TEXT_NOVEL_EXTENSIONS
                         )
             }
@@ -208,6 +211,26 @@ class LocalSource(
                                 book.metadata.title?.takeIf { it.isNotBlank() }?.let { manga.title = it }
                                 book.metadata.author?.let { manga.author = it }
                                 book.metadata.description?.let { manga.description = it }
+                            }
+                        }
+                    }
+                    Format.isMobiExtension(baseEntry.extension) -> {
+                        val cachedEpub = try {
+                            MobiEpubConverter.convertUniFileToCachedEpub(context, baseEntry)
+                        } catch (e: MobiDrmProtectedException) {
+                            manga.description = e.message
+                            null
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (cachedEpub != null) {
+                            UniFile.fromFile(cachedEpub)?.epubReader(context)?.use { epub ->
+                                val book = runCatching { EpubBookParser.parse(epub, manga.title) }.getOrNull()
+                                if (book != null) {
+                                    book.metadata.title?.takeIf { it.isNotBlank() }?.let { manga.title = it }
+                                    book.metadata.author?.let { manga.author = it }
+                                    book.metadata.description?.let { manga.description = it }
+                                }
                             }
                         }
                     }
@@ -351,6 +374,7 @@ class LocalSource(
                         !file.nameWithoutExtension.orEmpty().equals("details", ignoreCase = true)
                     Archive.isSupported(file) ||
                         file.extension.equals("epub", true) ||
+                        Format.isMobiExtension(file.extension) ||
                         file.extension.equals("pdf", true) ||
                         isTextChapter
                 } else {
@@ -378,9 +402,16 @@ class LocalSource(
             } else {
                 Format.valueOf(chapterFile)
             }
-            if (format is Format.Epub) {
+            if (format is Format.Epub || format is Format.Mobi) {
+                val epubUniFile = when (format) {
+                    is Format.Epub -> format.file
+                    is Format.Mobi -> MobiEpubConverter.convertUniFileToCachedEpub(context, format.file).let {
+                        UniFile.fromFile(it) ?: format.file
+                    }
+                    else -> error("unreachable")
+                }
                 val epubBook = runCatching {
-                    format.file.epubReader(context).use { epub ->
+                    epubUniFile.epubReader(context).use { epub ->
                         EpubBookParser.parse(epub, baseName)
                     }
                 }.getOrNull()
@@ -412,7 +443,7 @@ class LocalSource(
                                 .parseChapterNumber(manga.title, this.name, this.chapter_number.toDouble())
                                 .toFloat()
                             runCatching {
-                                format.file.epubReader(context).use { epub ->
+                                epubUniFile.epubReader(context).use { epub ->
                                     epub.fillMetadata(manga, this)
                                 }
                             }
@@ -557,6 +588,17 @@ class LocalSource(
                 }
                 is Format.Epub -> {
                     format.file.epubReader(context).use { epub ->
+                        val metadataCover = runCatching {
+                            EpubBookParser.parse(epub).metadata.coverEntryPath
+                        }.getOrNull()
+                        val entry = metadataCover ?: epub.getImagesFromPages().firstOrNull()
+
+                        entry?.let { epub.getInputStream(it) }?.let { coverManager.update(manga, it) }
+                    }
+                }
+                is Format.Mobi -> {
+                    val cachedEpub = MobiEpubConverter.convertUniFileToCachedEpub(context, format.file)
+                    UniFile.fromFile(cachedEpub)?.epubReader(context)?.use { epub ->
                         val metadataCover = runCatching {
                             EpubBookParser.parse(epub).metadata.coverEntryPath
                         }.getOrNull()

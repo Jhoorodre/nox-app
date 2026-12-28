@@ -500,9 +500,8 @@ class BridgeFixesTest {
             System.setProperty("nox.wv.rpc.url", "http://127.0.0.1:$port/wv-rpc")
             System.setProperty("nox.wv.rpc.token", "test-tok")
             val rpcCls = Class.forName("android.webkit.WebViewRpcBridge")
-            val urlField = rpcCls.getDeclaredField("RPC_URL").apply { isAccessible = true }
-            // Only assert full loopback path when RPC_URL was read from this test's property; otherwise verify class loads cleanly.
-            val currentUrl = urlField.get(null) as? String
+            val urlMethod = rpcCls.getDeclaredMethod("rpcUrl").apply { isAccessible = true }
+            val currentUrl = urlMethod.invoke(null) as? String
             if (currentUrl == "http://127.0.0.1:$port/wv-rpc") {
                 val latch = java.util.concurrent.CountDownLatch(1)
                 val got = java.util.concurrent.atomic.AtomicReference<String>("")

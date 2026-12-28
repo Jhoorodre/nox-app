@@ -51,6 +51,7 @@ struct WindowMeta {
     profile_dir: PathBuf,
     js_iface_keys: HashSet<String>,
     referer_fallback: Option<String>,
+    extra_headers_key: Vec<(String, String)>,
     init_scripts_key: Vec<String>,
 }
 
@@ -355,8 +356,25 @@ struct ParsedHeaders {
     user_agent: Option<String>,
     cookie_header: Option<String>,
     referer_fallback: Option<String>,
+    extra_headers: Vec<(String, String)>,
     applied_headers: Vec<String>,
     unapplied_headers: Vec<String>,
+}
+
+fn is_unsafe_webview_header(name_lower: &str) -> bool {
+    matches!(
+        name_lower,
+        "host"
+            | "content-length"
+            | "trailer"
+            | "te"
+            | "upgrade"
+            | "cookie2"
+            | "keep-alive"
+            | "transfer-encoding"
+            | "set-cookie"
+            | "connection"
+    ) || name_lower.starts_with("proxy-")
 }
 
 fn extract_headers(req: &Value, explicit_ua: Option<&str>) -> ParsedHeaders {
@@ -365,6 +383,7 @@ fn extract_headers(req: &Value, explicit_ua: Option<&str>) -> ParsedHeaders {
         .filter(|s| !s.is_empty());
     let mut cookie_header: Option<String> = None;
     let mut referer_fallback: Option<String> = None;
+    let mut extra_headers = Vec::new();
     let mut applied_headers = Vec::new();
     let mut unapplied_headers = Vec::new();
 
@@ -378,10 +397,11 @@ fn extract_headers(req: &Value, explicit_ua: Option<&str>) -> ParsedHeaders {
                 Some(s) => s.trim(),
                 None => continue,
             };
-            if val.is_empty() {
+            let key_trimmed = k.trim();
+            if val.is_empty() || key_trimmed.is_empty() {
                 continue;
             }
-            let kl = k.to_ascii_lowercase();
+            let kl = key_trimmed.to_ascii_lowercase();
             if kl == "user-agent" {
                 if user_agent.is_none() {
                     user_agent = Some(val.to_string());
@@ -396,24 +416,28 @@ fn extract_headers(req: &Value, explicit_ua: Option<&str>) -> ParsedHeaders {
                 if let Ok(ru) = Url::parse(val) {
                     if matches!(ru.scheme(), "http" | "https") {
                         referer_fallback = Some(ru.to_string());
-                        unapplied_headers
-                            .push("Referer (document.referrer fallback only)".to_string());
+                        applied_headers.push("Referer".to_string());
                     } else {
                         unapplied_headers.push("Referer".to_string());
                     }
                 } else {
                     unapplied_headers.push("Referer".to_string());
                 }
-            } else if !k.trim().is_empty() {
-                unapplied_headers.push(k.trim().to_string());
+            } else if is_unsafe_webview_header(&kl) {
+                unapplied_headers.push(key_trimmed.to_string());
+            } else {
+                extra_headers.push((key_trimmed.to_string(), val.to_string()));
+                applied_headers.push(key_trimmed.to_string());
             }
         }
     }
+    extra_headers.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
 
     ParsedHeaders {
         user_agent,
         cookie_header,
         referer_fallback,
+        extra_headers,
         applied_headers,
         unapplied_headers,
     }
@@ -905,6 +929,7 @@ impl WebViewRpcServer {
         init_scripts: Vec<String>,
         cookies: Vec<Cookie<'static>>,
         referer_fallback: Option<String>,
+        extra_headers: Vec<(String, String)>,
         load_waiter: Option<(bool, oneshot::Sender<String>)>,
     ) -> Result<usize, String> {
         let label = window_label_for(id);
@@ -912,7 +937,7 @@ impl WebViewRpcServer {
         let eff_ua = user_agent.filter(|s| !s.trim().is_empty());
         let req_iface_keys = js_iface_key_set(js_interfaces.as_ref());
 
-        // Destroy and rebuild cleanly if UA, profile dir, JS interface init set, referer fallback, or initScripts changed.
+        // Destroy and rebuild cleanly if UA, profile dir, JS interface init set, referer fallback, extra headers, or initScripts changed.
         let needs_recreate = self
             .pending
             .lock()
@@ -922,6 +947,7 @@ impl WebViewRpcServer {
                     meta.user_agent != eff_ua
                         || meta.profile_dir != profile_dir
                         || meta.referer_fallback != referer_fallback
+                        || meta.extra_headers_key != extra_headers
                         || !req_iface_keys.is_subset(&meta.js_iface_keys)
                         || meta.init_scripts_key != init_scripts
                 })
@@ -950,6 +976,7 @@ impl WebViewRpcServer {
         let meta_ua = eff_ua.clone();
         let meta_profile_dir = profile_dir.clone();
         let meta_referer = referer_fallback.clone();
+        let meta_extra_headers = extra_headers.clone();
         let lbl_meta = label.clone();
 
         run_on_main(&self.app, move |app| {
@@ -972,7 +999,7 @@ impl WebViewRpcServer {
                         pm.load_waiters.insert(label.clone(), (ignore_blank, ltx));
                     }
                 }
-                win.navigate(target)
+                navigate_with_native_headers(&win, &target, meta_referer.as_deref(), &meta_extra_headers)
                     .map_err(|e| format!("Falha ao navegar WebView oculta: {e}"))?;
                 return Ok(injected);
             }
@@ -1000,14 +1027,14 @@ impl WebViewRpcServer {
                 }
             }
 
-            let need_pre_cookies = !cookies.is_empty();
-            let initial_url = if need_pre_cookies {
+            let need_pre_nav = !cookies.is_empty() || meta_referer.is_some() || !meta_extra_headers.is_empty();
+            let initial_url = if need_pre_nav {
                 Url::parse("about:blank").unwrap_or_else(|_| target.clone())
             } else {
                 target.clone()
             };
 
-            if !need_pre_cookies {
+            if !need_pre_nav {
                 if let Some((ignore_blank, ltx)) = load_waiter {
                     if let Ok(mut pm) = pending_meta.lock() {
                         pm.load_waiters.insert(label.clone(), (ignore_blank, ltx));
@@ -1063,6 +1090,7 @@ impl WebViewRpcServer {
                                 profile_dir: meta_profile_dir,
                                 js_iface_keys: req_iface_keys,
                                 referer_fallback: meta_referer,
+                                extra_headers_key: meta_extra_headers,
                                 init_scripts_key: init_scripts,
                             },
                         );
@@ -1071,8 +1099,8 @@ impl WebViewRpcServer {
                 }
             }
 
-            // Build on about:blank first so injected cookies are already in the store
-            // before the very first HTTP navigation request is sent to `target`.
+            // Build on about:blank first so injected cookies and native request headers
+            // are applied before the very first HTTP navigation request is sent to `target`.
             let mut builder =
                 WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(initial_url))
                     .title("nox-wv-worker")
@@ -1123,12 +1151,13 @@ impl WebViewRpcServer {
                         profile_dir: meta_profile_dir,
                         js_iface_keys: req_iface_keys,
                         referer_fallback: meta_referer.clone(),
+                        extra_headers_key: meta_extra_headers.clone(),
                         init_scripts_key: init_scripts,
                     },
                 );
             }
 
-            if need_pre_cookies {
+            if need_pre_nav {
                 for ck in &cookies {
                     if win.set_cookie(ck.clone()).is_ok() {
                         injected += 1;
@@ -1139,7 +1168,7 @@ impl WebViewRpcServer {
                         pm.load_waiters.insert(lbl_meta.clone(), (ignore_blank, ltx));
                     }
                 }
-                let nav_res = navigate_with_native_headers(&win, &target, meta_referer.as_deref(), &[]);
+                let nav_res = navigate_with_native_headers(&win, &target, meta_referer.as_deref(), &meta_extra_headers);
                 if let Err(e) = nav_res {
                     if let Ok(mut pm) = pending_meta.lock() {
                         pm.load_waiters.remove(&lbl_meta);
@@ -1256,6 +1285,7 @@ impl WebViewRpcServer {
                         init_scripts,
                         cookies_to_inject,
                         hdrs.referer_fallback.clone(),
+                        hdrs.extra_headers.clone(),
                         Some((true, ltx)),
                     )
                     .await
@@ -1514,6 +1544,7 @@ impl WebViewRpcServer {
                         init_scripts,
                         Vec::new(),
                         None,
+                        Vec::new(),
                         Some((true, ltx)),
                     )
                     .await
@@ -1686,13 +1717,17 @@ mod tests {
     }
 
     #[test]
-    fn extract_headers_applies_ua_merges_cookie_and_reports_unapplied() {
+    fn extract_headers_applies_ua_referer_safe_headers_and_rejects_unsafe() {
         let req = json!({
             "headers": {
                 "User-Agent": "CustomUA/1.0",
                 "Cookie": "a=1; b=2",
                 "Referer": "https://ref.example.com/list",
-                "Origin": "https://ref.example.com"
+                "Origin": "https://ref.example.com",
+                "Accept-Language": "pt-BR,pt;q=0.9",
+                "Host": "evil.example",
+                "Content-Length": "99",
+                "Proxy-Authorization": "Basic abc"
             }
         });
         let parsed = extract_headers(&req, None);
@@ -1703,11 +1738,14 @@ mod tests {
             Some("https://ref.example.com/list")
         );
         assert!(parsed.applied_headers.contains(&"User-Agent".to_string()));
-        assert!(parsed.unapplied_headers.contains(&"Origin".to_string()));
-        assert!(parsed
-            .unapplied_headers
-            .iter()
-            .any(|h| h.starts_with("Referer")));
+        assert!(parsed.applied_headers.contains(&"Referer".to_string()));
+        assert!(parsed.applied_headers.contains(&"Origin".to_string()));
+        assert!(parsed.applied_headers.contains(&"Accept-Language".to_string()));
+        assert!(parsed.extra_headers.iter().any(|(k, v)| k == "Origin" && v == "https://ref.example.com"));
+        assert!(parsed.extra_headers.iter().any(|(k, v)| k == "Accept-Language" && v == "pt-BR,pt;q=0.9"));
+        assert!(parsed.unapplied_headers.contains(&"Host".to_string()));
+        assert!(parsed.unapplied_headers.contains(&"Content-Length".to_string()));
+        assert!(parsed.unapplied_headers.contains(&"Proxy-Authorization".to_string()));
     }
 
     #[test]

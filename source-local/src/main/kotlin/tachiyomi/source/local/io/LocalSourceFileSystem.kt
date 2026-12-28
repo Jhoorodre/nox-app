@@ -28,6 +28,7 @@ class LocalSourceFileSystem(
                 name.isNotBlank() && !name.startsWith('.') && (
                     entry.isDirectory ||
                         entry.extension.equals("epub", true) ||
+                        Format.isMobiExtension(entry.extension) ||
                         entry.extension.orEmpty().lowercase(java.util.Locale.ROOT) in TEXT_NOVEL_EXTENSIONS
                     )
             }
@@ -100,6 +101,7 @@ class LocalSourceFileSystem(
                                 Archive.isSupported(sub) ||
                                 sub.extension.equals("pdf", true) ||
                                 sub.extension.equals("epub", true) ||
+                                Format.isMobiExtension(sub.extension) ||
                                 sub.extension.orEmpty().lowercase(java.util.Locale.ROOT) in TEXT_NOVEL_EXTENSIONS
                         }
                         if (hasNestedContainers) {

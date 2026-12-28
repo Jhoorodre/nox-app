@@ -2136,8 +2136,12 @@ private fun setSourcePreferenceRpc(params: JsonObject): JsonObject {
 private fun getCookiesRpc(params: JsonObject): JsonObject {
     val url = params["url"]?.jsonPrimitive?.content?.ifBlank { null }
     val list = DesktopCookieJar.listCookies(url)
+    val cookieHeader = if (!url.isNullOrBlank()) DesktopCookieJar.getCookieHeader(url) else ""
+    val userAgent = if (!url.isNullOrBlank()) DesktopCookieJar.getUserAgent(url).orEmpty() else ""
     return buildJsonObject {
         put("count", list.size)
+        if (cookieHeader.isNotBlank()) put("cookieHeader", cookieHeader)
+        if (userAgent.isNotBlank()) put("userAgent", userAgent)
         put("cookies", buildJsonArray {
             for (c in list) {
                 add(buildJsonObject {

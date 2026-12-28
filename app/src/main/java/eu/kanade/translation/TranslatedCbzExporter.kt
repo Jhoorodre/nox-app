@@ -316,7 +316,7 @@ class TranslatedCbzExporter(
             when (val format = localSource.getFormat(sChapter)) {
                 is Format.Directory -> format.file
                 is Format.Archive -> format.file
-                is Format.Epub, is Format.Pdf -> null
+                is Format.Epub, is Format.Mobi, is Format.Pdf -> null
             }
         }.getOrNull()
     }

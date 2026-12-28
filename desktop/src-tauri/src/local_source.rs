@@ -62,7 +62,7 @@ pub fn scan_unified_local_folder(root: &Path) -> Result<Vec<LocalItem>, String> 
         let kind = match ext.as_str() {
             "cbz" | "cbr" | "zip" => LocalMediaKind::Manga,
             "mp4" | "mkv" | "webm" => LocalMediaKind::Anime,
-            "epub" | "txt" | "html" | "htm" | "pdf" => LocalMediaKind::Novel,
+            "epub" | "mobi" | "azw" | "azw3" | "prc" | "txt" | "html" | "htm" | "pdf" => LocalMediaKind::Novel,
             _ => continue,
         };
         let title = path

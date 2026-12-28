@@ -36,50 +36,99 @@ import javax.crypto.spec.SecretKeySpec
 class NovelNativeApi(
     private val pluginId: String = "default",
     private val client: OkHttpClient = Injekt.get<NetworkHelper>().client,
+    private val webViewFetcher: WebViewFetcher? = null,
 ) : NovelJsRuntime.NativeApi {
+
+    data class WebViewFetchRequest(
+        val url: String,
+        val method: String = "GET",
+        val headers: Map<String, String> = emptyMap(),
+        val body: String? = null,
+        val referer: String? = null,
+        val acceptHeader: String? = null,
+        val followRedirects: Boolean = true,
+        val timeoutMs: Long = 25_000L,
+        val pluginId: String = "default",
+    )
+
+    fun interface WebViewFetcher {
+        fun fetch(req: WebViewFetchRequest): String
+    }
 
     private val domStore = NovelJsDomStore()
 
     private data class ParsedRequest(
         val request: Request,
         val textEncoding: String?,
+        val useWebview: Boolean = false,
+        val method: String = "GET",
+        val headersMap: Map<String, String> = emptyMap(),
+        val bodyString: String? = null,
+        val referer: String? = null,
+        val acceptHeader: String? = null,
+        val followRedirects: Boolean = true,
+        val timeoutMs: Long? = null,
     )
 
     private fun buildRequest(url: String, optionsJson: String?): ParsedRequest {
         val requestBuilder = Request.Builder().url(url)
         var bodyParams: RequestBody? = null
+        var bodyString: String? = null
         var method = "GET"
         var hasUserAgent = false
         var hasReferer = false
         var hasOrigin = false
         var contentTypeHeader: String? = null
         var textEncoding: String? = null
+        var useWebview = false
+        var resolvedReferer: String? = null
+        var acceptHeader: String? = null
+        var followRedirects = true
+        var timeoutMs: Long? = null
+        val headersMap = linkedMapOf<String, String>()
 
         if (!optionsJson.isNullOrBlank()) {
             try {
-                val json = Injekt.get<Json>().parseToJsonElement(optionsJson) as? JsonObject
+                val json = Json.parseToJsonElement(optionsJson) as? JsonObject
                 method = json?.get("method")?.jsonPrimitive?.contentOrNull?.uppercase() ?: "GET"
                 textEncoding = json?.get("textEncoding")?.jsonPrimitive?.contentOrNull
+                val rawUseWv = json?.get("useWebview")?.jsonPrimitive?.contentOrNull
+                    ?: json?.get("useWebView")?.jsonPrimitive?.contentOrNull
+                useWebview = rawUseWv.equals("true", ignoreCase = true)
+                val redirectMode = json?.get("redirect")?.jsonPrimitive?.contentOrNull
+                if (redirectMode.equals("manual", ignoreCase = true)) {
+                    followRedirects = false
+                }
+                timeoutMs = json?.get("timeout")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it > 0 }?.toLong()?.coerceIn(1_000L, 60_000L)
 
                 val headers = json?.get("headers") as? JsonObject
                 headers?.entries?.forEach { (key, valueElem) ->
                     val valStr = (valueElem as? JsonPrimitive)?.contentOrNull ?: return@forEach
                     requestBuilder.addHeader(key, valStr)
+                    headersMap[key] = valStr
                     when (key.lowercase()) {
                         "user-agent" -> hasUserAgent = true
-                        "referer", "referrer" -> hasReferer = true
+                        "referer", "referrer" -> {
+                            hasReferer = true
+                            resolvedReferer = valStr
+                        }
                         "origin" -> hasOrigin = true
                         "content-type" -> contentTypeHeader = valStr
+                        "accept" -> acceptHeader = valStr
                     }
                 }
 
                 val referrer = json?.get("referrer")?.jsonPrimitive?.contentOrNull
                 if (!referrer.isNullOrBlank() && !hasReferer) {
                     requestBuilder.addHeader("Referer", referrer)
+                    headersMap["Referer"] = referrer
+                    resolvedReferer = referrer
                 }
                 val origin = json?.get("origin")?.jsonPrimitive?.contentOrNull
                 if (!origin.isNullOrBlank() && !hasOrigin) {
                     requestBuilder.addHeader("Origin", origin)
+                    headersMap["Origin"] = origin
                 }
 
                 val bodyType = json?.get("bodyType")?.jsonPrimitive?.contentOrNull
@@ -88,16 +137,25 @@ class NovelNativeApi(
 
                 if (bodyType == "form" && formEntries != null) {
                     val formBuilder = FormBody.Builder()
+                    val encodedPairs = mutableListOf<String>()
                     formEntries.forEach { entryElem ->
                         val obj = entryElem as? JsonObject ?: return@forEach
                         val k = obj["key"]?.jsonPrimitive?.contentOrNull ?: return@forEach
                         val v = obj["value"]?.jsonPrimitive?.contentOrNull ?: ""
                         formBuilder.add(k, v)
+                        encodedPairs.add(
+                            "${java.net.URLEncoder.encode(k, "UTF-8")}=${java.net.URLEncoder.encode(v, "UTF-8")}",
+                        )
                     }
                     bodyParams = formBuilder.build()
+                    bodyString = encodedPairs.joinToString("&")
+                    if (contentTypeHeader == null) {
+                        headersMap["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+                    }
                 } else if (bodyStr != null) {
                     val mediaType = (contentTypeHeader ?: "application/x-www-form-urlencoded").toMediaTypeOrNull()
                     bodyParams = bodyStr.toRequestBody(mediaType)
+                    bodyString = bodyStr
                 }
             } catch (_: Exception) {
                 // Ignore parse errors
@@ -117,13 +175,273 @@ class NovelNativeApi(
             if (method != "GET" && method != "HEAD") bodyParams ?: "".toRequestBody() else null,
         )
 
-        return ParsedRequest(requestBuilder.build(), textEncoding)
+        return ParsedRequest(
+            request = requestBuilder.build(),
+            textEncoding = textEncoding,
+            useWebview = useWebview,
+            method = method,
+            headersMap = headersMap,
+            bodyString = bodyString,
+            referer = resolvedReferer,
+            acceptHeader = acceptHeader,
+            followRedirects = followRedirects,
+            timeoutMs = timeoutMs,
+        )
+    }
+
+    private fun defaultFetchViaWebView(req: WebViewFetchRequest): String {
+        val context = Injekt.get<Application>()
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val resultRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val webViewRef = java.util.concurrent.atomic.AtomicReference<android.webkit.WebView?>(null)
+        val isJsonFetch = req.acceptHeader?.contains("application/json", ignoreCase = true) == true
+        val needsInPageFetch = isJsonFetch || (req.method != "GET" && req.method != "HEAD")
+        val startUrl = if (needsInPageFetch && !req.referer.isNullOrBlank()) req.referer else req.url
+        val effectiveTimeout = req.timeoutMs.coerceIn(3_000L, 45_000L)
+        val deadlineMs = System.currentTimeMillis() + effectiveTimeout
+
+        fun finish(status: Int, finalUrl: String, body: String, extraHeaders: Map<String, String> = emptyMap()) {
+            if (resultRef.compareAndSet(null, buildJsonObject {
+                    put("status", status)
+                    put("statusText", if (status in 200..299) "OK" else "Error")
+                    put("url", finalUrl)
+                    put("body", body)
+                    put(
+                        "headers",
+                        buildJsonObject {
+                            extraHeaders.forEach { (k, v) -> put(k, v) }
+                        },
+                    )
+                }.toString())
+            ) {
+                latch.countDown()
+            }
+        }
+
+        fun decodeJsString(raw: String?): String {
+            if (raw.isNullOrBlank() || raw == "null") return ""
+            return runCatching {
+                val elem = Json.parseToJsonElement(raw)
+                (elem as? JsonPrimitive)?.contentOrNull.orEmpty()
+            }.getOrDefault("")
+        }
+
+        fun isChallengeHtml(html: String): Boolean {
+            return html.contains("ddp-desafio-form", ignoreCase = true) ||
+                html.contains("cf-turnstile", ignoreCase = true) ||
+                html.contains("Só um instante", ignoreCase = true) ||
+                html.contains("Just a moment", ignoreCase = true)
+        }
+
+        fun safeHeadersForWebView(raw: Map<String, String>): MutableMap<String, String> {
+            val blocked = setOf(
+                "host", "content-length", "trailer", "te", "upgrade",
+                "cookie2", "keep-alive", "transfer-encoding", "set-cookie", "connection",
+            )
+            val out = mutableMapOf<String, String>()
+            raw.forEach { (k, v) ->
+                val low = k.lowercase()
+                if (low !in blocked && !low.startsWith("proxy-") && !low.startsWith("sec-")) {
+                    out[k] = v
+                }
+            }
+            return out
+        }
+
+        fun pollPage(view: android.webkit.WebView) {
+            if (resultRef.get() != null) return
+            view.evaluateJavascript("(function(){return JSON.stringify({url:location.href,html:document.documentElement?document.documentElement.outerHTML:''});})()") { raw ->
+                if (resultRef.get() != null) return@evaluateJavascript
+                val decoded = decodeJsString(raw)
+                val obj = runCatching { Json.parseToJsonElement(decoded).jsonObject }.getOrNull()
+                val curUrl = obj?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { req.url }
+                val html = obj?.get("html")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val challenge = html.isBlank() || isChallengeHtml(html)
+
+                if (challenge && System.currentTimeMillis() < deadlineMs) {
+                    mainHandler.postDelayed({ pollPage(view) }, 1_000L)
+                    return@evaluateJavascript
+                }
+                if (challenge) {
+                    finish(403, curUrl, html, mapOf("x-antibot" to "challenge"))
+                    return@evaluateJavascript
+                }
+                if (!needsInPageFetch) {
+                    finish(200, curUrl, html, mapOf("content-type" to "text/html; charset=utf-8"))
+                    return@evaluateJavascript
+                }
+                val jsUrlLiteral = JsonPrimitive(req.url).toString()
+                val jsMethodLiteral = JsonPrimitive(req.method).toString()
+                val jsRedirectLiteral = JsonPrimitive(if (req.followRedirects) "follow" else "manual").toString()
+                val jsHeadersLiteral = buildJsonObject {
+                    safeHeadersForWebView(req.headers).forEach { (k, v) ->
+                        val low = k.lowercase()
+                        if (low != "user-agent" && low != "referer" && low != "origin" && low != "cookie") {
+                            put(k, v)
+                        }
+                    }
+                    if (isJsonFetch && req.headers.keys.none { it.equals("accept", ignoreCase = true) }) {
+                        put("Accept", "application/json")
+                    }
+                }.toString()
+                val jsBodyLiteral = if (req.body != null && req.method != "GET" && req.method != "HEAD") {
+                    JsonPrimitive(req.body).toString()
+                } else {
+                    "undefined"
+                }
+                view.evaluateJavascript(
+                    """
+                    (function(){
+                      window.__noxWvFetch = null;
+                      var opts = { method: $jsMethodLiteral, credentials: 'same-origin', redirect: $jsRedirectLiteral, headers: $jsHeadersLiteral };
+                      var b = $jsBodyLiteral;
+                      if (b !== undefined) opts.body = b;
+                      fetch($jsUrlLiteral, opts)
+                        .then(function(r){ return r.text().then(function(t){ var h={}; if(r.headers&&r.headers.forEach){ r.headers.forEach(function(v,k){ h[String(k).toLowerCase()]=String(v); }); } if(!h['content-type']) h['content-type']=r.headers.get('content-type')||''; if(!h['x-antibot'] && r.headers.get('x-antibot')) h['x-antibot']=r.headers.get('x-antibot'); window.__noxWvFetch = JSON.stringify({status:r.status,url:r.url,headers:h,body:t}); }); })
+                        .catch(function(e){ window.__noxWvFetch = JSON.stringify({status:0,url:$jsUrlLiteral,headers:{},body:String(e)}); });
+                    })();
+                    """.trimIndent(),
+                    null,
+                )
+                fun pollJson() {
+                    if (resultRef.get() != null) return
+                    view.evaluateJavascript("window.__noxWvFetch || ''") { jRaw ->
+                        if (resultRef.get() != null) return@evaluateJavascript
+                        val jStr = decodeJsString(jRaw)
+                        if (jStr.isBlank()) {
+                            if (System.currentTimeMillis() < deadlineMs) {
+                                mainHandler.postDelayed({ pollJson() }, 300L)
+                            } else {
+                                finish(0, req.url, "WebView fetch timed out")
+                            }
+                            return@evaluateJavascript
+                        }
+                        val jObj = runCatching { Json.parseToJsonElement(jStr).jsonObject }.getOrNull()
+                        val st = jObj?.get("status")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                        val fUrl = jObj?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { req.url }
+                        val body = jObj?.get("body")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val hdrs = mutableMapOf<String, String>()
+                        (jObj?.get("headers") as? JsonObject)?.forEach { (k, v) ->
+                            val vs = (v as? JsonPrimitive)?.contentOrNull.orEmpty()
+                            if (vs.isNotBlank()) hdrs[k] = vs
+                        }
+                        finish(st, fUrl, body, hdrs)
+                    }
+                }
+                mainHandler.postDelayed({ pollJson() }, 300L)
+            }
+        }
+
+        mainHandler.post {
+            try {
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                val view = android.webkit.WebView(context)
+                webViewRef.set(view)
+                cm.setAcceptThirdPartyCookies(view, true)
+                view.settings.javaScriptEnabled = true
+                view.settings.domStorageEnabled = true
+                view.settings.loadsImagesAutomatically = false
+                val explicitUa = req.headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+                if (!explicitUa.isNullOrBlank()) {
+                    view.settings.userAgentString = explicitUa
+                }
+                view.webViewClient = object : android.webkit.WebViewClient() {
+                    private var startedPoll = false
+                    override fun onPageFinished(v: android.webkit.WebView?, u: String?) {
+                        if (!startedPoll && v != null) {
+                            startedPoll = true
+                            mainHandler.postDelayed({ pollPage(v) }, 600L)
+                        }
+                    }
+
+                    override fun onReceivedError(
+                        v: android.webkit.WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                        error: android.webkit.WebResourceError?,
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            finish(0, request.url?.toString().orEmpty().ifBlank { req.url }, error?.description?.toString() ?: "WebView load failed")
+                        }
+                    }
+
+                    override fun onRenderProcessGone(
+                        v: android.webkit.WebView?,
+                        detail: android.webkit.RenderProcessGoneDetail?,
+                    ): Boolean {
+                        finish(0, req.url, "WebView render process terminated")
+                        return true
+                    }
+                }
+                val extraHeaders = if (needsInPageFetch) mutableMapOf() else safeHeadersForWebView(req.headers)
+                if (!req.referer.isNullOrBlank() && !needsInPageFetch && extraHeaders.keys.none { it.equals("referer", ignoreCase = true) }) {
+                    extraHeaders["Referer"] = req.referer
+                }
+                view.loadUrl(startUrl, extraHeaders)
+            } catch (e: Throwable) {
+                finish(0, req.url, e.message ?: "WebView init failed")
+            }
+        }
+
+        val interrupted = try {
+            !latch.await(effectiveTimeout + 2_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            finish(0, req.url, "WebView request cancelled")
+            true
+        }
+        mainHandler.post {
+            runCatching {
+                android.webkit.CookieManager.getInstance().flush()
+                webViewRef.get()?.apply {
+                    stopLoading()
+                    destroy()
+                }
+            }
+        }
+
+        return resultRef.get() ?: buildJsonObject {
+            put("status", if (interrupted) 403 else 0)
+            put("statusText", if (interrupted) "Challenge Timeout" else "WebView Error")
+            put("url", req.url)
+            put("body", "")
+            put("headers", buildJsonObject { put("x-antibot", "challenge") })
+        }.toString()
     }
 
     override fun fetch(url: String, optionsJson: String?): String {
         return try {
             val parsed = buildRequest(url, optionsJson)
-            client.newCall(parsed.request).execute().use { response ->
+            if (parsed.useWebview) {
+                val req = WebViewFetchRequest(
+                    url = url,
+                    method = parsed.method,
+                    headers = parsed.headersMap,
+                    body = parsed.bodyString,
+                    referer = parsed.referer,
+                    acceptHeader = parsed.acceptHeader,
+                    followRedirects = parsed.followRedirects,
+                    timeoutMs = parsed.timeoutMs ?: 25_000L,
+                    pluginId = pluginId,
+                )
+                return webViewFetcher?.fetch(req) ?: defaultFetchViaWebView(req)
+            }
+            val effectiveClient = if (!parsed.followRedirects || parsed.timeoutMs != null) {
+                client.newBuilder().apply {
+                    if (!parsed.followRedirects) {
+                        followRedirects(false)
+                        followSslRedirects(false)
+                    }
+                    parsed.timeoutMs?.let { t ->
+                        callTimeout(t, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        readTimeout(t, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    }
+                }.build()
+            } else {
+                client
+            }
+            effectiveClient.newCall(parsed.request).execute().use { response ->
                 val bytes = readBodyCapped(response, url)
                 val charset = parsed.textEncoding?.let {
                     runCatching { Charset.forName(it) }.getOrNull()
@@ -147,7 +465,7 @@ class NovelNativeApi(
                 }.toString()
             }
         } catch (e: Exception) {
-            Log.e(LOG_TAG, "fetch failed for plugin=$pluginId url=$url", e)
+            runCatching { Log.e(LOG_TAG, "fetch failed for plugin=$pluginId url=$url", e) }
             buildJsonObject {
                 put("status", 0)
                 put("statusText", e.message ?: "Network error")
@@ -166,7 +484,7 @@ class NovelNativeApi(
                 Base64.encodeToString(bytes, Base64.NO_WRAP)
             }
         } catch (e: Exception) {
-            Log.e(LOG_TAG, "fetchBinary failed for plugin=$pluginId url=$url", e)
+            runCatching { Log.e(LOG_TAG, "fetchBinary failed for plugin=$pluginId url=$url", e) }
             ""
         }
     }

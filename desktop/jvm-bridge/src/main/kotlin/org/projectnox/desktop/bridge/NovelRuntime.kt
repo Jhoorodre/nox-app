@@ -42,37 +42,520 @@ object NovelRuntime {
 
     private val pluginCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
 
+    private val storageStores = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, String>>()
+    private val localStores = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, String>>()
+    private val sessionStores = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, String>>()
+
+    private fun storeDir(): File? {
+        val base = System.getenv("NOX_BRIDGE_DATA_DIR")?.takeIf { it.isNotBlank() }
+            ?: System.getProperty("nox.bridge.data.dir")?.takeIf { it.isNotBlank() }
+            ?: return null
+        return File(base, "novel_storage").apply { mkdirs() }
+    }
+
+    private fun safeStoreKey(pluginId: String): String =
+        pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+
+    private fun loadPersistedStore(kind: String, pluginId: String): java.util.concurrent.ConcurrentHashMap<String, String> {
+        val map = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val dir = storeDir() ?: return map
+        val f = File(dir, "${kind}_${safeStoreKey(pluginId)}.json")
+        if (!f.isFile) return map
+        runCatching {
+            val obj = Json.parseToJsonElement(f.readText(Charsets.UTF_8)).jsonObject
+            obj.forEach { (k, v) ->
+                (v as? JsonPrimitive)?.contentOrNull?.let { map[k] = it }
+            }
+        }
+        return map
+    }
+
+    private fun persistStore(kind: String, pluginId: String, map: Map<String, String>) {
+        val dir = storeDir() ?: return
+        runCatching {
+            val f = File(dir, "${kind}_${safeStoreKey(pluginId)}.json")
+            val json = buildJsonObject { map.forEach { (k, v) -> put(k, v) } }.toString()
+            f.writeText(json, Charsets.UTF_8)
+        }
+    }
+
+    private fun pluginMap(pluginId: String): java.util.concurrent.ConcurrentHashMap<String, String> =
+        storageStores.computeIfAbsent(safeStoreKey(pluginId)) { loadPersistedStore("plugin", pluginId) }
+
+    private fun localMap(pluginId: String): java.util.concurrent.ConcurrentHashMap<String, String> =
+        localStores.computeIfAbsent(safeStoreKey(pluginId)) { loadPersistedStore("local", pluginId) }
+
+    private fun sessionMap(pluginId: String): java.util.concurrent.ConcurrentHashMap<String, String> =
+        sessionStores.computeIfAbsent(safeStoreKey(pluginId)) { java.util.concurrent.ConcurrentHashMap() }
+
+    @JvmStatic
+    fun storageGet(pluginId: String, key: String): String? = pluginMap(pluginId)[key]
+
+    @JvmStatic
+    fun storageSet(pluginId: String, key: String, value: String) {
+        val m = pluginMap(pluginId); m[key] = value; persistStore("plugin", pluginId, m)
+    }
+
+    @JvmStatic
+    fun storageDelete(pluginId: String, key: String) {
+        val m = pluginMap(pluginId); m.remove(key); persistStore("plugin", pluginId, m)
+    }
+
+    @JvmStatic
+    fun storageClear(pluginId: String) {
+        val m = pluginMap(pluginId); m.clear(); persistStore("plugin", pluginId, m)
+    }
+
+    @JvmStatic
+    fun storageKeys(pluginId: String): String =
+        buildJsonArray { pluginMap(pluginId).keys.forEach { add(JsonPrimitive(it)) } }.toString()
+
+    @JvmStatic
+    fun localStorageGet(pluginId: String, key: String): String? = localMap(pluginId)[key]
+
+    @JvmStatic
+    fun localStorageSet(pluginId: String, key: String, value: String) {
+        val m = localMap(pluginId); m[key] = value; persistStore("local", pluginId, m)
+    }
+
+    @JvmStatic
+    fun localStorageDelete(pluginId: String, key: String) {
+        val m = localMap(pluginId); m.remove(key); persistStore("local", pluginId, m)
+    }
+
+    @JvmStatic
+    fun localStorageClear(pluginId: String) {
+        val m = localMap(pluginId); m.clear(); persistStore("local", pluginId, m)
+    }
+
+    @JvmStatic
+    fun sessionStorageGet(pluginId: String, key: String): String? = sessionMap(pluginId)[key]
+
+    @JvmStatic
+    fun sessionStorageSet(pluginId: String, key: String, value: String) {
+        sessionMap(pluginId)[key] = value
+    }
+
+    @JvmStatic
+    fun sessionStorageDelete(pluginId: String, key: String) {
+        sessionMap(pluginId).remove(key)
+    }
+
+    @JvmStatic
+    fun sessionStorageClear(pluginId: String) {
+        sessionMap(pluginId).clear()
+    }
+
+    private fun isChallengeHtml(html: String): Boolean =
+        html.contains("ddp-desafio-form", ignoreCase = true) ||
+            html.contains("cf-turnstile", ignoreCase = true) ||
+            html.contains("Só um instante", ignoreCase = true) ||
+            html.contains("Just a moment", ignoreCase = true)
+
+    private fun isAntibotOrHttpError(err: String?): Boolean {
+        if (err.isNullOrBlank()) return false
+        return err.contains("403") || err.contains("429") || err.contains("503") ||
+            err.contains("Cloudflare", ignoreCase = true) ||
+            err.contains("anti-bot", ignoreCase = true) ||
+            err.contains("WebView", ignoreCase = true) ||
+            err.contains("x-antibot", ignoreCase = true) ||
+            err.contains("WEBVIEW_RPC_UNAVAILABLE", ignoreCase = true)
+    }
+
     @JvmStatic
     fun httpFetch(url: String, method: String?, headersJson: String?, bodyStr: String?): String {
-        val m = (method ?: "GET").uppercase()
-        return try {
-            val reqBuilder = Request.Builder().url(url)
-                .header("User-Agent", DEFAULT_UA)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
-            var explicitCt: String? = null
+        val opts = buildJsonObject {
+            put("method", (method ?: "GET").uppercase())
             if (!headersJson.isNullOrBlank()) {
-                runCatching {
-                    val obj = Json.parseToJsonElement(headersJson).jsonObject
-                    for ((k, v) in obj) {
-                        val sv = v.jsonPrimitive.contentOrNull ?: continue
-                        if (sv.isNotBlank()) {
-                            if (k.equals("content-type", ignoreCase = true)) explicitCt = sv
-                            reqBuilder.header(k, sv)
-                        }
+                runCatching { put("headers", Json.parseToJsonElement(headersJson).jsonObject) }
+            }
+            if (bodyStr != null) {
+                put("bodyType", "text")
+                put("body", bodyStr)
+            }
+            put("useWebview", false)
+        }.toString()
+        return httpFetchWithOptions(url, opts)
+    }
+
+    @JvmStatic
+    fun httpFetchBinary(url: String, optionsJson: String?): String {
+        return try {
+            val (req, followRedirects, timeoutMs, _) = parseRequestOptions(url, optionsJson)
+            val cli = deriveClient(followRedirects, timeoutMs)
+            cli.newCall(req).execute().use { resp ->
+                Base64.getEncoder().encodeToString(readBodyCapped(resp, url))
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private data class ParsedFetchOpts(
+        val request: Request,
+        val followRedirects: Boolean,
+        val timeoutMs: Long?,
+        val textEncoding: String?,
+        val useWebview: Boolean = false,
+        val method: String = "GET",
+        val headersMap: Map<String, String> = emptyMap(),
+        val bodyString: String? = null,
+        val referer: String? = null,
+        val acceptHeader: String? = null,
+    )
+
+    private fun readBodyCapped(resp: okhttp3.Response, url: String): ByteArray {
+        val body = resp.body
+        val maxBytes = 8L * 1024L * 1024L
+        if (body.contentLength() > maxBytes) {
+            throw java.io.IOException("Response body exceeds 8 MiB limit for $url")
+        }
+        val out = java.io.ByteArrayOutputStream()
+        body.byteStream().use { inp ->
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = inp.read(buf)
+                if (n == -1) break
+                total += n
+                if (total > maxBytes) throw java.io.IOException("Response body exceeds 8 MiB limit for $url")
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun parseRequestOptions(url: String, optionsJson: String?): ParsedFetchOpts {
+        var method = "GET"
+        var hasUa = false
+        var hasReferer = false
+        var hasOrigin = false
+        var contentType: String? = null
+        var textEncoding: String? = null
+        var useWebview = false
+        var followRedirects = true
+        var timeoutMs: Long? = null
+        var referer: String? = null
+        var acceptHeader: String? = null
+        var bodyStr: String? = null
+        var bodyType = "none"
+        var formEntries: JsonArray? = null
+        val headersMap = linkedMapOf<String, String>()
+        val reqBuilder = Request.Builder().url(url)
+
+        if (!optionsJson.isNullOrBlank()) {
+            runCatching {
+                val obj = Json.parseToJsonElement(optionsJson).jsonObject
+                method = obj["method"]?.jsonPrimitive?.contentOrNull?.uppercase()?.ifBlank { "GET" } ?: "GET"
+                textEncoding = obj["textEncoding"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val rawWv = obj["useWebview"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["useWebView"]?.jsonPrimitive?.contentOrNull
+                useWebview = rawWv.equals("true", ignoreCase = true)
+                if (obj["redirect"]?.jsonPrimitive?.contentOrNull.equals("manual", ignoreCase = true)) {
+                    followRedirects = false
+                }
+                timeoutMs = obj["timeout"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it > 0.0 }?.toLong()?.coerceIn(1_000L, 60_000L)
+                bodyType = obj["bodyType"]?.jsonPrimitive?.contentOrNull ?: "none"
+                formEntries = obj["formEntries"] as? JsonArray
+                bodyStr = obj["body"]?.jsonPrimitive?.contentOrNull
+
+                (obj["headers"] as? JsonObject)?.forEach { (k, v) ->
+                    val sv = (v as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                    if (sv.isBlank()) return@forEach
+                    headersMap[k] = sv
+                    reqBuilder.header(k, sv)
+                    when (k.lowercase()) {
+                        "user-agent" -> hasUa = true
+                        "referer", "referrer" -> { hasReferer = true; referer = sv }
+                        "origin" -> hasOrigin = true
+                        "content-type" -> contentType = sv
+                        "accept" -> acceptHeader = sv
                     }
                 }
+                val optRef = obj["referrer"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (optRef != null && !hasReferer) {
+                    reqBuilder.header("Referer", optRef)
+                    headersMap["Referer"] = optRef
+                    referer = optRef
+                }
+                val optOrigin = obj["origin"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (optOrigin != null && !hasOrigin) {
+                    reqBuilder.header("Origin", optOrigin)
+                    headersMap["Origin"] = optOrigin
+                }
             }
-            if (m == "POST" || m == "PUT" || m == "PATCH") {
-                val ct = (explicitCt ?: "application/x-www-form-urlencoded; charset=utf-8").toMediaTypeOrNull()
-                reqBuilder.method(m, (bodyStr ?: "").toRequestBody(ct))
-            } else if (m == "HEAD") {
-                reqBuilder.head()
+        }
+        if (!hasUa) {
+            reqBuilder.header("User-Agent", DEFAULT_UA)
+        }
+        if (headersMap.keys.none { it.equals("accept", ignoreCase = true) }) {
+            reqBuilder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        }
+        if (headersMap.keys.none { it.equals("accept-language", ignoreCase = true) }) {
+            reqBuilder.header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
+        }
+
+        val reqBody: okhttp3.RequestBody? = when {
+            bodyType == "form" && formEntries != null -> {
+                val fb = okhttp3.FormBody.Builder()
+                val encoded = mutableListOf<String>()
+                formEntries!!.forEach { el ->
+                    val o = el as? JsonObject ?: return@forEach
+                    val k = o["key"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                    val v = o["value"]?.jsonPrimitive?.contentOrNull ?: ""
+                    fb.add(k, v)
+                    encoded.add("${encodeUriSafe(k)}=${encodeUriSafe(v)}")
+                }
+                bodyStr = encoded.joinToString("&")
+                if (contentType == null) {
+                    headersMap["Content-Type"] = "application/x-www-form-urlencoded; charset=utf-8"
+                }
+                fb.build()
+            }
+            method == "POST" || method == "PUT" || method == "PATCH" -> {
+                val ct = (contentType ?: "application/x-www-form-urlencoded; charset=utf-8").toMediaTypeOrNull()
+                (bodyStr ?: "").toRequestBody(ct)
+            }
+            else -> null
+        }
+
+        if (method == "HEAD") {
+            reqBuilder.head()
+        } else if (method == "GET") {
+            reqBuilder.get()
+        } else {
+            reqBuilder.method(method, reqBody ?: "".toRequestBody(null))
+        }
+
+        return ParsedFetchOpts(
+            request = reqBuilder.build(),
+            followRedirects = followRedirects,
+            timeoutMs = timeoutMs,
+            textEncoding = textEncoding,
+            useWebview = useWebview,
+            method = method,
+            headersMap = headersMap,
+            bodyString = bodyStr,
+            referer = referer,
+            acceptHeader = acceptHeader,
+        )
+    }
+
+    private fun deriveClient(followRedirects: Boolean, timeoutMs: Long?): OkHttpClient {
+        if (followRedirects && timeoutMs == null) return http
+        return http.newBuilder().apply {
+            if (!followRedirects) {
+                followRedirects(false)
+                followSslRedirects(false)
+            }
+            if (timeoutMs != null) {
+                callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            }
+        }.build()
+    }
+
+    private fun fetchViaWebViewRpc(url: String, parsed: ParsedFetchOpts): String {
+        if (!android.webkit.WebViewRpcBridge.isAvailable()) {
+            // Fallback honest error if running outside Tauri without WebView RPC
+            return buildJsonObject {
+                put("ok", false)
+                put("status", 503)
+                put("statusText", "WEBVIEW_RPC_UNAVAILABLE")
+                put("url", url)
+                put("body", "WEBVIEW_RPC_UNAVAILABLE: WebView RPC não está disponível nesta sessão.")
+                put("headers", buildJsonObject { put("x-antibot", "challenge") })
+                put("error", "WEBVIEW_RPC_UNAVAILABLE")
+            }.toString()
+        }
+        val isJsonFetch = parsed.acceptHeader?.contains("application/json", ignoreCase = true) == true
+        val needsInPageFetch = isJsonFetch || (parsed.method != "GET" && parsed.method != "HEAD")
+        val startUrl = if (needsInPageFetch && !parsed.referer.isNullOrBlank()) parsed.referer else url
+        val timeoutMs = (parsed.timeoutMs ?: 25_000L).coerceIn(3_000L, 45_000L)
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        val profileKey = android.webkit.WebViewRpcBridge.deriveProfileKey(startUrl)
+        val wv = android.webkit.WebView(null)
+        wv.setProfileKey(profileKey)
+        val wvId = wv.instanceId
+        return try {
+            val navHeaders = LinkedHashMap<String, String>()
+            if (!needsInPageFetch) {
+                parsed.headersMap.forEach { (k, v) ->
+                    if (!k.equals("cookie", ignoreCase = true) && !k.equals("host", ignoreCase = true)) {
+                        navHeaders[k] = v
+                    }
+                }
+                if (!parsed.referer.isNullOrBlank() && navHeaders.keys.none { it.equals("referer", ignoreCase = true) }) {
+                    navHeaders["Referer"] = parsed.referer
+                }
+            }
+            val ua = parsed.headersMap.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+                ?: eu.kanade.tachiyomi.network.DesktopCookieJar.getUserAgent(startUrl)
+                ?: ""
+            var lastError: String? = null
+            val clientCb = object : android.webkit.WebViewClient() {
+                override fun onReceivedError(view: android.webkit.WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+                    lastError = description ?: "WebView load error ($errorCode)"
+                }
+            }
+            android.webkit.WebViewRpcBridge.loadUrl(wv, clientCb, null, wvId, profileKey, startUrl, ua, navHeaders)
+            if (isCurrentRequestCancelled()) {
+                return buildJsonObject {
+                    put("ok", false); put("status", 0); put("statusText", "Cancelled"); put("url", url); put("body", "Request cancelled"); put("headers", buildJsonObject {})
+                }.toString()
+            }
+            if (!lastError.isNullOrBlank()) {
+                return buildJsonObject {
+                    put("ok", false); put("status", 0); put("statusText", lastError!!); put("url", url); put("body", lastError!!); put("headers", buildJsonObject {})
+                }.toString()
+            }
+
+            var pageUrl = startUrl
+            var pageHtml = ""
+            while (true) {
+                if (isCurrentRequestCancelled()) {
+                    return buildJsonObject {
+                        put("ok", false); put("status", 0); put("statusText", "Cancelled"); put("url", url); put("body", "Request cancelled"); put("headers", buildJsonObject {})
+                    }.toString()
+                }
+                val rawPage = android.webkit.WebViewRpcBridge.evalJs(
+                    wv,
+                    wvId,
+                    "(function(){return JSON.stringify({url:location.href,html:document.documentElement?document.documentElement.outerHTML:''});})()",
+                )
+                val obj = runCatching {
+                    val decoded = if (rawPage.startsWith("\"")) Json.parseToJsonElement(rawPage).jsonPrimitive.content else rawPage
+                    Json.parseToJsonElement(decoded).jsonObject
+                }.getOrNull()
+                pageUrl = obj?.get("url")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: pageUrl
+                pageHtml = obj?.get("html")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val challenge = pageHtml.isBlank() || isChallengeHtml(pageHtml)
+                if (!challenge) break
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    return buildJsonObject {
+                        put("ok", false)
+                        put("status", 403)
+                        put("statusText", "Challenge Timeout")
+                        put("url", pageUrl)
+                        put("body", pageHtml)
+                        put("contentType", "text/html; charset=utf-8")
+                        put("headers", buildJsonObject {
+                            put("content-type", "text/html; charset=utf-8")
+                            put("x-antibot", "challenge")
+                        })
+                    }.toString()
+                }
+                Thread.sleep(700L)
+            }
+
+            if (!needsInPageFetch) {
+                return buildJsonObject {
+                    put("ok", true)
+                    put("status", 200)
+                    put("statusText", "OK")
+                    put("url", pageUrl)
+                    put("body", pageHtml)
+                    put("contentType", "text/html; charset=utf-8")
+                    put("headers", buildJsonObject {
+                        put("content-type", "text/html; charset=utf-8")
+                    })
+                }.toString()
+            }
+
+            // JSON or non-GET fetch executed in the legitimate page context (preserves same-origin cookies/UA/referer)
+            val jsUrl = JsonPrimitive(url).toString()
+            val jsMethod = JsonPrimitive(parsed.method).toString()
+            val jsRedirect = JsonPrimitive(if (parsed.followRedirects) "follow" else "manual").toString()
+            val jsHdrs = buildJsonObject {
+                parsed.headersMap.forEach { (k, v) ->
+                    val low = k.lowercase()
+                    if (low !in setOf("user-agent", "referer", "origin", "cookie", "host", "content-length")) {
+                        put(k, v)
+                    }
+                }
+                if (isJsonFetch && parsed.headersMap.keys.none { it.equals("accept", ignoreCase = true) }) {
+                    put("Accept", "application/json")
+                }
+            }.toString()
+            val jsBody = if (parsed.bodyString != null && parsed.method != "GET" && parsed.method != "HEAD") {
+                JsonPrimitive(parsed.bodyString).toString()
             } else {
-                reqBuilder.get()
+                "undefined"
             }
-            http.newCall(reqBuilder.build()).execute().use { resp ->
-                val text = if (m == "HEAD") "" else resp.body.string()
+            android.webkit.WebViewRpcBridge.evalJs(
+                wv,
+                wvId,
+                "(function(){window.__noxWvFetch=null;var o={method:$jsMethod,credentials:'same-origin',redirect:$jsRedirect,headers:$jsHdrs};var b=$jsBody;if(b!==undefined)o.body=b;fetch($jsUrl,o).then(function(r){return r.text().then(function(t){var h={};if(r.headers&&r.headers.forEach){r.headers.forEach(function(v,k){h[String(k).toLowerCase()]=String(v);});}if(!h['content-type'])h['content-type']=r.headers.get('content-type')||'';if(!h['x-antibot']&&r.headers.get('x-antibot'))h['x-antibot']=r.headers.get('x-antibot');window.__noxWvFetch=JSON.stringify({status:r.status,url:r.url,headers:h,body:t});});}).catch(function(e){window.__noxWvFetch=JSON.stringify({status:0,url:$jsUrl,headers:{},body:String(e)});});return 'STARTED';})()",
+            )
+            while (System.currentTimeMillis() < deadlineMs) {
+                if (isCurrentRequestCancelled()) {
+                    return buildJsonObject {
+                        put("ok", false); put("status", 0); put("statusText", "Cancelled"); put("url", url); put("body", "Request cancelled"); put("headers", buildJsonObject {})
+                    }.toString()
+                }
+                val rawJson = android.webkit.WebViewRpcBridge.evalJs(wv, wvId, "window.__noxWvFetch || ''")
+                val decoded = runCatching {
+                    if (rawJson.startsWith("\"")) Json.parseToJsonElement(rawJson).jsonPrimitive.content else rawJson
+                }.getOrDefault("")
+                if (decoded.isNotBlank() && decoded != "null") {
+                    val jObj = runCatching { Json.parseToJsonElement(decoded).jsonObject }.getOrNull()
+                    if (jObj != null) {
+                        val st = jObj["status"]?.jsonPrimitive?.intOrNull ?: jObj["status"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                        val fUrl = jObj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: url
+                        val body = jObj["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val hdrObj = jObj["headers"] as? JsonObject ?: buildJsonObject {}
+                        val ct = hdrObj["content-type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        return buildJsonObject {
+                            put("ok", st in 200..299)
+                            put("status", st)
+                            put("statusText", if (st in 200..299) "OK" else "Error")
+                            put("url", fUrl)
+                            put("body", body)
+                            put("contentType", ct)
+                            put("headers", hdrObj)
+                        }.toString()
+                    }
+                }
+                Thread.sleep(250L)
+            }
+            buildJsonObject {
+                put("ok", false)
+                put("status", 0)
+                put("statusText", "WebView fetch timed out")
+                put("url", url)
+                put("body", "WebView fetch timed out")
+                put("headers", buildJsonObject {})
+            }.toString()
+        } catch (e: Throwable) {
+            buildJsonObject {
+                put("ok", false)
+                put("status", 0)
+                put("statusText", e.message ?: e.javaClass.simpleName)
+                put("url", url)
+                put("body", e.message ?: "")
+                put("headers", buildJsonObject {})
+                put("error", "${e.javaClass.simpleName}: ${e.message}")
+            }.toString()
+        } finally {
+            runCatching { wv.destroy() }
+        }
+    }
+
+    @JvmStatic
+    fun httpFetchWithOptions(url: String, optionsJson: String?): String {
+        return try {
+            val parsed = parseRequestOptions(url, optionsJson)
+            if (parsed.useWebview) {
+                return fetchViaWebViewRpc(url, parsed)
+            }
+            val cli = deriveClient(parsed.followRedirects, parsed.timeoutMs)
+            cli.newCall(parsed.request).execute().use { resp ->
+                val bytes = if (parsed.method == "HEAD") ByteArray(0) else readBodyCapped(resp, url)
+                val charset = parsed.textEncoding?.let {
+                    runCatching { java.nio.charset.Charset.forName(it) }.getOrNull()
+                } ?: resp.body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                val text = String(bytes, charset)
                 val finalUrl = resp.request.url.toString()
                 buildJsonObject {
                     put("ok", resp.isSuccessful)
@@ -81,6 +564,11 @@ object NovelRuntime {
                     put("url", finalUrl)
                     put("body", text)
                     put("contentType", resp.header("Content-Type") ?: "")
+                    put("headers", buildJsonObject {
+                        resp.headers.names().forEach { name ->
+                            put(name.lowercase(), resp.header(name) ?: "")
+                        }
+                    })
                 }.toString()
             }
         } catch (e: Throwable) {
@@ -89,7 +577,8 @@ object NovelRuntime {
                 put("status", 0)
                 put("statusText", e.message ?: e.javaClass.simpleName)
                 put("url", url)
-                put("body", "")
+                put("body", e.message ?: "")
+                put("headers", buildJsonObject {})
                 put("error", "${e.javaClass.simpleName}: ${e.message}")
             }.toString()
         }
@@ -205,7 +694,7 @@ object NovelRuntime {
     /**
      * Evaluates an LNReader CommonJS plugin in Rhino 1.8.0 and invokes a named plugin method.
      */
-    private fun evalPluginCall(script: String, scriptUrl: String, callExpr: String): JsonObject {
+    private fun evalPluginCall(script: String, scriptUrl: String, callExpr: String, pluginId: String = "default"): JsonObject {
         val cx = Context.enter()
         cx.languageVersion = Context.VERSION_ES6
         cx.isInterpretedMode = true
@@ -213,6 +702,7 @@ object NovelRuntime {
         try {
             val scope = cx.initStandardObjects()
             ScriptableObject.putProperty(scope, "__noxJava", Context.javaToJS(this, scope))
+            ScriptableObject.putProperty(scope, "__noxPluginId", pluginId)
             cx.evaluateString(scope, bootstrapLnReaderJs(), "nox-lnreader-host.js", 1, null)
             // Patch minor unsupported syntax if present in transpiled bundles (e.g. nullish/global)
             val safeScript = script
@@ -383,23 +873,186 @@ object NovelRuntime {
           try { return decodeURIComponent(escape(s)); } catch (_e) { return s; }
         };
 
+        function __noxDecodeBase64ToArrayBuffer(base64) {
+          if (!base64) return new ArrayBuffer(0);
+          var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+          var clean = String(base64).replace(/[^A-Za-z0-9+/=]/g, '');
+          var padding = 0;
+          if (clean.length >= 2 && clean.slice(clean.length - 2) === '==') padding = 2;
+          else if (clean.length >= 1 && clean.slice(clean.length - 1) === '=') padding = 1;
+          var outLen = Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+          var out = new Uint8Array(outLen);
+          var idx = 0;
+          for (var i = 0; i < clean.length; i += 4) {
+            var c1 = chars.indexOf(clean.charAt(i));
+            var c2 = chars.indexOf(clean.charAt(i + 1));
+            var c3 = chars.indexOf(clean.charAt(i + 2));
+            var c4 = chars.indexOf(clean.charAt(i + 3));
+            if (c1 < 0 || c2 < 0) break;
+            var triplet = (c1 << 18) | (c2 << 12) | ((c3 < 0 ? 0 : c3) << 6) | (c4 < 0 ? 0 : c4);
+            if (idx < out.length) out[idx++] = (triplet >> 16) & 255;
+            if (idx < out.length && clean.charAt(i + 2) !== '=') out[idx++] = (triplet >> 8) & 255;
+            if (idx < out.length && clean.charAt(i + 3) !== '=') out[idx++] = triplet & 255;
+          }
+          return out.buffer;
+        }
+        function __noxNormalizeHeaders(raw) {
+          var out = {};
+          if (!raw) return out;
+          if (typeof raw.forEach === 'function' && typeof raw.get === 'function') {
+            raw.forEach(function(v, k) { out[String(k)] = String(v); });
+            return out;
+          }
+          if (Array.isArray(raw)) {
+            for (var i = 0; i < raw.length; i++) {
+              if (raw[i] && raw[i].length >= 2) out[String(raw[i][0])] = String(raw[i][1]);
+            }
+            return out;
+          }
+          if (typeof raw === 'object') {
+            for (var k in raw) {
+              if (Object.prototype.hasOwnProperty.call(raw, k) && raw[k] != null) out[String(k)] = String(raw[k]);
+            }
+          }
+          return out;
+        }
+        function __noxNormalizeInit(init) {
+          if (!init) return { method: 'GET', headers: {}, bodyType: 'none', body: null, useWebview: false };
+          var bodyType = 'none';
+          var body = null;
+          var formEntries = null;
+          var referrer = null;
+          var origin = null;
+          if (init.body != null) {
+            if (init.body && init.body.__formDataEntries) {
+              bodyType = 'form';
+              formEntries = init.body.__formDataEntries;
+            } else {
+              bodyType = 'text';
+              body = String(init.body);
+            }
+          }
+          if (init.referrer != null) referrer = init.referrer;
+          else if (init.referer != null) referrer = init.referer;
+          else if (init.Referer != null) referrer = init.Referer;
+          else if (init.Referrer != null) referrer = init.Referrer;
+          if (init.origin != null) origin = init.origin;
+          else if (init.Origin != null) origin = init.Origin;
+          var useWebview = false;
+          if (init.useWebview !== undefined && init.useWebview !== null) {
+            useWebview = Boolean(init.useWebview) && String(init.useWebview).toLowerCase() !== 'false';
+          } else if (init.useWebView !== undefined && init.useWebView !== null) {
+            useWebview = Boolean(init.useWebView) && String(init.useWebView).toLowerCase() !== 'false';
+          }
+          var timeoutVal = null;
+          if (init.timeout != null && isFinite(Number(init.timeout)) && Number(init.timeout) > 0) {
+            timeoutVal = Number(init.timeout);
+          }
+          return {
+            method: init.method || 'GET',
+            headers: __noxNormalizeHeaders(init.headers),
+            bodyType: bodyType,
+            body: body,
+            formEntries: formEntries,
+            referrer: referrer == null ? null : String(referrer),
+            origin: origin == null ? null : String(origin),
+            textEncoding: init.textEncoding == null ? null : String(init.textEncoding),
+            redirect: init.redirect == null ? null : String(init.redirect),
+            timeout: timeoutVal,
+            useWebview: useWebview
+          };
+        }
+        function __noxNormalizeFetchInput(url, options) {
+          var resolvedUrl = url;
+          var resolvedOptions = options;
+          if (url && typeof url === 'object') {
+            if (url.url != null) resolvedUrl = url.url;
+            else if (url.href != null) resolvedUrl = url.href;
+            if (!resolvedOptions) {
+              var d = {};
+              var has = false;
+              var keys = ['method', 'headers', 'body', 'referrer', 'referer', 'origin', 'textEncoding', 'redirect', 'timeout', 'useWebview', 'useWebView'];
+              for (var i = 0; i < keys.length; i++) {
+                var k = keys[i];
+                if (url[k] !== undefined && url[k] !== null) { d[k] = url[k]; has = true; }
+              }
+              if (has) resolvedOptions = d;
+            }
+          }
+          if (resolvedUrl == null && resolvedOptions && typeof resolvedOptions.url === 'string') {
+            resolvedUrl = resolvedOptions.url;
+          }
+          return { url: resolvedUrl, options: resolvedOptions };
+        }
         function __noxFetch(url, init) {
-          var method = (init && init.method) ? String(init.method) : 'GET';
-          var headers = (init && init.headers) ? init.headers : {};
-          var body = (init && init.body != null) ? (typeof init.body === 'string' ? init.body : String(init.body)) : null;
-          var raw = JSON.parse(String(__noxJava.httpFetch(String(url), method, JSON.stringify(headers), body)));
+          var input = __noxNormalizeFetchInput(url, init);
+          if (input.url == null) return __NoxPromise.reject(new Error('fetchApi requires a URL'));
+          var requestUrl = String(input.url);
+          var payload = JSON.stringify(__noxNormalizeInit(input.options));
+          var raw = JSON.parse(String(__noxJava.httpFetchWithOptions(requestUrl, payload)));
+          if (raw.status === 0) {
+            return __NoxPromise.reject(new Error('Network request failed: ' + (raw.body || raw.statusText || 'unknown error')));
+          }
+          var hdrs = {};
+          var src = raw.headers || {};
+          for (var hk in src) {
+            if (Object.prototype.hasOwnProperty.call(src, hk)) hdrs[String(hk).toLowerCase()] = String(src[hk]);
+          }
+          if (!hdrs['content-type'] && raw.contentType) hdrs['content-type'] = String(raw.contentType);
+          var cachedAb = null;
           return __NoxPromise.resolve({
-            ok: !!raw.ok,
+            ok: (typeof raw.ok === 'boolean') ? raw.ok : (raw.status >= 200 && raw.status < 300),
             status: raw.status || 0,
             statusText: raw.statusText || '',
-            url: raw.url || String(url),
-            headers: { get: function(n){ return String(n).toLowerCase() === 'content-type' ? (raw.contentType || '') : null; } },
+            url: raw.url || requestUrl,
+            headers: {
+              get: function(n) {
+                var key = String(n || '').toLowerCase();
+                return Object.prototype.hasOwnProperty.call(hdrs, key) ? hdrs[key] : null;
+              },
+              has: function(n) { return Object.prototype.hasOwnProperty.call(hdrs, String(n || '').toLowerCase()); }
+            },
             text: function(){ return __NoxPromise.resolve(raw.body || ''); },
-            json: function(){ return __NoxPromise.resolve(JSON.parse(raw.body || 'null')); },
-            arrayBuffer: function(){ return __NoxPromise.resolve(null); }
+            json: function(){ return __NoxPromise.resolve(raw.body ? JSON.parse(raw.body) : null); },
+            arrayBuffer: function(){
+              if (cachedAb !== null) return __NoxPromise.resolve(cachedAb);
+              var b64 = String(__noxJava.httpFetchBinary(requestUrl, payload));
+              cachedAb = __noxDecodeBase64ToArrayBuffer(b64);
+              return __NoxPromise.resolve(cachedAb);
+            }
           });
         }
+        function __noxFetchText(url, options, encoding) {
+          var merged = {};
+          if (options && typeof options === 'object') {
+            for (var k in options) if (Object.prototype.hasOwnProperty.call(options, k)) merged[k] = options[k];
+          }
+          if (encoding != null) merged.textEncoding = String(encoding);
+          return __noxFetch(url, merged).then(function(r){ return r.ok ? r.text() : ''; }).catch(function(){ return ''; });
+        }
+        function __noxFetchFile(url, options) {
+          return __noxFetch(url, options).then(function(r){ return r.text(); });
+        }
+        function __noxFetchProto(config, url, options) {
+          return __noxFetch(url, options).then(function(r){ return r.json(); });
+        }
+        function __noxFetchViaWebview(url, options) {
+          var merged = {};
+          if (options && typeof options === 'object') {
+            for (var k in options) if (Object.prototype.hasOwnProperty.call(options, k)) merged[k] = options[k];
+          }
+          merged.useWebview = true;
+          return __noxFetch(url, merged);
+        }
+        __noxFetch.fetchApi = __noxFetch;
+        __noxFetch.fetchText = __noxFetchText;
+        __noxFetch.fetchFile = __noxFetchFile;
+        __noxFetch.fetchProto = __noxFetchProto;
+        __noxFetch.fetchViaWebview = __noxFetchViaWebview;
+        __noxFetch.default = __noxFetch;
         var fetch = __noxFetch;
+        var FormData = function() { this.__formDataEntries = []; };
+        FormData.prototype.append = function(k, v) { this.__formDataEntries.push({ key: String(k), value: String(v) }); };
 
         // Proper JS DOM node wrapper so .attribs / .name / .type work without NativeJavaObject errors
         function __noxWrapDomNode(el) {
@@ -452,21 +1105,26 @@ object NovelRuntime {
             parent: function(){ return el.parent ? el.parent() : null; }
           };
         }
-        var __noxStorageMap = {};
+        var __pid = (typeof __noxPluginId === 'string' && __noxPluginId) ? __noxPluginId : 'default';
         var __noxStorage = {
-          get: function(k) { return Object.prototype.hasOwnProperty.call(__noxStorageMap, String(k)) ? __noxStorageMap[String(k)] : undefined; },
-          set: function(k, v) { __noxStorageMap[String(k)] = v; },
-          delete: function(k) { delete __noxStorageMap[String(k)]; },
-          clearAll: function() { __noxStorageMap = {}; },
-          getAllKeys: function() { return Object.keys(__noxStorageMap); }
+          get: function(k) { var v = __noxJava.storageGet(__pid, String(k)); return v === null || v === undefined ? undefined : String(v); },
+          set: function(k, v) { __noxJava.storageSet(__pid, String(k), String(v)); },
+          delete: function(k) { __noxJava.storageDelete(__pid, String(k)); },
+          clearAll: function() { __noxJava.storageClear(__pid); },
+          getAllKeys: function() { return JSON.parse(String(__noxJava.storageKeys(__pid) || '[]')); }
         };
         var localStorage = {
-          getItem: function(k) { var v = __noxStorage.get(k); return v === undefined ? null : String(v); },
-          setItem: function(k, v) { __noxStorage.set(k, String(v)); },
-          removeItem: function(k) { __noxStorage.delete(k); },
-          clear: function() { __noxStorage.clearAll(); }
+          getItem: function(k) { var v = __noxJava.localStorageGet(__pid, String(k)); return v === null || v === undefined ? null : String(v); },
+          setItem: function(k, v) { __noxJava.localStorageSet(__pid, String(k), String(v)); },
+          removeItem: function(k) { __noxJava.localStorageDelete(__pid, String(k)); },
+          clear: function() { __noxJava.localStorageClear(__pid); }
         };
-        var sessionStorage = localStorage;
+        var sessionStorage = {
+          getItem: function(k) { var v = __noxJava.sessionStorageGet(__pid, String(k)); return v === null || v === undefined ? null : String(v); },
+          setItem: function(k, v) { __noxJava.sessionStorageSet(__pid, String(k), String(v)); },
+          removeItem: function(k) { __noxJava.sessionStorageDelete(__pid, String(k)); },
+          clear: function() { __noxJava.sessionStorageClear(__pid); }
+        };
 
         function __noxHtmlParser2Walk(node, cbs) {
           if (!node || !cbs) return;
@@ -889,9 +1547,11 @@ object NovelRuntime {
           if (name === 'cheerio') return { load: __noxCheerioLoad, default: { load: __noxCheerioLoad } };
           if (name === '@libs/fetch') return {
             fetchApi: __noxFetch,
-            fetchText: function(u, init) { return __noxFetch(u, init).then(function(r){ return r.text(); }); },
-            fetchFile: function(){ return __NoxPromise.resolve(''); },
-            fetchProto: function(){ return __NoxPromise.resolve({}); }
+            fetchText: __noxFetchText,
+            fetchFile: __noxFetchFile,
+            fetchProto: __noxFetchProto,
+            fetchViaWebview: __noxFetchViaWebview,
+            default: __noxFetch
           };
           if (name === '@libs/novelStatus') return {
             NovelStatus: {
@@ -1022,12 +1682,14 @@ object NovelRuntime {
 
         // 1. Primary: Execute real LNReader plugin JS popularNovels(page, { showLatestNovels: false, filters })
         var rhinoError: String? = null
+        val pluginIdKey = meta?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: scriptUrl
         if (script.isNotBlank()) {
             try {
                 val res = evalPluginCall(
                     script,
                     scriptUrl,
-                    "__noxCallResult(__noxPlugin().popularNovels($page, { showLatestNovels: false, filters: (__noxPlugin().filters || {}) }));"
+                    "__noxCallResult(__noxPlugin().popularNovels($page, { showLatestNovels: false, filters: (__noxPlugin().filters || {}) }));",
+                    pluginIdKey,
                 )
                 val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
                 if (err != null) {
@@ -1070,9 +1732,9 @@ object NovelRuntime {
         }
 
         // 2. Fallback: Jsoup generic catalog probe (honestly tagged!)
-        // Never mask a real Cloudflare/HTTP 403/503 error from the Rhino plugin behind a generic 404!
-        if (!rhinoError.isNullOrBlank() && (rhinoError.contains("403") || rhinoError.contains("503") || rhinoError.contains("Cloudflare", ignoreCase = true))) {
-            throw IllegalStateException(rhinoError.take(300))
+        // Never mask a real Cloudflare/anti-bot/WebView/HTTP error from the Rhino plugin!
+        if (isAntibotOrHttpError(rhinoError)) {
+            throw IllegalStateException(rhinoError!!.take(300))
         }
         if (site.isBlank()) throw IllegalStateException(rhinoError ?: "Site da extensão de novel não encontrado")
         val fallbackNovels = try {
@@ -1102,13 +1764,15 @@ object NovelRuntime {
         val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: siteHint).trimEnd('/')
 
         var rhinoError: String? = null
+        val pluginIdKey = meta?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: scriptUrl
         if (script.isNotBlank()) {
             try {
                 val escaped = Json.encodeToString(JsonPrimitive(query))
                 val res = evalPluginCall(
                     script,
                     scriptUrl,
-                    "__noxCallResult(__noxPlugin().searchNovels($escaped, $page));"
+                    "__noxCallResult(__noxPlugin().searchNovels($escaped, $page));",
+                    pluginIdKey,
                 )
                 val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
                 if (err != null) {
@@ -1146,6 +1810,10 @@ object NovelRuntime {
             }
         }
 
+        if (isAntibotOrHttpError(rhinoError)) {
+            throw IllegalStateException(rhinoError!!.take(300))
+        }
+
         if (site.isBlank()) throw IllegalStateException(rhinoError ?: "Site não encontrado")
         val qEnc = java.net.URLEncoder.encode(query, "UTF-8")
         val (code, html, finalUrl) = fetchUrl("$site/?s=$qEnc")
@@ -1176,13 +1844,15 @@ object NovelRuntime {
         }
 
         var rhinoError: String? = null
+        val pluginIdKey = meta?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: scriptUrl
         if (script.isNotBlank()) {
             try {
                 val escaped = Json.encodeToString(JsonPrimitive(pluginPath))
                 val res = evalPluginCall(
                     script,
                     scriptUrl,
-                    "__noxCallResult(__noxPlugin().parseNovel($escaped));"
+                    "__noxCallResult(__noxPlugin().parseNovel($escaped));",
+                    pluginIdKey,
                 )
                 val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
                 if (err != null) {
@@ -1230,6 +1900,10 @@ object NovelRuntime {
             }
         }
 
+        if (isAntibotOrHttpError(rhinoError)) {
+            throw IllegalStateException(rhinoError!!.take(300))
+        }
+
         val (code, html, finalUrl) = fetchUrl(normalizeAbsUrl(site, rawUrl))
         if (code !in 200..299) throw IllegalStateException(rhinoError ?: "HTTP $code carregando detalhes da novel")
         val doc = Jsoup.parse(html, finalUrl)
@@ -1271,13 +1945,15 @@ object NovelRuntime {
         }
 
         var rhinoError: String? = null
+        val pluginIdKey = meta?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: scriptUrl
         if (script.isNotBlank()) {
             try {
                 val escaped = Json.encodeToString(JsonPrimitive(pluginPath))
                 val res = evalPluginCall(
                     script,
                     scriptUrl,
-                    "__noxCallResult(__noxPlugin().parseChapter($escaped));"
+                    "__noxCallResult(__noxPlugin().parseChapter($escaped));",
+                    pluginIdKey,
                 )
                 val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
                 if (err != null) {
@@ -1285,13 +1961,15 @@ object NovelRuntime {
                 } else {
                     val html = res["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val text = htmlToReadableText(html)
-                    if (text.length >= 20) {
+                    val hasDocMarker = html.contains("data-nox-document", ignoreCase = true)
+                    if (hasDocMarker || text.length >= 20) {
                         return buildJsonObject {
                             put("url", normalizeAbsUrl(site, pluginPath))
                             put("title", "")
                             put("text", text)
                             put("html", html)
                             put("charCount", text.length)
+                            put("hasDocumentMarker", hasDocMarker)
                             put("runtime", "rhino-lnreader-js")
                         }
                     }
@@ -1299,6 +1977,10 @@ object NovelRuntime {
             } catch (e: Throwable) {
                 rhinoError = "${e.javaClass.simpleName}: ${e.message}"
             }
+        }
+
+        if (isAntibotOrHttpError(rhinoError)) {
+            throw IllegalStateException(rhinoError!!.take(300))
         }
 
         val (code, html, finalUrl) = fetchUrl(normalizeAbsUrl(site, rawUrl))

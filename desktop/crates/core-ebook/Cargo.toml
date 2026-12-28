@@ -1,0 +1,19 @@
+[package]
+name = "nox-core-ebook"
+version = "0.4.1"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[build-dependencies]
+cc = "1"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+zip = "2"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

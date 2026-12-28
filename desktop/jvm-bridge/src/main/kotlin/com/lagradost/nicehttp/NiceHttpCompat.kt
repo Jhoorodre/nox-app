@@ -35,6 +35,11 @@ class NiceResponse(
 
 open class Requests(
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(eu.kanade.tachiyomi.network.NoxDns)
+        .cookieJar(eu.kanade.tachiyomi.network.DesktopCookieJar)
+        .addInterceptor(eu.kanade.tachiyomi.network.UserAgentInterceptor {
+            "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36"
+        })
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)

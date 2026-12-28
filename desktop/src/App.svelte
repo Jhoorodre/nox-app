@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { SvelteMap } from 'svelte/reactivity';
   import { onMount, tick } from 'svelte';
   import AboutPanel from './components/AboutPanel.svelte';
@@ -495,12 +496,20 @@
 
   // Light Novel Reader state (Rhino 1.8.0 LNReader JS runtime)
   let novelReaderOpen = $state(false);
+  let novelDocumentPath = $state('');
+  let novelDocumentKind = $state('');
+  let novelDocumentFilename = $state('');
   let novelChapterText = $state('');
   let novelChapterTitle = $state('');
   let novelChapterUrl = $state('');
   let novelScrollRatio = $state(0);
   let novelRuntimeLabel = $state('');
   let novelLoading = $state(false);
+  let novelEbookPath = $state('');
+  let novelToc = $state<Array<{ title: string; chapterIndex: number; level: number }>>([]);
+  let novelChapterIndex = $state(0);
+  let novelTotalChapters = $state(0);
+  let dropOverlayActive = $state(false);
 
   // History UX state
   let historySearch = $state('');
@@ -2058,7 +2067,51 @@
     invoke<any>('get_app_info').then((v) => (appInfo = v)).catch(() => {});
     refreshStorage(true);
 
+    // AD7-01: open ebook files passed via OS command-line ("Abrir com" / .desktop %F / Windows HKCU association)
+    invoke<string[]>('take_pending_open_files')
+      .then((files) => {
+        if (Array.isArray(files) && files.length > 0 && files[0]) {
+          void openLocalEbook(files[0], 0, 0);
+        }
+      })
+      .catch(() => {});
+
+    let unlistenDrop: (() => void) | null = null;
+    getCurrentWebview()
+      .onDragDropEvent(async (event) => {
+        const p: any = event?.payload;
+        if (!p) return;
+        if (p.type === 'enter' || p.type === 'over') {
+          dropOverlayActive = true;
+        } else if (p.type === 'leave' || p.type === 'cancel') {
+          dropOverlayActive = false;
+        } else if (p.type === 'drop') {
+          dropOverlayActive = false;
+          const paths: string[] = Array.isArray(p.paths) ? p.paths : [];
+          const supported = paths.filter((fp) => /\.(mobi|azw|azw3|prc|epub|txt|html|htm)$/i.test(fp));
+          if (supported.length === 0) return;
+          let firstImported: string | null = null;
+          for (const fp of supported) {
+            try {
+              const res: any = await invoke('import_local_book', { sourcePath: fp, addToLibrary: true });
+              if (!firstImported && res?.path) firstImported = String(res.path);
+              notify(`Livro importado: ${res?.title || fp.split(/[\\/]/).pop()}`);
+            } catch (e) {
+              notify(typeof e === 'string' ? e : 'Não foi possível abrir o livro.', 'err');
+            }
+          }
+          if (firstImported) {
+            libraryItems = await invoke<LibraryItem[]>('list_library', { contentType: null }).catch(() => libraryItems);
+            localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null }).catch(() => localItems);
+            await openLocalEbook(firstImported, 0, 0);
+          }
+        }
+      })
+      .then((fn) => { unlistenDrop = fn; })
+      .catch(() => {});
+
     return () => {
+      unlistenDrop?.();
       clearInterval(lockTimer);
       window.removeEventListener('nox-library-pref-changed', onLibPref);
       window.removeEventListener('nox-ext-prefs-changed', onExtPref);
@@ -2110,34 +2163,122 @@
     }
   }
 
+  async function openLocalEbook(rawPath: string, chapterIndex = 0, resumePos = 0) {
+    const cleanPath = String(rawPath || '').split('#ch=')[0];
+    if (!cleanPath) return;
+    novelLoading = true;
+    novelReaderOpen = true;
+    activeChapter = null;
+    novelDocumentPath = '';
+    novelDocumentKind = '';
+    novelDocumentFilename = '';
+    novelChapterText = '';
+    novelScrollRatio = resumePos;
+    try {
+      const needInspect = novelEbookPath !== cleanPath || novelToc.length === 0 || novelTotalChapters <= 0;
+      let metaTitle = selectedWork?.title || cleanPath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || 'Livro';
+      let metaAuthor = '';
+      if (needInspect) {
+        const meta: any = await invoke('inspect_local_ebook', { path: cleanPath });
+        novelEbookPath = cleanPath;
+        novelToc = Array.isArray(meta?.toc) ? meta.toc : [];
+        novelTotalChapters = Number(meta?.chapterCount) || Math.max(1, novelToc.length);
+        metaTitle = meta?.title || metaTitle;
+        metaAuthor = meta?.author || '';
+        const fmtLabel = String(meta?.format || '').toUpperCase();
+        novelRuntimeLabel = meta?.isKf8 ? `${fmtLabel} · KF8` : (fmtLabel || 'Local Offline');
+        selectedWork = {
+          ...(selectedWork?.url === cleanPath ? selectedWork : {}),
+          title: metaTitle,
+          author: metaAuthor,
+          url: cleanPath,
+          sourceId: 0,
+          contentType: 'novel',
+          thumbnailUrl: meta?.coverPath || selectedWork?.thumbnailUrl || '',
+          coverUrl: meta?.coverPath || selectedWork?.coverUrl || '',
+        };
+      }
+      const safeIdx = Math.max(0, Math.min(Math.max(0, novelTotalChapters - 1), chapterIndex));
+      const ch: any = await invoke('read_ebook_chapter', { path: cleanPath, chapterIndex: safeIdx });
+      novelChapterIndex = Number(ch?.index ?? safeIdx);
+      novelTotalChapters = Number(ch?.chapterCount ?? novelTotalChapters) || 1;
+      novelChapterTitle = ch?.title || novelToc[novelChapterIndex]?.title || `Capítulo ${novelChapterIndex + 1}`;
+      novelChapterUrl = `${cleanPath}#ch=${novelChapterIndex}`;
+      novelChapterText = ch?.text || '';
+      activeExtPkg = 'local.novel';
+      activeSourceId = '0';
+      if (!incognitoMode) {
+        invoke('record_reading_history', {
+          item: {
+            contentType: 'novel',
+            mangaTitle: selectedWork?.title || metaTitle,
+            mangaUrl: cleanPath,
+            chapterName: novelChapterTitle,
+            chapterUrl: novelChapterUrl,
+            sourcePkg: 'local.novel',
+            sourceId: '0',
+            coverUrl: selectedWork?.coverUrl || null,
+            pageIndex: novelChapterIndex,
+            positionSec: resumePos,
+            durationSec: 1,
+            readAt: new Date().toISOString(),
+          },
+        }).catch(() => {});
+      }
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Falha ao abrir livro local.', 'err');
+      novelReaderOpen = false;
+      novelEbookPath = '';
+      novelToc = [];
+      novelTotalChapters = 0;
+    } finally {
+      novelLoading = false;
+    }
+  }
+
   async function openOfflineItem(item: IndexedDownloadDto, resumePage = 0, resumePos = 0) {
-    const lowPath = (item.path || '').toLowerCase();
-    const isNovel = item.mediaType === 'novel' || /\.(txt|epub|html|htm)$/i.test(lowPath);
+    const rawPath = item.path || '';
+    const chMatch = rawPath.match(/#ch=(\d+)$/);
+    const cleanPath = chMatch ? rawPath.slice(0, chMatch.index) : rawPath;
+    const chIdx = chMatch ? Number(chMatch[1]) : Math.max(0, resumePage || 0);
+    const lowPath = cleanPath.toLowerCase();
+    const isEbook = /\.(mobi|azw|azw3|prc|epub)$/i.test(lowPath);
+    const isNovel = item.mediaType === 'novel' || /\.(txt|epub|mobi|azw|azw3|prc|html|htm)$/i.test(lowPath);
     const isAnime = item.mediaType === 'anime' || /\.(mp4|mkv|webm)$/i.test(lowPath);
 
+    if (isEbook) {
+      selectedWork = { title: item.workTitle, url: cleanPath, sourceId: 0, contentType: 'novel' };
+      await openLocalEbook(cleanPath, chIdx, resumePos);
+      return;
+    }
+
     if (isNovel) {
+      novelEbookPath = '';
+      novelToc = [];
+      novelTotalChapters = 0;
+      novelChapterIndex = 0;
       novelLoading = true;
       novelReaderOpen = true;
       activeChapter = null;
-      selectedWork = { title: item.workTitle, url: item.path };
+      selectedWork = { title: item.workTitle, url: cleanPath };
       activeExtPkg = 'local.novel';
       activeSourceId = '0';
       novelChapterTitle = item.chapterName;
-      novelChapterUrl = item.path;
+      novelChapterUrl = cleanPath;
       novelScrollRatio = resumePos;
       novelRuntimeLabel = 'Local Offline';
       novelChapterText = '';
       try {
-        const text = await invoke<string>('read_offline_novel_text', { path: item.path });
+        const text = await invoke<string>('read_offline_novel_text', { path: cleanPath });
         novelChapterText = text || '';
         if (!incognitoMode) {
           invoke('record_reading_history', {
             item: {
               contentType: 'novel',
               mangaTitle: item.workTitle,
-              mangaUrl: item.path,
+              mangaUrl: cleanPath,
               chapterName: item.chapterName,
-              chapterUrl: item.path,
+              chapterUrl: cleanPath,
               sourcePkg: 'local.novel',
               sourceId: '0',
               coverUrl: null,
@@ -3408,18 +3549,47 @@
     const sidSnap = activeSourceId;
     void refreshWorkTrackerCount(work, sidSnap);
     const extObj = installed.find((e) => e.pkgName === pkgSnap);
-    const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js';
+    const isNovel = mediaTab === 'novel' || extObj?.extClass === 'novel-js' || (work.contentType === 'novel');
+    const isLocalEbook = isNovel && (
+      Number(work.sourceId) === 0 ||
+      String(work.sourceIdStr || '') === '0' ||
+      /\.(mobi|azw|azw3|prc|epub|html|htm|txt)$/i.test(String(work.url || ''))
+    );
     const isAnime = !isNovel && (work.contentType || mediaTab) === 'anime';
     if (isAnime) {
       invoke('mpv_prewarm').catch(() => {});
     }
     const coverCandidate = work.thumbnailUrl || work.coverUrl;
-    if (coverCandidate) {
+    if (coverCandidate && !isLocalEbook) {
       void fetchCoverLazy(coverCandidate, pkgSnap, sidSnap, false, false).finally(() => {
         void fetchCoverLazy(coverCandidate, pkgSnap, sidSnap, false, true);
       });
     }
     try {
+      if (isLocalEbook) {
+        const meta: any = await invoke('inspect_local_ebook', { path: work.url });
+        if (gen !== detailsGen) return;
+        const toc = Array.isArray(meta?.toc) ? meta.toc : [];
+        selectedWork = {
+          ...selectedWork,
+          title: meta?.title || selectedWork?.title || work.title,
+          author: meta?.author || selectedWork?.author || '',
+          description: meta?.description || selectedWork?.description || '',
+          thumbnailUrl: meta?.coverPath || selectedWork?.thumbnailUrl || '',
+          coverUrl: meta?.coverPath || selectedWork?.coverUrl || '',
+          contentType: 'novel',
+          sourceId: 0,
+        };
+        workChapters = toc.length > 0
+          ? toc.map((entry: any) => ({
+              url: `${work.url}#ch=${entry.chapterIndex}`,
+              name: entry.title || `Capítulo ${(entry.chapterIndex ?? 0) + 1}`,
+              chapterNumber: (entry.chapterIndex ?? 0) + 1,
+            }))
+          : [{ url: `${work.url}#ch=0`, name: meta?.title || work.title || 'Capítulo 1', chapterNumber: 1 }];
+        novelRuntimeLabel = meta?.isKf8 ? `${String(meta?.format || '').toUpperCase()} · KF8` : String(meta?.format || 'Local').toUpperCase();
+        return;
+      }
       if (isNovel) {
         const det: any = await invoke('novel_details', {
           pluginUrl: extObj?.repoUrl || '',
@@ -3621,13 +3791,29 @@
     const myGen = ++openSessionGen;
     inFlightChapterKey = chKey;
 
+    if (isNovel && /\.(mobi|azw|azw3|prc|epub)(#ch=\d+)?$/i.test(String(ch.url || ''))) {
+      const m = String(ch.url).match(/#ch=(\d+)$/);
+      const basePath = m ? String(ch.url).slice(0, m.index) : String(ch.url);
+      const chIdx = m ? Number(m[1]) : Math.max(0, resumePageIdx || 0);
+      inFlightChapterKey = '';
+      await openLocalEbook(basePath, chIdx, resumePosSec);
+      return;
+    }
+
     if (isNovel) {
+      novelEbookPath = '';
+      novelToc = [];
+      novelTotalChapters = 0;
+      novelChapterIndex = 0;
       novelLoading = true;
       novelReaderOpen = true;
       novelChapterTitle = ch.name || '';
       novelChapterUrl = ch.url;
       novelScrollRatio = resumePosSec;
       novelChapterText = '';
+      novelDocumentPath = '';
+      novelDocumentKind = '';
+      novelDocumentFilename = '';
       try {
         // AD3-09: ALWAYS check valid offline chapter FIRST (zero network dependency!)
         const offline = await invoke<{ path: string } | null>('resolve_offline_media', {
@@ -3653,6 +3839,9 @@
         });
         if (myGen !== openSessionGen) return;
         novelChapterText = res?.text || '';
+        novelDocumentPath = res?.documentPath || '';
+        novelDocumentKind = res?.documentKind || '';
+        novelDocumentFilename = res?.documentFilename || '';
         novelRuntimeLabel = res?.runtime || '';
         syncDiscordPresence('novel', selectedWork?.title || activeSourceName, ch.name || '', false);
         if (!incognitoMode && selectedWork?.title && selectedWork?.url) {
@@ -5600,7 +5789,7 @@
                 </button>
               </div>
               {#if localItems.length === 0}
-                <div style="font-size:0.86rem;color:var(--text-dim)">Coloque arquivos CBZ, EPUB, MP4 ou MKV em local/, localanime/ ou localnovel/.</div>
+                <div style="font-size:0.86rem;color:var(--text-dim)">Coloque ou arraste arquivos CBZ, EPUB, MOBI, AZW, AZW3, MP4 ou MKV em local/, localanime/ ou localnovel/.</div>
               {:else}
                 <div class="chapter-list">
                   {#each localItems as item}
@@ -5623,19 +5812,32 @@
                         }}>
                           <Icon name="play" size={14} /> <span>Reproduzir</span>
                         </button>
-                      {:else if item.format === 'txt' || item.format === 'epub' || item.format === 'html' || item.format === 'htm'}
-                        <button class="btn btn-accent btn-sm" onclick={() => openOfflineItem({
-                          mediaType: 'novel',
-                          sourceName: 'Local',
-                          workTitle: item.title,
-                          chapterName: item.title,
-                          path: item.path,
-                          format: item.format.toUpperCase(),
-                          sizeBytes: item.sizeBytes,
-                          modifiedAt: '',
-                        })}>
-                          <Icon name="novel" size={14} /> <span>Ler</span>
-                        </button>
+                      {:else if item.format === 'txt' || item.format === 'epub' || item.format === 'mobi' || item.format === 'azw' || item.format === 'azw3' || item.format === 'prc' || item.format === 'html' || item.format === 'htm'}
+                        <div style="display:flex;gap:6px;align-items:center">
+                          <button class="btn btn-tonal btn-sm" onclick={async () => {
+                            try {
+                              const res: any = await invoke('import_local_book', { sourcePath: item.path, addToLibrary: true });
+                              libraryItems = await invoke<LibraryItem[]>('list_library', { contentType: null }).catch(() => libraryItems);
+                              notify(`Adicionado à biblioteca: ${res?.title || item.title}`);
+                            } catch (e) {
+                              notify(typeof e === 'string' ? e : 'Não foi possível adicionar à biblioteca.', 'err');
+                            }
+                          }}>
+                            <Icon name="plus" size={14} /> <span>Biblioteca</span>
+                          </button>
+                          <button class="btn btn-accent btn-sm" onclick={() => openOfflineItem({
+                            mediaType: 'novel',
+                            sourceName: 'Local',
+                            workTitle: item.title,
+                            chapterName: item.title,
+                            path: item.path,
+                            format: item.format.toUpperCase(),
+                            sizeBytes: item.sizeBytes,
+                            modifiedAt: '',
+                          })}>
+                            <Icon name="novel" size={14} /> <span>Ler</span>
+                          </button>
+                        </div>
                       {:else if item.format === 'cbz' || item.format === 'cbr' || item.format === 'zip'}
                         <button class="btn btn-accent btn-sm" onclick={() => openOfflineItem({
                           mediaType: 'manga',
@@ -5969,16 +6171,46 @@
     />
   {/if}
 
-  <!-- Light Novel Reader Overlay (Rhino 1.8.0 LNReader JS) -->
+  <!-- AD7-01 Drag-and-drop ebook import overlay -->
+  {#if dropOverlayActive}
+    <div style="position:fixed;inset:0;z-index:2600;background:rgba(12,7,22,0.86);display:flex;align-items:center;justify-content:center;pointer-events:none;border:3px dashed #a855f7;margin:14px;border-radius:18px">
+      <div style="text-align:center;color:#f1ecff;padding:24px">
+        <strong style="font-size:1.3rem;display:block;color:#fbbf24">Solte o livro para importar e ler</strong>
+        <span style="font-size:0.9rem;opacity:0.85">EPUB, MOBI, AZW, AZW3, HTML ou TXT (sem DRM)</span>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Light Novel Reader Overlay (Rhino 1.8.0 LNReader JS + Native MOBI/AZW/AZW3/EPUB) -->
   {#if novelReaderOpen}
     <NovelReader
       workTitle={selectedWork?.title || activeSourceName}
       chapterTitle={novelChapterTitle}
       text={novelChapterText}
+      ebookPath={novelEbookPath}
+      toc={novelToc}
+      currentChapterIndex={novelChapterIndex}
+      totalChapters={novelTotalChapters}
+      documentPath={novelDocumentPath}
+      documentKind={novelDocumentKind}
+      documentFilename={novelDocumentFilename}
       initialScrollRatio={novelScrollRatio}
+      hasPrev={Boolean(novelEbookPath) && novelChapterIndex > 0}
+      hasNext={Boolean(novelEbookPath) && novelChapterIndex + 1 < novelTotalChapters}
       loading={novelLoading}
       runtimeLabel={novelRuntimeLabel}
-      onBack={() => { cancelActiveChapterOpen('novel_chapter_content'); novelReaderOpen = false; syncDiscordPresence('nav'); }}
+      onBack={() => {
+        cancelActiveChapterOpen('novel_chapter_content');
+        novelReaderOpen = false;
+        novelEbookPath = '';
+        novelToc = [];
+        novelTotalChapters = 0;
+        novelChapterIndex = 0;
+        syncDiscordPresence('nav');
+      }}
+      onPrev={() => { if (novelEbookPath && novelChapterIndex > 0) void openLocalEbook(novelEbookPath, novelChapterIndex - 1, 0); }}
+      onNext={() => { if (novelEbookPath && novelChapterIndex + 1 < novelTotalChapters) void openLocalEbook(novelEbookPath, novelChapterIndex + 1, 0); }}
+      onSelectChapter={(idx, ratio = 0) => { if (novelEbookPath) void openLocalEbook(novelEbookPath, idx, ratio); }}
       onProgress={(ratio) => {
         if (!incognitoMode && selectedWork?.url && novelChapterUrl) {
           invoke('upsert_chapter_progress', {
@@ -5988,7 +6220,7 @@
               mangaUrl: selectedWork.url,
               chapterUrl: novelChapterUrl,
               chapterName: novelChapterTitle,
-              pageIndex: 0,
+              pageIndex: novelEbookPath ? novelChapterIndex : 0,
               positionSec: ratio,
               durationSec: 1,
               completed: ratio >= 0.92,

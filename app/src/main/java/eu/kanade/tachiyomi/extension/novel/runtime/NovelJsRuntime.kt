@@ -1164,8 +1164,30 @@ class NovelJsModuleRegistry(
               }
             };
           }
+          function normalizeHeaders(raw) {
+            if (!raw) return {};
+            var out = {};
+            if (typeof raw.forEach === "function" && typeof raw.get === "function") {
+              raw.forEach(function(v, k) { out[String(k)] = String(v); });
+              return out;
+            }
+            if (Array.isArray(raw)) {
+              for (var i = 0; i < raw.length; i++) {
+                if (raw[i] && raw[i].length >= 2) out[String(raw[i][0])] = String(raw[i][1]);
+              }
+              return out;
+            }
+            if (typeof raw === "object") {
+              for (var k in raw) {
+                if (Object.prototype.hasOwnProperty.call(raw, k) && raw[k] != null) {
+                  out[String(k)] = String(raw[k]);
+                }
+              }
+            }
+            return out;
+          }
           function normalizeInit(init) {
-            if (!init) return { method: "GET", headers: {}, bodyType: "none", body: null };
+            if (!init) return { method: "GET", headers: {}, bodyType: "none", body: null, useWebview: false };
             var bodyType = "none";
             var body = null;
             var formEntries = null;
@@ -1188,15 +1210,30 @@ class NovelJsModuleRegistry(
             if (init.origin != null) origin = init.origin;
             else if (init.Origin != null) origin = init.Origin;
 
+            var useWebview = false;
+            if (init.useWebview !== undefined && init.useWebview !== null) {
+              useWebview = Boolean(init.useWebview) && String(init.useWebview).toLowerCase() !== "false";
+            } else if (init.useWebView !== undefined && init.useWebView !== null) {
+              useWebview = Boolean(init.useWebView) && String(init.useWebView).toLowerCase() !== "false";
+            }
+
+            var timeoutVal = null;
+            if (init.timeout != null && isFinite(Number(init.timeout)) && Number(init.timeout) > 0) {
+              timeoutVal = Number(init.timeout);
+            }
+
             return {
               method: init.method || "GET",
-              headers: init.headers || {},
+              headers: normalizeHeaders(init.headers),
               bodyType: bodyType,
               body: body,
               formEntries: formEntries,
               referrer: referrer == null ? null : String(referrer),
               origin: origin == null ? null : String(origin),
-              textEncoding: init.textEncoding == null ? null : String(init.textEncoding)
+              textEncoding: init.textEncoding == null ? null : String(init.textEncoding),
+              redirect: init.redirect == null ? null : String(init.redirect),
+              timeout: timeoutVal,
+              useWebview: useWebview
             };
           }
           function normalizeFetchInput(url, options) {
@@ -1234,6 +1271,25 @@ class NovelJsModuleRegistry(
                   derivedOptions.origin = url.origin;
                   hasDerivedOptions = true;
                 }
+                if (url.textEncoding != null) {
+                  derivedOptions.textEncoding = url.textEncoding;
+                  hasDerivedOptions = true;
+                }
+                if (url.redirect != null) {
+                  derivedOptions.redirect = url.redirect;
+                  hasDerivedOptions = true;
+                }
+                if (url.timeout != null) {
+                  derivedOptions.timeout = url.timeout;
+                  hasDerivedOptions = true;
+                }
+                if (url.useWebview !== undefined) {
+                  derivedOptions.useWebview = url.useWebview;
+                  hasDerivedOptions = true;
+                } else if (url.useWebView !== undefined) {
+                  derivedOptions.useWebview = url.useWebView;
+                  hasDerivedOptions = true;
+                }
                 if (hasDerivedOptions) {
                   resolvedOptions = derivedOptions;
                 }
@@ -1259,14 +1315,13 @@ class NovelJsModuleRegistry(
             return Promise.resolve(makeResponse(response));
           }
           function fetchText(url, options, encoding) {
-            var mergedOptions = options;
-            if (encoding != null) {
-              mergedOptions = {};
-              if (options) {
-                for (var key in options) {
-                  if (Object.prototype.hasOwnProperty.call(options, key)) mergedOptions[key] = options[key];
-                }
+            var mergedOptions = {};
+            if (options && typeof options === "object") {
+              for (var key in options) {
+                if (Object.prototype.hasOwnProperty.call(options, key)) mergedOptions[key] = options[key];
               }
+            }
+            if (encoding != null) {
               mergedOptions.textEncoding = String(encoding);
             }
             try {

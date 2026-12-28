@@ -61,9 +61,23 @@ class LocalDocumentActivity : ComponentActivity() {
         activeIntentState = intent
     }
 
+    private fun extractDocumentUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        intent.data?.let { return it }
+        if (intent.action == Intent.ACTION_SEND) {
+            return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+        }
+        return null
+    }
+
     private fun grantUriReadIfPresent(intent: Intent?) {
-        val uri = intent?.data ?: return
-        val takeFlags = intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val uri = extractDocumentUri(intent) ?: return
+        val takeFlags = intent?.flags?.and(Intent.FLAG_GRANT_READ_URI_PERMISSION) ?: 0
         if (takeFlags != 0) {
             runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
@@ -72,7 +86,7 @@ class LocalDocumentActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (intent?.data == null) {
+        if (extractDocumentUri(intent) == null) {
             finish()
             return
         }
@@ -83,7 +97,7 @@ class LocalDocumentActivity : ComponentActivity() {
         setContent {
             TachiyomiTheme {
                 val currentIntent = activeIntentState ?: intent
-                val uri: Uri? = currentIntent?.data
+                val uri: Uri? = extractDocumentUri(currentIntent)
                 val mimeType = currentIntent?.type
                 val scope = rememberCoroutineScope()
                 var inspected by remember(uri) { mutableStateOf<InspectedDocument?>(null) }
@@ -176,7 +190,7 @@ class LocalDocumentActivity : ComponentActivity() {
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 val canOpenNow = doc.kind == DocumentKind.PDF ||
-                                    (doc.kind == DocumentKind.EPUB && doc.isReflowableEpub)
+                                    (doc.kind != null && doc.isReflowableEpub)
                                 if (canOpenNow && uri != null) {
                                     Button(
                                         modifier = Modifier.fillMaxWidth(),
@@ -187,7 +201,11 @@ class LocalDocumentActivity : ComponentActivity() {
                                                     uri,
                                                     doc.title,
                                                 )
-                                                DocumentKind.EPUB -> NovelReaderActivity.newExternalEpubIntent(
+                                                DocumentKind.EPUB,
+                                                DocumentKind.MOBI,
+                                                DocumentKind.AZW,
+                                                DocumentKind.AZW3,
+                                                -> NovelReaderActivity.newExternalEpubIntent(
                                                     this@LocalDocumentActivity,
                                                     uri,
                                                     doc.title,

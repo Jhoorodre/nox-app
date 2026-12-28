@@ -3818,6 +3818,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nox-core-ebook"
+version = "0.4.1"
+dependencies = [
+ "cc",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.24",
+ "zip",
+]
+
+[[package]]
 name = "nox-core-external"
 version = "0.4.1"
 dependencies = [
@@ -4645,6 +4659,7 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
  "nox-core-domain",
+ "nox-core-ebook",
  "nox-core-external",
  "nox-core-ocr",
  "nox-core-sync",

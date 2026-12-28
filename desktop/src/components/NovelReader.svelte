@@ -3,10 +3,38 @@
   import Icon from './Icon.svelte';
   import NoxSelect from './ui/NoxSelect.svelte';
 
+  interface TocEntry {
+    title: string;
+    chapterIndex: number;
+    level: number;
+  }
+
+  interface SearchHit {
+    chapterIndex: number;
+    chapterTitle: string;
+    snippet: string;
+    matchCount: number;
+  }
+
+  interface BookmarkEntry {
+    id: string;
+    chapterIndex: number;
+    chapterTitle: string;
+    ratio: number;
+    createdAt: string;
+  }
+
   interface Props {
     workTitle: string;
     chapterTitle: string;
     text: string;
+    ebookPath?: string;
+    toc?: TocEntry[];
+    currentChapterIndex?: number;
+    totalChapters?: number;
+    documentPath?: string;
+    documentKind?: string;
+    documentFilename?: string;
     initialScrollRatio?: number;
     hasPrev?: boolean;
     hasNext?: boolean;
@@ -15,6 +43,7 @@
     onBack: () => void;
     onPrev?: () => void;
     onNext?: () => void;
+    onSelectChapter?: (index: number, ratio?: number) => void;
     onProgress?: (scrollRatio: number) => void;
   }
 
@@ -22,6 +51,13 @@
     workTitle,
     chapterTitle,
     text,
+    ebookPath = '',
+    toc = [],
+    currentChapterIndex = 0,
+    totalChapters = 0,
+    documentPath = '',
+    documentKind = '',
+    documentFilename = '',
     initialScrollRatio = 0,
     hasPrev = false,
     hasNext = false,
@@ -30,6 +66,7 @@
     onBack,
     onPrev,
     onNext,
+    onSelectChapter,
     onProgress,
   }: Props = $props();
 
@@ -37,8 +74,22 @@
   let fontSize = $state(19);
   let lineHeight = $state(1.75);
   let maxWidth = $state(740);
+  let marginX = $state(28);
+  let textAlign = $state<'justify' | 'left' | 'center'>('justify');
+  let readMode = $state<'scroll' | 'paged'>('scroll');
+  let currentPage = $state(0);
+  let totalPages = $state(1);
   let readerTheme = $state<'amoled' | 'obsidian' | 'sepia' | 'light'>('amoled');
   let controlsOpen = $state(false);
+  let tocOpen = $state(false);
+  let tocTab = $state<'toc' | 'bookmarks'>('toc');
+  let searchOpen = $state(false);
+  let searchQuery = $state('');
+  let searchBusy = $state(false);
+  let searchHits = $state<SearchHit[]>([]);
+  let allBookmarks = $state<Record<string, BookmarkEntry[]>>({});
+  let imgDataUrls = $state<Record<string, string>>({});
+  const imgLoadingSet = new Set<string>();
   let hudVisible = $state(true);
   let hideThreshold = $state<'HIGHEST' | 'HIGH' | 'LOW' | 'LOWEST'>('LOW');
   let scrollEl: HTMLElement | undefined = $state();
@@ -131,8 +182,92 @@
 
   const SAFE_NOVEL_TAGS = new Set([
     'b', 'i', 'em', 'strong', 'u', 's', 'br', 'span', 'small', 'sup', 'sub', 'blockquote',
-    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'a',
   ]);
+
+  function isImageToken(raw: string): string | null {
+    const m = raw.trim().match(/^\[\[IMG:(.+)\]\]$/);
+    return m ? m[1].trim() : null;
+  }
+
+  const bookKey = $derived(ebookPath || workTitle || chapterTitle);
+  const bookBookmarks = $derived(allBookmarks[bookKey] ?? []);
+
+  $effect(() => {
+    for (const p of sourceParagraphs) {
+      const imgPath = isImageToken(p);
+      if (imgPath && !imgDataUrls[imgPath] && !imgLoadingSet.has(imgPath)) {
+        imgLoadingSet.add(imgPath);
+        invoke<string>('load_local_image_data_url', { path: imgPath })
+          .then((url) => {
+            if (url) imgDataUrls = { ...imgDataUrls, [imgPath]: url };
+          })
+          .catch(() => {});
+      }
+    }
+  });
+
+  function toggleBookmark() {
+    const curRatio = progressPct / 100;
+    const list = [...(allBookmarks[bookKey] ?? [])];
+    const existingIdx = list.findIndex(
+      (b) => b.chapterIndex === currentChapterIndex && Math.abs(b.ratio - curRatio) < 0.05
+    );
+    if (existingIdx >= 0) {
+      list.splice(existingIdx, 1);
+    } else {
+      list.unshift({
+        id: `${Date.now()}_${currentChapterIndex}`,
+        chapterIndex: currentChapterIndex,
+        chapterTitle,
+        ratio: curRatio,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    const next = { ...allBookmarks, [bookKey]: list };
+    allBookmarks = next;
+    savePref('novel.bookmarks.v1', next);
+  }
+
+  function removeBookmark(id: string) {
+    const list = (allBookmarks[bookKey] ?? []).filter((b) => b.id !== id);
+    const next = { ...allBookmarks, [bookKey]: list };
+    allBookmarks = next;
+    savePref('novel.bookmarks.v1', next);
+  }
+
+  async function runBookSearch() {
+    const q = searchQuery.trim();
+    if (!q) { searchHits = []; return; }
+    searchBusy = true;
+    try {
+      if (ebookPath) {
+        const res = await invoke<SearchHit[]>('search_ebook_chapters', { path: ebookPath, query: q });
+        searchHits = Array.isArray(res) ? res : [];
+      } else {
+        const ql = q.toLowerCase();
+        const hits: SearchHit[] = [];
+        for (const p of sourceParagraphs) {
+          const pl = p.toLowerCase();
+          const idx = pl.indexOf(ql);
+          if (idx >= 0) {
+            hits.push({
+              chapterIndex: currentChapterIndex,
+              chapterTitle,
+              snippet: p.slice(Math.max(0, idx - 35), Math.min(p.length, idx + q.length + 75)),
+              matchCount: 1,
+            });
+            if (hits.length >= 25) break;
+          }
+        }
+        searchHits = hits;
+      }
+    } catch {
+      searchHits = [];
+    } finally {
+      searchBusy = false;
+    }
+  }
 
   function escapeHtmlText(str: string): string {
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -159,6 +294,13 @@
       if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object') return '';
       const inner = Array.from(el.childNodes).map(serialize).join('');
       if (tag === 'br') return '<br>';
+      if (tag === 'a') {
+        const href = (el.getAttribute('href') || '').trim();
+        if (href.startsWith('#')) {
+          return `<a href="${escapeHtmlText(href)}" class="nr-anchor">${inner}</a>`;
+        }
+        return inner;
+      }
       if (!SAFE_NOVEL_TAGS.has(tag)) return inner;
       return `<${tag}>${inner}</${tag}>`;
     };
@@ -218,6 +360,19 @@
         if (m['novel.fontSize']) fontSize = Number(JSON.parse(m['novel.fontSize']));
         if (m['novel.lineHeight']) lineHeight = Number(JSON.parse(m['novel.lineHeight']));
         if (m['novel.maxWidth']) maxWidth = Number(JSON.parse(m['novel.maxWidth']));
+        if (m['novel.marginX']) marginX = Number(JSON.parse(m['novel.marginX']));
+        if (m['novel.textAlign']) {
+          const ta = String(JSON.parse(m['novel.textAlign']));
+          if (ta === 'justify' || ta === 'left' || ta === 'center') textAlign = ta;
+        }
+        if (m['novel.readMode']) {
+          const rm = String(JSON.parse(m['novel.readMode']));
+          if (rm === 'scroll' || rm === 'paged') readMode = rm;
+        }
+        if (m['novel.bookmarks.v1']) {
+          const bm = JSON.parse(m['novel.bookmarks.v1']);
+          if (bm && typeof bm === 'object' && !Array.isArray(bm)) allBookmarks = bm;
+        }
         if (m['novel.theme']) readerTheme = JSON.parse(m['novel.theme']);
         if (m['reader.hideThreshold']) {
           const ht = String(JSON.parse(m['reader.hideThreshold']) || 'LOW').toUpperCase();
@@ -399,36 +554,61 @@
 
   $effect(() => {
     if (!scrollEl || loading || !text) return;
+    const mode = readMode;
     if (initialScrollRatio > 0.01 && initialScrollRatio < 0.99) {
       requestAnimationFrame(() => {
         if (!scrollEl) return;
-        const maxS = scrollEl.scrollHeight - scrollEl.clientHeight;
-        if (maxS > 0) scrollEl.scrollTop = maxS * initialScrollRatio;
+        if (mode === 'paged') {
+          const maxX = Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
+          totalPages = Math.max(1, Math.round(scrollEl.scrollWidth / Math.max(1, scrollEl.clientWidth)));
+          if (maxX > 0) scrollEl.scrollLeft = maxX * initialScrollRatio;
+          currentPage = Math.min(totalPages - 1, Math.max(0, Math.round(scrollEl.scrollLeft / Math.max(1, scrollEl.clientWidth))));
+        } else {
+          const maxS = scrollEl.scrollHeight - scrollEl.clientHeight;
+          if (maxS > 0) scrollEl.scrollTop = maxS * initialScrollRatio;
+        }
       });
     } else {
       scrollEl.scrollTop = 0;
+      scrollEl.scrollLeft = 0;
+      currentPage = 0;
+      if (mode === 'paged') {
+        requestAnimationFrame(() => {
+          if (!scrollEl) return;
+          totalPages = Math.max(1, Math.round(scrollEl.scrollWidth / Math.max(1, scrollEl.clientWidth)));
+        });
+      }
     }
   });
 
   function onScroll() {
     if (!scrollEl) return;
-    const curTop = scrollEl.scrollTop;
-    const dy = curTop - lastScrollTop;
-    lastScrollTop = curTop;
-    if (!controlsOpen && dy !== 0) {
-      const thresh = HIDE_THRESHOLD_PX[hideThreshold] ?? 31;
-      if ((dy > 0 && scrollDeltaAcc < 0) || (dy < 0 && scrollDeltaAcc > 0)) scrollDeltaAcc = 0;
-      scrollDeltaAcc += dy;
-      if (scrollDeltaAcc >= thresh && hudVisible && curTop > thresh) {
-        hudVisible = false;
-        scrollDeltaAcc = 0;
-      } else if (scrollDeltaAcc <= -thresh * 2 && !hudVisible) {
-        hudVisible = true;
-        scrollDeltaAcc = 0;
+    let ratio = 0;
+    if (readMode === 'paged') {
+      const cw = Math.max(1, scrollEl.clientWidth);
+      const maxX = Math.max(1, scrollEl.scrollWidth - cw);
+      totalPages = Math.max(1, Math.round(scrollEl.scrollWidth / cw));
+      currentPage = Math.min(totalPages - 1, Math.max(0, Math.round(scrollEl.scrollLeft / cw)));
+      ratio = Math.max(0, Math.min(1, scrollEl.scrollLeft / maxX));
+    } else {
+      const curTop = scrollEl.scrollTop;
+      const dy = curTop - lastScrollTop;
+      lastScrollTop = curTop;
+      if (!controlsOpen && dy !== 0) {
+        const thresh = HIDE_THRESHOLD_PX[hideThreshold] ?? 31;
+        if ((dy > 0 && scrollDeltaAcc < 0) || (dy < 0 && scrollDeltaAcc > 0)) scrollDeltaAcc = 0;
+        scrollDeltaAcc += dy;
+        if (scrollDeltaAcc >= thresh && hudVisible && curTop > thresh) {
+          hudVisible = false;
+          scrollDeltaAcc = 0;
+        } else if (scrollDeltaAcc <= -thresh * 2 && !hudVisible) {
+          hudVisible = true;
+          scrollDeltaAcc = 0;
+        }
       }
+      const maxS = Math.max(1, scrollEl.scrollHeight - scrollEl.clientHeight);
+      ratio = Math.max(0, Math.min(1, curTop / maxS));
     }
-    const maxS = Math.max(1, scrollEl.scrollHeight - scrollEl.clientHeight);
-    const ratio = Math.max(0, Math.min(1, curTop / maxS));
     progressPct = Math.round(ratio * 100);
     const now = Date.now();
     if (now - lastSaved > 2000) {
@@ -467,7 +647,9 @@
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.key === 'Escape') {
-      if (controlsOpen) controlsOpen = false;
+      if (searchOpen) searchOpen = false;
+      else if (tocOpen) tocOpen = false;
+      else if (controlsOpen) controlsOpen = false;
       else onBack();
     } else if (e.key === ' ') {
       if (tag === 'BUTTON' || tag === 'A') return;
@@ -478,10 +660,18 @@
       } else {
         hudVisible = !hudVisible;
       }
-    } else if (e.key === 'ArrowLeft' && hasPrev) {
-      onPrev?.();
-    } else if (e.key === 'ArrowRight' && hasNext) {
-      onNext?.();
+    } else if (e.key === 'ArrowLeft') {
+      if (readMode === 'paged' && scrollEl && scrollEl.scrollLeft > 10) {
+        scrollEl.scrollBy({ left: -scrollEl.clientWidth, behavior: 'smooth' });
+      } else if (hasPrev) {
+        onPrev?.();
+      }
+    } else if (e.key === 'ArrowRight') {
+      if (readMode === 'paged' && scrollEl && scrollEl.scrollLeft + scrollEl.clientWidth < scrollEl.scrollWidth - 10) {
+        scrollEl.scrollBy({ left: scrollEl.clientWidth, behavior: 'smooth' });
+      } else if (hasNext) {
+        onNext?.();
+      }
     }
   }
 </script>
@@ -496,9 +686,20 @@
     <div class="nr-titles">
       <div class="nr-work">{workTitle}</div>
       <div class="nr-ch">
-        {chapterTitle} · ~{estMinutes} min{runtimeLabel ? ` · ${runtimeLabel}` : ''}{showTranslated ? ` · ${trNovelToLang}` : ''}{trAutoTranslateNovels && !showTranslated ? ' · Auto' : ''}
+        {chapterTitle}{totalChapters > 1 ? ` (${currentChapterIndex + 1}/${totalChapters})` : ''} · ~{estMinutes} min{runtimeLabel ? ` · ${runtimeLabel}` : ''}{showTranslated ? ` · ${trNovelToLang}` : ''}{trAutoTranslateNovels && !showTranslated ? ' · Auto' : ''}
       </div>
     </div>
+    {#if toc.length > 0 || bookBookmarks.length > 0}
+      <button type="button" class="icon-btn" onclick={() => { tocOpen = !tocOpen; searchOpen = false; controlsOpen = false; }} title="Sumário e marcadores" aria-label="Sumário e marcadores">
+        <Icon name="list" size={18} />
+      </button>
+    {/if}
+    <button type="button" class="icon-btn" onclick={() => { searchOpen = !searchOpen; tocOpen = false; controlsOpen = false; }} title="Buscar no livro" aria-label="Buscar no livro">
+      <Icon name="search" size={18} />
+    </button>
+    <button type="button" class="icon-btn" onclick={toggleBookmark} title={bookBookmarks.some((b) => b.chapterIndex === currentChapterIndex) ? 'Remover marcador' : 'Adicionar marcador'} aria-label="Marcador">
+      <Icon name={bookBookmarks.some((b) => b.chapterIndex === currentChapterIndex) ? 'check' : 'bookmark'} size={18} />
+    </button>
     {#if translatedParagraphs && translatedParagraphs.length > 0}
       <button
         type="button"
@@ -582,11 +783,114 @@
         <span>Largura ({maxWidth}px)</span>
         <input type="range" min="520" max="1100" step="20" bind:value={maxWidth} oninput={() => savePref('novel.maxWidth', maxWidth)} />
       </label>
+      <label class="nr-ctl">
+        <span>Margem ({marginX}px)</span>
+        <input type="range" min="16" max="120" step="4" bind:value={marginX} oninput={() => savePref('novel.marginX', marginX)} />
+      </label>
+      <label class="nr-ctl">
+        <span>Alinhamento</span>
+        <NoxSelect
+          value={textAlign}
+          options={[
+            { value: 'justify', label: 'Justificado' },
+            { value: 'left', label: 'Esquerda' },
+            { value: 'center', label: 'Centralizado' },
+          ]}
+          onchange={(v) => { textAlign = v; savePref('novel.textAlign', v); }}
+        />
+      </label>
+      <label class="nr-ctl">
+        <span>Modo</span>
+        <NoxSelect
+          value={readMode}
+          options={[
+            { value: 'scroll', label: 'Rolagem contínua' },
+            { value: 'paged', label: 'Paginado' },
+          ]}
+          onchange={(v) => { readMode = v; savePref('novel.readMode', v); }}
+        />
+      </label>
     </div>
+  {/if}
+
+  {#if tocOpen}
+    <aside class="nr-drawer" aria-label="Sumário e marcadores">
+      <div class="nr-drawer-tabs">
+        <button type="button" class="btn btn-sm" class:btn-primary={tocTab === 'toc'} class:btn-tonal={tocTab !== 'toc'} onclick={() => (tocTab = 'toc')}>
+          Sumário ({toc.length})
+        </button>
+        <button type="button" class="btn btn-sm" class:btn-primary={tocTab === 'bookmarks'} class:btn-tonal={tocTab !== 'bookmarks'} onclick={() => (tocTab = 'bookmarks')}>
+          Marcadores ({bookBookmarks.length})
+        </button>
+        <button type="button" class="icon-btn" onclick={() => (tocOpen = false)} aria-label="Fechar">×</button>
+      </div>
+      <div class="nr-drawer-list">
+        {#if tocTab === 'toc'}
+          {#each toc as entry, ti (ti)}
+            <button
+              type="button"
+              class="nr-drawer-item"
+              class:active={entry.chapterIndex === currentChapterIndex}
+              style={`padding-left:${12 + Math.min(3, entry.level || 0) * 14}px`}
+              onclick={() => { tocOpen = false; onSelectChapter?.(entry.chapterIndex, 0); }}
+            >
+              <span>{entry.title}</span>
+            </button>
+          {/each}
+        {:else if bookBookmarks.length === 0}
+          <div class="nr-drawer-empty">Nenhum marcador salvo neste livro.</div>
+        {:else}
+          {#each bookBookmarks as bm (bm.id)}
+            <div class="nr-bm-row">
+              <button type="button" class="nr-drawer-item" onclick={() => { tocOpen = false; onSelectChapter?.(bm.chapterIndex, bm.ratio); }}>
+                <strong>{bm.chapterTitle}</strong>
+                <span>{Math.round((bm.ratio || 0) * 100)}%</span>
+              </button>
+              <button type="button" class="icon-btn" onclick={() => removeBookmark(bm.id)} aria-label="Remover marcador">×</button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </aside>
+  {/if}
+
+  {#if searchOpen}
+    <div class="nr-search-bar">
+      <input
+        type="search"
+        class="nr-search-input"
+        placeholder="Buscar texto no livro..."
+        bind:value={searchQuery}
+        onkeydown={(e) => { if (e.key === 'Enter') runBookSearch(); }}
+      />
+      <button type="button" class="btn btn-primary btn-sm" disabled={searchBusy} onclick={runBookSearch}>
+        {searchBusy ? 'Buscando...' : 'Buscar'}
+      </button>
+      <button type="button" class="icon-btn" onclick={() => (searchOpen = false)} aria-label="Fechar busca">×</button>
+    </div>
+    {#if searchHits.length > 0}
+      <div class="nr-search-results">
+        {#each searchHits as hit, hi (hi)}
+          <button
+            type="button"
+            class="nr-drawer-item"
+            onclick={() => {
+              searchOpen = false;
+              if (hit.chapterIndex !== currentChapterIndex) onSelectChapter?.(hit.chapterIndex, 0);
+            }}
+          >
+            <strong>{hit.chapterTitle} ({hit.matchCount}×)</strong>
+            <span class="nr-hit-snip">{hit.snippet}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
   {/if}
 
   <main
     class="nr-scroll"
+    class:nr-paged={readMode === 'paged'}
+    style={`padding-left:${marginX}px;padding-right:${marginX}px`}
     bind:this={scrollEl}
     onscroll={onScroll}
     onpointerdown={onStagePointerDown}
@@ -595,7 +899,7 @@
   >
     <article
       class="nr-article font-{showTranslated ? (trNovelTranslationFont === 1 ? 'sans' : trNovelTranslationFont === 2 ? 'mono' : 'serif') : fontFamily}"
-      style={`max-width:${maxWidth}px;font-size:${fontSize}px;line-height:${lineHeight}`}
+      style={`max-width:${maxWidth}px;font-size:${fontSize}px;line-height:${lineHeight};--nr-align:${textAlign}`}
     >
       {#if loading}
         <p class="nr-loading">Carregando capítulo...</p>
@@ -603,8 +907,29 @@
         <p class="nr-loading">Nenhum texto encontrado para este capítulo.</p>
       {:else}
         <h1 class="nr-h1">{chapterTitle}</h1>
+        {#if documentPath}
+          <div class="nr-doc-banner" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;margin:0 0 18px;border-radius:14px;background:rgba(147,51,234,0.16);border:1px solid rgba(168,85,247,0.45)">
+            <div style="min-width:0">
+              <strong style="color:#fbbf24;display:block;font-size:13px">{(documentKind || 'doc').toUpperCase()} salvo localmente</strong>
+              <span style="font-size:12px;opacity:0.85;word-break:break-all">{documentFilename || documentPath}</span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              style="flex-shrink:0;white-space:nowrap"
+              onclick={() => invoke('storage_open_folder', { customPath: documentPath }).catch(() => {})}
+            >
+              Abrir arquivo
+            </button>
+          </div>
+        {/if}
         {#each paragraphs as p, i (i)}
-          {#if hasInlineNovelHtml(p)}
+          {@const imgPath = isImageToken(p)}
+          {#if imgPath}
+            {#if imgDataUrls[imgPath]}
+              <figure class="nr-figure"><img src={imgDataUrls[imgPath]} alt="Ilustração do livro" class="nr-img" loading="lazy" /></figure>
+            {/if}
+          {:else if hasInlineNovelHtml(p)}
             <p class="nr-p">{@html sanitizeNovelParagraphHtml(p)}</p>
           {:else}
             <p class="nr-p">{p}</p>
@@ -624,7 +949,7 @@
 
   <footer class="nr-foot">
     <div class="nr-bar"><div class="nr-bar-fill" style={`width:${progressPct}%`}></div></div>
-    <span>{progressPct}%</span>
+    <span>{readMode === 'paged' ? `Pág ${currentPage + 1}/${totalPages} · ` : ''}{progressPct}%</span>
   </footer>
 </div>
 
@@ -693,7 +1018,41 @@
   .font-mono { font-family: var(--font-mono); }
 
   .nr-h1 { font-size: 1.5em; margin: 0 0 1.2em; line-height: 1.25; }
-  .nr-p { margin: 0 0 1.05em; text-align: justify; hyphens: auto; }
+  .nr-p { margin: 0 0 1.05em; text-align: var(--nr-align, justify); hyphens: auto; }
+  .nr-figure { margin: 1.2em auto; text-align: center; }
+  .nr-img { max-width: 100%; max-height: 75vh; border-radius: 8px; object-fit: contain; }
+  :global(.nr-anchor) { color: var(--accent, #a855f7); text-decoration: underline; }
+  .nr-paged { overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; }
+  .nr-paged .nr-article { column-width: 560px; column-gap: 48px; height: 100%; max-width: none !important; }
+  .nr-drawer {
+    position: absolute; top: 56px; right: 16px; bottom: 44px; width: min(360px, 92vw);
+    z-index: 40; display: flex; flex-direction: column; border-radius: 14px;
+    background: rgba(18, 11, 32, 0.98); border: 1px solid rgba(168, 85, 247, 0.4);
+    color: #f1ecff; overflow: hidden; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+  }
+  .nr-drawer-tabs { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid rgba(168, 85, 247, 0.25); align-items: center; }
+  .nr-drawer-list { flex: 1; overflow-y: auto; padding: 6px 0; }
+  .nr-drawer-item {
+    width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px;
+    padding: 9px 14px; border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 0.86rem;
+  }
+  .nr-drawer-item:hover { background: rgba(168, 85, 247, 0.16); }
+  .nr-drawer-item.active { background: rgba(168, 85, 247, 0.28); color: #fbbf24; font-weight: 600; }
+  .nr-drawer-empty { padding: 24px 16px; font-size: 0.85rem; opacity: 0.7; text-align: center; }
+  .nr-bm-row { display: flex; align-items: center; padding-right: 6px; }
+  .nr-search-bar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 18px;
+    background: rgba(18, 11, 32, 0.98); border-bottom: 1px solid rgba(168, 85, 247, 0.25); flex-shrink: 0;
+  }
+  .nr-search-input {
+    flex: 1; padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(168, 85, 247, 0.35);
+    background: rgba(0, 0, 0, 0.35); color: #fff; font-size: 0.88rem;
+  }
+  .nr-search-results {
+    max-height: 220px; overflow-y: auto; background: rgba(18, 11, 32, 0.98);
+    border-bottom: 1px solid rgba(168, 85, 247, 0.35); flex-shrink: 0;
+  }
+  .nr-hit-snip { font-size: 0.78rem; opacity: 0.78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nr-loading { opacity: 0.7; text-align: center; padding: 64px 0; }
   .nr-end-nav {
     display: flex;

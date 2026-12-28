@@ -91,6 +91,7 @@ struct AppState {
     bridge_only_cover_sources: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     meta_in_flight: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>>,
     update_cancel: Arc<AtomicBool>,
+    pending_open_files: Arc<std::sync::Mutex<Vec<String>>>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
 }
@@ -2829,7 +2830,7 @@ async fn novel_chapter_content(
     url: String,
     path: Option<String>,
 ) -> Result<Value, String> {
-    let res = state
+    let mut res = state
         .bridge
         .call_rpc(
             "__novel_rhino__",
@@ -2837,6 +2838,70 @@ async fn novel_chapter_content(
             json!({ "pluginUrl": plugin_url, "url": url, "path": path.unwrap_or_default() }),
         )
         .await?;
+    // AD6-02 / Desktop parity: handle <div data-nox-document="epub|pdf" ...> markers from LNReader plugins.
+    let raw_html = res.get("html").and_then(|v| v.as_str()).unwrap_or("");
+    if let Some(marker) = crate::storage::parse_novel_document_marker(raw_html) {
+        let cookie_resp = state
+            .bridge
+            .call_rpc("__novel_rhino__", "get_cookies", json!({ "url": marker.url }))
+            .await
+            .ok();
+        let ref_cookie_resp = if let Some(ref rurl) = marker.referer {
+            state
+                .bridge
+                .call_rpc("__novel_rhino__", "get_cookies", json!({ "url": rurl }))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        let cookie_hdr = cookie_resp
+            .as_ref()
+            .and_then(|v| v.get("cookieHeader"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+        let ua_hdr = cookie_resp
+            .as_ref()
+            .and_then(|v| v.get("userAgent"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                ref_cookie_resp
+                    .as_ref()
+                    .and_then(|v| v.get("userAgent"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            });
+        let doc_path = crate::storage::download_novel_document_cached(
+            &state.data_root,
+            &marker,
+            cookie_hdr.as_deref(),
+            ua_hdr.as_deref(),
+        )
+        .await?;
+        let extracted_text = if marker.kind == "epub" {
+            crate::storage::read_offline_novel_text(&doc_path.to_string_lossy()).unwrap_or_else(|e| {
+                format!("EPUB salvo em: {}\n(Não foi possível extrair texto automático: {e})", doc_path.display())
+            })
+        } else {
+            format!(
+                "Documento PDF baixado e pronto para leitura.\nArquivo: {}\nLocal: {}",
+                marker.filename,
+                doc_path.display()
+            )
+        };
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert("text".into(), json!(extracted_text));
+            obj.insert("documentKind".into(), json!(marker.kind));
+            obj.insert("documentFilename".into(), json!(marker.filename));
+            obj.insert("documentPath".into(), json!(doc_path.to_string_lossy().to_string()));
+            obj.insert("charCount".into(), json!(extracted_text.len()));
+            obj.insert("runtime".into(), json!("rhino-lnreader-js+document-bridge"));
+        }
+    }
     state.cache.record_category_event("novel_chapters", false, true, res.to_string().len() as u64);
     Ok(res)
 }
@@ -3056,7 +3121,9 @@ async fn sync_webview_cookies(
     if let Some(ref ua) = ua_opt {
         payload["userAgent"] = json!(ua);
     }
-    let res = call_ext(&state, &pkg_name, "set_cookies", payload).await?;
+    let res = call_ext(&state, &pkg_name, "set_cookies", payload.clone()).await?;
+    // Also mirror cookies/UA into the shared Light Novel Rhino worker so interactive WebView verification works immediately for novels.
+    let _ = state.bridge.call_rpc("__novel_rhino__", "set_cookies", payload).await;
     Ok(json!({
         "ok": true,
         "collected": count,
@@ -6787,6 +6854,128 @@ fn read_offline_novel_text(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn inspect_local_ebook(state: State<'_, AppState>, path: String) -> Result<nox_core_ebook::EbookMetadata, String> {
+    let cache_root = state.data_root.join("ebook_cache");
+    nox_core_ebook::inspect_ebook(std::path::Path::new(&path), &cache_root).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_ebook_chapter(
+    state: State<'_, AppState>,
+    path: String,
+    chapter_index: usize,
+) -> Result<nox_core_ebook::EbookChapter, String> {
+    let cache_root = state.data_root.join("ebook_cache");
+    nox_core_ebook::load_ebook_chapter(std::path::Path::new(&path), chapter_index, &cache_root)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn search_ebook_chapters(
+    state: State<'_, AppState>,
+    path: String,
+    query: String,
+) -> Result<Vec<nox_core_ebook::EbookSearchHit>, String> {
+    let cache_root = state.data_root.join("ebook_cache");
+    nox_core_ebook::search_ebook_text(std::path::Path::new(&path), &query, &cache_root)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn take_pending_open_files(state: State<'_, AppState>) -> Vec<String> {
+    if let Ok(mut guard) = state.pending_open_files.lock() {
+        std::mem::take(&mut *guard)
+    } else {
+        Vec::new()
+    }
+}
+
+#[tauri::command]
+fn import_local_book(
+    state: State<'_, AppState>,
+    source_path: String,
+    add_to_library: bool,
+) -> Result<Value, String> {
+    let src = std::path::Path::new(&source_path);
+    if !src.is_file() {
+        return Err("Arquivo de livro não encontrado.".into());
+    }
+    let ext = src
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "epub" | "mobi" | "azw" | "azw3" | "prc" | "html" | "htm" | "txt") {
+        return Err(format!("Formato não suportado para importação de livro: .{ext}"));
+    }
+    let cache_root = state.data_root.join("ebook_cache");
+    let meta = nox_core_ebook::inspect_ebook(src, &cache_root).map_err(|e| e.to_string())?;
+    let base_dir = PathBuf::from(&crate::storage::load_config(&state.data_root).base_dir);
+    let dest_dir = base_dir.join("localnovel");
+    std::fs::create_dir_all(&dest_dir).map_err(|e| format!("Erro criando pasta localnovel: {e}"))?;
+    let raw_stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Livro");
+    let clean_stem: String = raw_stem
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let stem = if clean_stem.is_empty() { "Livro".to_string() } else { clean_stem };
+    let mut dest_path = dest_dir.join(format!("{stem}.{ext}"));
+    let mut suffix = 2usize;
+    let src_canon = std::fs::canonicalize(src).ok();
+    while dest_path.exists() {
+        if src_canon.is_some() && std::fs::canonicalize(&dest_path).ok() == src_canon {
+            break;
+        }
+        dest_path = dest_dir.join(format!("{stem} ({suffix}).{ext}"));
+        suffix += 1;
+    }
+    if src_canon.is_none() || std::fs::canonicalize(&dest_path).ok() != src_canon {
+        std::fs::copy(src, &dest_path).map_err(|e| format!("Erro copiando livro original: {e}"))?;
+    }
+    let dest_str = dest_path.to_string_lossy().to_string();
+    let cover_url = meta.cover_path.clone();
+    if add_to_library {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(dest_str.as_bytes());
+        let id_hex = hex::encode(h.finalize());
+        let dto = LibraryItemDto {
+            stable_id: format!("local:novel:{}", &id_hex[..16]),
+            content_type: "novel".into(),
+            source_id: 0,
+            url: dest_str.clone(),
+            title: if meta.title.trim().is_empty() { stem } else { meta.title.clone() },
+            author: if meta.author.trim().is_empty() { None } else { Some(meta.author.clone()) },
+            cover_url: cover_url.clone(),
+            original_cover_url: cover_url.clone(),
+            category: "Default".into(),
+            favorite: true,
+            chapters_read: 0,
+            chapters_total: meta.chapter_count as i64,
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        state.db.upsert_library_item(&dto)?;
+    }
+    Ok(json!({
+        "path": dest_str,
+        "title": meta.title,
+        "author": meta.author,
+        "format": meta.format,
+        "chapterCount": meta.chapter_count,
+        "coverPath": meta.cover_path,
+        "addedToLibrary": add_to_library,
+    }))
+}
+
+#[tauri::command]
 fn get_app_info() -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -6902,6 +7091,23 @@ pub fn run() {
     let bridge_only_cover_sources = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let meta_in_flight = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
     let update_cancel = Arc::new(AtomicBool::new(false));
+    let pending_open_files_vec: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| {
+            if arg.starts_with('-') {
+                return false;
+            }
+            let p = std::path::Path::new(arg);
+            if !p.is_file() {
+                return false;
+            }
+            matches!(
+                p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+                "epub" | "mobi" | "azw" | "azw3" | "prc" | "html" | "htm" | "txt" | "pdf"
+            )
+        })
+        .collect();
+    let pending_open_files = Arc::new(std::sync::Mutex::new(pending_open_files_vec));
     let mpv_for_proto = mpv.clone();
     let mpv_for_exit = mpv.clone();
     let cache_for_covers = cache.clone();
@@ -7057,6 +7263,7 @@ pub fn run() {
             bridge_only_cover_sources,
             meta_in_flight,
             update_cancel,
+            pending_open_files,
             data_root,
             _instance_guard: instance_guard,
         })
@@ -7271,6 +7478,11 @@ pub fn run() {
             download_chapters_bulk,
             read_offline_chapter,
             read_offline_novel_text,
+            inspect_local_ebook,
+            read_ebook_chapter,
+            search_ebook_chapters,
+            import_local_book,
+            take_pending_open_files,
             get_app_info,
             open_external_url,
             showcase_get_snapshot,

@@ -26,6 +26,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import mihon.core.archive.EpubBookParser
+import mihon.core.archive.MobiEpubConverter
 import mihon.core.archive.epubReader
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -370,6 +371,8 @@ class TelegramSource(
             for (item in resolved) {
                 val baseKey = "$EXT_CHAPTER_PREFIX${item.channel.id}::${item.doc.messageId}"
                 val isEpub = item.formatExt == "epub" || item.doc.fileName.endsWith(".epub", ignoreCase = true)
+                val isMobi = MobiEpubConverter.isMobiExtension(item.formatExt) ||
+                    MobiEpubConverter.isMobiExtension(item.doc.fileName.substringAfterLast('.', ""))
                 val cachedLocal = item.doc.localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
 
                 val effectiveSubChapters = when {
@@ -384,11 +387,18 @@ class TelegramSource(
                     else -> emptyList()
                 }
 
-                if (isEpub) {
+                if (isEpub || isMobi) {
                     if (cachedLocal != null) {
-                        val parsedBook = runCatching {
-                            EpubBookParser.parse(UniFile.fromFile(cachedLocal)!!.epubReader(context), item.displayTitle)
-                        }.getOrNull()
+                        val effectiveEpub = if (isMobi) {
+                            runCatching { MobiEpubConverter.convertFileToCachedEpub(cachedLocal, context.cacheDir, item.displayTitle) }.getOrNull()
+                        } else {
+                            cachedLocal
+                        }
+                        val parsedBook = effectiveEpub?.let { epubFile ->
+                            runCatching {
+                                EpubBookParser.parse(UniFile.fromFile(epubFile)!!.epubReader(context), item.displayTitle)
+                            }.getOrNull()
+                        }
                         if (parsedBook != null && parsedBook.chapters.isNotEmpty()) {
                             parsedBook.chapters.forEachIndexed { idx, epubCh ->
                                 chapters.add(
@@ -461,7 +471,12 @@ class TelegramSource(
         val channelId = parts[0]
         val msgId = parts[1].toLongOrNull() ?: return@withContext null
         val docFile = telegramExtensionManager.downloadDocumentByKey(channelId, msgId) ?: return@withContext null
-        UniFile.fromFile(docFile)
+        val finalFile = if (MobiEpubConverter.isMobiExtension(docFile.extension)) {
+            MobiEpubConverter.convertFileToCachedEpub(docFile, context.cacheDir, docFile.nameWithoutExtension)
+        } else {
+            docFile
+        }
+        UniFile.fromFile(finalFile)
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> = withContext(Dispatchers.IO) {

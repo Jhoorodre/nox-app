@@ -12,8 +12,14 @@ import java.util.Map;
  * Using loopback HTTP avoids deadlocking the synchronous JSON-RPC stdin/stdout loop!
  */
 public final class WebViewRpcBridge {
-    private static final String RPC_URL = firstNonEmpty(System.getenv("NOX_WEBVIEW_RPC_URL"), System.getProperty("nox.wv.rpc.url"));
-    private static final String RPC_TOKEN = firstNonEmpty(System.getenv("NOX_WEBVIEW_RPC_TOKEN"), System.getProperty("nox.wv.rpc.token"));
+    private static String rpcUrl() {
+        return firstNonEmpty(System.getProperty("nox.wv.rpc.url"), System.getenv("NOX_WEBVIEW_RPC_URL"));
+    }
+
+    private static String rpcToken() {
+        return firstNonEmpty(System.getProperty("nox.wv.rpc.token"), System.getenv("NOX_WEBVIEW_RPC_TOKEN"));
+    }
+
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean> ACTIVE_POLLERS =
         new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -26,7 +32,8 @@ public final class WebViewRpcBridge {
     private WebViewRpcBridge() {}
 
     public static boolean isAvailable() {
-        return RPC_URL != null && !RPC_URL.trim().isEmpty();
+        String u = rpcUrl();
+        return u != null && !u.trim().isEmpty();
     }
 
     /**
@@ -124,17 +131,19 @@ public final class WebViewRpcBridge {
     }
 
     private static org.json.JSONObject post(org.json.JSONObject payload) {
-        if (!isAvailable()) return null;
+        String url = rpcUrl();
+        if (url == null || url.isEmpty()) return null;
+        String token = rpcToken();
         try {
-            java.net.URL u = java.net.URI.create(RPC_URL).toURL();
+            java.net.URL u = java.net.URI.create(url).toURL();
             java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(35000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            if (RPC_TOKEN != null && !RPC_TOKEN.isEmpty()) {
-                conn.setRequestProperty("X-Nox-Wv-Token", RPC_TOKEN);
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("X-Nox-Wv-Token", token);
             }
             byte[] body = payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
             try (java.io.OutputStream os = conn.getOutputStream()) {

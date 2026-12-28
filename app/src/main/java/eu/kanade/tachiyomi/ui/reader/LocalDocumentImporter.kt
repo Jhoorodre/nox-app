@@ -9,7 +9,11 @@ import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mihon.core.archive.EpubBookParser
+import mihon.core.archive.MobiCorruptedException
+import mihon.core.archive.MobiDrmProtectedException
+import mihon.core.archive.MobiEpubConverter
 import mihon.core.archive.ZipBytesEpubEntrySource
+import java.io.File
 import mihon.domain.manga.model.toDomainManga
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.manga.interactor.GetManga
@@ -48,6 +52,9 @@ import tachiyomi.i18n.doc_subtitle_pdf_pages
 enum class DocumentKind {
     PDF,
     EPUB,
+    MOBI,
+    AZW,
+    AZW3,
 }
 
 data class InspectedDocument(
@@ -79,9 +86,14 @@ object LocalDocumentImporter {
 
         val header = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                val buf = ByteArray(8)
-                val read = input.read(buf)
-                if (read > 0) buf.copyOf(read) else ByteArray(0)
+                val buf = ByteArray(72)
+                var total = 0
+                while (total < buf.size) {
+                    val read = input.read(buf, total, buf.size - total)
+                    if (read <= 0) break
+                    total += read
+                }
+                if (total > 0) buf.copyOf(total) else ByteArray(0)
             }
         }.getOrNull() ?: return@withContext InspectedDocument(
             kind = null,
@@ -96,15 +108,26 @@ object LocalDocumentImporter {
             header[1] == ZIP_MAGIC[1] &&
             header[2] == ZIP_MAGIC[2] &&
             header[3] == ZIP_MAGIC[3]
+        val isMobiByMagic = MobiEpubConverter.isMobiHeader(header)
+        val lowerMime = mimeType.orEmpty().lowercase()
+        val lowerExt = cleanName.substringAfterLast('.', "").lowercase()
 
         val kind = when {
             isPdfByMagic -> DocumentKind.PDF
             isZipByMagic && (
-                mimeType.equals("application/epub+zip", ignoreCase = true) ||
-                    cleanName.endsWith(".epub", ignoreCase = true)
+                lowerMime == "application/epub+zip" ||
+                    lowerExt == "epub"
                 ) -> DocumentKind.EPUB
-            mimeType.equals("application/pdf", ignoreCase = true) && !isZipByMagic -> DocumentKind.PDF
-            mimeType.equals("application/epub+zip", ignoreCase = true) -> DocumentKind.EPUB
+            isMobiByMagic -> when {
+                lowerExt == "azw3" || lowerMime.contains("mobi8") -> DocumentKind.AZW3
+                lowerExt == "azw" || lowerMime == "application/vnd.amazon.ebook" -> DocumentKind.AZW
+                else -> DocumentKind.MOBI
+            }
+            lowerExt == "azw3" || lowerMime.contains("mobi8") -> DocumentKind.AZW3
+            lowerExt == "azw" || lowerMime == "application/vnd.amazon.ebook" -> DocumentKind.AZW
+            lowerExt == "mobi" || lowerExt == "prc" || lowerMime == "application/x-mobipocket-ebook" -> DocumentKind.MOBI
+            lowerMime == "application/pdf" && !isZipByMagic -> DocumentKind.PDF
+            lowerMime == "application/epub+zip" -> DocumentKind.EPUB
             else -> null
         }
 
@@ -193,6 +216,78 @@ object LocalDocumentImporter {
                 }
             }
 
+            DocumentKind.MOBI, DocumentKind.AZW, DocumentKind.AZW3 -> {
+                if (!isMobiByMagic) {
+                    return@withContext InspectedDocument(
+                        kind = kind,
+                        displayName = cleanName,
+                        title = cleanName.substringBeforeLast('.'),
+                        errorMessage = "Arquivo MOBI/AZW/AZW3 inválido ou corrompido.",
+                    )
+                }
+                val ext = when (kind) {
+                    DocumentKind.AZW -> "azw"
+                    DocumentKind.AZW3 -> "azw3"
+                    else -> "mobi"
+                }
+                val tmpDir = File(context.cacheDir, "mobi_inspect_tmp").apply { mkdirs() }
+                val tmpFile = File(tmpDir, "inspect_${uri.toString().hashCode().toUInt()}.$ext")
+                return@withContext try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tmpFile.outputStream().use { out -> input.copyTo(out) }
+                    } ?: throw IOException(context.stringResource(MR.strings.doc_error_open_selected))
+
+                    val cachedEpub = MobiEpubConverter.convertFileToCachedEpub(
+                        tmpFile,
+                        context.cacheDir,
+                        cleanName.substringBeforeLast('.'),
+                    )
+                    val book = cachedEpub.inputStream().use { stream ->
+                        ZipBytesEpubEntrySource.fromStream(stream).use { entrySource ->
+                            EpubBookParser.parse(entrySource, cleanName.substringBeforeLast('.'))
+                        }
+                    }
+                    val title = book.metadata.title?.takeIf { it.isNotBlank() }
+                        ?: cleanName.substringBeforeLast('.').ifBlank { context.stringResource(MR.strings.doc_default_epub_title) }
+                    val subtitle = if (book.hasReflowableText) {
+                        "${ext.uppercase()} • " + context.stringResource(MR.strings.doc_subtitle_epub_chapters, book.chapters.size)
+                    } else {
+                        "${ext.uppercase()} • " + context.stringResource(MR.strings.doc_subtitle_epub_illustrated)
+                    }
+                    InspectedDocument(
+                        kind = kind,
+                        displayName = cleanName,
+                        title = title,
+                        author = book.metadata.author,
+                        subtitle = subtitle,
+                        isReflowableEpub = book.hasReflowableText && book.chapters.isNotEmpty(),
+                    )
+                } catch (e: MobiDrmProtectedException) {
+                    InspectedDocument(
+                        kind = kind,
+                        displayName = cleanName,
+                        title = cleanName.substringBeforeLast('.'),
+                        errorMessage = e.message ?: MobiDrmProtectedException.DRM_MESSAGE,
+                    )
+                } catch (e: MobiCorruptedException) {
+                    InspectedDocument(
+                        kind = kind,
+                        displayName = cleanName,
+                        title = cleanName.substringBeforeLast('.'),
+                        errorMessage = e.message ?: "Arquivo MOBI/AZW/AZW3 inválido ou corrompido.",
+                    )
+                } catch (e: Throwable) {
+                    InspectedDocument(
+                        kind = kind,
+                        displayName = cleanName,
+                        title = cleanName.substringBeforeLast('.'),
+                        errorMessage = e.message ?: "Não foi possível abrir o arquivo ${ext.uppercase()}.",
+                    )
+                } finally {
+                    runCatching { tmpFile.delete() }
+                }
+            }
+
             null -> {
                 return@withContext InspectedDocument(
                     kind = null,
@@ -211,7 +306,13 @@ object LocalDocumentImporter {
     ): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             val kind = inspected.kind ?: throw IllegalArgumentException(context.stringResource(MR.strings.doc_error_invalid_type))
-            val ext = if (kind == DocumentKind.PDF) "pdf" else "epub"
+            val ext = when (kind) {
+                DocumentKind.PDF -> "pdf"
+                DocumentKind.EPUB -> "epub"
+                DocumentKind.MOBI -> "mobi"
+                DocumentKind.AZW -> "azw"
+                DocumentKind.AZW3 -> "azw3"
+            }
 
             val storageManager: StorageManager = Injekt.get()
             val baseDir = storageManager.getLocalSourceDirectory()

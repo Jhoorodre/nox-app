@@ -125,6 +125,7 @@ import tachiyomi.i18n.at.ATMR
 import tachiyomi.presentation.core.i18n.stringResource
 import androidx.core.view.WindowInsetsControllerCompat
 import eu.kanade.tachiyomi.extension.novel.NovelSourceWrapper
+import eu.kanade.tachiyomi.extension.novel.document.NovelDocumentBridge
 import eu.kanade.tachiyomi.extension.novel.download.NovelDownloadManager
 import eu.kanade.tachiyomi.extension.novel.translation.NovelTranslator
 import kotlinx.coroutines.Dispatchers
@@ -177,6 +178,7 @@ import mihon.core.archive.ArchiveEpubEntrySource
 import mihon.core.archive.EpubBook
 import mihon.core.archive.EpubBookParser
 import mihon.core.archive.EpubEntrySource
+import mihon.core.archive.MobiEpubConverter
 import mihon.core.archive.ZipBytesEpubEntrySource
 import mihon.core.archive.epubReader
 import tachiyomi.source.local.LocalSource
@@ -591,10 +593,35 @@ class NovelReaderActivity : ComponentActivity() {
                 return ZipBytesEpubEntrySource.fromStream(stream)
             }
         }
-        val tempFile = File(extEpubCacheDir, "${key.hashCode().toUInt()}.epub")
+        val guessedExt = uri.lastPathSegment?.substringAfterLast('.', "").orEmpty().lowercase()
+        val rawTemp = File(extEpubCacheDir, "${key.hashCode().toUInt()}.${guessedExt.ifBlank { "bin" }}")
         contentResolver.openInputStream(uri)?.use { input ->
-            tempFile.outputStream().use { output -> input.copyTo(output) }
+            rawTemp.outputStream().use { output -> input.copyTo(output) }
         } ?: throw IllegalStateException(ctxStringResource(MR.strings.novel_error_open_epub))
+        val header = rawTemp.inputStream().use { inp ->
+            val buf = ByteArray(72)
+            val n = inp.read(buf)
+            if (n > 0) buf.copyOf(n) else ByteArray(0)
+        }
+        val tempFile = if (MobiEpubConverter.isMobiHeader(header) || MobiEpubConverter.isMobiExtension(guessedExt)) {
+            val mobiExt = if (guessedExt in setOf("mobi", "azw", "azw3", "prc")) guessedExt else "mobi"
+            val typedRaw = if (rawTemp.extension.equals(mobiExt, ignoreCase = true)) {
+                rawTemp
+            } else {
+                File(extEpubCacheDir, "${key.hashCode().toUInt()}.$mobiExt").also {
+                    rawTemp.copyTo(it, overwrite = true)
+                    rawTemp.delete()
+                }
+            }
+            MobiEpubConverter.convertFileToCachedEpub(typedRaw, cacheDir, intent.getStringExtra(EXTRA_EPUB_TITLE))
+        } else {
+            val epubFile = File(extEpubCacheDir, "${key.hashCode().toUInt()}.epub")
+            if (rawTemp != epubFile) {
+                rawTemp.copyTo(epubFile, overwrite = true)
+                rawTemp.delete()
+            }
+            epubFile
+        }
         extEpubTempFiles[key] = tempFile
         tempFile.inputStream().use { stream ->
             return ZipBytesEpubEntrySource.fromStream(stream)
@@ -876,19 +903,23 @@ class NovelReaderActivity : ComponentActivity() {
                                 }
                                 sourceObj is LocalSource && state.chapter.url.contains(LocalSource.EPUB_CHAPTER_ANCHOR) -> {
                                     val format = sourceObj.getFormat(state.chapter.toSChapter())
-                                    if (format !is Format.Epub) {
-                                        throw IllegalStateException(this@NovelReaderActivity.ctxStringResource(MR.strings.novel_error_not_epub))
+                                    val epubFile = when (format) {
+                                        is Format.Epub -> format.file
+                                        is Format.Mobi -> com.hippo.unifile.UniFile.fromFile(
+                                            MobiEpubConverter.convertUniFileToCachedEpub(this@NovelReaderActivity, format.file),
+                                        ) ?: throw IllegalStateException(this@NovelReaderActivity.ctxStringResource(MR.strings.novel_error_not_epub))
+                                        else -> throw IllegalStateException(this@NovelReaderActivity.ctxStringResource(MR.strings.novel_error_not_epub))
                                     }
                                     val spineIdx = state.chapter.url
                                         .substringAfter(LocalSource.EPUB_CHAPTER_ANCHOR, "0")
                                         .toIntOrNull() ?: 0
                                     resolveEpubChapterText(
-                                        cacheKey = format.file.uri.toString(),
+                                        cacheKey = epubFile.uri.toString(),
                                         spineIndex = spineIdx,
                                         fallbackTitle = m?.title,
                                     ) {
                                         ArchiveEpubEntrySource(
-                                            format.file.epubReader(this@NovelReaderActivity).getArchiveReader(),
+                                            epubFile.epubReader(this@NovelReaderActivity).getArchiveReader(),
                                             closeReaderOnClose = true,
                                         )
                                     }
@@ -917,6 +948,36 @@ class NovelReaderActivity : ComponentActivity() {
                                 }
                                 else -> throw Exception(this@NovelReaderActivity.ctxStringResource(MR.strings.novel_error_not_novel_source))
                             }
+                        }
+
+                        val documentMarker = NovelDocumentBridge.parseMarker(rawText)
+                        if (documentMarker != null) {
+                            val docFile = NovelDocumentBridge.downloadAndCache(
+                                context = this@NovelReaderActivity,
+                                mangaId = state.chapter.mangaId,
+                                chapterId = state.chapter.id,
+                                marker = documentMarker,
+                            )
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                this@NovelReaderActivity,
+                                "${this@NovelReaderActivity.packageName}.provider",
+                                docFile,
+                            )
+                            withContext(Dispatchers.Main) {
+                                val docIntent = Intent(
+                                    this@NovelReaderActivity,
+                                    LocalDocumentActivity::class.java,
+                                ).apply {
+                                    action = Intent.ACTION_VIEW
+                                    setDataAndType(uri, documentMarker.kind.mimeType)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    clipData = android.content.ClipData.newRawUri("", uri)
+                                }
+                                startActivity(docIntent)
+                                state.isLoading = false
+                                finish()
+                            }
+                            return@launch
                         }
 
                         val cleanText = formatNovelText(rawText, baseUrlForImages)
