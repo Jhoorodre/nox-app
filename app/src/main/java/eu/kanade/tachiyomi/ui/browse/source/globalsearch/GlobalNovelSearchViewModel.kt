@@ -10,11 +10,12 @@ import uy.kohesive.injekt.api.get
 
 class GlobalNovelSearchViewModel(
     initialQuery: String,
-    private val sourceManager: SourceManager = Injekt.get(),
+    sourceManager: SourceManager = Injekt.get(),
 ) : SearchViewModel(
     initialState = State(searchQuery = initialQuery, category = SearchCategory.NOVEL),
     category = SearchCategory.NOVEL,
     perSourceTimeoutMs = NOVEL_PER_SOURCE_TIMEOUT_MS,
+    sourceManager = sourceManager,
 ) {
 
     companion object {

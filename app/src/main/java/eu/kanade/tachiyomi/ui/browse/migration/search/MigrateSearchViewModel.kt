@@ -18,10 +18,13 @@ import uy.kohesive.injekt.api.get
 class MigrateSearchViewModel(
     val mangaId: Long,
     getManga: GetManga = Injekt.get(),
-    private val sourceManager: SourceManager = Injekt.get(),
-    private val sourcePreferences: SourcePreferences = Injekt.get(),
+    sourceManager: SourceManager = Injekt.get(),
+    sourcePreferences: SourcePreferences = Injekt.get(),
     private val novelExtensionManager: eu.kanade.tachiyomi.extension.novel.NovelExtensionManager = Injekt.get(),
-) : SearchViewModel() {
+) : SearchViewModel(
+    sourceManager = sourceManager,
+    sourcePreferences = sourcePreferences,
+) {
 
     companion object {
         val MANGA_ID_KEY = CreationExtras.Key<Long>()

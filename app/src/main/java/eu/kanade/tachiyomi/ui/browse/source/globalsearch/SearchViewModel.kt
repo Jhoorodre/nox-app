@@ -61,8 +61,8 @@ abstract class SearchViewModel(
     initialState: State = State(),
     protected val category: SearchCategory = SearchCategory.MANGA,
     private val perSourceTimeoutMs: Long = PER_SOURCE_TIMEOUT_MS,
-    private val sourcePreferences: SourcePreferences = Injekt.get(),
-    private val sourceManager: SourceManager = Injekt.get(),
+    protected val sourcePreferences: SourcePreferences = Injekt.get(),
+    protected val sourceManager: SourceManager = Injekt.get(),
     private val extensionManager: ExtensionManager = Injekt.get(),
     private val networkToLocalManga: NetworkToLocalManga = Injekt.get(),
     private val getManga: GetManga = Injekt.get(),
@@ -119,7 +119,6 @@ abstract class SearchViewModel(
     }
 
     init {
-        refreshCategoryDiagnostics()
         viewModelScope.launch {
             preferences.globalSearchFilterState.changes().collectLatest { state ->
                 mutableState.update { it.copy(onlyShowHasResults = state) }
@@ -224,6 +223,7 @@ abstract class SearchViewModel(
 
     fun setSourceFilter(filter: SourceFilter) {
         mutableState.update { it.copy(sourceFilter = filter) }
+        refreshCategoryDiagnostics()
         if (!state.value.searchQuery.isNullOrBlank()) {
             search()
         }
