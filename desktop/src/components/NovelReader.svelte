@@ -193,12 +193,19 @@
   const bookKey = $derived(ebookPath || workTitle || chapterTitle);
   const bookBookmarks = $derived(allBookmarks[bookKey] ?? []);
 
+  function normalizeLocalImgPath(raw: string): string {
+    if (!raw.startsWith('file://')) return raw;
+    let p = raw.slice('file://'.length);
+    if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+    try { return decodeURIComponent(p); } catch { return p; }
+  }
+
   $effect(() => {
     for (const p of sourceParagraphs) {
       const imgPath = isImageToken(p);
       if (imgPath && !imgDataUrls[imgPath] && !imgLoadingSet.has(imgPath)) {
         imgLoadingSet.add(imgPath);
-        invoke<string>('load_local_image_data_url', { path: imgPath })
+        invoke<string>('load_local_image_data_url', { path: normalizeLocalImgPath(imgPath) })
           .then((url) => {
             if (url) imgDataUrls = { ...imgDataUrls, [imgPath]: url };
           })

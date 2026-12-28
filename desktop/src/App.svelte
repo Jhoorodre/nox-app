@@ -3040,6 +3040,10 @@
     return url.startsWith('noxthumb://localhost/') || url.includes('noxthumb.localhost/');
   }
 
+  function isLocalFilePath(u: string): boolean {
+    return u.startsWith('/') || /^[A-Za-z]:[\\/]/.test(u);
+  }
+
   async function fetchCoverLazy(
     url: string | undefined,
     pkgOverride?: string,
@@ -3054,6 +3058,28 @@
     const flightKey = upgradeIfBetter ? `u:${cacheId}` : cacheId;
     if (!upgradeIfBetter && (coverCache.has(cacheId) || coverFailed.get(cacheId))) return;
     if (coverInFlight.has(flightKey)) return;
+    if (url.startsWith('data:image/')) {
+      coverCache.set(`t:${url}`, url);
+      coverCache.set(`f:${url}`, url);
+      return;
+    }
+    if (isLocalFilePath(url)) {
+      coverInFlight.add(flightKey);
+      try {
+        const dataUrl = await invoke<string>('load_local_image_data_url', { path: url });
+        if (dataUrl && dataUrl.startsWith('data:image/')) {
+          coverCache.set(`t:${url}`, dataUrl);
+          coverCache.set(`f:${url}`, dataUrl);
+        } else {
+          coverFailed.set(cacheId, true);
+        }
+      } catch {
+        coverFailed.set(cacheId, true);
+      } finally {
+        coverInFlight.delete(flightKey);
+      }
+      return;
+    }
     // Issue 6.2: STRICT namespacing — NEVER store a noxthumb:// URL under f: or bare url!
     if (isPlatformCoverUrl(url)) {
       coverCache.set(`f:${url}`, url);
@@ -3095,6 +3121,7 @@
 
   function coverDisplaySrc(rawUrl: string | undefined, thumb = true): string {
     if (!rawUrl) return '';
+    if (rawUrl.startsWith('data:image/')) return rawUrl;
     if (!thumb) {
       const fullHit = coverCache.get(`f:${rawUrl}`);
       if (fullHit) return isPlatformThumbUrl(fullHit) ? rewriteThumbToCover(fullHit) : fullHit;
@@ -3430,6 +3457,14 @@
       activeSourceId = itemSid;
       activeSourceName = matchExt.sources.find((s) => String(s.id) === itemSid)?.name || matchExt.name;
       openWorkDetails(item, false, true);
+    } else if (
+      itemMedia === 'novel' &&
+      (itemSid === '0' || /\.(mobi|azw|azw3|prc|epub|html|htm|txt)$/i.test(item.url || ''))
+    ) {
+      activeExtPkg = '';
+      activeSourceId = '0';
+      activeSourceName = 'Fonte local';
+      openWorkDetails(item, false, true);
     } else {
       activeExtPkg = '';
       activeSourceId = itemSid || 'local';
@@ -3588,6 +3623,7 @@
             }))
           : [{ url: `${work.url}#ch=0`, name: meta?.title || work.title || 'Capítulo 1', chapterNumber: 1 }];
         novelRuntimeLabel = meta?.isKf8 ? `${String(meta?.format || '').toUpperCase()} · KF8` : String(meta?.format || 'Local').toUpperCase();
+        if (meta?.coverPath) void fetchCoverLazy(meta.coverPath, '', '0', false);
         return;
       }
       if (isNovel) {
@@ -3757,12 +3793,12 @@
 
   $effect(() => {
     if (searchLoading) return; // P0-07: never compete with active source search
-    // Hydrate remote HTTP (and un-offloaded data:) covers inside Library & History lazily using thumbs
-    const libBatch = filteredLibrary.slice(0, visibleLibCount).filter((x) => x.coverUrl && /^(?:https?:\/\/|data:image\/)/i.test(x.coverUrl) && !coverCache.has(`t:${x.coverUrl}`));
+    // Hydrate remote HTTP, un-offloaded data:, and local ebook covers inside Library & History lazily
+    const libBatch = filteredLibrary.slice(0, visibleLibCount).filter((x) => x.coverUrl && /^(?:https?:\/\/|data:image\/|\/|[A-Za-z]:[\\/])/i.test(x.coverUrl) && !coverCache.has(`t:${x.coverUrl}`));
     for (const it of libBatch.slice(0, 8)) {
       fetchCoverLazy(it.coverUrl || undefined, '', it.sourceIdStr || String(it.sourceId || 'local'), true);
     }
-    const histBatch = historyItems.slice(0, visibleHistCount).filter((h) => h.coverUrl && /^https?:\/\//i.test(h.coverUrl) && !coverCache.has(`t:${h.coverUrl}`));
+    const histBatch = historyItems.slice(0, visibleHistCount).filter((h) => h.coverUrl && /^(?:https?:\/\/|\/|[A-Za-z]:[\\/])/i.test(h.coverUrl) && !coverCache.has(`t:${h.coverUrl}`));
     for (const h of histBatch.slice(0, 8)) {
       fetchCoverLazy(h.coverUrl || undefined, h.sourcePkg, h.sourceId, true);
     }

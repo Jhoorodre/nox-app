@@ -250,9 +250,9 @@ object LocalDocumentImporter {
                     val title = book.metadata.title?.takeIf { it.isNotBlank() }
                         ?: cleanName.substringBeforeLast('.').ifBlank { context.stringResource(MR.strings.doc_default_epub_title) }
                     val subtitle = if (book.hasReflowableText) {
-                        "${ext.uppercase()} • " + context.stringResource(MR.strings.doc_subtitle_epub_chapters, book.chapters.size)
+                        "${ext.uppercase()} • ${book.chapters.size} capítulos"
                     } else {
-                        "${ext.uppercase()} • " + context.stringResource(MR.strings.doc_subtitle_epub_illustrated)
+                        "${ext.uppercase()} • Ilustrado"
                     }
                     InspectedDocument(
                         kind = kind,

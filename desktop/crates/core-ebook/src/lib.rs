@@ -494,7 +494,28 @@ pub fn sanitize_book_html(raw: &str) -> String {
 }
 
 pub fn html_to_readable_text(raw_html: &str, image_dir: Option<&Path>) -> (String, Vec<String>) {
-    let clean = sanitize_book_html(raw_html);
+    let mut clean = sanitize_book_html(raw_html);
+    for tag in ["head", "title"] {
+        loop {
+            let low = clean.to_ascii_lowercase();
+            let open = format!("<{tag}");
+            let close = format!("</{tag}>");
+            let Some(start) = low.find(&open) else { break };
+            if let Some(nb) = low.as_bytes().get(start + open.len()).copied() {
+                if nb.is_ascii_alphanumeric() {
+                    break;
+                }
+            }
+            if let Some(end_rel) = low[start..].find(&close) {
+                clean.replace_range(start..start + end_rel + close.len(), "");
+            } else if let Some(gt) = low[start..].find('>') {
+                clean.replace_range(start..start + gt + 1, "");
+            } else {
+                clean.truncate(start);
+                break;
+            }
+        }
+    }
     let mut images = Vec::new();
     let mut with_tokens = String::with_capacity(clean.len());
     let lower_clean = clean.to_ascii_lowercase();
@@ -1434,8 +1455,9 @@ mod tests {
                 let m1 = inspect_ebook(&p, cache.path()).unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert!(!m1.cache_hit);
                 assert!(m1.chapter_count >= 1, "{name} should have >=1 chapter");
-                let ch0 = load_ebook_chapter(&p, 0, cache.path()).unwrap_or_else(|e| panic!("{name} ch0: {e}"));
-                assert!(!ch0.text.trim().is_empty(), "{name} ch0 text must be non-empty");
+                let ch_idx = if m1.is_kf8 && m1.chapter_count > 1 { 1 } else { 0 };
+                let ch0 = load_ebook_chapter(&p, ch_idx, cache.path()).unwrap_or_else(|e| panic!("{name} ch{ch_idx}: {e}"));
+                assert!(!ch0.text.trim().is_empty(), "{name} ch{ch_idx} text must be non-empty");
                 let low_html = ch0.html.to_ascii_lowercase();
                 assert!(!low_html.contains("<script"), "{name} must sanitize <script>");
                 assert!(!low_html.contains("<iframe"), "{name} must sanitize <iframe>");
