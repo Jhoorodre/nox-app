@@ -75,8 +75,8 @@ private val MAX_IMAGE_BYTES = 20 * 1024 * 1024
 private val lastActivity = AtomicLong(System.currentTimeMillis())
 private val inFlight = AtomicInteger(0)
 private val outLock = Any()
-private val loadedSources = ConcurrentHashMap<Long, Source>()
-private val loadedAnimeSources = ConcurrentHashMap<Long, AnimeSource>()
+internal val loadedSources = ConcurrentHashMap<Long, Source>()
+internal val loadedAnimeSources = ConcurrentHashMap<Long, AnimeSource>()
 private val classLoaders = CopyOnWriteArrayList<URLClassLoader>()
 private val MEDIA_RPC_METHODS = setOf("fetch_cover", "fetch_image", "fetch_page_image")
 private val INLINE_RPC_METHODS = setOf("ping", "keiyoushi_status", "cancel_request")
@@ -637,10 +637,15 @@ private fun loadExtension(params: JsonObject): JsonObject {
     }
 }
 
+internal fun lookupAnimeSource(id: Long): AnimeSource? =
+    loadedAnimeSources[id]
+        ?: loadedAnimeSources[id and Long.MAX_VALUE]
+        ?: loadedAnimeSources[id or Long.MIN_VALUE]
+
 private fun requireAnimeSource(params: JsonObject): AnimeSource {
     val raw = params["sourceId"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing sourceId")
     val id = raw.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId: $raw")
-    return loadedAnimeSources[id] ?: throw IllegalStateException("AnimeSource $id not loaded")
+    return lookupAnimeSource(id) ?: throw IllegalStateException("AnimeSource $id not loaded")
 }
 
 private fun animeToJson(a: SAnime, baseUrl: String = ""): JsonObject = buildJsonObject {
@@ -1778,9 +1783,9 @@ private fun resolveSourceByMedia(params: JsonObject): Any {
     val sid = rawId.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId: $rawId")
     val mediaType = params["mediaType"]?.jsonPrimitive?.content?.lowercase().orEmpty()
     val preferred = when (mediaType) {
-        "anime" -> loadedAnimeSources[sid]
+        "anime" -> lookupAnimeSource(sid)
         "manga" -> loadedSources[sid]
-        else -> loadedSources[sid] ?: loadedAnimeSources[sid]
+        else -> if (sid < 0L) lookupAnimeSource(sid) ?: loadedSources[sid] else loadedSources[sid] ?: lookupAnimeSource(sid)
     }
     return preferred ?: throw IllegalStateException("Source $sid ($mediaType) not loaded")
 }
@@ -1795,14 +1800,17 @@ internal fun fetchCover(params: JsonObject): JsonObject {
         mangaSource = null
         animeSource = null
     } else if (mediaType == "anime") {
-        animeSource = loadedAnimeSources[sid]
+        animeSource = lookupAnimeSource(sid)
         mangaSource = null
     } else if (mediaType == "manga") {
         mangaSource = loadedSources[sid]
         animeSource = null
+    } else if (sid < 0L) {
+        animeSource = lookupAnimeSource(sid)
+        mangaSource = if (animeSource == null) loadedSources[sid] else null
     } else {
         mangaSource = loadedSources[sid]
-        animeSource = if (mangaSource == null) loadedAnimeSources[sid] else null
+        animeSource = if (mangaSource == null) lookupAnimeSource(sid) else null
     }
     if (mangaSource == null && animeSource == null && mediaType != "novel") {
         if (sid == null) throw IllegalArgumentException("Invalid sourceId: $rawId")

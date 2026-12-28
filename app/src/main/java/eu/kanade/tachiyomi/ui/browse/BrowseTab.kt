@@ -91,6 +91,7 @@ data object BrowseTab : Tab {
         when (lastMedia) {
             "Anime" -> navigator.push(GlobalAnimeSearchScreen())
             "Novel" -> navigator.push(GlobalNovelSearchScreen())
+            "Streaming" -> navigator.push(eu.kanade.tachiyomi.ui.browse.external.GlobalStreamingSearchScreen())
             else -> navigator.push(GlobalSearchScreen())
         }
     }

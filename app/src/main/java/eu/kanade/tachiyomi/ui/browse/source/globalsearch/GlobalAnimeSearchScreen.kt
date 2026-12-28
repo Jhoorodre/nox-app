@@ -49,6 +49,20 @@ class GlobalAnimeSearchScreen(
             onClickItem = { navigator.push(MangaScreen(it.id, true)) },
             onLongClickItem = { navigator.push(MangaScreen(it.id, true)) },
             onRetrySource = viewModel::retrySource,
+            onOpenExtensions = {
+                eu.kanade.tachiyomi.ui.browse.BrowseTab.showExtension()
+                navigator.pop()
+            },
+            onOpenFilters = {
+                navigator.push(
+                    eu.kanade.tachiyomi.ui.browse.source.SourcesFilterScreen(
+                        eu.kanade.domain.source.model.SourceFilterCategory.ANIME,
+                    ),
+                )
+            },
+            onSwitchToAllSources = viewModel::switchToAllSourcesAndSearch,
+            onRetryAllFailed = viewModel::retryAllFailed,
+            onRetrySearch = viewModel::retryFullSearch,
         )
     }
 }

@@ -70,6 +70,10 @@
   let installedPlugins = $state<InstalledPluginItem[]>([]);
   let updatesList = $state<Array<{ id: string; repoId: string; name: string; format: string; installedVersion: string; availableVersion: string }>>([]);
   let loadingPlugins = $state(false);
+  let checkingUpdates = $state(false);
+  let updatingAll = $state(false);
+  let cancelUpdateAll = false;
+  let updateProgress = $state<{ phase: string; done: number; total: number; updated: number; failed: number } | null>(null);
   let inspectPath = $state('');
   let inspectResult = $state<any | null>(null);
   let manifestPreview = $state<any | null>(null);
@@ -168,6 +172,107 @@
     }
   }
 
+  async function checkUpdatesOnly() {
+    if (checkingUpdates || updatingAll) return;
+    checkingUpdates = true;
+    try {
+      const enabledRepos = externalRepos.filter((r) => r.enabled);
+      let stremioRefreshed = 0;
+      let repoRefreshed = 0;
+      for (const r of enabledRepos) {
+        try {
+          if (r.format === 'Stremio') {
+            await invoke('add_external_repo', { url: r.url, forcedFormat: 'stremio' });
+            stremioRefreshed++;
+          } else {
+            await invoke('list_external_repo_plugins', { repoId: r.id, refresh: true });
+            repoRefreshed++;
+          }
+        } catch {
+          // Keep checking remaining repos/addons.
+        }
+      }
+      await refreshAll();
+      onNotify(
+        `Verificação concluída: ${pluralize(stremioRefreshed, 'manifesto Stremio', 'manifestos Stremio')}, ` +
+        `${pluralize(repoRefreshed, 'repositório', 'repositórios')}, ${pluralize(updatesList.length, 'atualização pendente', 'atualizações pendentes')}.`
+      );
+    } finally {
+      checkingUpdates = false;
+    }
+  }
+
+  async function updateAllStreaming() {
+    if (updatingAll) return;
+    updatingAll = true;
+    cancelUpdateAll = false;
+    try {
+      const enabledRepos = externalRepos.filter((r) => r.enabled);
+      const repoTotal = enabledRepos.length;
+      let stremioUpdated = 0;
+      let stremioFailed = 0;
+      for (let i = 0; i < enabledRepos.length; i++) {
+        if (cancelUpdateAll) break;
+        const r = enabledRepos[i];
+        updateProgress = {
+          phase: r.format === 'Stremio' ? `Atualizando manifesto ${r.name}...` : `Atualizando índice ${r.name}...`,
+          done: i,
+          total: repoTotal,
+          updated: stremioUpdated,
+          failed: stremioFailed,
+        };
+        try {
+          if (r.format === 'Stremio') {
+            await invoke('add_external_repo', { url: r.url, forcedFormat: 'stremio' });
+            stremioUpdated++;
+          } else {
+            await invoke('list_external_repo_plugins', { repoId: r.id, refresh: true });
+          }
+        } catch {
+          if (r.format === 'Stremio') stremioFailed++;
+        }
+      }
+      await refreshAll();
+      const pending = [...updatesList];
+      let pluginUpdated = 0;
+      let pluginFailed = 0;
+      const failedNames: string[] = [];
+      for (let i = 0; i < pending.length; i++) {
+        if (cancelUpdateAll) break;
+        const u = pending[i];
+        updateProgress = {
+          phase: `Atualizando ${u.name} (v${u.installedVersion} → v${u.availableVersion})...`,
+          done: i,
+          total: pending.length,
+          updated: pluginUpdated,
+          failed: pluginFailed,
+        };
+        try {
+          await invoke('install_external_plugin', { repoId: u.repoId, pluginId: u.id });
+          pluginUpdated++;
+        } catch {
+          pluginFailed++;
+          failedNames.push(u.name);
+        }
+      }
+      await refreshAll();
+      if (cancelUpdateAll) {
+        onNotify(`Atualização cancelada: ${pluginUpdated} plugin(s) e ${stremioUpdated} manifesto(s) Stremio atualizados.`);
+      } else {
+        const failPart = failedNames.length > 0 ? ` Falhas: ${failedNames.join(', ')}.` : '';
+        onNotify(
+          `Concluído: ${pluginUpdated}/${pending.length} plugin(s) atualizado(s), ` +
+          `${stremioUpdated} manifesto(s) Stremio atualizado(s), ${pluginFailed + stremioFailed} falha(s).${failPart}`,
+          pluginFailed + stremioFailed > 0 ? 'err' : 'ok'
+        );
+      }
+    } finally {
+      updatingAll = false;
+      updateProgress = null;
+      cancelUpdateAll = false;
+    }
+  }
+
   async function installPlugin(p: RepoPluginItem) {
     installingId = p.id;
     try {
@@ -261,10 +366,16 @@
           Nenhum addon externo vem pré-instalado.
         </p>
       </div>
-      <span class="chip" style="pointer-events:none;font-size:0.74rem">
-        <Icon name="shield" size={13} />
-        <span>P2P: {(torrentPolicy?.p2pEnabled ?? torrentPolicy?.enabled) ? 'Ativo (opt-in)' : 'Desativado por padrão'}</span>
-      </span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="btn btn-tonal btn-sm" disabled={checkingUpdates || updatingAll || externalRepos.length === 0} onclick={checkUpdatesOnly} data-testid="streaming-check-updates-btn">
+          <Icon name="refresh" size={14} />
+          <span>{checkingUpdates ? 'Verificando...' : 'Verificar atualizações'}</span>
+        </button>
+        <span class="chip" style="pointer-events:none;font-size:0.74rem">
+          <Icon name="shield" size={13} />
+          <span>P2P: {(torrentPolicy?.p2pEnabled ?? torrentPolicy?.enabled) ? 'Ativo (opt-in)' : 'Desativado por padrão'}</span>
+        </span>
+      </div>
     </div>
 
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -492,6 +603,27 @@
     {/if}
 
   {:else if storeTab === 'updates'}
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <div style="font-size:0.84rem;color:var(--text-dim)">
+        {#if updateProgress}
+          {updateProgress.phase} ({updateProgress.done}/{updateProgress.total} • {updateProgress.updated} ok, {updateProgress.failed} falha)
+        {:else}
+          {pluralize(updatesList.length, 'plugin com atualização disponível', 'plugins com atualização disponível')}
+        {/if}
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        {#if updatingAll}
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => (cancelUpdateAll = true)} data-testid="streaming-cancel-update-all-btn">
+            Cancelar
+          </button>
+        {:else}
+          <button type="button" class="btn btn-primary btn-sm" disabled={checkingUpdates || (updatesList.length === 0 && externalRepos.length === 0)} onclick={updateAllStreaming} data-testid="streaming-update-all-btn">
+            <Icon name="refresh" size={14} />
+            <span>Atualizar tudo{updatesList.length > 0 ? ` (${updatesList.length})` : ''}</span>
+          </button>
+        {/if}
+      </div>
+    </div>
     {#if updatesList.length === 0}
       <div class="empty-state" style="padding:28px 16px">
         <h3>Tudo atualizado</h3>
@@ -505,7 +637,7 @@
               <div style="font-weight:700">{u.name}</div>
               <div style="font-size:0.78rem;color:var(--text-dim)">{u.format} • v{u.installedVersion} → v{u.availableVersion}</div>
             </div>
-            <button type="button" class="btn btn-primary btn-sm" onclick={() => {
+            <button type="button" class="btn btn-primary btn-sm" disabled={updatingAll || installingId === u.id} onclick={() => {
               const found = allCachedPlugins.find((x) => x.id === u.id);
               if (found) void installPlugin(found);
             }}>Atualizar</button>

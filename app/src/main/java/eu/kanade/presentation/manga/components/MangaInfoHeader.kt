@@ -622,6 +622,7 @@ private fun MangaAndSourceTitlesSmall(
                 .align(Alignment.Top),
             data = ImageRequest.Builder(LocalContext.current)
                 .data(manga)
+                .memoryCacheKey("${manga.thumbnailUrl};${manga.coverLastModified}#backdrop")
                 .crossfade(true)
                 .build(),
             contentDescription = stringResource(MR.strings.manga_cover),

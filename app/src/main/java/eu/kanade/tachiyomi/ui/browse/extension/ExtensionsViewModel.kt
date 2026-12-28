@@ -121,16 +121,6 @@ class ExtensionsViewModel(
         mutableState.update { it.copy(groupByRepo = !it.groupByRepo) }
     }
 
-    fun updateAllExtensions() {
-        viewModelScope.launchIO {
-            state.value.items.values.flatten()
-                .map { it.extension }
-                .filterIsInstance<Extension.Installed>()
-                .filter { it.hasUpdate }
-                .forEach(::updateExtension)
-        }
-    }
-
     private val _batchProgress = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?>(null)
     val batchProgress: StateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?> = _batchProgress.asStateFlow()
 
@@ -140,6 +130,88 @@ class ExtensionsViewModel(
     private var batchInstallJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var failedBatchTargets: List<Extension.Available> = emptyList()
+    @Volatile
+    private var failedBatchUpdateTargets: List<Extension.Installed> = emptyList()
+    @Volatile
+    private var lastBatchMode: String = "install"
+
+    fun updateAllExtensions(concurrencyLimit: Int = 2) {
+        val targets = state.value.items.values.flatten()
+            .map { it.extension }
+            .filterIsInstance<Extension.Installed>()
+            .filter { it.hasUpdate }
+            .distinctBy { it.pkgName }
+        runBatchUpdate(targets, concurrencyLimit)
+    }
+
+    private fun runBatchUpdate(targets: List<Extension.Installed>, concurrencyLimit: Int) {
+        if (batchInstallJob?.isActive == true || targets.isEmpty()) return
+        lastBatchMode = "update"
+        val total = targets.size
+        val completed = java.util.concurrent.atomic.AtomicInteger(0)
+        val failed = java.util.concurrent.atomic.AtomicInteger(0)
+        val failedList = java.util.concurrent.ConcurrentLinkedQueue<Extension.Installed>()
+        failedBatchTargets = emptyList()
+        failedBatchUpdateTargets = emptyList()
+        _batchSummary.value = null
+        _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "", modeLabel = "Atualização")
+        batchInstallJob = viewModelScope.launchIO {
+            val semaphore = kotlinx.coroutines.sync.Semaphore(concurrencyLimit.coerceIn(1, 2))
+            try {
+                kotlinx.coroutines.coroutineScope {
+                    targets.map { ext ->
+                        async {
+                            semaphore.acquire()
+                            try {
+                                _batchProgress.update { p -> p?.copy(currentName = ext.name) }
+                                var lastStep: InstallStep = InstallStep.Pending
+                                extensionManager.updateExtension(ext)
+                                    .onEach { step ->
+                                        lastStep = step
+                                        addDownloadState(ext, step)
+                                    }
+                                    .takeWhile { step -> step != InstallStep.Installed && step != InstallStep.Error }
+                                    .onCompletion { removeDownloadState(ext) }
+                                    .collect()
+                                if (lastStep == InstallStep.Installed) {
+                                    completed.incrementAndGet()
+                                } else {
+                                    failed.incrementAndGet()
+                                    failedList.add(ext)
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                runCatching { extensionManager.cancelInstallUpdateExtension(ext) }
+                                removeDownloadState(ext)
+                                throw e
+                            } catch (_: Throwable) {
+                                failed.incrementAndGet()
+                                failedList.add(ext)
+                            } finally {
+                                _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(
+                                    total = total,
+                                    completed = completed.get(),
+                                    failed = failed.get(),
+                                    currentName = ext.name,
+                                    modeLabel = "Atualização",
+                                )
+                                semaphore.release()
+                            }
+                        }
+                    }.forEach { it.await() }
+                }
+                failedBatchUpdateTargets = failedList.toList()
+                _batchSummary.value = eu.kanade.presentation.browse.components.BatchInstallSummary(
+                    installed = completed.get(),
+                    failed = failed.get(),
+                    canRetry = failedBatchUpdateTargets.isNotEmpty(),
+                    modeLabel = "Atualização",
+                    failedNames = failedBatchUpdateTargets.map { it.name },
+                )
+            } finally {
+                _batchProgress.value = null
+            }
+        }
+    }
 
     fun visibleAvailableExtensions(): List<Extension.Available> =
         state.value.items.values.flatten()
@@ -168,6 +240,12 @@ class ExtensionsViewModel(
     }
 
     fun retryFailedBatchInstall(concurrencyLimit: Int) {
+        if (lastBatchMode == "update") {
+            val retryTargets = failedBatchUpdateTargets
+            if (retryTargets.isEmpty()) return
+            runBatchUpdate(retryTargets, concurrencyLimit)
+            return
+        }
         val retryTargets = failedBatchTargets
         if (retryTargets.isEmpty()) return
         runBatchInstall(retryTargets, concurrencyLimit)
@@ -178,11 +256,13 @@ class ExtensionsViewModel(
         val uniqueTargets = targets.distinctBy { it.pkgName }
             .filter { extensionManager.checkSignatureConflictForInstall(it) == null }
         if (uniqueTargets.isEmpty()) return
+        lastBatchMode = "install"
         val total = uniqueTargets.size
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
         val failed = java.util.concurrent.atomic.AtomicInteger(0)
         val failedList = java.util.concurrent.ConcurrentLinkedQueue<Extension.Available>()
         failedBatchTargets = emptyList()
+        failedBatchUpdateTargets = emptyList()
         _batchSummary.value = null
         _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "")
         batchInstallJob = viewModelScope.launchIO {
@@ -233,6 +313,8 @@ class ExtensionsViewModel(
                     installed = completed.get(),
                     failed = failed.get(),
                     canRetry = failedBatchTargets.isNotEmpty(),
+                    modeLabel = "Instalação",
+                    failedNames = failedBatchTargets.map { it.name },
                 )
             } finally {
                 _batchProgress.value = null

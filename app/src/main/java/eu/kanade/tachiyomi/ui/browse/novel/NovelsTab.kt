@@ -67,6 +67,8 @@ fun novelsTab(
     val searchQuery by viewModel.searchQuery.collectAsState()
     val batchProgress by viewModel.batchProgress.collectAsState()
     val batchSummary by viewModel.batchSummary.collectAsState()
+    val selectionMode by viewModel.selectionMode.collectAsState()
+    val selectedPluginIds by viewModel.selectedPluginIds.collectAsState()
     var showBatchSheet by remember { mutableStateOf(false) }
     var initialRefreshTriggered by remember { mutableStateOf(false) }
 
@@ -82,6 +84,10 @@ fun novelsTab(
         badgeNumber = state.updates.size.takeIf { it > 0 },
         searchEnabled = false,
         actions = listOf(
+            AppBar.OverflowAction(
+                title = if (selectionMode) "Sair da seleção múltipla" else "Selecionar várias",
+                onClick = { viewModel.toggleSelectionMode() },
+            ),
             AppBar.OverflowAction(
                 title = stringResource(MR.strings.ext_batch_install_menu),
                 onClick = { showBatchSheet = true },
@@ -156,6 +162,47 @@ fun novelsTab(
                                         onCancel = viewModel::cancelBatchInstall,
                                     )
                                 }
+                                if (selectionMode) {
+                                    val selectedUpdCount = state.updates.count { it.plugin.id in selectedPluginIds }
+                                    val selectedInstCount = state.available.count { it.plugin.id in selectedPluginIds }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                                        shape = MaterialTheme.shapes.medium,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "${selectedPluginIds.size} sel.",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            androidx.compose.material3.TextButton(onClick = viewModel::selectAllFiltered) {
+                                                Text("Todas")
+                                            }
+                                            if (selectedInstCount > 0) {
+                                                androidx.compose.material3.Button(
+                                                    onClick = { viewModel.installSelectedExtensions(batchInstallConcurrencyLimit(context)) },
+                                                ) { Text("Instalar ($selectedInstCount)") }
+                                            }
+                                            if (selectedUpdCount > 0) {
+                                                androidx.compose.material3.Button(
+                                                    onClick = { viewModel.updateSelectedExtensions(batchInstallConcurrencyLimit(context)) },
+                                                ) { Text("Atualizar ($selectedUpdCount)") }
+                                            }
+                                            androidx.compose.material3.TextButton(onClick = viewModel::clearSelection) {
+                                                Text("Limpar")
+                                            }
+                                        }
+                                    }
+                                }
                                 if (showBatchSheet) {
                                     val languageGroups = remember(state.available, context) {
                                         viewModel.availableLanguageGroups(context)
@@ -210,9 +257,13 @@ fun novelsTab(
                                             state = state,
                                             contentPadding = listContentPadding,
                                             searchQuery = searchQuery,
+                                            selectionMode = selectionMode,
+                                            selectedIds = selectedPluginIds,
+                                            onToggleSelect = viewModel::togglePluginSelection,
                                             onInstallExtension = viewModel::installExtension,
                                             onUninstallExtension = viewModel::uninstallExtension,
                                             onUpdateExtension = viewModel::updateExtension,
+                                            onUpdateAll = { viewModel.updateAllExtensions(batchInstallConcurrencyLimit(context)) },
                                             onSelectRepo = viewModel::selectRepo,
                                             onToggleGroupByRepo = viewModel::toggleGroupByRepo,
                                             onOpenWebView = { plugin ->

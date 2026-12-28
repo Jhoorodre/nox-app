@@ -83,9 +83,13 @@ fun NovelsScreen(
     state: NovelsViewModel.State,
     contentPadding: PaddingValues,
     searchQuery: String? = null,
+    selectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelect: (String) -> Unit = {},
     onInstallExtension: (NovelPlugin) -> Unit,
     onUninstallExtension: (String) -> Unit,
     onUpdateExtension: (NovelExtension.Installed) -> Unit,
+    onUpdateAll: () -> Unit = {},
     onOpenWebView: (NovelPlugin) -> Unit,
     onSelectRepo: (String?) -> Unit = {},
     onToggleGroupByRepo: () -> Unit = {},
@@ -141,22 +145,38 @@ fun NovelsScreen(
 
         if (state.updates.isNotEmpty()) {
             item(key = "novel-header-updates", contentType = "novelHeader") {
-                Text(
-                    text = stringResource(MR.strings.ext_updates_pending),
+                Row(
                     modifier = Modifier
                         .padding(horizontal = MaterialTheme.padding.medium, vertical = MaterialTheme.padding.small),
-                    style = MaterialTheme.typography.header,
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(MR.strings.ext_updates_pending),
+                        style = MaterialTheme.typography.header,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(onClick = onUpdateAll) {
+                        Text(text = "Atualizar todas (${state.updates.size})")
+                    }
+                }
             }
             items(
                 items = state.updates,
                 key = { "update_${it.plugin.id}_${it.plugin.repoUrl.orEmpty()}" },
                 contentType = { "novelExtension" },
             ) { extension ->
+                val isSel = extension.plugin.id in selectedIds
                 NovelExtensionItem(
                     extension = extension,
-                    onOpenDetails = { detailsExtension = extension },
-                    onAction = { onUpdateExtension(extension) },
+                    selectionMode = selectionMode,
+                    selected = isSel,
+                    onOpenDetails = {
+                        if (selectionMode) onToggleSelect(extension.plugin.id) else detailsExtension = extension
+                    },
+                    onAction = {
+                        if (selectionMode) onToggleSelect(extension.plugin.id) else onUpdateExtension(extension)
+                    },
                     onOpenWebView = { onOpenWebView(extension.plugin) },
                     isUpdate = true,
                 )
@@ -201,10 +221,17 @@ fun NovelsScreen(
                 key = { "available_${sectionIndex}_${it.plugin.id}_${it.plugin.lang}_${it.plugin.repoUrl.orEmpty()}" },
                 contentType = { "novelExtension" },
             ) { extension ->
+                val isSel = extension.plugin.id in selectedIds
                 NovelExtensionItem(
                     extension = extension,
-                    onOpenDetails = { onInstallExtension(extension.plugin) },
-                    onAction = { onInstallExtension(extension.plugin) },
+                    selectionMode = selectionMode,
+                    selected = isSel,
+                    onOpenDetails = {
+                        if (selectionMode) onToggleSelect(extension.plugin.id) else onInstallExtension(extension.plugin)
+                    },
+                    onAction = {
+                        if (selectionMode) onToggleSelect(extension.plugin.id) else onInstallExtension(extension.plugin)
+                    },
                     onOpenWebView = { onOpenWebView(extension.plugin) },
                     isUpdate = false,
                 )
@@ -264,12 +291,19 @@ private fun NovelExtensionItem(
     onOpenWebView: () -> Unit,
     isUpdate: Boolean,
     modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
 ) {
     BaseBrowseItem(
         modifier = modifier,
         onClickItem = onOpenDetails,
         icon = {
-            if (!extension.plugin.iconUrl.isNullOrEmpty()) {
+            if (selectionMode) {
+                androidx.compose.material3.Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onOpenDetails() },
+                )
+            } else if (!extension.plugin.iconUrl.isNullOrEmpty()) {
                 val context = LocalContext.current
                 val iconRequest = remember(context, extension.plugin.iconUrl) {
                     ImageRequest.Builder(context)

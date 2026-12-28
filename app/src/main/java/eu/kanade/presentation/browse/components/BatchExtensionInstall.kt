@@ -64,12 +64,17 @@ data class BatchInstallProgress(
     val completed: Int,
     val failed: Int,
     val currentName: String,
-)
+    val modeLabel: String = "Instalação",
+) {
+    val pending: Int get() = (total - completed - failed).coerceAtLeast(0)
+}
 
 data class BatchInstallSummary(
     val installed: Int,
     val failed: Int,
     val canRetry: Boolean = false,
+    val modeLabel: String = "Instalação",
+    val failedNames: List<String> = emptyList(),
 )
 
 data class BatchInstallLanguageGroup(
@@ -343,11 +348,7 @@ fun BatchInstallProgressBanner(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(
-                            MR.strings.ext_install_all_progress,
-                            progress.completed + progress.failed,
-                            progress.total,
-                        ),
+                        text = "${progress.modeLabel} em lote · ${progress.completed}/${progress.total} ok · ${progress.failed} falha(s) · ${progress.pending} pendente(s)",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = secondaryAccent,
@@ -388,15 +389,20 @@ fun BatchInstallSummaryDialog(
     val secondaryAccent = LocalNoxSecondaryAccent.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = stringResource(MR.strings.ext_install_all_done_title)) },
+        title = { Text(text = "${summary.modeLabel} em lote concluída") },
         text = {
-            Text(
-                text = stringResource(
-                    MR.strings.ext_install_all_summary,
-                    summary.installed,
-                    summary.failed,
-                ),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "${summary.installed} concluída(s) · ${summary.failed} falha(s).",
+                )
+                if (summary.failedNames.isNotEmpty()) {
+                    Text(
+                        text = "Falhas: ${summary.failedNames.take(6).joinToString(", ")}${if (summary.failedNames.size > 6) "…" else ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(

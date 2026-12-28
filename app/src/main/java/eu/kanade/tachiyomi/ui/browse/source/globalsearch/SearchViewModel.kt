@@ -1,9 +1,15 @@
 package eu.kanade.tachiyomi.ui.browse.source.globalsearch
 
+import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.produceState
 import androidx.lifecycle.viewModelScope
+import eu.kanade.domain.source.interactor.SourceLanguageMatcher
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.network.ExtensionCompatibilityException
@@ -45,29 +51,45 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
+enum class SearchCategory(val filterCategory: SourceFilterCategory) {
+    MANGA(SourceFilterCategory.MANGA),
+    ANIME(SourceFilterCategory.ANIME),
+    NOVEL(SourceFilterCategory.NOVEL),
+}
+
 abstract class SearchViewModel(
     initialState: State = State(),
-    sourcePreferences: SourcePreferences = Injekt.get(),
+    protected val category: SearchCategory = SearchCategory.MANGA,
+    private val perSourceTimeoutMs: Long = PER_SOURCE_TIMEOUT_MS,
+    private val sourcePreferences: SourcePreferences = Injekt.get(),
     private val sourceManager: SourceManager = Injekt.get(),
     private val extensionManager: ExtensionManager = Injekt.get(),
     private val networkToLocalManga: NetworkToLocalManga = Injekt.get(),
     private val getManga: GetManga = Injekt.get(),
     private val preferences: SourcePreferences = Injekt.get(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : StateViewModel<SearchViewModel.State>(initialState) {
+    private val networkChecker: () -> Boolean = { defaultIsNetworkAvailable() },
+) : StateViewModel<SearchViewModel.State>(initialState.copy(category = category)) {
 
     private val searchGeneration = AtomicLong(0L)
     private var activeSearchSemaphore = Semaphore(MAX_CONCURRENT_SEARCHES)
     private var searchJob: Job? = null
 
-    protected val enabledLanguages = sourcePreferences.enabledLanguages.get()
-    protected val disabledSources = sourcePreferences.disabledSources.get()
-    protected val pinnedSources = sourcePreferences.pinnedSources.get()
+    protected val enabledLanguages: Set<String>
+        get() = sourcePreferences.installedSourceLanguages(category.filterCategory).get()
 
-    // Pre-parsed numeric source ID sets & cached lowercase sort keys (Komikku #2065 / #2067)
-    // avoid per-comparison string allocations during concurrent global searches across many sources.
-    protected val disabledSourceIds: Set<Long> = disabledSources.mapNotNull { it.toLongOrNull() }.toHashSet()
-    protected val pinnedSourceIds: Set<Long> = pinnedSources.mapNotNull { it.toLongOrNull() }.toHashSet()
+    protected val disabledSources: Set<String>
+        get() = sourcePreferences.disabledSourcesFor(category.filterCategory).get()
+
+    protected val pinnedSources: Set<String>
+        get() = sourcePreferences.pinnedSources.get()
+
+    protected val disabledSourceIds: Set<Long>
+        get() = disabledSources.mapNotNull { it.toLongOrNull() }.toHashSet()
+
+    protected val pinnedSourceIds: Set<Long>
+        get() = pinnedSources.mapNotNull { it.toLongOrNull() }.toHashSet()
+
     private val sortKeyCache = ConcurrentHashMap<Long, Pair<String, String>>()
 
     protected fun cachedSortKey(source: Source): String {
@@ -87,20 +109,61 @@ abstract class SearchViewModel(
     protected var extensionFilter: String? = null
 
     open val sortComparator = { map: Map<Source, SearchItemResult> ->
+        val pinned = pinnedSourceIds
         compareBy<Source>(
             { (map[it] as? SearchItemResult.Success)?.isEmpty ?: true },
-            { it.id !in pinnedSourceIds },
+            { it.id !in pinned },
             { cachedSortKey(it) },
             { it.id },
         )
     }
 
     init {
+        refreshCategoryDiagnostics()
         viewModelScope.launch {
             preferences.globalSearchFilterState.changes().collectLatest { state ->
                 mutableState.update { it.copy(onlyShowHasResults = state) }
             }
         }
+        viewModelScope.launch {
+            sourceManager.sources.collectLatest {
+                refreshCategoryDiagnostics()
+            }
+        }
+    }
+
+    protected fun initializeDefaultSourceFilter() {
+        val pinnedCount = getEnabledSources().count { "${it.id}" in pinnedSources || it.id in pinnedSourceIds }
+        val defaultFilter = if (pinnedCount > 0) SourceFilter.PinnedOnly else SourceFilter.All
+        mutableState.update { it.copy(sourceFilter = defaultFilter) }
+        refreshCategoryDiagnostics()
+    }
+
+    protected fun refreshCategoryDiagnostics() {
+        val allInCat = getAllCategorySources()
+        val enabledInCat = getEnabledSources()
+        val pinnedSet = pinnedSources
+        val pinnedIds = pinnedSourceIds
+        val pinnedInCat = enabledInCat.count { "${it.id}" in pinnedSet || it.id in pinnedIds }
+        val offline = runCatching { !networkChecker() }.getOrDefault(false)
+        mutableState.update {
+            it.copy(
+                category = category,
+                totalInstalledCategorySources = allInCat.size,
+                totalEnabledCategorySources = enabledInCat.size,
+                pinnedCategorySourcesCount = pinnedInCat,
+                isOffline = offline,
+            )
+        }
+    }
+
+    protected open fun getAllCategorySources(): List<Source> {
+        return sourceManager.getAll()
+            .distinctBy { it.id }
+            .filter {
+                it !is eu.kanade.tachiyomi.source.INovelSource &&
+                    it !is eu.kanade.tachiyomi.animesource.AnimeSource
+            }
     }
 
     @Composable
@@ -115,36 +178,44 @@ abstract class SearchViewModel(
     }
 
     open fun getEnabledSources(): List<Source> {
-        return sourceManager.getAll()
-            // A source can be listed twice when an installed extension and its stored stub share the
-            // id; the duplicate reached the results list and crashed it with a repeated lazy key.
-            .distinctBy { it.id }
+        val langs = enabledLanguages
+        val disabledIds = disabledSourceIds
+        val disabledStr = disabledSources
+        val pinnedIds = pinnedSourceIds
+        return getAllCategorySources()
             .filter {
-                it !is eu.kanade.tachiyomi.source.INovelSource &&
-                    it !is eu.kanade.tachiyomi.animesource.AnimeSource
+                SourceLanguageMatcher.matchesInstalledSource(it.lang, langs) &&
+                    it.id !in disabledIds &&
+                    "${it.id}" !in disabledStr
             }
-            .filter { it.lang in enabledLanguages && it.id !in disabledSourceIds }
             .sortedWith(
                 compareBy(
-                    { it.id !in pinnedSourceIds },
+                    { it.id !in pinnedIds },
                     { cachedSortKey(it) },
                     { it.id },
                 ),
             )
     }
 
-    private fun getSelectedSources(): List<Source> {
+    protected open fun getSelectedSources(): List<Source> {
         val enabledSources = getEnabledSources()
+        val pinnedIds = pinnedSourceIds
+        val pinnedStr = pinnedSources
 
-        val filter = extensionFilter
-        if (filter.isNullOrEmpty()) {
-            return enabledSources
+        val base = if (extensionFilter.isNullOrEmpty()) {
+            enabledSources
+        } else {
+            val filter = extensionFilter
+            extensionManager.installedExtensionsFlow.value
+                .filter { it.pkgName == filter }
+                .flatMap { it.sources }
+                .filter { it in enabledSources }
         }
-
-        return extensionManager.installedExtensionsFlow.value
-            .filter { it.pkgName == filter }
-            .flatMap { it.sources }
-            .filter { it in enabledSources }
+        return if (state.value.sourceFilter == SourceFilter.PinnedOnly) {
+            base.filter { "${it.id}" in pinnedStr || it.id in pinnedIds }
+        } else {
+            base
+        }
     }
 
     fun updateSearchQuery(query: String?) {
@@ -153,19 +224,68 @@ abstract class SearchViewModel(
 
     fun setSourceFilter(filter: SourceFilter) {
         mutableState.update { it.copy(sourceFilter = filter) }
-        search()
+        if (!state.value.searchQuery.isNullOrBlank()) {
+            search()
+        }
+    }
+
+    fun switchToAllSourcesAndSearch() {
+        mutableState.update { it.copy(sourceFilter = SourceFilter.All) }
+        if (!state.value.searchQuery.isNullOrBlank()) {
+            search()
+        }
     }
 
     fun toggleFilterResults() {
         preferences.globalSearchFilterState.toggle()
     }
 
+    fun retryAllFailed() {
+        val query = normalizeGlobalSearchQuery(state.value.searchQuery)
+        if (query.isBlank()) return
+        val retryTargets = state.value.items
+            .filterValues { it is SearchItemResult.Error }
+            .keys
+            .toList()
+        if (retryTargets.isEmpty()) {
+            refreshCategoryDiagnostics()
+            return
+        }
+        val offline = runCatching { !networkChecker() }.getOrDefault(false)
+        mutableState.update { current ->
+            val updatedItems = current.items.mapValues { (source, result) ->
+                if (source in retryTargets) SearchItemResult.Loading else result
+            }
+            current.copy(
+                isOffline = offline,
+                items = updatedItems.toSortedMap(sortComparator(updatedItems)),
+            )
+        }
+        val generation = searchGeneration.get()
+        searchJob?.cancel()
+        searchJob = launchSourceSearches(
+            generation = generation,
+            sources = retryTargets,
+            query = query,
+            semaphore = activeSearchSemaphore,
+        )
+    }
+
+    fun retryFullSearch() {
+        lastQuery = null
+        lastSourceFilter = null
+        search()
+    }
+
     fun search() {
-        val query = state.value.searchQuery
+        val rawQuery = state.value.searchQuery
+        val query = normalizeGlobalSearchQuery(rawQuery)
         val sourceFilter = state.value.sourceFilter
 
-        if (query.isNullOrBlank()) return
+        if (query.isBlank()) return
 
+        refreshCategoryDiagnostics()
+        val offline = state.value.isOffline
         val sameQuery = this.lastQuery == query
         if (sameQuery && this.lastSourceFilter == sourceFilter) {
             if (searchJob?.isActive == true) return
@@ -182,7 +302,11 @@ abstract class SearchViewModel(
                 val updatedItems = current.items.mapValues { (source, result) ->
                     if (source in retryTargets) SearchItemResult.Loading else result
                 }
-                current.copy(items = updatedItems.toSortedMap(sortComparator(updatedItems)))
+                current.copy(
+                    hasSearched = true,
+                    isOffline = offline,
+                    items = updatedItems.toSortedMap(sortComparator(updatedItems)),
+                )
             }
             searchJob = launchSourceSearches(
                 generation = generation,
@@ -210,7 +334,13 @@ abstract class SearchViewModel(
         } else {
             sources.associateWith { SearchItemResult.Loading }
         }
-        updateItems(initialItems)
+        mutableState.update {
+            it.copy(
+                hasSearched = true,
+                isOffline = offline,
+                items = initialItems.toSortedMap(sortComparator(initialItems)),
+            )
+        }
 
         val sourcesToSearch = initialItems
             .filterValues { it is SearchItemResult.Loading }
@@ -291,7 +421,7 @@ abstract class SearchViewModel(
                 val titles = semaphore.withPermit {
                     if (!currentCoroutineContext().isActive || searchGeneration.get() != generation) return
 
-                    val page = withTimeout(PER_SOURCE_TIMEOUT_MS) {
+                    val page = withTimeout(perSourceTimeoutMs) {
                         withContext(ioDispatcher) {
                             if (source is eu.kanade.tachiyomi.animesource.AnimeCatalogueSource) {
                                 source.getSearchAnime(1, query, source.getFilterList())
@@ -422,13 +552,22 @@ abstract class SearchViewModel(
     data class State(
         val from: Manga? = null,
         val searchQuery: String? = null,
-        val sourceFilter: SourceFilter = SourceFilter.PinnedOnly,
+        val sourceFilter: SourceFilter = SourceFilter.All,
         val onlyShowHasResults: Boolean = false,
         val items: Map<Source, SearchItemResult> = mapOf(),
         val dialog: Dialog? = null,
+        val category: SearchCategory = SearchCategory.MANGA,
+        val hasSearched: Boolean = false,
+        val totalInstalledCategorySources: Int = 0,
+        val totalEnabledCategorySources: Int = 0,
+        val pinnedCategorySourcesCount: Int = 0,
+        val isOffline: Boolean = false,
     ) {
         val progress: Int = items.count { it.value !is SearchItemResult.Loading }
         val total: Int = items.size
+        val isSearching: Boolean = total > 0 && progress < total
+        val failedCount: Int = items.values.count { it is SearchItemResult.Error }
+        val successWithResultsCount: Int = items.values.count { it is SearchItemResult.Success && !it.isEmpty }
         val filteredItems = items.filter { (_, result) -> result.isVisible(onlyShowHasResults) }
     }
 
@@ -438,11 +577,27 @@ abstract class SearchViewModel(
 
     companion object {
         private const val MAX_CONCURRENT_SEARCHES = 6
-        private const val PER_SOURCE_TIMEOUT_MS = 135_000L
+        const val PER_SOURCE_TIMEOUT_MS = 135_000L
+        const val ANIME_PER_SOURCE_TIMEOUT_MS = 60_000L
+        const val NOVEL_PER_SOURCE_TIMEOUT_MS = 45_000L
         private const val FAST_FAILURE_THRESHOLD_MS = 35_000L
         private const val MAX_FAST_TRANSIENT_RETRIES = 2
         private const val MAX_SLOW_TRANSIENT_RETRIES = 1
         private const val BASE_RETRY_DELAY_MS = 1_500L
+
+        internal fun normalizeGlobalSearchQuery(raw: String?): String {
+            return raw?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
+        }
+
+        private fun defaultIsNetworkAvailable(): Boolean {
+            return runCatching {
+                val app = Injekt.get<Application>()
+                val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching true
+                val net = cm.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }.getOrDefault(true)
+        }
     }
 }
 

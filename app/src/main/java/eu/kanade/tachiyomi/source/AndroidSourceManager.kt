@@ -133,75 +133,74 @@ class AndroidSourceManager(
                 novelExtensionManager.installedExtensions,
                 eu.kanade.tachiyomi.extension.external.ExternalEcosystemsBridge.animeSources,
             ) { mangaExtensions, novelExtensions, externalAnimeSources ->
-                val mutableMap = newNativeSourcesMap()
-                val updatedFastMeta = HashMap<Long, FastSourceMeta>(64)
-                val stubsToRegister = ArrayList<StubSource>(64)
-                val nextLegacyAliases = HashMap<Long, Source>(32)
-
-                mangaExtensions.forEach { extension ->
-                    extension.sources.forEach { rawSource ->
-                        try {
+                val nativeMap = newNativeSourcesMap()
+                val preparedExtSources = mangaExtensions.flatMap { extension ->
+                    extension.sources.mapNotNull { rawSource ->
+                        runCatching {
                             val isAnime = rawSource is eu.kanade.tachiyomi.animesource.AnimeSource || extension.isAnime
-                            val it = if (isAnime) {
+                            if (isAnime) {
                                 eu.kanade.tachiyomi.animesource.online.wrapAnimeSourceIfNeeded(rawSource)
                             } else {
                                 rawSource
                             }
-                            val existing = mutableMap[it.id]
-                            if (existing != null && (existing is eu.kanade.tachiyomi.animesource.AnimeSource) != isAnime) {
-                                logcat(LogPriority.WARN) {
-                                    "Skipped colliding source ${it.name} (${it.id}) to preserve existing ${existing.name}"
-                                }
-                                return@forEach
-                            }
-                            mutableMap[it.id] = it
-                            if (isAnime && it.id < 0L) {
-                                nextLegacyAliases[it.id and Long.MAX_VALUE] = it
-                            }
-                            val stub = StubSource.from(it)
-                            if (stubSourcesMap[it.id] != stub) {
-                                stubsToRegister.add(stub)
-                            }
-                            val bucket = if (isAnime) "Anime" else "Manga"
-                            updatedFastMeta[it.id] = FastSourceMeta(bucket, it.lang, it.name)
-                        } catch (e: Throwable) {
-                            logcat(LogPriority.ERROR, e) { "Failed to register source ${rawSource.name}" }
+                        }.onFailure { e ->
+                            logcat(LogPriority.ERROR, e) { "Failed to prepare source ${rawSource.name}" }
+                        }.getOrNull()
+                    }
+                }
+                val allNovelSources = novelExtensions.flatMap { it.sources }
+                val resolved = resolveRegisteredSources(
+                    extensionsSources = preparedExtSources,
+                    novelSources = allNovelSources,
+                    externalAnimeSources = externalAnimeSources,
+                    initialSources = nativeMap,
+                )
+                val mutableMap = ConcurrentHashMap<Long, Source>(resolved.sources.size).apply {
+                    putAll(resolved.sources)
+                }
+                val updatedFastMeta = HashMap<Long, FastSourceMeta>(64)
+                val stubsToRegister = ArrayList<StubSource>(64)
+
+                resolved.aliasedAnimeIds.forEach { aliasedId ->
+                    mutableMap[aliasedId]?.let { aliased ->
+                        logcat(LogPriority.INFO) {
+                            "Aliased colliding anime source ${aliased.name} to $aliasedId to coexist with non-anime source"
                         }
                     }
                 }
-                novelExtensions.forEach { extension ->
-                    extension.sources.forEach {
-                        try {
-                            mutableMap[it.id] = it
-                            val stub = StubSource.from(it)
-                            if (stubSourcesMap[it.id] != stub) {
-                                stubsToRegister.add(stub)
-                            }
-                            updatedFastMeta[it.id] = FastSourceMeta("Novel", it.lang, it.name)
-                        } catch (e: Throwable) {
-                            logcat(LogPriority.ERROR, e) { "Failed to register novel source ${it.name}" }
+                resolved.aliasedNovelIds.forEach { aliasedId ->
+                    mutableMap[aliasedId]?.let { aliased ->
+                        logcat(LogPriority.INFO) {
+                            "Aliased colliding novel source ${aliased.name} to $aliasedId to coexist with existing source"
                         }
                     }
                 }
-                externalAnimeSources.forEach { extSource ->
+
+                mutableMap.values.forEach {
+                    if (it.id == LocalSource.ID || it.id == LocalAnimeSource.ID || it.id == TelegramSource.ID) {
+                        return@forEach
+                    }
                     try {
-                        val existing = mutableMap[extSource.id]
-                        if (existing == null || existing is eu.kanade.tachiyomi.animesource.AnimeSource) {
-                            mutableMap[extSource.id] = extSource
-                            val stub = StubSource.from(extSource)
-                            if (stubSourcesMap[extSource.id] != stub) {
-                                stubsToRegister.add(stub)
-                            }
-                            updatedFastMeta[extSource.id] = FastSourceMeta("Anime", extSource.lang, extSource.name)
+                        val isAnime = it is eu.kanade.tachiyomi.animesource.AnimeSource
+                        val isNovel = it is INovelSource
+                        val stub = StubSource.from(it)
+                        if (stubSourcesMap[it.id] != stub) {
+                            stubsToRegister.add(stub)
                         }
+                        val bucket = when {
+                            isAnime -> "Anime"
+                            isNovel -> "Novel"
+                            else -> "Manga"
+                        }
+                        updatedFastMeta[it.id] = FastSourceMeta(bucket, it.lang, it.name)
                     } catch (e: Throwable) {
-                        logcat(LogPriority.ERROR, e) { "Failed to register external source ${extSource.name}" }
+                        logcat(LogPriority.ERROR, e) { "Failed to register source ${it.name}" }
                     }
                 }
                 if (stubsToRegister.isNotEmpty()) {
                     registerStubSourcesBatch(stubsToRegister)
                 }
-                mutableMap to (updatedFastMeta to nextLegacyAliases)
+                mutableMap to (updatedFastMeta to resolved.legacyAliases)
             }.collectLatest { (mutableMap, metaPair) ->
                 val (updatedFastMeta, nextLegacyAliases) = metaPair
                 mutableMap.putAll(temporaryDebugSources)

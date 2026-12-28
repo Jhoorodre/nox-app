@@ -42,6 +42,7 @@
   } from './lib/types';
   import { toFriendlyError, type FriendlyError } from './lib/errors';
   import Icon from './components/Icon.svelte';
+  import GlobalSearchModal from './components/GlobalSearchModal.svelte';
   import CosmicBackground from './components/CosmicBackground.svelte';
   import AmbientOverlay from './components/AmbientOverlay.svelte';
   import ExtensionCard from './components/ExtensionCard.svelte';
@@ -373,6 +374,10 @@
   let showInstalledSourcesFilterModal = $state(false);
   let showGlobalSearchModal = $state(false);
   let srcGlobalSearchQuery = $state('');
+  let extSelectMode = $state(false);
+  let extSelectedPkgs = $state<Record<string, boolean>>({});
+  let pinnedSourcesByMedia = $state<Record<string, string[]>>({});
+  let globalSearchConcurrency = $state(3);
   let motionPaused = $state(false);
   let showYokaiOverflow = $state(false);
   let scrollEl: HTMLElement | undefined = $state();
@@ -536,16 +541,108 @@
     keepOldCopy: false,
   });
 
+  function matchesSourceIdForMedia(a: number | string, b: number | string, contentType = 'manga'): boolean {
+    const sa = String(a ?? '').trim();
+    const sb = String(b ?? '').trim();
+    if (!sa || !sb) return false;
+    if (sa === sb) return true;
+    if (contentType === 'anime') {
+      try {
+        const mask = 0x7fffffffffffffffn;
+        return (BigInt(sa) & mask) === (BigInt(sb) & mask);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   function resolveExtPkgForItem(item: LibraryItem): string {
     const mt = item.contentType || 'manga';
-    const match = installed.find((ex) => (ex.mediaType || 'manga') === mt && ex.sources.some((s) => String(s.id) === exactSourceId(item)));
+    const match = installed.find(
+      (ex) => (ex.mediaType || 'manga') === mt && ex.sources.some((s) => matchesSourceIdForMedia(s.id, exactSourceId(item), mt))
+    );
     return match?.pkgName || String(item.sourceId || 'local');
   }
 
   function resolveSourceName(sourceId: number | string, contentType = 'manga'): string {
     const sid = String(sourceId);
-    const match = installed.find((ex) => (ex.mediaType || 'manga') === contentType && ex.sources.some((s) => String(s.id) === sid));
-    return match?.sources.find((s) => String(s.id) === sid)?.name || match?.name || `Fonte ${sid}`;
+    const match = installed.find(
+      (ex) => (ex.mediaType || 'manga') === contentType && ex.sources.some((s) => matchesSourceIdForMedia(s.id, sid, contentType))
+    );
+    return match?.sources.find((s) => matchesSourceIdForMedia(s.id, sid, contentType))?.name || match?.name || `Fonte ${sid}`;
+  }
+
+  function togglePinSource(sourceId: string) {
+    const cur = pinnedSourcesByMedia[mediaTab] || [];
+    const next = cur.includes(sourceId) ? cur.filter((x) => x !== sourceId) : [...cur, sourceId];
+    pinnedSourcesByMedia = { ...pinnedSourcesByMedia, [mediaTab]: next };
+    void invoke('set_app_setting', { key: `src.pinned.${mediaTab}`, valueJson: JSON.stringify(next) }).catch(() => {});
+  }
+
+  function toggleExtSelect(pkgName: string) {
+    extSelectMode = true;
+    extSelectedPkgs = { ...extSelectedPkgs, [pkgName]: !extSelectedPkgs[pkgName] };
+  }
+
+  function clearExtSelection() {
+    extSelectMode = false;
+    extSelectedPkgs = {};
+  }
+
+  function selectAllFilteredExts() {
+    const next: Record<string, boolean> = {};
+    for (const e of updatesExtensionsFiltered) next[e.pkgName] = true;
+    for (const g of availableExtensionsGrouped) {
+      for (const e of g.items) next[e.pkgName] = true;
+    }
+    extSelectMode = true;
+    extSelectedPkgs = next;
+  }
+
+  async function installSelectedExts() {
+    const pkgs = Object.entries(extSelectedPkgs).filter(([, v]) => v).map(([k]) => k);
+    const queue = availableExtensionsGrouped.flatMap((g) => g.items).filter((e) => pkgs.includes(e.pkgName));
+    if (queue.length === 0) return;
+    clearExtSelection();
+    batchRunning = true;
+    batchCancelRequested = false;
+    batchProgress = { done: 0, total: queue.length, current: '', failed: 0 };
+    showBatchModal = true;
+    for (const ext of queue) {
+      if (batchCancelRequested) break;
+      batchProgress = { ...batchProgress, current: ext.name };
+      try {
+        await invoke<InstalledExt>('install_extension', {
+          repoUrl: ext.repoUrl || cachedCatalogs[0]?.repoUrl || '',
+          entry: ext,
+        });
+      } catch {
+        batchProgress = { ...batchProgress, failed: batchProgress.failed + 1 };
+      }
+      batchProgress = { ...batchProgress, done: batchProgress.done + 1 };
+    }
+    installed = await invoke<InstalledExt[]>('list_installed_extensions');
+    batchRunning = false;
+    showBatchModal = false;
+    notify(`Instalação selecionada concluída (${batchProgress.done - batchProgress.failed}/${batchProgress.total}).`, batchProgress.failed > 0 ? 'err' : 'ok');
+  }
+
+  async function updateSelectedExts() {
+    const pkgs = Object.entries(extSelectedPkgs).filter(([, v]) => v).map(([k]) => k);
+    if (pkgs.length === 0) return;
+    clearExtSelection();
+    busy = true;
+    try {
+      const res = await invoke<{ updated: string[]; failed: [string, string][] }>('update_selected_extensions', { pkgNames: pkgs });
+      installed = await invoke<InstalledExt[]>('list_installed_extensions');
+      extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => []);
+      notify(`Atualização selecionada: ${res.updated.length} atualizada(s), ${res.failed.length} falha(s).`, res.failed.length > 0 ? 'err' : 'ok');
+    } catch (e) {
+      notify(typeof e === 'string' ? e : 'Erro na atualização selecionada.', 'err');
+    } finally {
+      busy = false;
+    }
   }
 
   async function openDuplicatesScan() {
@@ -1731,7 +1828,11 @@
         if (Array.isArray(hd)) srcHiddenByMedia = { ...srcHiddenByMedia, [mt]: hd };
         const sm = get(`src.filter.sort.${mt}`);
         if (typeof sm === 'string' && sm) srcSortByMedia = { ...srcSortByMedia, [mt]: sm };
+        const pn = get(`src.pinned.${mt}`);
+        if (Array.isArray(pn)) pinnedSourcesByMedia = { ...pinnedSourcesByMedia, [mt]: pn.map(String) };
       }
+      const vGsc = get('browse.globalSearchConcurrency');
+      if (typeof vGsc === 'number' && vGsc >= 1 && vGsc <= 6) globalSearchConcurrency = vGsc;
       const stFmts = get('src.filter.formats.streaming');
       if (Array.isArray(stFmts)) srcStreamingFormats = stFmts;
       const vRating = get('ext.contentRating');
@@ -2866,7 +2967,7 @@
   async function updateAllExtensionsSafe() {
     busy = true;
     try {
-      const res = await invoke<{ updated: string[]; failed: [string, string][] }>('update_all_extensions');
+      const res = await invoke<{ updated: string[]; failed: [string, string][] }>('update_all_extensions', { mediaType: mediaTab });
       installed = await invoke<InstalledExt[]>('list_installed_extensions');
       extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => []);
       notify(`Atualização em lote: ${res.updated.length} atualizada(s), ${res.failed.length} falha(s).`, res.failed.length > 0 ? 'err' : 'ok');
@@ -4190,7 +4291,7 @@
     activeSourceId = h.sourceId;
     const targetMedia = (h.contentType === 'anime' || h.contentType === 'novel' ? h.contentType : 'manga') as MediaTab;
     const extObj = installed.find((e) => e.pkgName === h.sourcePkg)
-      || installed.find((e) => (e.mediaType || 'manga') === targetMedia && e.sources.some((s) => s.id === h.sourceId));
+      || installed.find((e) => (e.mediaType || 'manga') === targetMedia && e.sources.some((s) => matchesSourceIdForMedia(s.id, h.sourceId, targetMedia)));
     activeSourceName = extObj?.name || h.sourcePkg.split('.').pop() || 'Fonte';
     mediaTab = targetMedia;
     selectedWork = {
@@ -5211,6 +5312,14 @@
                   </button>
                   <button
                     class="icon-btn"
+                    title={(pinnedSourcesByMedia[mediaTab] || []).includes(src.sourceId) ? 'Desafixar fonte' : 'Fixar fonte'}
+                    style={(pinnedSourcesByMedia[mediaTab] || []).includes(src.sourceId) ? 'color:var(--accent)' : ''}
+                    onclick={() => togglePinSource(src.sourceId)}
+                  >
+                    <Icon name="bookmark" size={18} />
+                  </button>
+                  <button
+                    class="icon-btn"
                     title="Configurações da fonte e WebView"
                     onclick={() => (settingsModalTarget = { pkgName: src.pkgName, sourceId: src.sourceId, name: src.name, baseUrl: src.baseUrl })}
                   >
@@ -5241,11 +5350,34 @@
               <span class="toolbar-label">{sourceHealthBusy ? 'Verificando...' : 'Verificar saúde das fontes'}</span>
             </button>
             {#if allExtensionsForMedia.length > 0 || installed.length > 0}
+              <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => (extSelectMode ? clearExtSelection() : (extSelectMode = true))}>
+                <span>{extSelectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
+              </button>
               <button class="btn btn-primary" onclick={() => (showRepoModal = true)}>
                 <Icon name="plus" size={16} /> <span>{t.addRepo}</span>
               </button>
             {/if}
           </div>
+          {#if extSelectMode}
+            {@const selPkgs = Object.entries(extSelectedPkgs).filter(([, v]) => v).map(([k]) => k)}
+            {@const selUpd = updatesExtensionsFiltered.filter((e) => selPkgs.includes(e.pkgName)).length}
+            {@const selAvail = availableExtensionsGrouped.flatMap((g) => g.items).filter((e) => selPkgs.includes(e.pkgName)).length}
+            <div class="surface-card" data-testid="ext-multiselect-bar" style="display:flex;align-items:center;gap:8px;padding:10px 14px;flex-wrap:wrap">
+              <strong style="font-size:0.86rem;flex:1">{selPkgs.length} selecionada(s)</strong>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={selectAllFilteredExts}>Selecionar todas</button>
+              {#if selAvail > 0}
+                <button type="button" class="btn btn-primary btn-sm" disabled={busy || batchRunning} onclick={() => void installSelectedExts()}>
+                  Instalar selecionadas ({selAvail})
+                </button>
+              {/if}
+              {#if selUpd > 0}
+                <button type="button" class="btn btn-accent btn-sm" disabled={busy} onclick={() => void updateSelectedExts()}>
+                  Atualizar selecionadas ({selUpd})
+                </button>
+              {/if}
+              <button type="button" class="btn btn-ghost btn-sm" onclick={clearExtSelection}>Limpar</button>
+            </div>
+          {/if}
           {#if sourceHealthSummary}
             <div class="surface-card source-health-bar" class:ok={sourceHealthSummary.ok} class:warn={!sourceHealthSummary.ok}>
               <div style="flex:1;min-width:0">
@@ -5281,18 +5413,25 @@
               </div>
               <div class="ext-grid">
                 {#each updatesExtensionsFiltered as ext (ext.repoUrl + ext.pkgName)}
-                  <ExtensionCard
-                    {ext}
-                    isInstalled={true}
-                    installedIcon={sourceIconCache[ext.pkgName] || ''}
-                    hasUpdate={true}
-                    {busy}
-                    installLabel={t.install}
-                    updateLabel={t.update}
-                    removeLabel={t.uninstall}
-                    onInstall={updateSingleExtensionSafe}
-                    onRemove={removeSingleExtension}
-                  />
+                  <div style="display:flex;align-items:center;gap:8px">
+                    {#if extSelectMode}
+                      <input type="checkbox" aria-label={`Selecionar ${ext.name}`} checked={!!extSelectedPkgs[ext.pkgName]} onchange={() => toggleExtSelect(ext.pkgName)} />
+                    {/if}
+                    <div style="flex:1;min-width:0">
+                      <ExtensionCard
+                        {ext}
+                        isInstalled={true}
+                        installedIcon={sourceIconCache[ext.pkgName] || ''}
+                        hasUpdate={true}
+                        {busy}
+                        installLabel={t.install}
+                        updateLabel={t.update}
+                        removeLabel={t.uninstall}
+                        onInstall={updateSingleExtensionSafe}
+                        onRemove={removeSingleExtension}
+                      />
+                    </div>
+                  </div>
                 {/each}
               </div>
             {/if}
@@ -5341,16 +5480,23 @@
                 </div>
                 <div class="ext-grid">
                   {#each group.items as ext (ext.repoUrl + ext.pkgName)}
-                    <ExtensionCard
-                      {ext}
-                      isInstalled={false}
-                      {busy}
-                      installLabel={t.install}
-                      updateLabel={t.update}
-                      removeLabel={t.uninstall}
-                      onInstall={installSingleExtension}
-                      onRemove={removeSingleExtension}
-                    />
+                    <div style="display:flex;align-items:center;gap:8px">
+                      {#if extSelectMode}
+                        <input type="checkbox" aria-label={`Selecionar ${ext.name}`} checked={!!extSelectedPkgs[ext.pkgName]} onchange={() => toggleExtSelect(ext.pkgName)} />
+                      {/if}
+                      <div style="flex:1;min-width:0">
+                        <ExtensionCard
+                          {ext}
+                          isInstalled={false}
+                          {busy}
+                          installLabel={t.install}
+                          updateLabel={t.update}
+                          removeLabel={t.uninstall}
+                          onInstall={installSingleExtension}
+                          onRemove={removeSingleExtension}
+                        />
+                      </div>
+                    </div>
                   {/each}
                 </div>
               {/each}
@@ -6646,23 +6792,44 @@
     </div>
   {/if}
 
-  <!-- Modal: Global Source Search (Adendo 05 AD5-01) -->
+  <!-- Modal: Full 4-Category Global Search (Adendo 08 AD8-01..AD8-04, AD8-08) -->
   {#if showGlobalSearchModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="sources-global-search-modal">
-      <div class="modal-card" style="max-width:460px">
-        <div class="modal-head">
-          <h2>Busca global</h2>
-          <button class="icon-btn" aria-label="Fechar" onclick={() => (showGlobalSearchModal = false)}><Icon name="close" /></button>
-        </div>
-        <input class="nox-input" bind:value={srcGlobalSearchQuery} placeholder="Buscar nas fontes visíveis..." onkeydown={(e) => {
-          if (e.key === 'Enter') { srcSearch = srcGlobalSearchQuery; showGlobalSearchModal = false; }
-        }} />
-        <div style="display:flex;justify-content:flex-end;gap:8px">
-          <button type="button" class="btn btn-ghost btn-sm" onclick={() => { srcSearch = ''; srcGlobalSearchQuery = ''; showGlobalSearchModal = false; }}>Limpar</button>
-          <button type="button" class="btn btn-primary" onclick={() => { srcSearch = srcGlobalSearchQuery; showGlobalSearchModal = false; }}>Buscar</button>
-        </div>
-      </div>
-    </div>
+    <GlobalSearchModal
+      {mediaTab}
+      initialQuery={srcGlobalSearchQuery}
+      allSourcesForMedia={installedSourcesAllForMedia}
+      visibleSourcesForMedia={installedSourcesList}
+      pinnedIds={pinnedSourcesByMedia[mediaTab] || []}
+      {externalRepos}
+      concurrency={globalSearchConcurrency}
+      installedExts={installed}
+      coverDisplaySrc={(u, eager) => coverDisplaySrc(u, eager)}
+      onClose={() => (showGlobalSearchModal = false)}
+      onOpenExtensions={() => { browseTab = mediaTab === 'streaming' ? 'addons' : 'extensions'; }}
+      onOpenFilters={() => (showInstalledSourcesFilterModal = true)}
+      onOpenWork={(pkgName, sourceId, sourceName, item, mt) => {
+        showGlobalSearchModal = false;
+        activeExtPkg = pkgName;
+        activeSourceId = sourceId;
+        activeSourceName = sourceName;
+        void openWorkDetails({
+          ...item,
+          title: item.title || item.name || 'Sem título',
+          url: item.url || item.path || '',
+          thumbnailUrl: item.thumbnailUrl || item.cover || '',
+          coverUrl: item.thumbnailUrl || item.cover || '',
+          contentType: mt,
+          sourceId,
+          sourceIdStr: sourceId,
+        });
+      }}
+      onOpenStreamingItem={(addonId) => {
+        showGlobalSearchModal = false;
+        initialStreamingAddonId = addonId;
+        mediaTab = 'streaming';
+        browseTab = 'sources';
+      }}
+    />
   {/if}
 
   <!-- Modal: Language Filter -->

@@ -8,7 +8,10 @@ import eu.kanade.tachiyomi.source.Source
 class GlobalSearchViewModel(
     initialQuery: String,
     initialExtensionFilter: String?,
-) : SearchViewModel(State(searchQuery = initialQuery)) {
+) : SearchViewModel(
+    initialState = State(searchQuery = initialQuery, category = SearchCategory.MANGA),
+    category = SearchCategory.MANGA,
+) {
 
     companion object {
         val INITIAL_QUERY_KEY = CreationExtras.Key<String>()
@@ -26,17 +29,13 @@ class GlobalSearchViewModel(
 
     init {
         extensionFilter = initialExtensionFilter
+        if (!initialExtensionFilter.isNullOrBlank()) {
+            setSourceFilter(SourceFilter.All)
+        } else {
+            initializeDefaultSourceFilter()
+        }
         if (initialQuery.isNotBlank() || !initialExtensionFilter.isNullOrBlank()) {
-            if (extensionFilter != null) {
-                // we're going to use custom extension filter instead
-                setSourceFilter(SourceFilter.All)
-            }
             search()
         }
-    }
-
-    override fun getEnabledSources(): List<Source> {
-        return super.getEnabledSources()
-            .filter { state.value.sourceFilter != SourceFilter.PinnedOnly || "${it.id}" in pinnedSources }
     }
 }

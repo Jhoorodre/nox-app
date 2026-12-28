@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -55,8 +58,30 @@ class NovelExtensionManager(
 
     private var availablePluginsMap: Map<String, NovelPlugin> = emptyMap()
     private var pluginsByStoreUrl: Map<String, List<NovelPlugin>> = emptyMap()
+    private val stateMutex = Mutex()
+    private val queuePrefs by lazy {
+        app.getSharedPreferences("nox_novel_batch_queue", android.content.Context.MODE_PRIVATE)
+    }
     private val iconUrlBySourceId = java.util.concurrent.ConcurrentHashMap<Long, String>()
     private val iconUrlByPluginName = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    internal fun savePendingBatchQueue(mode: String, pluginIds: List<String>) {
+        runCatching {
+            queuePrefs.edit()
+                .putString("pending_mode", mode)
+                .putStringSet("pending_ids", pluginIds.toSet())
+                .apply()
+        }
+    }
+
+    internal fun loadPendingBatchQueue(): Pair<String, Set<String>>? = runCatching {
+        val ids = queuePrefs.getStringSet("pending_ids", emptySet()).orEmpty()
+        if (ids.isEmpty()) null else (queuePrefs.getString("pending_mode", "install").orEmpty() to ids)
+    }.getOrNull()
+
+    internal fun clearPendingBatchQueue() {
+        runCatching { queuePrefs.edit().clear().apply() }
+    }
 
     init {
         // Load the installed plugins only; the catalogue refresh is triggered when the Novels
@@ -223,38 +248,67 @@ class NovelExtensionManager(
         }
     }
 
+    suspend fun installPluginSuspend(plugin: NovelPlugin): Result<NovelPlugin> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!plugin.isLocalDev && checkLocalDevConflict(plugin) != null) {
+                throw IllegalStateException("Conflito com versão local/dev instalada para ${plugin.name}")
+            }
+            val pluginToInstall = stateMutex.withLock {
+                availablePluginsMap[availableNovelPluginKey(plugin.id, plugin.repoUrl)] ?: plugin
+            }
+            val targetFile = resolveSafePluginFile(pluginToInstall.id, "js")
+            val metaFile = resolveSafePluginFile(pluginToInstall.id, "json")
+            require(pluginToInstall.url.startsWith("http://") || pluginToInstall.url.startsWith("https://")) {
+                "URL inválida para ${pluginToInstall.name}"
+            }
+            val response = network.client.newCall(GET(pluginToInstall.url)).awaitSuccess()
+            val code = response.body.string()
+            validateNovelPluginScript(code)
+            val sha = eu.kanade.tachiyomi.util.lang.Hash.sha256(code.toByteArray(Charsets.UTF_8))
+            val stamped = pluginToInstall.copy(isLocalDev = false, contentSha256 = sha)
+            val metaJson = json.encodeToString(stamped)
+            eu.kanade.tachiyomi.util.storage.installNovelFiles(targetFile, metaFile, code, metaJson)
+            stateMutex.withLock {
+                loadInstalledExtensions()
+                reconcileInstalledWithAvailableCache()
+            }
+            stamped
+        }.onFailure { e ->
+            logcat(LogPriority.ERROR, e) { "Failed to install novel plugin ${plugin.name}" }
+        }
+    }
+
+    suspend fun updatePluginSuspend(extension: NovelExtension.Installed): Result<NovelPlugin> {
+        val targetRepoUrl = extension.updateRepoUrl ?: extension.plugin.repoUrl
+        val candidate = stateMutex.withLock {
+            availablePluginsMap[availableNovelPluginKey(extension.plugin.id, targetRepoUrl)]
+                ?: availablePluginsMap.values.firstOrNull {
+                    it.id == extension.plugin.id &&
+                        NovelCatalogParser.isNewerSemver(it.version, extension.plugin.version)
+                }
+        }
+        val pluginToUpdate = candidate ?: return Result.failure(
+            IllegalStateException("Nenhuma atualização encontrada no catálogo para ${extension.plugin.name}"),
+        )
+        return installPluginSuspend(pluginToUpdate)
+    }
+
     fun installPlugin(plugin: NovelPlugin, onComplete: (Boolean) -> Unit) {
         if (!plugin.isLocalDev && checkLocalDevConflict(plugin) != null) {
             onComplete(false)
             return
         }
-        val pluginToInstall = availablePluginsMap[availableNovelPluginKey(plugin.id, plugin.repoUrl)]
-            ?: plugin
         scope.launch {
-            try {
-                val targetFile = resolveSafePluginFile(pluginToInstall.id, "js")
-                val metaFile = resolveSafePluginFile(pluginToInstall.id, "json")
-                val response = network.client.newCall(GET(pluginToInstall.url)).awaitSuccess()
-                val code = response.body.string()
-                val sha = eu.kanade.tachiyomi.util.lang.Hash.sha256(code.toByteArray(Charsets.UTF_8))
-                val stamped = pluginToInstall.copy(isLocalDev = false, contentSha256 = sha)
-                val metaJson = json.encodeToString(stamped)
-                eu.kanade.tachiyomi.util.storage.installNovelFiles(targetFile, metaFile, code, metaJson)
-                loadInstalledExtensions()
-                reconcileInstalledWithAvailableCache()
-                onComplete(true)
-            } catch (e: Exception) {
-                logcat(LogPriority.ERROR, e) { "Failed to install novel plugin ${plugin.name}" }
-                onComplete(false)
-            }
+            val ok = installPluginSuspend(plugin).isSuccess
+            onComplete(ok)
         }
     }
 
     fun updatePlugin(extension: NovelExtension.Installed, onComplete: (Boolean) -> Unit) {
-        val targetRepoUrl = extension.updateRepoUrl ?: extension.plugin.repoUrl
-        val pluginToUpdate = availablePluginsMap[availableNovelPluginKey(extension.plugin.id, targetRepoUrl)]
-            ?: extension.plugin
-        installPlugin(pluginToUpdate, onComplete)
+        scope.launch {
+            val ok = updatePluginSuspend(extension).isSuccess
+            onComplete(ok)
+        }
     }
 
     fun uninstallPlugin(pluginId: String) {
@@ -267,9 +321,26 @@ class NovelExtensionManager(
             if (metaFile.exists()) {
                 metaFile.delete()
             }
-            loadInstalledExtensions()
-            reconcileInstalledWithAvailableCache()
+            stateMutex.withLock {
+                loadInstalledExtensions()
+                reconcileInstalledWithAvailableCache()
+            }
         }
+    }
+}
+
+internal fun validateNovelPluginScript(code: String) {
+    val trimmed = code.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+    require(trimmed.length >= 20) { "Script de extensão vazio ou truncado" }
+    require(!trimmed.startsWith("<")) { "Resposta HTML recebida em vez de JavaScript" }
+    require(
+        trimmed.contains("exports") ||
+            trimmed.contains("module") ||
+            trimmed.contains("popularNovels") ||
+            trimmed.contains("searchNovels") ||
+            trimmed.contains("class "),
+    ) {
+        "Conteúdo não parece um plugin de Light Novel válido"
     }
 }
 

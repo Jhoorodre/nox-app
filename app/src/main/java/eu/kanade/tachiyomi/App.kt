@@ -366,8 +366,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
             val crossfadeMs = if (!adaptive.allowCoverCrossfade) 0 else (120 * this@App.animatorDurationScale).toInt()
             crossfade(crossfadeMs)
-            allowRgb565(true) // Otimização: Força uso de memória reduzida (capinhas leves)
-            precision(Precision.INEXACT) // Reaproveita bitmaps próximos sem reamostragem exata em grids
+            allowRgb565(adaptive.tier == eu.kanade.domain.ui.model.HardwareTier.ENTRY)
+            precision(Precision.EXACT)
             if (networkPreferences.verboseLogging.get()) logger(DebugLogger())
 
             // Adaptive parallelism eliminates cover decode starvation without flooding weak CPUs

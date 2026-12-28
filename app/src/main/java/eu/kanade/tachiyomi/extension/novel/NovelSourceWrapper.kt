@@ -478,6 +478,9 @@ class NovelSourceWrapper(
                 if (${query.isBlank()} && $hasActiveFilters) {
                     return p.popularNovels($page, { showLatestNovels: false, filters: safeFilters });
                 }
+                if (typeof p.searchNovels !== 'function') {
+                    throw new Error('Esta extensão não suporta pesquisa');
+                }
                 return p.searchNovels('$escapedQuery', $page, { filters: safeFilters });
             })()
         """.trimIndent()
@@ -641,7 +644,7 @@ class NovelSourceWrapper(
     companion object {
         private const val JS_TIMEOUT_MS = 30_000L
         private const val MAX_ASYNC_TICKS = 500
-        private const val MAX_CONCURRENT_RUNTIMES = 2
+        private const val MAX_CONCURRENT_RUNTIMES = 4
         private const val RUNTIME_ACQUIRE_TIMEOUT_SEC = 60L
 
         /** Bounds how many QuickJS runtimes (thread + native context) may be alive at once. */

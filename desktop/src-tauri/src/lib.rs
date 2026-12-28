@@ -314,11 +314,140 @@ struct BatchUpdateResultDto {
     failed: Vec<(String, String)>,
 }
 
+fn validate_novel_js_bytes(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 40 {
+        return Err(format!("Plugin de novel inválido/vazio ({} bytes).", bytes.len()));
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    let lower_head = trimmed.chars().take(64).collect::<String>().to_ascii_lowercase();
+    if lower_head.starts_with("<!doctype") || lower_head.starts_with("<html") || lower_head.starts_with("<") {
+        return Err("Plugin de novel inválido (resposta HTML recebida em vez de JS).".into());
+    }
+    if !(trimmed.contains("exports")
+        || trimmed.contains("module")
+        || trimmed.contains("popularNovels")
+        || trimmed.contains("searchNovels")
+        || trimmed.contains("class "))
+    {
+        return Err("Conteúdo baixado não parece um plugin JS de Light Novel válido.".into());
+    }
+    Ok(())
+}
+
+async fn perform_safe_novel_js_update(
+    state: &AppState,
+    repo_url: String,
+    entry: RepoExtension,
+) -> Result<InstalledExtension, String> {
+    let existing = state.db.get_extension(&entry.pkg_name).ok();
+    let trust_origin = existing
+        .as_ref()
+        .map(|e| e.trust_origin.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| trust_origin_for(&repo_url, &entry.pkg_name));
+    let origin_hash = BridgeManager::origin_hash(&trust_origin);
+    let ext_dir = state.bridge.ext_jars_dir(&origin_hash);
+    std::fs::create_dir_all(&ext_dir).map_err(|e| format!("Erro criando dir ext: {e}"))?;
+    let safe_pkg = entry
+        .pkg_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect::<String>();
+
+    let timeout = std::env::var("NOX_HTTP_TIMEOUT_SEC")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(45);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout))
+        .user_agent("ProjectNox-Desktop/0.4.1")
+        .build()
+        .map_err(|e| format!("Erro criando cliente HTTP para atualização JS: {e}"))?;
+    let resp = client
+        .get(&entry.apk_url)
+        .send()
+        .await
+        .map_err(|e| format!("Falha ao baixar atualização JS: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Falha ao baixar atualização JS: HTTP {}", resp.status().as_u16()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Erro lendo corpo do plugin JS: {e}"))?;
+    validate_novel_js_bytes(&bytes)?;
+
+    use sha2::{Digest, Sha256};
+    let js_sha = hex::encode(Sha256::digest(&bytes));
+    let final_js = existing
+        .as_ref()
+        .map(|e| PathBuf::from(&e.jar_path))
+        .filter(|p| p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("js")).unwrap_or(false))
+        .unwrap_or_else(|| ext_dir.join(format!("{safe_pkg}.js")));
+    if let Some(parent) = final_js.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Erro criando pasta do plugin: {e}"))?;
+    }
+    let staging_js = final_js.with_file_name(format!("{safe_pkg}.staging.js"));
+    let backup_js = final_js.with_file_name(format!("{safe_pkg}.bak.js"));
+    std::fs::write(&staging_js, &bytes).map_err(|e| format!("Erro gravando staging JS: {e}"))?;
+
+    let had_backup = if final_js.is_file() {
+        let _ = std::fs::remove_file(&backup_js);
+        std::fs::rename(&final_js, &backup_js).is_ok()
+    } else {
+        false
+    };
+    if let Err(e) = std::fs::rename(&staging_js, &final_js) {
+        if had_backup {
+            let _ = std::fs::rename(&backup_js, &final_js);
+        }
+        let _ = std::fs::remove_file(&staging_js);
+        return Err(format!("Swap atômico JS falhou (versão anterior mantida): {e}"));
+    }
+    let _ = std::fs::remove_file(&backup_js);
+    state.bridge.unload_worker("__novel_rhino__").await;
+
+    let sources = if !entry.sources.is_empty() {
+        entry.sources
+    } else {
+        existing.as_ref().map(|e| e.sources.clone()).unwrap_or_default()
+    };
+    let persisted_icon_path = existing.as_ref().map(|e| e.icon_path.clone()).unwrap_or_default();
+    let installed = InstalledExtension {
+        pkg_name: entry.pkg_name,
+        name: entry.name,
+        version_name: entry.version_name,
+        version_code: entry.version_code.max(1),
+        apk_sha256: js_sha,
+        trust_origin,
+        jar_path: final_js.to_string_lossy().to_string(),
+        ext_class: "novel-js".to_string(),
+        repo_url: if entry.apk_url.is_empty() { repo_url } else { entry.apk_url },
+        icon_url: if entry.icon_url.is_empty() { existing.as_ref().map(|e| e.icon_url.clone()).unwrap_or_default() } else { entry.icon_url },
+        icon_path: persisted_icon_path,
+        media_type: "novel".to_string(),
+        is_nsfw: entry.is_nsfw,
+        bridge_sha256: state.bridge.bridge_sha256.clone(),
+        converter_version: 2,
+        signature_sha256: String::new(),
+        is_debuggable: false,
+        install_origin: existing.as_ref().map(|e| e.install_origin.clone()).unwrap_or_else(|| "repo".into()),
+        sources,
+        installed_at: chrono::Utc::now().to_rfc3339(),
+    };
+    state.db.upsert_extension(&installed)?;
+    Ok(installed)
+}
+
 async fn perform_safe_extension_update(
     state: &AppState,
     repo_url: String,
     entry: RepoExtension,
 ) -> Result<InstalledExtension, String> {
+    if is_novel_js_extension(&entry) {
+        return perform_safe_novel_js_update(state, repo_url, entry).await;
+    }
     if !state.bridge.sandbox.available {
         return Err(format!(
             "Execução de extensões bloqueada (fail-closed): {}",
@@ -629,11 +758,40 @@ async fn update_extension(
 #[tauri::command]
 async fn update_all_extensions(
     state: State<'_, AppState>,
+    media_type: Option<String>,
 ) -> Result<BatchUpdateResultDto, String> {
+    let pending = check_extension_updates(state.clone(), false).await?;
+    let filter_mt = media_type.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "all");
+    let mut updated = Vec::new();
+    let mut failed = Vec::new();
+    for upd in pending {
+        if let Some(ref want) = filter_mt {
+            let ext_mt = infer_extension_media_type(&upd.pkg_name, &upd.repo_url, "", &upd.entry.media_type);
+            if &ext_mt != want {
+                continue;
+            }
+        }
+        match perform_safe_extension_update(&state, upd.repo_url, upd.entry).await {
+            Ok(ext) => updated.push(ext.pkg_name),
+            Err(err) => failed.push((upd.pkg_name, err)),
+        }
+    }
+    Ok(BatchUpdateResultDto { updated, failed })
+}
+
+#[tauri::command]
+async fn update_selected_extensions(
+    state: State<'_, AppState>,
+    pkg_names: Vec<String>,
+) -> Result<BatchUpdateResultDto, String> {
+    let wanted: std::collections::HashSet<String> = pkg_names.into_iter().collect();
     let pending = check_extension_updates(state.clone(), false).await?;
     let mut updated = Vec::new();
     let mut failed = Vec::new();
     for upd in pending {
+        if !wanted.contains(&upd.pkg_name) {
+            continue;
+        }
         match perform_safe_extension_update(&state, upd.repo_url, upd.entry).await {
             Ok(ext) => updated.push(ext.pkg_name),
             Err(err) => failed.push((upd.pkg_name, err)),
@@ -7281,6 +7439,7 @@ pub fn run() {
             check_extension_updates,
             update_extension,
             update_all_extensions,
+            update_selected_extensions,
             list_tracker_accounts,
             save_tracker_account,
             disconnect_tracker_account,
@@ -7733,6 +7892,9 @@ mod download_tests {
             sources: vec![],
         };
         assert!(is_novel_js_extension(&mk("lnreader.centralnovel", "https://example.com/a.js", "novel")));
+        assert!(validate_novel_js_bytes(b"module.exports = { id: 'x', popularNovels: async function(){ return []; } };").is_ok());
+        assert!(validate_novel_js_bytes(b"<!doctype html><html><body>blocked</body></html>").is_err());
+        assert!(validate_novel_js_bytes(b"too short").is_err());
         assert!(is_novel_js_extension(&mk("custom.novel", "https://example.com/plugin.JS", "manga")));
         assert!(is_novel_js_extension(&mk("lnreader.illusia", "https://example.com/bundle", "manga")));
         assert!(!is_novel_js_extension(&mk("eu.kanade.tachiyomi.extension.pt.mangadex", "https://example.com/m.apk", "manga")));

@@ -105,7 +105,11 @@ class ExtensionManager(
         installedExtensionMapFlow
             .let { flow ->
                 scope.launch {
-                    flow.collect { missingSourceIconIds.clear() }
+                    flow.collect {
+                        missingSourceIconIds.clear()
+                        sourceIdToPkgCache.clear()
+                        sourceIconBitmapCache.evictAll()
+                    }
                 }
             }
         scope.launch {
@@ -120,34 +124,37 @@ class ExtensionManager(
 
     private var subLanguagesEnabledOnFirstRun = preferences.enabledLanguages.isSet()
 
+    internal fun findExtensionPackageForSource(
+        extensions: List<Extension.Installed>,
+        sourceId: Long,
+    ): String? {
+        val expectsAnime = sourceId < 0L
+        val rawId = if (expectsAnime) sourceId and Long.MAX_VALUE else sourceId
+        val altAnimeId = if (sourceId > 0L) sourceId or Long.MIN_VALUE else sourceId
+        val preferred = extensions.find { extension ->
+            extension.isAnime == expectsAnime && extension.sources.any {
+                try {
+                    it.id == sourceId || it.id == rawId || (altAnimeId != sourceId && it.id == altAnimeId)
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+        if (preferred != null) return preferred.pkgName
+        return extensions.find { extension ->
+            extension.sources.any {
+                try {
+                    it.id == sourceId || (altAnimeId != sourceId && it.id == altAnimeId)
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }?.pkgName
+    }
+
     fun getExtensionPackage(sourceId: Long): String? {
         sourceIdToPkgCache[sourceId]?.let { return it }
-        val all = installedExtensionsFlow.value
-        val exactMatch = all.find { extension ->
-            extension.sources.any {
-                try {
-                    it.id == sourceId
-                } catch (_: Throwable) {
-                    false
-                }
-            }
-        }
-        if (exactMatch != null) {
-            sourceIdToPkgCache[sourceId] = exactMatch.pkgName
-            return exactMatch.pkgName
-        }
-        val altAnimeId = if (sourceId > 0L) sourceId or Long.MIN_VALUE else sourceId
-        if (altAnimeId == sourceId) return null
-        return all.find { extension ->
-            extension.sources.any {
-                try {
-                    it.id == altAnimeId
-                } catch (_: Throwable) {
-                    false
-                }
-            }
-        }
-            ?.pkgName
+        return findExtensionPackageForSource(installedExtensionsFlow.value, sourceId)
             ?.also { sourceIdToPkgCache[sourceId] = it }
     }
 
@@ -169,29 +176,8 @@ class ExtensionManager(
     }
 
     fun getExtensionPackageAsFlow(sourceId: Long): Flow<String?> {
-        val altAnimeId = if (sourceId > 0L) sourceId or Long.MIN_VALUE else sourceId
         return installedExtensionsFlow.map { extensions ->
-            extensions.find { extension ->
-                extension.sources.any {
-                    try {
-                        it.id == sourceId
-                    } catch (_: Throwable) {
-                        false
-                    }
-                }
-            }?.pkgName ?: if (altAnimeId != sourceId) {
-                extensions.find { extension ->
-                    extension.sources.any {
-                        try {
-                            it.id == altAnimeId
-                        } catch (_: Throwable) {
-                            false
-                        }
-                    }
-                }?.pkgName
-            } else {
-                null
-            }
+            findExtensionPackageForSource(extensions, sourceId)
         }
     }
 

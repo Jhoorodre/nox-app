@@ -171,20 +171,59 @@ class NovelsViewModel(
     private var batchInstallJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var failedBatchTargets: List<NovelExtension.Available> = emptyList()
+    @Volatile
+    private var failedBatchUpdateTargets: List<NovelExtension.Installed> = emptyList()
+    @Volatile
+    private var lastBatchMode: String = "install"
+
+    private val _selectionMode = MutableStateFlow(false)
+    val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
+
+    private val _selectedPluginIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedPluginIds: StateFlow<Set<String>> = _selectedPluginIds.asStateFlow()
+
+    fun toggleSelectionMode() {
+        val next = !_selectionMode.value
+        _selectionMode.value = next
+        if (!next) _selectedPluginIds.value = emptySet()
+    }
+
+    fun togglePluginSelection(pluginId: String) {
+        if (!_selectionMode.value) _selectionMode.value = true
+        _selectedPluginIds.update { cur -> if (pluginId in cur) cur - pluginId else cur + pluginId }
+    }
+
+    fun selectAllFiltered() {
+        val s = state.value
+        val allIds = buildSet {
+            s.updates.forEach { add(it.plugin.id) }
+            s.available.forEach { add(it.plugin.id) }
+        }
+        _selectionMode.value = true
+        _selectedPluginIds.value = allIds
+    }
+
+    fun clearSelection() {
+        _selectedPluginIds.value = emptySet()
+        _selectionMode.value = false
+    }
 
     fun availableLanguageGroups(context: android.content.Context): List<eu.kanade.presentation.browse.components.BatchInstallLanguageGroup> =
         eu.kanade.presentation.browse.components.buildBatchLanguageGroups(
             available = state.value.available,
             idSelector = { it.plugin.id },
-            langSelector = { it.plugin.lang },
+            langSelector = { LocaleHelper.mapNovelLangToCode(it.plugin.lang).ifBlank { "all" } },
             displayNameProvider = { lang ->
-                eu.kanade.tachiyomi.util.system.LocaleHelper.getSourceDisplayName(lang, context)
+                LocaleHelper.getSourceDisplayName(lang, context)
             },
         )
 
     fun installExtensionsByLanguages(languages: Set<String>, concurrencyLimit: Int) {
         if (languages.isEmpty()) return
-        val targets = state.value.available.filter { it.plugin.lang.ifBlank { "all" } in languages }
+        val normalized = languages.map { LocaleHelper.mapNovelLangToCode(it).ifBlank { "all" } }.toSet()
+        val targets = state.value.available.filter {
+            LocaleHelper.mapNovelLangToCode(it.plugin.lang).ifBlank { "all" } in normalized
+        }
         runBatchInstall(targets, concurrencyLimit)
     }
 
@@ -192,10 +231,34 @@ class NovelsViewModel(
         runBatchInstall(state.value.available, concurrencyLimit)
     }
 
+    fun installSelectedExtensions(concurrencyLimit: Int) {
+        val ids = _selectedPluginIds.value
+        val targets = state.value.available.filter { it.plugin.id in ids }
+        clearSelection()
+        runBatchInstall(targets, concurrencyLimit)
+    }
+
+    fun updateAllExtensions(concurrencyLimit: Int = 3) {
+        runBatchUpdate(state.value.updates, concurrencyLimit)
+    }
+
+    fun updateSelectedExtensions(concurrencyLimit: Int = 3) {
+        val ids = _selectedPluginIds.value
+        val targets = state.value.updates.filter { it.plugin.id in ids }
+        clearSelection()
+        runBatchUpdate(targets, concurrencyLimit)
+    }
+
     fun retryFailedBatchInstall(concurrencyLimit: Int) {
-        val retryTargets = failedBatchTargets
-        if (retryTargets.isEmpty()) return
-        runBatchInstall(retryTargets, concurrencyLimit)
+        if (lastBatchMode == "update") {
+            val retryTargets = failedBatchUpdateTargets
+            if (retryTargets.isEmpty()) return
+            runBatchUpdate(retryTargets, concurrencyLimit)
+        } else {
+            val retryTargets = failedBatchTargets
+            if (retryTargets.isEmpty()) return
+            runBatchInstall(retryTargets, concurrencyLimit)
+        }
     }
 
     private fun runBatchInstall(targets: List<NovelExtension.Available>, concurrencyLimit: Int) {
@@ -203,13 +266,16 @@ class NovelsViewModel(
         val uniqueTargets = targets.distinctBy { it.plugin.id }
             .filter { manager.checkLocalDevConflict(it.plugin) == null }
         if (uniqueTargets.isEmpty()) return
+        lastBatchMode = "install"
         val total = uniqueTargets.size
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
         val failed = java.util.concurrent.atomic.AtomicInteger(0)
         val failedList = java.util.concurrent.ConcurrentLinkedQueue<NovelExtension.Available>()
         failedBatchTargets = emptyList()
+        failedBatchUpdateTargets = emptyList()
+        manager.savePendingBatchQueue("install", uniqueTargets.map { it.plugin.id })
         _batchSummary.value = null
-        _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "")
+        _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "", modeLabel = "Instalação")
         batchInstallJob = viewModelScope.launch(Dispatchers.IO) {
             val semaphore = kotlinx.coroutines.sync.Semaphore(concurrencyLimit.coerceIn(1, 3))
             try {
@@ -219,11 +285,7 @@ class NovelsViewModel(
                             semaphore.acquire()
                             try {
                                 _batchProgress.update { p -> p?.copy(currentName = ext.plugin.name) }
-                                val ok = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
-                                    manager.installPlugin(ext.plugin) { success ->
-                                        if (cont.isActive) cont.resume(success) {}
-                                    }
-                                }
+                                val ok = manager.installPluginSuspend(ext.plugin).isSuccess
                                 if (ok) {
                                     completed.incrementAndGet()
                                 } else {
@@ -241,6 +303,7 @@ class NovelsViewModel(
                                     completed = completed.get(),
                                     failed = failed.get(),
                                     currentName = ext.plugin.name,
+                                    modeLabel = "Instalação",
                                 )
                                 semaphore.release()
                             }
@@ -248,10 +311,76 @@ class NovelsViewModel(
                     }.forEach { it.await() }
                 }
                 failedBatchTargets = failedList.toList()
+                manager.clearPendingBatchQueue()
                 _batchSummary.value = eu.kanade.presentation.browse.components.BatchInstallSummary(
                     installed = completed.get(),
                     failed = failed.get(),
                     canRetry = failedBatchTargets.isNotEmpty(),
+                    modeLabel = "Instalação",
+                    failedNames = failedBatchTargets.map { it.plugin.name },
+                )
+            } finally {
+                _batchProgress.value = null
+            }
+        }
+    }
+
+    private fun runBatchUpdate(targets: List<NovelExtension.Installed>, concurrencyLimit: Int) {
+        if (batchInstallJob?.isActive == true) return
+        val uniqueTargets = targets.distinctBy { it.plugin.id }.filter { it.hasUpdate }
+        if (uniqueTargets.isEmpty()) return
+        lastBatchMode = "update"
+        val total = uniqueTargets.size
+        val completed = java.util.concurrent.atomic.AtomicInteger(0)
+        val failed = java.util.concurrent.atomic.AtomicInteger(0)
+        val failedList = java.util.concurrent.ConcurrentLinkedQueue<NovelExtension.Installed>()
+        failedBatchTargets = emptyList()
+        failedBatchUpdateTargets = emptyList()
+        manager.savePendingBatchQueue("update", uniqueTargets.map { it.plugin.id })
+        _batchSummary.value = null
+        _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "", modeLabel = "Atualização")
+        batchInstallJob = viewModelScope.launch(Dispatchers.IO) {
+            val semaphore = kotlinx.coroutines.sync.Semaphore(concurrencyLimit.coerceIn(1, 3))
+            try {
+                kotlinx.coroutines.coroutineScope {
+                    uniqueTargets.map { ext ->
+                        async {
+                            semaphore.acquire()
+                            try {
+                                _batchProgress.update { p -> p?.copy(currentName = ext.plugin.name) }
+                                val ok = manager.updatePluginSuspend(ext).isSuccess
+                                if (ok) {
+                                    completed.incrementAndGet()
+                                } else {
+                                    failed.incrementAndGet()
+                                    failedList.add(ext)
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                failed.incrementAndGet()
+                                failedList.add(ext)
+                            } finally {
+                                _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(
+                                    total = total,
+                                    completed = completed.get(),
+                                    failed = failed.get(),
+                                    currentName = ext.plugin.name,
+                                    modeLabel = "Atualização",
+                                )
+                                semaphore.release()
+                            }
+                        }
+                    }.forEach { it.await() }
+                }
+                failedBatchUpdateTargets = failedList.toList()
+                manager.clearPendingBatchQueue()
+                _batchSummary.value = eu.kanade.presentation.browse.components.BatchInstallSummary(
+                    installed = completed.get(),
+                    failed = failed.get(),
+                    canRetry = failedBatchUpdateTargets.isNotEmpty(),
+                    modeLabel = "Atualização",
+                    failedNames = failedBatchUpdateTargets.map { it.plugin.name },
                 )
             } finally {
                 _batchProgress.value = null
@@ -262,6 +391,7 @@ class NovelsViewModel(
     fun cancelBatchInstall() {
         batchInstallJob?.cancel()
         batchInstallJob = null
+        manager.clearPendingBatchQueue()
         _batchProgress.value = null
     }
 

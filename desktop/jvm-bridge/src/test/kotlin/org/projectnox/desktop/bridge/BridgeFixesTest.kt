@@ -824,4 +824,58 @@ class BridgeFixesTest {
             if (prev == null) System.clearProperty("nox.wv.rpc.url") else System.setProperty("nox.wv.rpc.url", prev)
         }
     }
+
+    @Test
+    fun homonymousMangaAndAnimeCoexistAndNegativeAliasResolves() {
+        val sharedId = 3_298_973_071_492_789_784L
+        val aliasedAnimeId = sharedId or Long.MIN_VALUE
+        val mangaSrc = object : HttpSource() {
+            override val id = sharedId
+            override val name = "Tomato"
+            override val lang = "pt-BR"
+            override val baseUrl = "https://manga.example.test"
+            override val supportsLatest = true
+            override fun popularMangaRequest(page: Int) = throw NotImplementedError()
+            override fun popularMangaParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun latestUpdatesRequest(page: Int) = throw NotImplementedError()
+            override fun latestUpdatesParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun searchMangaRequest(page: Int, query: String, filters: eu.kanade.tachiyomi.source.model.FilterList) = throw NotImplementedError()
+            override fun searchMangaParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun mangaDetailsParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun chapterListParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun pageListParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun imageUrlParse(response: okhttp3.Response) = throw NotImplementedError()
+        }
+        val animeSrc = object : AnimeHttpSource() {
+            override val id = sharedId
+            override val name = "Tomato"
+            override val lang = "pt-BR"
+            override val baseUrl = "https://anime.example.test"
+            override val supportsLatest = true
+            override fun popularAnimeRequest(page: Int) = throw NotImplementedError()
+            override fun popularAnimeParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun searchAnimeRequest(page: Int, query: String, filters: eu.kanade.tachiyomi.animesource.model.AnimeFilterList) = throw NotImplementedError()
+            override fun searchAnimeParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun latestUpdatesRequest(page: Int) = throw NotImplementedError()
+            override fun latestUpdatesParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun animeDetailsParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun episodeListParse(response: okhttp3.Response) = throw NotImplementedError()
+            override fun videoListParse(response: okhttp3.Response) = throw NotImplementedError()
+        }
+        try {
+            loadedSources[sharedId] = mangaSrc
+            loadedAnimeSources[sharedId] = animeSrc
+            assertEquals(mangaSrc, loadedSources[sharedId])
+            assertEquals(animeSrc, lookupAnimeSource(sharedId))
+            assertEquals(animeSrc, lookupAnimeSource(aliasedAnimeId))
+            loadedAnimeSources.remove(sharedId)
+            loadedAnimeSources[aliasedAnimeId] = animeSrc
+            assertEquals(animeSrc, lookupAnimeSource(sharedId))
+            assertEquals(animeSrc, lookupAnimeSource(aliasedAnimeId))
+        } finally {
+            loadedSources.remove(sharedId)
+            loadedAnimeSources.remove(sharedId)
+            loadedAnimeSources.remove(aliasedAnimeId)
+        }
+    }
 }

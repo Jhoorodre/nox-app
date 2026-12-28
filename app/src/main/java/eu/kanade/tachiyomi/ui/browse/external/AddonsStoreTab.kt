@@ -44,6 +44,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.currentOrThrow
 import coil3.compose.AsyncImage
 import eu.kanade.domain.source.interactor.SourceLanguageMatcher
 import eu.kanade.domain.source.model.SourceFilterCategory
@@ -289,6 +291,7 @@ private fun formatItemCount(count: Int): String = if (count == 1) "1 item" else 
 
 @Composable
 fun addonsStoreTab(): TabContent {
+    val navigator = LocalNavigator.currentOrThrow
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val revision by ExternalAddonsStore.revision.collectAsState()
@@ -572,9 +575,111 @@ fun addonsStoreTab(): TabContent {
                 }
 
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Instalados", "Repositórios").forEach { t ->
-                            FilterChip(selected = subTab == t, onClick = { subTab = t }, label = { Text(t) })
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            listOf("Instalados", "Repositórios").forEach { t ->
+                                FilterChip(selected = subTab == t, onClick = { subTab = t }, label = { Text(t) })
+                            }
+                        }
+                        if (addons.isNotEmpty() || installedPlugins.isNotEmpty()) {
+                            OutlinedButton(
+                                enabled = !busy,
+                                onClick = {
+                                    busy = true
+                                    message = "Atualizando addons e plugins..."
+                                    scope.launch {
+                                        val summary = withContext(Dispatchers.IO) {
+                                            var updated = 0
+                                            var unchanged = 0
+                                            var failed = 0
+                                            val curAddons = ExternalAddonsStore.list(context)
+                                            val curPlugins = ExternalAddonsStore.listPlugins(context)
+                                            val stremioCli = StremioAddonClient()
+                                            for (ad in curAddons.filter { it.format == "Stremio" }) {
+                                                runCatching {
+                                                    val m = stremioCli.fetchManifest(ad.url)
+                                                    val refreshed = ad.copy(
+                                                        name = m.name.ifBlank { ad.name },
+                                                        itemCount = m.catalogs.size.coerceAtLeast(ad.itemCount),
+                                                    )
+                                                    ExternalAddonsStore.add(context, ad.url, "stremio").getOrThrow()
+                                                    if (refreshed.name != ad.name || refreshed.itemCount != ad.itemCount) updated++ else unchanged++
+                                                }.onFailure { failed++ }
+                                            }
+                                            val cs3Manifests = mutableMapOf<String, List<CloudStreamPluginEntry>>()
+                                            val nuvioManifests = mutableMapOf<String, List<NuvioPluginEntry>>()
+                                            for (repo in curAddons.filter { it.format != "Stremio" }) {
+                                                runCatching {
+                                                    if (repo.format == "CloudStream") {
+                                                        cs3Manifests[repo.id] = CloudStreamRepoParser().fetchRepository(repo.url).plugins
+                                                    } else {
+                                                        nuvioManifests[repo.id] = NuvioRepoParser().fetchRepository(repo.url).plugins
+                                                    }
+                                                }
+                                            }
+                                            for (pl in curPlugins) {
+                                                runCatching {
+                                                    if (pl.format == "CloudStream") {
+                                                        val entry = cs3Manifests[pl.repoId]?.firstOrNull {
+                                                            "cs3:${pl.repoId}:${it.internalName}" == pl.id || it.name == pl.name
+                                                        }
+                                                        val ver = entry?.let { "v${it.version}" } ?: pl.version
+                                                        val url = entry?.url ?: pl.pluginUrl
+                                                        if (entry != null && ver != pl.version) {
+                                                            val tmpFile = CloudStreamRuntimeShim.downloadCs3Archive(context, url, httpClient = httpClient)
+                                                            val loaded = CloudStreamRuntimeShim.inspectAndGate(tmpFile, allowNativeLibs = false, context = context)
+                                                            require(loaded.status != eu.kanade.tachiyomi.extension.external.CloudStreamLoadResult.CompatibilityStatus.BLOCKED_NATIVE_LIBS) { loaded.message }
+                                                            ExternalAddonsStore.installPlugin(
+                                                                context,
+                                                                pl.copy(pluginUrl = url, version = ver, localPath = tmpFile.absolutePath, providerNames = loaded.registeredProviders),
+                                                            )
+                                                            updated++
+                                                        } else {
+                                                            unchanged++
+                                                        }
+                                                    } else {
+                                                        val entry = nuvioManifests[pl.repoId]?.firstOrNull {
+                                                            "nuvio:${pl.repoId}:${it.id}" == pl.id || it.name == pl.name
+                                                        }
+                                                        val ver = entry?.version ?: pl.version
+                                                        val url = entry?.scriptUrl ?: pl.pluginUrl
+                                                        if (entry != null && ver != pl.version) {
+                                                            val safeUrl = ExternalUrlGuard.normalizeAndValidate(url)
+                                                            val src = httpClient.newCall(Request.Builder().url(safeUrl).get().build()).execute().use { resp ->
+                                                                require(resp.isSuccessful) { "HTTP ${resp.code}" }
+                                                                resp.body.string()
+                                                            }
+                                                            NuvioPluginSafety.validateScriptSource(src)
+                                                            val target = File(pl.localPath)
+                                                            target.parentFile?.mkdirs()
+                                                            val tmp = File(target.parentFile, "${target.name}.tmp")
+                                                            tmp.writeText(src, Charsets.UTF_8)
+                                                            if (!tmp.renameTo(target)) {
+                                                                target.writeText(src, Charsets.UTF_8)
+                                                                tmp.delete()
+                                                            }
+                                                            ExternalAddonsStore.installPlugin(
+                                                                context,
+                                                                pl.copy(pluginUrl = safeUrl, version = ver),
+                                                            )
+                                                            updated++
+                                                        } else {
+                                                            unchanged++
+                                                        }
+                                                    }
+                                                }.onFailure { failed++ }
+                                            }
+                                            Triple(updated, unchanged, failed)
+                                        }
+                                        busy = false
+                                        message = "Atualização: ${summary.first} atualizado(s), ${summary.second} já atualizado(s), ${summary.third} falha(s)."
+                                    }
+                                },
+                            ) { Text("Atualizar tudo", maxLines = 1, softWrap = false) }
                         }
                     }
                 }
@@ -715,6 +820,7 @@ fun addonsStoreTab(): TabContent {
 
 @Composable
 fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
+    val navigator = LocalNavigator.currentOrThrow
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val revision by ExternalAddonsStore.revision.collectAsState()
@@ -732,8 +838,6 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
         initial = sourcePrefs.sourceSortMode(SourceFilterCategory.STREAMING).get(),
     )
     var showStreamingFilterDialog by remember { mutableStateOf(false) }
-    var showStreamingGlobalSearch by remember { mutableStateOf(false) }
-    var streamingGlobalQuery by remember { mutableStateOf("") }
     val stremioClient = remember { StremioAddonClient() }
     val allStremioAddons = remember(revision) {
         ExternalAddonsStore.list(context).filter { it.enabled && it.format == "Stremio" }
@@ -794,7 +898,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
             AppBar.Action(
                 title = stringResource(MR.strings.action_global_search),
                 icon = Icons.Outlined.TravelExplore,
-                onClick = { showStreamingGlobalSearch = true },
+                onClick = { navigator.push(GlobalStreamingSearchScreen(onOpenAddonsStore = onOpenAddonsStore)) },
             ),
             AppBar.Action(
                 title = stringResource(MR.strings.action_filter),
@@ -803,58 +907,6 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
             ),
         ),
         content = { contentPadding, _ ->
-            if (showStreamingGlobalSearch) {
-                AlertDialog(
-                    onDismissRequest = { showStreamingGlobalSearch = false },
-                    title = { Text("Busca global em Streaming") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = streamingGlobalQuery,
-                                onValueChange = { streamingGlobalQuery = it },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Título, filme ou série") },
-                            )
-                            Text(
-                                "${activeStremioAddons.size + activePlugins.size} fonte(s) visível(is) serão pesquisadas.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = {
-                                showStreamingGlobalSearch = false
-                                search = streamingGlobalQuery
-                                val firstAddon = activeStremioAddons.firstOrNull()
-                                if (firstAddon != null && streamingGlobalQuery.isNotBlank()) {
-                                    selectedSourceKey = firstAddon.id
-                                    selectedPlugin = null
-                                    loading = true; statusMsg = null
-                                    scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                val m = stremioClient.fetchManifest(firstAddon.url)
-                                                val cat = m.catalogs.firstOrNull()
-                                                val list = if (cat != null) stremioClient.fetchCatalog(m, cat.type, cat.id, search = streamingGlobalQuery.trim()) else emptyList()
-                                                m to list
-                                            }
-                                        }
-                                        loading = false
-                                        res.onSuccess { (m, list) -> selectedManifest = m; stremioItems = list }
-                                            .onFailure { statusMsg = it.message ?: "Erro na busca global." }
-                                    }
-                                }
-                            },
-                        ) { Text("Buscar") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showStreamingGlobalSearch = false }) { Text("Fechar") }
-                    },
-                )
-            }
             if (showStreamingFilterDialog) {
                 AlertDialog(
                     onDismissRequest = { showStreamingFilterDialog = false },
@@ -1416,7 +1468,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
     )
 }
 
-private fun parseNuvioCatalog(raw: String): List<Cs3CatalogItem> {
+internal fun parseNuvioCatalog(raw: String): List<Cs3CatalogItem> {
     val el = runCatching { Json.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
     val arr: JsonArray = when (el) {
         is JsonArray -> el
@@ -1439,7 +1491,7 @@ private fun parseNuvioCatalog(raw: String): List<Cs3CatalogItem> {
     }
 }
 
-private fun parseNuvioStreams(raw: String): List<Cs3StreamLink> {
+internal fun parseNuvioStreams(raw: String): List<Cs3StreamLink> {
     val el = runCatching { Json.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
     val arr: JsonArray = when (el) {
         is JsonArray -> el
