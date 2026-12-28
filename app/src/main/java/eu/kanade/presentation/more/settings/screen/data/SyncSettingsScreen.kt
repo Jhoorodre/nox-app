@@ -64,6 +64,7 @@ import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.components.noxFilterChipColors
 import tachiyomi.presentation.core.components.noxSwitchColors
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -104,7 +105,7 @@ class SyncSettingsScreen : Screen() {
         var status by remember { mutableStateOf<String?>(null) }
         var syncing by remember { mutableStateOf(false) }
 
-        val lastSync = preferences.lastSyncTimestamp().get()
+        val lastSync by preferences.lastSyncTimestamp().collectAsState()
         val lastSyncText = if (lastSync == 0L) {
             stringResource(MR.strings.pref_sync_never)
         } else {

@@ -51,6 +51,7 @@ struct WindowMeta {
     profile_dir: PathBuf,
     js_iface_keys: HashSet<String>,
     referer_fallback: Option<String>,
+    init_scripts_key: Vec<String>,
 }
 
 struct PendingMap {
@@ -901,6 +902,7 @@ impl WebViewRpcServer {
         target: Url,
         user_agent: Option<String>,
         js_interfaces: Option<Value>,
+        init_scripts: Vec<String>,
         cookies: Vec<Cookie<'static>>,
         referer_fallback: Option<String>,
         load_waiter: Option<(bool, oneshot::Sender<String>)>,
@@ -910,7 +912,7 @@ impl WebViewRpcServer {
         let eff_ua = user_agent.filter(|s| !s.trim().is_empty());
         let req_iface_keys = js_iface_key_set(js_interfaces.as_ref());
 
-        // Destroy and rebuild cleanly if UA, profile dir, JS interface init set, or referer fallback changed.
+        // Destroy and rebuild cleanly if UA, profile dir, JS interface init set, referer fallback, or initScripts changed.
         let needs_recreate = self
             .pending
             .lock()
@@ -921,6 +923,7 @@ impl WebViewRpcServer {
                         || meta.profile_dir != profile_dir
                         || meta.referer_fallback != referer_fallback
                         || !req_iface_keys.is_subset(&meta.js_iface_keys)
+                        || meta.init_scripts_key != init_scripts
                 })
             })
             .unwrap_or(false);
@@ -989,6 +992,13 @@ impl WebViewRpcServer {
                     "\ntry{{if(window.__noxRegisterJsInterfaces)window.__noxRegisterJsInterfaces({spec_json});}}catch(_){{}}"
                 ));
             }
+            for sc in &init_scripts {
+                if !sc.trim().is_empty() {
+                    init_js.push_str("\ntry {\n");
+                    init_js.push_str(sc);
+                    init_js.push_str("\n} catch (_e) {}\n");
+                }
+            }
 
             let need_pre_cookies = !cookies.is_empty();
             let initial_url = if need_pre_cookies {
@@ -1053,6 +1063,7 @@ impl WebViewRpcServer {
                                 profile_dir: meta_profile_dir,
                                 js_iface_keys: req_iface_keys,
                                 referer_fallback: meta_referer,
+                                init_scripts_key: init_scripts,
                             },
                         );
                     }
@@ -1112,6 +1123,7 @@ impl WebViewRpcServer {
                         profile_dir: meta_profile_dir,
                         js_iface_keys: req_iface_keys,
                         referer_fallback: meta_referer.clone(),
+                        init_scripts_key: init_scripts,
                     },
                 );
             }
@@ -1221,6 +1233,16 @@ impl WebViewRpcServer {
                     hdrs.applied_headers.push("Cookie".to_string());
                 }
                 let js_ifaces = req.get("jsInterfaces").cloned().filter(|v| v.is_object());
+                let init_scripts: Vec<String> = req
+                    .get("initScripts")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .filter(|s| !s.trim().is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
 
                 let (ltx, lrx) = oneshot::channel::<String>();
                 let load_start = Instant::now();
@@ -1231,6 +1253,7 @@ impl WebViewRpcServer {
                         parsed.clone(),
                         hdrs.user_agent.clone(),
                         js_ifaces.clone(),
+                        init_scripts,
                         cookies_to_inject,
                         hdrs.referer_fallback.clone(),
                         Some((true, ltx)),
@@ -1440,6 +1463,16 @@ impl WebViewRpcServer {
                     .and_then(|v| v.as_str())
                     .unwrap_or("UTF-8");
                 let js_ifaces = req.get("jsInterfaces").cloned().filter(|v| v.is_object());
+                let init_scripts: Vec<String> = req
+                    .get("initScripts")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .filter(|s| !s.trim().is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let base_url_opt = req
                     .get("baseUrl")
                     .and_then(|v| v.as_str())
@@ -1478,6 +1511,7 @@ impl WebViewRpcServer {
                         target_url,
                         None,
                         js_ifaces.clone(),
+                        init_scripts,
                         Vec::new(),
                         None,
                         Some((true, ltx)),

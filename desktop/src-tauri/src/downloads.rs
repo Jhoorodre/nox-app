@@ -264,6 +264,10 @@ impl DownloadManager {
 
     pub async fn enqueue(self: &Arc<Self>, req: EnqueueDownloadRequest) -> Result<DownloadEventPayload, String> {
         let id = Self::make_task_id(&req);
+        // Enforce `downloads.onlyOverWifi` honestly when network is explicitly metered/cellular.
+        if Self::is_only_over_wifi_enabled(&self.db) && Self::is_current_network_metered() {
+            return Err("Downloads pausados: a opção 'Apenas em Wi-Fi' está ativa e a rede atual está marcada como limitada/medida.".into());
+        }
         // Check write permission and minimal disk headroom immediately for instant feedback.
         let cfg = storage::load_config(&self.data_root);
         let root_dir = storage::media_root_dir(&cfg, &req.media_type);
@@ -1505,5 +1509,52 @@ impl DownloadManager {
         }
         out.push_str(&html[cursor..]);
         out
+    }
+
+    pub(crate) fn is_only_over_wifi_enabled(db: &AppDb) -> bool {
+        db.get_setting("downloads.onlyOverWifi")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<bool>(&raw).ok())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn should_block_for_wifi_policy(only_over_wifi: bool, network_metered: bool) -> bool {
+        only_over_wifi && network_metered
+    }
+
+    /// Detects metered connections without false-positives on standard wired/unmetered desktops.
+    pub(crate) fn is_current_network_metered() -> bool {
+        if std::env::var("NOX_SIMULATE_METERED_NETWORK").ok().as_deref() == Some("1") {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(out) = std::process::Command::new("nmcli")
+                .args(["-t", "-f", "GENERAL.METERED", "dev", "show"])
+                .output()
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                    if s.contains("yes") {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_over_wifi_policy_blocks_only_when_both_enabled_and_metered() {
+        assert!(!DownloadManager::should_block_for_wifi_policy(false, false));
+        assert!(!DownloadManager::should_block_for_wifi_policy(false, true));
+        assert!(!DownloadManager::should_block_for_wifi_policy(true, false));
+        assert!(DownloadManager::should_block_for_wifi_policy(true, true));
     }
 }

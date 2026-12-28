@@ -2586,7 +2586,7 @@
     background: var(--surface-glass);
     border: 1px solid var(--glass-border, var(--outline-variant));
     max-width: 660px;
-    margin: 12px auto;
+    margin: 12px auto 80px;
   }
 
   .feed-empty-card h3 {

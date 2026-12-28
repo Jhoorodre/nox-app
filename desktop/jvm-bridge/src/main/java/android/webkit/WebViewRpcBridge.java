@@ -180,8 +180,15 @@ public final class WebViewRpcBridge {
         String ck = CookieManager.getInstance().getCookie(url);
         if (ck != null && !ck.isEmpty()) req.put("cookies", ck);
 
+        java.util.List<String> initScripts = java.util.Collections.emptyList();
         if (client != null) {
-            try { client.onPageStarted(view, url, null); } catch (Throwable ignored) {}
+            if (view != null) view.beginCaptureInitScripts();
+            try {
+                client.onPageStarted(view, url, null);
+            } catch (Throwable ignored) {
+            } finally {
+                if (view != null) initScripts = view.endCaptureInitScripts();
+            }
             // Honor synthetic main-frame HTML responses returned by WebViewClient.shouldInterceptRequest
             // (e.g. streambetter /__sb_embed_wrapper) instead of fetching a remote 404 page.
             try {
@@ -210,10 +217,13 @@ public final class WebViewRpcBridge {
                     String mime = intercepted.getMimeType() != null ? intercepted.getMimeType() : "text/html";
                     String enc = intercepted.getEncoding() != null ? intercepted.getEncoding() : "UTF-8";
                     String body = new String(baos.toByteArray(), java.nio.charset.Charset.forName(enc));
-                    loadData(view, client, chromeClient, id, resolveProfileKey(view, profileKey, url), url, body, mime, enc);
+                    loadData(view, client, chromeClient, id, resolveProfileKey(view, profileKey, url), url, body, mime, enc, initScripts);
                     return;
                 }
             } catch (Throwable ignored) {}
+        }
+        if (!initScripts.isEmpty()) {
+            req.put("initScripts", new org.json.JSONArray(initScripts));
         }
         org.json.JSONObject resp = post(req);
         if (resp == null) {
@@ -273,6 +283,10 @@ public final class WebViewRpcBridge {
     }
 
     public static void loadData(WebView view, WebViewClient client, WebChromeClient chromeClient, String id, String profileKey, String baseUrl, String data, String mime, String encoding) {
+        loadData(view, client, chromeClient, id, profileKey, baseUrl, data, mime, encoding, java.util.Collections.emptyList());
+    }
+
+    public static void loadData(WebView view, WebViewClient client, WebChromeClient chromeClient, String id, String profileKey, String baseUrl, String data, String mime, String encoding, java.util.List<String> initScripts) {
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "load_data");
         req.put("id", id);
@@ -281,6 +295,9 @@ public final class WebViewRpcBridge {
         req.put("data", data != null ? data : "");
         req.put("mimeType", mime != null ? mime : "text/html");
         req.put("encoding", encoding != null ? encoding : "UTF-8");
+        if (initScripts != null && !initScripts.isEmpty()) {
+            req.put("initScripts", new org.json.JSONArray(initScripts));
+        }
         if (view != null) {
             org.json.JSONObject ifaces = view.describeJsInterfaces();
             if (ifaces.length() > 0) req.put("jsInterfaces", ifaces);

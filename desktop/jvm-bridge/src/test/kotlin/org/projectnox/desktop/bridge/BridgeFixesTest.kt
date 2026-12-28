@@ -797,4 +797,32 @@ class BridgeFixesTest {
         val pop = NovelRuntime.popular(buildJsonObject { put("jsPath", tmpJs.absolutePath); put("page", 1) })
         assertTrue(pop["novels"].toString().contains("my-label"), "Expected script body text, got ${pop["novels"]}")
     }
+
+    @Test
+    fun webViewCapturesEvaluateJavascriptInsideOnPageStartedAsInitScripts() {
+        val prev = System.getProperty("nox.wv.rpc.url")
+        System.setProperty("nox.wv.rpc.url", "http://127.0.0.1:1/wv-rpc")
+        try {
+            val ctx = Context(File(System.getProperty("java.io.tmpdir")))
+            val wv = android.webkit.WebView(ctx)
+            val callbackVals = mutableListOf<String>()
+            val cls = wv.javaClass
+            val beginM = cls.getDeclaredMethod("beginCaptureInitScripts").apply { isAccessible = true }
+            val endM = cls.getDeclaredMethod("endCaptureInitScripts").apply { isAccessible = true }
+            beginM.invoke(wv)
+            wv.evaluateJavascript("window.__hookA = 1;") { v -> callbackVals.add(v ?: "") }
+            wv.evaluateJavascript("   ") { }
+            wv.evaluateJavascript("window.__hookB = 2;", null)
+            @Suppress("UNCHECKED_CAST")
+            val captured = endM.invoke(wv) as List<String>
+            assertEquals(listOf("window.__hookA = 1;", "window.__hookB = 2;"), captured)
+            assertEquals(listOf("null"), callbackVals)
+            // After endCaptureInitScripts, list must be cleared
+            @Suppress("UNCHECKED_CAST")
+            val second = endM.invoke(wv) as List<String>
+            assertTrue(second.isEmpty(), "Expected init script buffer cleared after drain")
+        } finally {
+            if (prev == null) System.clearProperty("nox.wv.rpc.url") else System.setProperty("nox.wv.rpc.url", prev)
+        }
+    }
 }

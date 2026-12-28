@@ -311,6 +311,9 @@ class MangaViewModel(
         }
     }
 
+    private val vmCreatedAtMs: Long = android.os.SystemClock.elapsedRealtime()
+    private val openPerfLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+
     init {
         mergeGroup.observe(viewModelScope)
         // Read the group once after the collectors start; a merge committed right before opening
@@ -405,6 +408,13 @@ class MangaViewModel(
                 }
                 .collectLatest { (manga, chapters) ->
                     val fastItems = chapters.toChapterListItems(manga, includeDiskTranslationScan = false)
+                    if (openPerfLogged.compareAndSet(false, true)) {
+                        val elapsedMs = (android.os.SystemClock.elapsedRealtime() - vmCreatedAtMs).coerceAtLeast(0L)
+                        android.util.Log.i(
+                            "NoxPerfOpen",
+                            "NOX_WORK_OPEN_MS mangaId=$mangaId chapters=${chapters.size} elapsed_ms=$elapsedMs cached=${chapters.isNotEmpty()}",
+                        )
+                    }
                     updateSuccessState {
                         it.copy(
                             manga = manga,

@@ -20,7 +20,21 @@ public class WebView extends ViewGroup {
     private WebSettings settings = new WebSettings();
     private volatile String currentUrl = "";
     private volatile boolean destroyed = false;
+    private volatile boolean capturingInitScripts = false;
+    private final java.util.List<String> pendingInitScripts = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final java.util.Map<String, Object> jsInterfaces = new java.util.concurrent.ConcurrentHashMap<>();
+
+    void beginCaptureInitScripts() {
+        pendingInitScripts.clear();
+        capturingInitScripts = true;
+    }
+
+    java.util.List<String> endCaptureInitScripts() {
+        capturingInitScripts = false;
+        java.util.List<String> out = new java.util.ArrayList<>(pendingInitScripts);
+        pendingInitScripts.clear();
+        return out;
+    }
 
     public WebView(Context context) {
         if (!WebViewRpcBridge.isAvailable()) {
@@ -108,6 +122,13 @@ public class WebView extends ViewGroup {
 
     public void evaluateJavascript(String script, ValueCallback<String> resultCallback) {
         if (destroyed) {
+            if (resultCallback != null) resultCallback.onReceiveValue("null");
+            return;
+        }
+        if (capturingInitScripts) {
+            if (script != null && !script.trim().isEmpty()) {
+                pendingInitScripts.add(script);
+            }
             if (resultCallback != null) resultCallback.onReceiveValue("null");
             return;
         }
