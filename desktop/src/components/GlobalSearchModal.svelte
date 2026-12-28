@@ -204,7 +204,7 @@
       let items: any[] = [];
       if (p.format === 'novel') {
         const ext = installedExts.find((e) => e.pkgName === p.pkgName);
-        const pluginUrl = ext?.jarPath || ext?.repoUrl || '';
+        const pluginUrl = ext?.repoUrl || '';
         const res: any = await invoke('novel_search', { pluginUrl, site: p.baseUrl || '', query: q, page: 1 });
         items = Array.isArray(res?.novels) ? res.novels : Array.isArray(res?.mangas) ? res.mangas : [];
       } else if (p.format === 'anime') {
@@ -318,13 +318,15 @@
           Todas
         </button>
       {/if}
-      <button
-        type="button"
-        class="btn btn-sm {onlyHasResults ? 'btn-accent' : 'btn-tonal'}"
-        onclick={() => (onlyHasResults = !onlyHasResults)}
-      >
-        Há resultados
-      </button>
+      {#if totalInstalledCount > 0}
+        <button
+          type="button"
+          class="btn btn-sm {onlyHasResults ? 'btn-accent' : 'btn-tonal'}"
+          onclick={() => (onlyHasResults = !onlyHasResults)}
+        >
+          Há resultados
+        </button>
+      {/if}
       {#if isSearching}
         <span style="font-size:0.82rem;color:var(--text-dim);margin-left:auto" data-testid="global-search-progress">
           Pesquisando fontes ({progress}/{total})...
@@ -348,8 +350,8 @@
         <div class="empty-state" data-testid="gs-state-no-installed">
           <div class="empty-icon-ring"><Icon name="ext" size={30} /></div>
           <h3>Nenhuma fonte instalada nesta categoria.</h3>
-          <p>Instale extensões ou addons em {catLabel} para realizar buscas globais.</p>
-          <button type="button" class="btn btn-primary" onclick={() => { onClose(); onOpenExtensions(); }}>Abrir Extensões</button>
+          <p>{mediaTab === 'streaming' ? 'Instale addons ou plugins em Streaming para realizar buscas globais.' : `Instale extensões ou addons em ${catLabel} para realizar buscas globais.`}</p>
+          <button type="button" class="btn btn-primary" onclick={() => { onClose(); onOpenExtensions(); }}>{mediaTab === 'streaming' ? 'Abrir Addons e Plugins' : 'Abrir Extensões'}</button>
         </div>
       {:else if totalEnabledCount === 0}
         <div class="empty-state" data-testid="gs-state-no-enabled">
