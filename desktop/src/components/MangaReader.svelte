@@ -110,6 +110,19 @@
   let navOverlayVisible = $state(false);
   let reducedImageCache = $state(false);
   let lowConcurrency = $state(false);
+  // R13 Adendo 01 §12: page bookmarks, border crop toggle, double-page split, cache-busting retry
+  let pageBookmarks = $state<Record<string, number[]>>({});
+  let cropBorders = $state(false);
+  let splitDoublePages = $state(false);
+  let splitHalf = $state<0 | 1>(0);
+  let retryNonces = new SvelteMap<number, number>();
+  const bmKey = $derived(`${pkgName}:${sourceId}:${title}:${chapterName}`);
+  const currentBookmarks = $derived(pageBookmarks[bmKey] ?? []);
+  const isCurrentPageBookmarked = $derived(currentBookmarks.includes(currentIndex));
+  function isWideSpread(idx: number): boolean {
+    const d = pageDims.get(idx);
+    return Boolean(d && d.width > 0 && d.height > 0 && d.width > d.height * 1.15);
+  }
   let hudVisible = $state(true);
   let settingsOpen = $state(false);
   const TARGET_LANGUAGES = [
@@ -693,6 +706,27 @@
     else if (key === 'reader.navOverlayNewUser') navOverlayNewUser = Boolean(value);
     else if (key === 'reader.navOverlayOnStart') navOverlayOnStart = Boolean(value);
     else if (key === 'reader.navOverlaySeen') navOverlaySeen = Boolean(value);
+    else if (key === 'reader.cropBorders') cropBorders = Boolean(value);
+    else if (key === 'reader.dualPageSplit') splitDoublePages = Boolean(value);
+    else if (key === 'reader.pageBookmarks.v1' && value && typeof value === 'object') pageBookmarks = value;
+  }
+
+  function togglePageBookmark() {
+    const cur = [...(pageBookmarks[bmKey] ?? [])];
+    const i = cur.indexOf(currentIndex);
+    if (i >= 0) cur.splice(i, 1);
+    else cur.push(currentIndex);
+    cur.sort((a, b) => a - b);
+    saveReaderPref('reader.pageBookmarks.v1', { ...pageBookmarks, [bmKey]: cur });
+  }
+
+  function retryPage(idx: number) {
+    // Adapted from Komikku 6b5e905755 / e1622b99af (Apache-2.0): force single cache-busted redownload per retry.
+    const nextNonce = (retryNonces.get(idx) ?? 0) + 1;
+    retryNonces.set(idx, nextNonce);
+    releaseCachedPage(idx);
+    inFlight.delete(idx);
+    void loadPage(idx, true);
   }
 
   function saveReaderPref(key: string, value: any) {
@@ -754,6 +788,7 @@
           'reader.volumeKeys', 'reader.volumeKeysInverted',
           'reader.pagerNavMode', 'reader.webtoonNavMode', 'reader.pagerTapInvert', 'reader.webtoonTapInvert',
           'reader.navOverlayNewUser', 'reader.navOverlayOnStart', 'reader.navOverlaySeen',
+          'reader.cropBorders', 'reader.dualPageSplit', 'reader.pageBookmarks.v1',
         ];
         for (const k of readerKeys) {
           if (all[k] !== undefined) {
@@ -877,9 +912,9 @@
     scheduleHudHide();
   }
 
-  async function loadPage(idx: number) {
+  async function loadPage(idx: number, force = false) {
     if (idx < 0 || idx >= pages.length) return;
-    if (imgCache.has(idx) || inFlight.has(idx)) {
+    if (!force && (imgCache.has(idx) || inFlight.has(idx))) {
       // Pre-decode ONLY current and immediately adjacent page to avoid decode storms on WebKitGTK.
       if (idx >= currentIndex && idx <= currentIndex + 1) {
         const urgent = idx === currentIndex;
@@ -926,6 +961,10 @@
             page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
           });
         }
+      }
+      if (force && src && !src.startsWith('data:') && !src.startsWith('blob:')) {
+        const sep = src.includes('?') ? '&' : '?';
+        src = `${src}${sep}_nox_retry=${retryNonces.get(idx) ?? Date.now()}`;
       }
       if (src && !p.dataUrl && src.startsWith('blob:')) {
         ownedBlobUrls.add(src);
@@ -980,8 +1019,16 @@
   }
 
   function stepPage(delta: number) {
+    // Adapted from TachiyomiSY / Komikku dual-page split: step left/right halves of wide spreads respecting RTL/LTR.
+    if (!isContinuous && splitDoublePages && mode !== 'double_page' && isWideSpread(currentIndex)) {
+      if (delta > 0 && splitHalf === 0) { splitHalf = 1; panX = 0; panY = 0; return; }
+      if (delta < 0 && splitHalf === 1) { splitHalf = 0; panX = 0; panY = 0; return; }
+    }
     const step = mode === 'double_page' ? 2 : 1;
     const next = Math.max(0, Math.min(pages.length - 1, currentIndex + delta * step));
+    if (next !== currentIndex) {
+      splitHalf = delta < 0 && splitDoublePages && mode !== 'double_page' && isWideSpread(next) ? 1 : 0;
+    }
     currentIndex = next;
     panX = 0;
     panY = 0;
@@ -1310,6 +1357,9 @@
           {autoScrolling ? `Pausar (${autoScrollSpeed} px/s)` : 'Auto-scroll'}
         </button>
       {/if}
+      <button type="button" class="icon-btn" onclick={togglePageBookmark} title={isCurrentPageBookmarked ? 'Remover marcador da página' : 'Marcar página'} aria-label="Marcar página">
+        <Icon name={isCurrentPageBookmarked ? 'check' : 'bookmark'} size={18} />
+      </button>
       <button type="button" class="btn btn-tonal btn-sm" onclick={() => { ocrOpen = !ocrOpen; if (ocrOpen) settingsOpen = false; }}>
         <Icon name="translate" size={16} /> OCR &amp; Tradução
       </button>
@@ -1497,6 +1547,37 @@
           <span>Filtro de cor</span>
           <button type="button" aria-label="Filtro de cor" class="nox-switch" class:on={colorFilter} onclick={() => saveReaderPref('reader.colorFilter', !colorFilter)}></button>
         </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
+          <span>Cortar bordas brancas</span>
+          <button type="button" aria-label="Cortar bordas brancas" class="nox-switch" class:on={cropBorders} onclick={() => saveReaderPref('reader.cropBorders', !cropBorders)}></button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
+          <span>Dividir páginas duplas</span>
+          <button type="button" aria-label="Dividir páginas duplas" class="nox-switch" class:on={splitDoublePages} onclick={() => { splitHalf = 0; saveReaderPref('reader.dualPageSplit', !splitDoublePages); }}></button>
+        </div>
+        {#if currentBookmarks.length > 0}
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <span class="rs-label">Páginas marcadas ({currentBookmarks.length})</span>
+            <div style="display:flex;gap:4px;flex-wrap:wrap">
+              {#each currentBookmarks as bmIdx (bmIdx)}
+                <button
+                  type="button"
+                  class="chip"
+                  class:active={bmIdx === currentIndex}
+                  onclick={() => {
+                    currentIndex = bmIdx;
+                    splitHalf = 0;
+                    if (isContinuous && scrollEl) {
+                      (scrollEl.querySelector(`[data-page-idx="${bmIdx}"]`) as HTMLElement | null)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                  }}
+                >
+                  Pág. {bmIdx + 1}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
         {#if isContinuous}
           <label class="rs-slider-row">
             <span>Velocidade auto-scroll</span>
@@ -1558,6 +1639,7 @@
                   height={sl.height}
                   alt={`Página ${idx + 1} (${si + 1}/${slices.length})`}
                   class="webtoon-img gapless"
+                  class:crop-borders={cropBorders}
                   decoding="async"
                 />
               {/each}
@@ -1569,11 +1651,12 @@
                 alt={`Página ${idx + 1}`}
                 class="webtoon-img"
                 class:gapless={mode === 'webtoon'}
+                class:crop-borders={cropBorders}
                 decoding="async"
                 onload={(e) => recordImgLoad(idx, e)}
               />
             {:else if imgErrors.get(idx)}
-              <StatusState mode="error" error={imgErrors.get(idx)!} onRetry={() => loadPage(idx)} onOpenWebView={onOpenWebView} />
+              <StatusState mode="error" error={imgErrors.get(idx)!} onRetry={() => retryPage(idx)} onOpenWebView={onOpenWebView} />
             {:else}
               <div class="page-placeholder" onclick={() => loadPage(idx)} role="button" tabindex="0" onkeydown={() => loadPage(idx)}>
                 <div class="nox-spinner-sm"></div>
@@ -1589,12 +1672,17 @@
       <div class="paged-wrap fit-{ef}" style={pagedStyle}>
         {#each shown as idx (idx)}
           {@const pageSrc = showTranslationsPref ? (translatedPages[idx] || imgCache.get(idx)) : imgCache.get(idx)}
+          {@const splitActive = splitDoublePages && mode !== 'double_page' && isWideSpread(idx)}
+          {@const showRightFirst = mode === 'rtl'}
+          {@const posX = splitActive ? ((splitHalf === 0) === showRightFirst ? 'right' : 'left') : 'center'}
           {#if pageSrc}
             <img
               src={pageSrc}
               alt={`Página ${idx + 1}`}
               class="paged-img fit-{ef}"
-              style={ef === 'width' ? `width: ${widthPct}%; max-width: 100%; height: auto;` : ''}
+              class:crop-borders={cropBorders}
+              class:split-spread={splitActive}
+              style={`${ef === 'width' ? `width: ${widthPct}%; max-width: 100%; height: auto;` : ''}${splitActive ? `object-fit: cover; object-position: ${posX} center; width: min(92vw, 920px); max-width: 100%;` : ''}`}
               onload={(e) => recordImgLoad(idx, e)}
               ondblclick={() => {
                 if (clickToggleTimer) { clearTimeout(clickToggleTimer); clickToggleTimer = null; }
@@ -1604,7 +1692,7 @@
               }}
             />
           {:else if imgErrors.get(idx)}
-            <StatusState mode="error" error={imgErrors.get(idx)!} onRetry={() => loadPage(idx)} onOpenWebView={onOpenWebView} />
+            <StatusState mode="error" error={imgErrors.get(idx)!} onRetry={() => retryPage(idx)} onOpenWebView={onOpenWebView} />
           {:else}
             <StatusState mode="loading" title={`Carregando página ${idx + 1}...`} />
           {/if}
@@ -1919,4 +2007,6 @@
     cursor: pointer;
   }
   .vn-num { font-size: 0.72rem; font-weight: 700; color: var(--accent); line-height: 1; }
+  .crop-borders { clip-path: inset(0 4% 0 4%); transform: scale(1.045); transform-origin: center; }
+  .split-spread { aspect-ratio: 0.71; height: calc(100vh - 144px); }
 </style>

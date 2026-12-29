@@ -77,6 +77,7 @@
     'player.speedPresets': [...DEFAULT_SPEED_PRESETS],
     'player.aspect': 'auto',
     'player.hwdec': true,
+    'player.qualityProfile': 'auto',
     'player.gpuNext': false,
     'player.anime4k': 'OFF',
     'player.debanding': 'NONE',
@@ -411,6 +412,19 @@
     <div class="group-label">Decodificação e renderização</div>
     <div class="more-group-card">
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Decodificação por hardware (HWDec)</span><span class="pref-sub">VA-API (Linux AMD/Intel) • D3D11VA (Windows 11)</span></div><button class="nox-switch" class:on={prefs['player.hwdec']} onclick={() => save('player.hwdec', !prefs['player.hwdec'])}></button></div>
+      <div class="pref-row">
+        <div class="pref-copy"><span class="pref-title">Perfil de desempenho</span><span class="pref-sub">Ajusta escalonadores, debanding e buffer conforme a GPU (com guarda SW automática)</span></div>
+        <NoxSelect
+          value={prefs['player.qualityProfile']}
+          options={[
+            { value: 'auto', label: 'Automático' },
+            { value: 'eco', label: 'Economia de recursos' },
+            { value: 'balanced', label: 'Equilibrado' },
+            { value: 'high', label: 'Alta qualidade' },
+          ]}
+          onchange={(v) => save('player.qualityProfile', String(v))}
+        />
+      </div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Renderizador gpu-next</span></div><button class="nox-switch" class:on={prefs['player.gpuNext']} onclick={() => save('player.gpuNext', !prefs['player.gpuNext'])}></button></div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Anime4K (upscale)</span></div>

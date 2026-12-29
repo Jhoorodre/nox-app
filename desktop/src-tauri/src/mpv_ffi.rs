@@ -140,6 +140,7 @@ pub struct EmbeddedPlayerStatus {
     pub hue: i64,
     pub audio_delay: f64,
     pub sub_secondary_delay: f64,
+    pub active_secondary_sub: i64,
     pub last_screenshot_path: Option<String>,
     pub error: Option<String>,
     pub t_loadfile_ms: u64,
@@ -184,6 +185,7 @@ impl Default for EmbeddedPlayerStatus {
             hue: 0,
             audio_delay: 0.0,
             sub_secondary_delay: 0.0,
+            active_secondary_sub: -1,
             last_screenshot_path: None,
             error: None,
             t_loadfile_ms: 0,
@@ -1115,6 +1117,48 @@ pub fn select_gpu_hwdec_profile(
         is_nixos,
         detected_gpus: gpus.to_vec(),
         reason: "DRI genérico detectado; cadeia segura com fallback SW.".into(),
+    }
+}
+
+/// Adaptive MPV quality/performance profile inspired by IINA / mpv-android / Anikku (Adendo 01 §11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MpvQualityProfile {
+    Auto,
+    Eco,
+    Balanced,
+    High,
+}
+
+impl MpvQualityProfile {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "eco" | "economia" | "low" => Self::Eco,
+            "balanced" | "equilibrado" | "medium" => Self::Balanced,
+            "high" | "alta" | "alta_qualidade" => Self::High,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Eco => "eco",
+            Self::Balanced => "balanced",
+            Self::High => "high",
+        }
+    }
+
+    /// Returns safe mpv (scale, cscale, dscale, deband, demuxer_max_bytes) tuples guarded for SW fallback.
+    pub fn mpv_tuning(self, is_sw_fallback: bool) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+        if is_sw_fallback {
+            return ("bilinear", "bilinear", "bilinear", "no", "40MiB");
+        }
+        match self {
+            Self::Eco => ("bilinear", "bilinear", "bilinear", "no", "32MiB"),
+            Self::Balanced => ("spline36", "spline36", "mitchell", "no", "96MiB"),
+            Self::High => ("ewa_lanczossharp", "spline36", "mitchell", "yes", "192MiB"),
+            Self::Auto => ("spline36", "bilinear", "mitchell", "no", "80MiB"),
+        }
     }
 }
 
@@ -2613,6 +2657,17 @@ impl EmbeddedMpvController {
                 "set_volume" => set_str("volume", value),
                 "set_aid" => set_str("aid", value),
                 "set_sid" => set_str("sid", if value == "0" { "no" } else { value }),
+                "set_secondary_sub" => set_str("secondary-sid", if value == "0" || value.eq_ignore_ascii_case("no") { "no" } else { value }),
+                "set_quality_profile" => {
+                    let profile = MpvQualityProfile::parse(value);
+                    let is_sw = probe_gpu_hwdec_profile().is_software_fallback;
+                    let (scale, cscale, dscale, deband, max_bytes) = profile.mpv_tuning(is_sw);
+                    set_str("scale", scale);
+                    set_str("cscale", cscale);
+                    set_str("dscale", dscale);
+                    set_str("deband", deband);
+                    set_str("demuxer-max-bytes", max_bytes);
+                }
                 "set_hwdec" => {
                     let allowed = [
                         "auto-copy", "vaapi-copy", "vulkan-copy", "d3d11va-copy", "dxva2-copy",
@@ -2852,6 +2907,7 @@ impl EmbeddedMpvController {
                 hue: get_i64("hue").clamp(-100, 100),
                 audio_delay: get_f64("audio-delay"),
                 sub_secondary_delay: get_f64("secondary-sub-delay"),
+                active_secondary_sub: get_i64("secondary-sid"),
                 last_screenshot_path: last_shot,
                 error: None,
                 t_loadfile_ms: self.t_loadfile_ms.load(Ordering::Relaxed),
@@ -3081,8 +3137,23 @@ mod tests {
         let def = EmbeddedPlayerStatus::default();
         assert!(!def.playing);
         assert_eq!(def.active_chapter, -1);
+        assert_eq!(def.active_secondary_sub, -1);
         assert!(def.chapters.is_empty());
         assert_eq!(def.brightness, 0);
+    }
+
+    #[test]
+    fn quality_profile_guards_software_fallback() {
+        assert_eq!(MpvQualityProfile::parse("ECO"), MpvQualityProfile::Eco);
+        assert_eq!(MpvQualityProfile::parse("equilibrado"), MpvQualityProfile::Balanced);
+        assert_eq!(MpvQualityProfile::parse("high"), MpvQualityProfile::High);
+        assert_eq!(MpvQualityProfile::parse("unknown"), MpvQualityProfile::Auto);
+        let sw = MpvQualityProfile::High.mpv_tuning(true);
+        assert_eq!(sw.0, "bilinear");
+        assert_eq!(sw.3, "no");
+        let hw = MpvQualityProfile::High.mpv_tuning(false);
+        assert_eq!(hw.0, "ewa_lanczossharp");
+        assert_eq!(hw.3, "yes");
     }
 
     #[test]

@@ -244,15 +244,13 @@ fun UpdateScreen(
             androidx.compose.runtime.DisposableEffect(Unit) {
                 onDispose { eu.kanade.tachiyomi.ui.home.HomeScreen.setSelectionModeActive(false) }
             }
-            val globalProgress by eu.kanade.tachiyomi.data.GlobalProgressBus.state.collectAsState()
             Column {
                 if (state.selectionMode) {
-                    globalProgress?.let { progress ->
-                        eu.kanade.presentation.components.GlobalProgressBanner(
-                            state = progress,
-                            compact = true,
-                        )
-                    }
+                    val liveProgress by eu.kanade.tachiyomi.data.GlobalProgressBus.state.collectAsState()
+                    eu.kanade.presentation.components.GlobalProgressBanner(
+                        stateProvider = { liveProgress },
+                        compact = true,
+                    )
                 }
                 UpdatesBottomBar(
                     selected = state.selected,

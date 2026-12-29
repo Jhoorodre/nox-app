@@ -250,6 +250,10 @@ export interface PlayerStatus {
   subtitleTracks: { id: number; title: string; lang: string }[];
   activeAudio: number;
   activeSub: number;
+  activeSecondarySub?: number;
+  audioDelay?: number;
+  subSecondaryDelay?: number;
+  chapters?: { title: string; timeSec: number }[];
   error?: string;
 }
 

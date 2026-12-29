@@ -132,8 +132,9 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
         }
         @OptIn(FlowPreview::class)
         viewModelScope.launchIO {
-            // Wait on IO for SourceManager extension discovery so media-type filtering never misclassifies entries on cold start
-            sourceManager.isInitialized.first { it }
+            // Adapted from Yomotsu v0.24.0 (fc6aeb95fd, Apache-2.0): run source discovery alongside group repair
+            // and initial DB reads so the library opens immediately without blocking first composition.
+            val sourcesReady = sourceManager.isInitialized
 
             // Self-heal merge groups whose members vanished (e.g. library cleanup) before the
             // library snapshot is computed, so merged titles never render in a broken state.
@@ -142,8 +143,10 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
 
             // Defer backfill off the critical library flow so cold start paints immediately (Yōmotsu v0.24.0).
             viewModelScope.launchIO {
-                runCatching { backfillMediaTypes() }
-                    .onFailure { logcat(LogPriority.ERROR, it) { "Failed to backfill entry media types" } }
+                runCatching {
+                    sourcesReady.first { it }
+                    backfillMediaTypes()
+                }.onFailure { logcat(LogPriority.ERROR, it) { "Failed to backfill entry media types" } }
             }
             combine(
                 state.map { it.searchQuery }.distinctUntilChanged().debounce { query ->

@@ -29,4 +29,15 @@ class NetworkPreferences(
         "default_user_agent",
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36",
     )
+
+    companion object {
+        // Adapted from Mihon #4224 / Komikku 3ec545b9b5 (Apache-2.0): sanitize WebView Chrome UA without leaking `; wv)`.
+        fun buildChromeUserAgentFromWebView(rawWebViewUa: String, fallback: String): String {
+            val trimmed = rawWebViewUa.trim()
+            if (trimmed.isEmpty() || !trimmed.contains("Chrome/")) return fallback
+            return trimmed
+                .replace("; Android .*?\\)".toRegex(), "; Android 10; K)")
+                .replace("Version/[^ ]* Chrome/".toRegex(), "Chrome/")
+        }
+    }
 }

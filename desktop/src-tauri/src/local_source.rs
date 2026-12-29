@@ -291,4 +291,17 @@ mod tests {
         assert!(!clean.to_lowercase().contains("javascript:"));
         assert!(clean.contains("Hello") && clean.contains("World") && clean.contains("Link"));
     }
+
+    #[test]
+    fn corrupt_archive_does_not_abort_folder_scan() {
+        // Adapted from Mihon #3997 / Komikku 5e880dc5e6: unreadable files never abort sibling listing.
+        let tmp = TempDir::new().unwrap();
+        let corrupt = tmp.path().join("broken.cbz");
+        std::fs::write(&corrupt, b"not-a-valid-zip-header").unwrap();
+        std::fs::write(tmp.path().join("good.mp4"), b"MP4").unwrap();
+        std::fs::write(tmp.path().join("book.epub"), b"EPUB").unwrap();
+        let items = scan_unified_local_folder(tmp.path()).unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(list_archive_entries_safe(&corrupt).is_err());
+    }
 }

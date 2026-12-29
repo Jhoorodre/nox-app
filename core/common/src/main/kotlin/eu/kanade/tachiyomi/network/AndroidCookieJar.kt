@@ -41,10 +41,32 @@ class AndroidCookieJar : CookieJar {
             }
         }
 
+        // Adapted from Komikku c563765875 (Apache-2.0): expire cookies across parent domains and partitioned storage.
+        val attributes = "Max-Age=$maxAge;Path=/"
+        fun expireCookie(name: String, domainSuffix: String) {
+            manager.setCookie(urlString, "$name=;$attributes$domainSuffix")
+            if (url.isHttps) {
+                manager.setCookie(urlString, "$name=;$attributes$domainSuffix;SameSite=None;Partitioned")
+            }
+        }
+
+        val siteDomain = url.topPrivateDomain()
         return cookies.split(";")
-            .map { it.substringBefore("=") }
+            .map { it.substringBefore("=").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
             .filterNames()
-            .onEach { manager.setCookie(urlString, "$it=;Max-Age=$maxAge") }
+            .onEach { name ->
+                expireCookie(name, "")
+                if (siteDomain != null) {
+                    var domain = url.host
+                    while (true) {
+                        expireCookie(name, ";Domain=$domain")
+                        if (domain == siteDomain || '.' !in domain) break
+                        domain = domain.substringAfter('.')
+                    }
+                }
+            }
             .count()
     }
 

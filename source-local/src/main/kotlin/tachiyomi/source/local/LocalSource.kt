@@ -305,19 +305,30 @@ class LocalSource(
     }
 
     private fun <T> getComicInfoForChapter(chapter: UniFile, block: (InputStream) -> T): T? {
-        return if (chapter.isDirectory) {
-            chapter.findFile(COMIC_INFO_FILE)?.openInputStream()?.use(block)
-        } else {
-            chapter.archiveReader(context).use { reader ->
-                reader.getInputStream(COMIC_INFO_FILE)?.use(block)
+        return try {
+            if (chapter.isDirectory) {
+                chapter.findFile(COMIC_INFO_FILE)?.openInputStream()?.use(block)
+            } else {
+                chapter.archiveReader(context).use { reader ->
+                    reader.getInputStream(COMIC_INFO_FILE)?.use(block)
+                }
             }
+        } catch (e: Throwable) {
+            // Adapted from Mihon #3997 / Komikku 5e880dc5e6 (Apache-2.0): skip unreadable archives safely.
+            logcat(LogPriority.WARN, e) { "Skipping unreadable ComicInfo for ${chapter.name}" }
+            null
         }
     }
 
     private fun copyComicInfoFileFromChapters(chapterArchives: List<UniFile>, folder: UniFile): UniFile? {
         for (chapter in chapterArchives) {
-            val file = getComicInfoForChapter(chapter) f@{ stream ->
-                return@f copyComicInfoFile(stream, folder)
+            val file = try {
+                getComicInfoForChapter(chapter) f@{ stream ->
+                    return@f copyComicInfoFile(stream, folder)
+                }
+            } catch (e: Throwable) {
+                logcat(LogPriority.WARN, e) { "Skipping unreadable archive ${chapter.name} while copying ComicInfo" }
+                null
             }
             if (file != null) return file
         }
@@ -384,6 +395,8 @@ class LocalSource(
 
         var isReflowableEpubSeries = false
         val chapters = supportedFiles.flatMap { (relPath, chapterFile) ->
+            // Adapted from Mihon #3997 (0849965161, Apache-2.0): one unreadable archive must not abort listing others.
+            try {
             val rawChapterUrl = if (rootEntry?.isDirectory == true) {
                 "${manga.url}/$relPath"
             } else {
@@ -470,12 +483,20 @@ class LocalSource(
 
                         // Avoid opening >50 ZIP/CBZ archives sequentially over Android SAF on large local series.
                         if (format !is Format.Pdf && supportedFiles.size <= 50) {
-                            getComicInfoForChapter(chapterFile) { stream ->
-                                setChapterDetailsFromComicInfoFile(stream, this, manga.title)
+                            runCatching {
+                                getComicInfoForChapter(chapterFile) { stream ->
+                                    setChapterDetailsFromComicInfoFile(stream, this, manga.title)
+                                }
+                            }.onFailure { e ->
+                                logcat(LogPriority.WARN, e) { "Skipping ComicInfo metadata for ${chapterFile.name}" }
                             }
                         }
                     },
                 )
+            }
+            } catch (e: Throwable) {
+                logcat(LogPriority.WARN, e) { "Skipping unreadable local chapter entry ${chapterFile.name}" }
+                emptyList()
             }
         }
             .let { list ->

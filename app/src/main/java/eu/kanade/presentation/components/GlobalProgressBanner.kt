@@ -16,6 +16,20 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.data.GlobalProgressBus
 import tachiyomi.presentation.core.components.material.padding
 
+/**
+ * Adapted from Animetail #820 (81405e2a30, Apache-2.0): allow callers to pass a state lambda so
+ * frequent library-job progress ticks only recompose this banner instead of the entire screen.
+ */
+@Composable
+fun GlobalProgressBanner(
+    stateProvider: () -> GlobalProgressBus.State?,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val state = stateProvider() ?: return
+    GlobalProgressBanner(state = state, modifier = modifier, compact = compact)
+}
+
 @Composable
 fun GlobalProgressBanner(
     state: GlobalProgressBus.State,

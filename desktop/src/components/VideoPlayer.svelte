@@ -184,6 +184,11 @@
   let hoverSeekSec = $state<number | null>(null);
   let hoverSeekPct = $state(0);
   let aspectMode = $state('auto');
+  // R13 Adendo 01: MPV quality profile, secondary subtitle, audio delay
+  let prefQualityProfile = $state<'auto' | 'eco' | 'balanced' | 'high'>('auto');
+  let secondarySubId = $state<number | null>(null);
+  let audioDelaySec = $state(0);
+  let triedServerUrls = $state<string[]>([]);
   let debandOn = $state(false);
   let subDelaySec = $state(0);
   let showExtraControls = $state(false);
@@ -248,6 +253,11 @@
         if (g('player.subBlackBars') !== undefined) prefSubBlackBars = Boolean(g('player.subBlackBars'));
         if (g('player.subDelay') !== undefined) subDelaySec = Number(g('player.subDelay')) || 0;
         if (g('player.aspect') !== undefined) aspectMode = String(g('player.aspect') || 'auto');
+        if (g('player.qualityProfile') !== undefined) {
+          const qp = String(g('player.qualityProfile') || 'auto');
+          if (qp === 'auto' || qp === 'eco' || qp === 'balanced' || qp === 'high') prefQualityProfile = qp;
+        }
+        if (g('player.audioDelay') !== undefined) audioDelaySec = (Number(g('player.audioDelay')) || 0) / 1000;
         if (g('player.mpvConf') !== undefined) prefMpvConf = String(g('player.mpvConf') || '');
         if (g('player.mpvScripts') !== undefined) prefMpvScripts = Boolean(g('player.mpvScripts'));
         if (g('player.hwdec') !== undefined) hwdecMode = g('player.hwdec') ? 'auto-copy' : 'no';
@@ -659,6 +669,7 @@
       if (st.embeddedAvailable) {
         // Re-apply persisted player.* settings once libmpv runtime exists.
         void invoke('mpv_apply_prefs').catch(() => {});
+        void invoke('mpv_command_action', { action: 'set_quality_profile', value: prefQualityProfile }).catch(() => {});
         void prefsReady;
         frameActive = true;
         forceFrameOnce = true;
@@ -733,6 +744,20 @@
       if (!mounted || myGen !== openGen) return;
       loading = false;
       errorMsg = typeof e === 'string' ? e : 'Não foi possível iniciar o vídeo.';
+      // Adendo 01 §10: automatic fallback across available servers when switchOnFailure is enabled.
+      if (prefSwitchOnFailure && videoOptions.length > 1) {
+        const nextTried = triedServerUrls.includes(url) ? triedServerUrls : [...triedServerUrls, url];
+        triedServerUrls = nextTried;
+        const alt = videoOptions.find((v) => !nextTried.includes(v.url));
+        if (alt) {
+          errorMsg = '';
+          activeUrl = alt.url;
+          activeHeaders = alt.headers || headers || {};
+          lastFrameSeq = 0;
+          void openMedia(alt.url, episodeName ? `${title} — ${episodeName}` : title, activeHeaders, status.positionSec || 0);
+          return;
+        }
+      }
       // Never record fake history when mpv fails!
       useHtml5Fallback = true;
     }
@@ -805,6 +830,51 @@
   async function setSubTrack(id: number) {
     status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_sid', value: String(id) });
   }
+
+  async function setSecondarySubTrack(id: number) {
+    secondarySubId = id > 0 ? id : null;
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_secondary_sub', value: id > 0 ? String(id) : 'no' });
+  }
+
+  async function adjustAudioDelay(delta: number) {
+    const next = delta === 0 ? 0 : Math.max(-10, Math.min(10, +(audioDelaySec + delta).toFixed(2)));
+    audioDelaySec = next;
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_audio_delay', value: String(next) });
+  }
+
+  async function setQualityProfile(profile: 'auto' | 'eco' | 'balanced' | 'high') {
+    prefQualityProfile = profile;
+    invoke('set_app_setting', { key: 'player.qualityProfile', valueJson: JSON.stringify(profile) }).catch(() => {});
+    status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_quality_profile', value: profile });
+  }
+
+  const activeSkipSegment = $derived.by(() => {
+    const pos = status.positionSec || 0;
+    const chaps = status.chapters ?? [];
+    if (chaps.length > 0 && !(prefAniSkipEnabled && prefDisableAniSkipOnChapters === false)) {
+      const idx = chaps.findIndex((c, i) => {
+        const end = chaps[i + 1]?.timeSec ?? (status.durationSec || pos + 90);
+        return pos >= c.timeSec && pos < end - 1;
+      });
+      if (idx >= 0) {
+        const label = (chaps[idx].title || '').toLowerCase();
+        const isIntro = /\b(op|opening|intro|abertura)\b/.test(label);
+        const isOutro = /\b(ed|ending|outro|credits|encerramento|créditos)\b/.test(label);
+        const isRecap = /\b(recap|previously|resumo)\b/.test(label);
+        if (isIntro || isOutro || isRecap) {
+          const endSec = chaps[idx + 1]?.timeSec ?? (pos + prefIntroLen);
+          return {
+            kind: isIntro ? 'Pular abertura' : isOutro ? 'Pular encerramento' : 'Pular resumo',
+            targetSec: endSec,
+          };
+        }
+      }
+    }
+    if (prefSkipIntro && status.playing && pos >= 0 && pos < prefIntroLen + 30 && (status.durationSec || 0) > prefIntroLen + 30) {
+      return { kind: `Pular abertura (+${prefIntroLen}s)`, targetSec: pos + prefIntroLen };
+    }
+    return null;
+  });
 
   async function setHwdec(mode: string) {
     hwdecMode = mode;
@@ -989,13 +1059,13 @@
           <Icon name="list" size={16} /> Episódios ({episodes.length})
         </button>
       {/if}
-      {#if prefSkipIntro && status.playing && status.positionSec < prefIntroLen + 30}
+      {#if activeSkipSegment}
         <button
           type="button"
           class="btn btn-tonal btn-sm"
-          onclick={(e) => { e.stopPropagation(); seekDelta(prefIntroLen); }}
+          onclick={(e) => { e.stopPropagation(); seekTo(activeSkipSegment.targetSec); }}
         >
-          Pular abertura (+{prefIntroLen}s)
+          {activeSkipSegment.kind}
         </button>
       {/if}
     </div>
@@ -1064,6 +1134,44 @@
             <button type="button" class="btn btn-sm {debandOn ? 'btn-primary' : 'btn-tonal'}" onclick={toggleDeband}>
               Debanding: {debandOn ? 'Ligado' : 'Off'}
             </button>
+            <div class="extra-field">
+              <span class="extra-label">Perfil:</span>
+              <NoxSelect
+                compact
+                minWidth="128px"
+                ariaLabel="Perfil de desempenho do player"
+                value={prefQualityProfile}
+                options={[
+                  { value: 'auto', label: 'Automático' },
+                  { value: 'eco', label: 'Economia' },
+                  { value: 'balanced', label: 'Equilibrado' },
+                  { value: 'high', label: 'Alta qualidade' },
+                ]}
+                onchange={(v) => setQualityProfile(String(v) as any)}
+              />
+            </div>
+            {#if status.subtitleTracks.length > 1}
+              <div class="extra-field">
+                <span class="extra-label">2ª Legenda:</span>
+                <NoxSelect
+                  compact
+                  minWidth="104px"
+                  ariaLabel="Legenda secundária"
+                  value={secondarySubId ?? 0}
+                  options={[
+                    { value: 0, label: 'Desativada' },
+                    ...status.subtitleTracks.map((tr) => ({ value: tr.id, label: (tr.lang || tr.title || `Leg. ${tr.id}`).toUpperCase() })),
+                  ]}
+                  onchange={(v) => setSecondarySubTrack(Number(v))}
+                />
+              </div>
+            {/if}
+            <div class="extra-delay">
+              <span class="extra-label">Áudio atraso: {audioDelaySec.toFixed(2)}s</span>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustAudioDelay(-0.05)}>-50ms</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustAudioDelay(0)}>0</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustAudioDelay(0.05)}>+50ms</button>
+            </div>
             <div class="extra-delay">
               <span class="extra-label">Leg. atraso: {subDelaySec.toFixed(1)}s</span>
               <button type="button" class="btn btn-ghost btn-sm" onclick={() => adjustSubDelay(-0.5)}>-0.5s</button>

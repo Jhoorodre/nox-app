@@ -59,6 +59,39 @@ copyright e atribuições dos seguintes projetos base e componentes Apache-2.0
   (`SyncChapterProgressWithTrack`, `RefreshTracks`) adaptados conforme suas
   licenças Apache-2.0 originais.
 - Padrão de plugins LNReader — compatibilidade de ecossistema de light novels.
+- R13 Adendo 01 & 02 (2026-12-29) — correções e melhorias seletivamente adaptadas
+  com preservação das respectivas licenças originais:
+  * Yomotsu (`https://github.com/kiritsuguxs/yomotsu`, Apache-2.0):
+    commits `14002549df` (`ExtensionLoader.extensionCandidates` sem releitura
+    duplicada de APKs privados) e `fc6aeb95fd` (abertura antecipada da
+    biblioteca sem bloqueio síncrono em `sourceManager.isInitialized`).
+    Nota: commits `699f9ac21e`/`86d224dca8` (remoção de tradução ao vivo) NÃO
+    foram incorporados; tradução ao vivo permanece como recurso exclusivo do Nox.
+  * Komikku (`https://github.com/komikku-app/komikku`, Apache-2.0, `v1.14.3`):
+    commits `415f204994` (guarda de `onRenderProcessGone` em `WebViewScreenContent`
+    e `DiscordLoginScreen`), `c563765875` (remoção de cookies particionados e
+    subdomínios em `AndroidCookieJar`), `532940ccef`/`2b7804ad65`/`2de7b0be13`
+    (lock por host, desafio na URL de redirecionamento e preservação de
+    `cf_clearance` da WebView em `CloudflareInterceptor`), `10f44930f7` (#2111 preservar `dateAdded`
+    local ao mesclar backup em `MangaRestorer`), `e1120b494f` (guarda `isShown`
+    para Discord RPC no `ReaderActivity`), `5e880dc5e6` (resiliência a arquivos
+    ilegíveis em `LocalSource`), `b70e394a6e`/`b724cec2cf` (client hints Chrome
+    compatíveis com UA mobile/desktop em `WebViewUtil`), e `6b5e905755`/`e1622b99af`
+    (retry individual com cache-busting e deduplicação no `MangaReader`).
+  * Mihon (`https://github.com/mihonapp/mihon`, Apache-2.0, `v0.21.3`):
+    `#3997` (`0849965161` continuar listando capítulos locais com arquivo
+    corrompido em `LocalSource` e `local_source.rs`) e `#4224` (`3ec545b9b5`
+    sanitização de User-Agent Chrome sem `; wv)` em `NetworkPreferences`/`WebViewUtil`).
+  * Conceitos clean-room inspirados em Anikku (`GPL-3.0`), Animiru (`GPL-3.0`),
+    Animetail (`Apache-2.0`), LNReader (`MIT`), IINA (`GPL-3.0`), mpv-android
+    (`MIT`) e CloudStream (`GPL-3.0`, compatibilidade de ABI `NiceResponse.body`
+    e `ExtractorApiKt.getQualityFromName`): perfis adaptativos MPV
+    (`auto`/`eco`/`balanced`/`high`), legenda dupla (`secondary-sid`), ajuste
+    de atraso de áudio, fallback automático entre servidores, skip por capítulos
+    internos, marcadores de página, corte de bordas/divisão dupla opcional,
+    TTS Web Speech no `NovelReader` e atualização adaptativa na biblioteca.
+    Nenhum código de projetos `GPL-2.0-only` (`mpv.net`, `jellyfin-desktop`)
+    foi copiado.
 - `:ppocr-sdk` (PaddleOCR Android SDK, upstream `2661c7c0ef5c613e8f93c6e93b2e052399f0f854`),
   modelos ONNX offline (`PP-OCRv5`, `PP-OCRv6`, `ogkalu/manga-ocr-mobile`),
   OpenCV Android, QuickJS, `:flagkit` (Apache-2.0/MIT) e demais bibliotecas Maven

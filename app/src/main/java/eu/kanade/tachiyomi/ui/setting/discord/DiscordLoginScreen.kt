@@ -90,10 +90,19 @@ class DiscordLoginScreen : Screen() {
         val handledLogin = remember { AtomicBoolean(false) }
 
         var currentUrl by remember { mutableStateOf(DISCORD_LOGIN_URL) }
+        var isActive by remember { mutableStateOf(true) }
+        var isRendererGone by remember { mutableStateOf(false) }
+
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { isActive = false }
+        }
 
         val webViewClient = remember {
             object : AccompanistWebViewClient() {
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    // Adapted from Komikku 415f204994 (Apache-2.0): never close another screen after leaving WebView.
+                    if (!isActive || isRendererGone) return true
+                    isRendererGone = true
                     logcat(LogPriority.ERROR) {
                         "Discord login renderer exited: crashed=${detail.didCrash()}"
                     }

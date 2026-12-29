@@ -4,6 +4,31 @@ package com.lagradost.cloudstream3.utils
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.SubtitleFile
 
+private val QUALITY_NUMBER_REGEX = Regex("""(\d{3,4})p?""", RegexOption.IGNORE_CASE)
+
+/**
+ * Matches CloudStream3 `ExtractorApiKt.getQualityFromName(String)` ABI signature.
+ */
+fun getQualityFromName(qualityName: String?): Int {
+    val clean = qualityName?.trim()?.lowercase().orEmpty()
+    if (clean.isEmpty()) return Qualities.Unknown.value
+    val byLabel = getQualityFromString(clean)
+    if (byLabel != Qualities.Unknown.value) return byLabel
+    val num = QUALITY_NUMBER_REGEX.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    return when {
+        num == null -> Qualities.Unknown.value
+        num >= 2000 -> Qualities.P2160.value
+        num >= 1400 -> Qualities.P1440.value
+        num >= 1000 -> Qualities.P1080.value
+        num >= 700 -> Qualities.P720.value
+        num >= 480 -> Qualities.P480.value
+        num >= 360 -> Qualities.P360.value
+        num >= 240 -> Qualities.P240.value
+        num >= 144 -> Qualities.P144.value
+        else -> Qualities.Unknown.value
+    }
+}
+
 suspend fun newExtractorLink(
     source: String,
     name: String,

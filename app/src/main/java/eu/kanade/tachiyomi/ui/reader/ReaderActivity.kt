@@ -424,7 +424,14 @@ class ReaderActivity : BaseActivity() {
         readingModeToast?.cancel()
     }
 
+    /**
+     * Between onResume and onPause. Adapted from Komikku e1120b494f (Apache-2.0): prevent a chapter
+     * finishing load after leaving the reader from overwriting Discord Rich Presence.
+     */
+    private var isShown = false
+
     override fun onPause() {
+        isShown = false
         noxSiteManager.onReaderForegroundChanged(false)
         if (isFinishing) {
             runCatching {
@@ -457,6 +464,7 @@ class ReaderActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        isShown = true
         noxSiteManager.onReaderForegroundChanged(true)
         viewModel.restartReadTimer()
         setMenuVisibility(viewModel.state.value.menuVisible)
@@ -836,6 +844,7 @@ class ReaderActivity : BaseActivity() {
                 sourceName = source?.name,
                 sourceIsNsfw = sourceIsNsfw,
             )
+            if (!isShown) return@runCatching
             manager.updateMangaPresence(
                 title = manga.title,
                 chapterName = chapter.name,

@@ -88,6 +88,69 @@
   let searchBusy = $state(false);
   let searchHits = $state<SearchHit[]>([]);
   let allBookmarks = $state<Record<string, BookmarkEntry[]>>({});
+  // R13 Adendo 01 §6: built-in Web Speech API Text-to-Speech (graceful fallback when unavailable)
+  let ttsActive = $state(false);
+  let ttsPaused = $state(false);
+  let ttsRate = $state(1.0);
+  let ttsParaIdx = $state(-1);
+  const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+  let ttsRunGen = 0;
+
+  function stopTts() {
+    ++ttsRunGen;
+    ttsActive = false;
+    ttsPaused = false;
+    ttsParaIdx = -1;
+    if (ttsSupported) {
+      try { window.speechSynthesis.cancel(); } catch {}
+    }
+  }
+
+  function speakFrom(idx: number) {
+    if (!ttsSupported) return;
+    const myGen = ++ttsRunGen;
+    try { window.speechSynthesis.cancel(); } catch {}
+    if (idx >= paragraphs.length) {
+      stopTts();
+      return;
+    }
+    const raw = paragraphs[idx] || '';
+    const txt = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!txt || isImageToken(raw)) {
+      speakFrom(idx + 1);
+      return;
+    }
+    ttsActive = true;
+    ttsPaused = false;
+    ttsParaIdx = idx;
+    const utt = new SpeechSynthesisUtterance(txt);
+    utt.lang = trNovelToLang || 'pt-BR';
+    utt.rate = Math.max(0.7, Math.min(2.0, ttsRate));
+    utt.onend = () => {
+      if (myGen !== ttsRunGen || !ttsActive || ttsPaused) return;
+      speakFrom(idx + 1);
+    };
+    utt.onerror = () => {
+      if (myGen !== ttsRunGen) return;
+      stopTts();
+    };
+    window.speechSynthesis.speak(utt);
+  }
+
+  function toggleTts() {
+    if (!ttsSupported) return;
+    if (!ttsActive) {
+      speakFrom(Math.max(0, ttsParaIdx >= 0 ? ttsParaIdx : 0));
+    } else if (ttsPaused) {
+      ttsPaused = false;
+      try { window.speechSynthesis.resume(); } catch {}
+    } else {
+      ttsPaused = true;
+      try { window.speechSynthesis.pause(); } catch {}
+    }
+  }
+
+  $effect(() => () => stopTts());
   let imgDataUrls = $state<Record<string, string>>({});
   const imgLoadingSet = new Set<string>();
   let hudVisible = $state(true);
@@ -707,6 +770,16 @@
     <button type="button" class="icon-btn" onclick={toggleBookmark} title={bookBookmarks.some((b) => b.chapterIndex === currentChapterIndex) ? 'Remover marcador' : 'Adicionar marcador'} aria-label="Marcador">
       <Icon name={bookBookmarks.some((b) => b.chapterIndex === currentChapterIndex) ? 'check' : 'bookmark'} size={18} />
     </button>
+    {#if ttsSupported && paragraphs.length > 0}
+      <button type="button" class="icon-btn" onclick={toggleTts} title={!ttsActive ? 'Ouvir capítulo (TTS)' : (ttsPaused ? 'Retomar leitura em voz alta' : 'Pausar leitura em voz alta')} aria-label="Leitura em voz alta">
+        <Icon name={!ttsActive || ttsPaused ? 'play' : 'pause'} size={18} />
+      </button>
+      {#if ttsActive}
+        <button type="button" class="icon-btn" onclick={stopTts} title="Parar leitura em voz alta" aria-label="Parar TTS">
+          <Icon name="close" size={16} />
+        </button>
+      {/if}
+    {/if}
     {#if translatedParagraphs && translatedParagraphs.length > 0}
       <button
         type="button"
@@ -817,6 +890,12 @@
           onchange={(v) => { readMode = v; savePref('novel.readMode', v); }}
         />
       </label>
+      {#if ttsSupported}
+        <label class="nr-ctl">
+          <span>Voz (TTS) {ttsRate.toFixed(2)}x</span>
+          <input type="range" min="0.75" max="2.0" step="0.05" bind:value={ttsRate} />
+        </label>
+      {/if}
     </div>
   {/if}
 
@@ -937,9 +1016,9 @@
               <figure class="nr-figure"><img src={imgDataUrls[imgPath]} alt="Ilustração do livro" class="nr-img" loading="lazy" /></figure>
             {/if}
           {:else if hasInlineNovelHtml(p)}
-            <p class="nr-p">{@html sanitizeNovelParagraphHtml(p)}</p>
+            <p class="nr-p" class:nr-tts-active={ttsActive && ttsParaIdx === i}>{@html sanitizeNovelParagraphHtml(p)}</p>
           {:else}
-            <p class="nr-p">{p}</p>
+            <p class="nr-p" class:nr-tts-active={ttsActive && ttsParaIdx === i}>{p}</p>
           {/if}
         {/each}
         <div class="nr-end-nav">
@@ -1108,4 +1187,5 @@
   .nr-sepia .nr-tr-err, .nr-light .nr-tr-err { background: #fee2e2; color: #991b1b; }
   .nr-tr-msg { flex: 1; min-width: 0; }
   .nr-tr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .nr-tts-active { background: rgba(147, 51, 234, 0.16); border-radius: 8px; padding: 2px 6px; }
 </style>

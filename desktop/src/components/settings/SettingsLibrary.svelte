@@ -44,6 +44,7 @@
     'library.categorizedDisplaySettings': false,
     'library.autoUpdateInterval': 0,
     'library.autoUpdateWifiOnly': true,
+    'library.skipUnavailableSources': false,
     'library.autoUpdateDeviceRestrictions': ['wifi'],
     'library.autoUpdateMangaRestrictions': ['manga_fully_read', 'manga_ongoing', 'manga_started'],
     'library.autoUpdateMetadata': false,
@@ -272,6 +273,7 @@
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibição categorizada</span><span class="pref-sub">Mantém ordenação e visualização independentes por categoria</span></div><button type="button" aria-label="Exibição categorizada" class="nox-switch" class:on={prefs['library.categorizedDisplaySettings']} onclick={() => save('library.categorizedDisplaySettings', !prefs['library.categorizedDisplaySettings'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Lista única na biblioteca</span><span class="pref-sub">Exibe todas as obras em uma única lista sem separar por abas de categoria</span></div><button type="button" aria-label="Lista única na biblioteca" class="nox-switch" class:on={prefs['library.singleList']} onclick={() => save('library.singleList', !prefs['library.singleList'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular fontes indisponíveis na atualização</span><span class="pref-sub">Ignora automaticamente fontes em erro repetido durante atualizações da biblioteca</span></div><button type="button" aria-label="Pular fontes indisponíveis na atualização" class="nox-switch" class:on={prefs['library.skipUnavailableSources']} onclick={() => save('library.skipUnavailableSources', !prefs['library.skipUnavailableSources'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar abas de categorias</span></div><button type="button" aria-label="Mostrar abas de categorias" class="nox-switch" class:on={prefs['library.showCategoryTabs']} onclick={() => save('library.showCategoryTabs', !prefs['library.showCategoryTabs'])}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar contador de obras</span></div><button type="button" aria-label="Mostrar contador de obras" class="nox-switch" class:on={prefs['library.showItemCount']} onclick={() => save('library.showItemCount', !prefs['library.showItemCount'])}></button></div>
     {#if customCategories.length > 0}

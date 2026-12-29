@@ -23,7 +23,11 @@ import org.jsoup.Jsoup
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 class CloudflareInterceptor(
     private val context: Context,
@@ -32,6 +36,17 @@ class CloudflareInterceptor(
 ) : WebViewInterceptor(context, defaultUserAgentProvider) {
 
     private val executor = ContextCompat.getMainExecutor(context)
+    // Adapted from Komikku 532940ccef / 2b7804ad65 / 2de7b0be13 (Apache-2.0):
+    // per-host read-write lock, redirect target solving, and preserving valid WebView clearance on timeout.
+    private val hostLocks = ConcurrentHashMap<String, ReentrantReadWriteLock>()
+    private val solveAttempts = ConcurrentHashMap<String, Int>()
+    private val lastAttempts = ConcurrentHashMap<Pair<String, String>, Int>()
+
+    private fun lockFor(host: String): ReentrantReadWriteLock =
+        hostLocks.computeIfAbsent(host.lowercase()) { ReentrantReadWriteLock() }
+
+    private fun clearanceFor(url: okhttp3.HttpUrl): Cookie? =
+        cookieManager.get(url).firstOrNull { it.name == "cf_clearance" }
 
     override fun shouldIntercept(response: Response): Boolean {
         // Check if Cloudflare anti-bot is on
@@ -54,12 +69,43 @@ class CloudflareInterceptor(
         request: Request,
         response: Response,
     ): Response {
+        val originalHost = request.url.host.lowercase()
+        val challengeUrl = response.request.url
+        val challengeHost = challengeUrl.host.lowercase()
+        val lock = lockFor(challengeHost)
+        val challengeRequest = if (challengeUrl != request.url) {
+            request.newBuilder().url(challengeUrl).build()
+        } else {
+            request
+        }
         try {
             response.close()
-            cookieManager.remove(request.url, COOKIE_NAMES, 0)
-            val oldCookie = cookieManager.get(request.url)
-                .firstOrNull { it.name == "cf_clearance" }
-            resolveWithWebView(request, oldCookie)
+            val (oldCookie, attemptBefore) = lock.read {
+                clearanceFor(challengeUrl) to (solveAttempts[challengeHost] ?: 0)
+            }
+            lock.write {
+                val currentCookie = clearanceFor(challengeUrl)
+                val currentAttempt = solveAttempts[challengeHost] ?: 0
+                if (currentCookie != null && currentCookie != oldCookie) {
+                    return@write
+                }
+                if (currentAttempt > attemptBefore && lastAttempts[originalHost to challengeHost] == currentAttempt) {
+                    return@write
+                }
+                val newAttempt = currentAttempt + 1
+                solveAttempts[challengeHost] = newAttempt
+                lastAttempts[originalHost to challengeHost] = newAttempt
+                cookieManager.remove(challengeUrl, COOKIE_NAMES, 0)
+                val solved = resolveWithWebView(challengeRequest, currentCookie)
+                if (!solved) {
+                    // Keep any clearance earned concurrently by the foreground WebView screen before failing.
+                    val lateCookie = clearanceFor(challengeUrl)
+                    if (lateCookie != null && lateCookie != currentCookie) {
+                        return@write
+                    }
+                    throw CloudflareBypassException()
+                }
+            }
 
             return chain.proceed(request)
         }
@@ -73,7 +119,7 @@ class CloudflareInterceptor(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun resolveWithWebView(originalRequest: Request, oldCookie: Cookie?) {
+    private fun resolveWithWebView(originalRequest: Request, oldCookie: Cookie?): Boolean {
         // We need to lock this thread until the WebView finds the challenge solution url, because
         // OkHttp doesn't support asynchronous interceptors.
         val latch = CountDownLatch(1)
@@ -156,10 +202,7 @@ class CloudflareInterceptor(
             }
         }
 
-        // Throw exception if we failed to bypass Cloudflare
-        if (!cloudflareBypassed) {
-            throw CloudflareBypassException()
-        }
+        return cloudflareBypassed
     }
 }
 

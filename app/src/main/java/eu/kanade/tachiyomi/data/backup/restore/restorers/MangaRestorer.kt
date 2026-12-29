@@ -119,7 +119,8 @@ class MangaRestorer(
             memo = if (newer.memo.isNotEmpty()) newer.memo else this.memo,
             viewerFlags = if (newer.viewerFlags != 0L) newer.viewerFlags else this.viewerFlags,
             chapterFlags = if (newer.chapterFlags != 0L) newer.chapterFlags else this.chapterFlags,
-            dateAdded = if (newer.dateAdded != 0L) newer.dateAdded else this.dateAdded,
+            // Adapted from Komikku #2111 (10f44930f7, Apache-2.0): preserve existing local dateAdded when merging backup.
+            dateAdded = if (this.dateAdded > 0L) this.dateAdded else newer.dateAdded,
             updateStrategy = if (newer.updateStrategy != UpdateStrategy.ALWAYS_UPDATE) {
                 newer.updateStrategy
             } else {

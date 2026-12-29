@@ -9,6 +9,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.util.concurrent.TimeUnit
@@ -39,10 +40,27 @@ class NiceResponse(
     val code: Int,
     val text: String,
     val headers: Map<String, String> = emptyMap(),
+    val body: okhttp3.ResponseBody = text.toResponseBody("text/html; charset=utf-8".toMediaType()),
+    val okhttpResponse: okhttp3.Response? = null,
 ) {
     var parser: ResponseParser = DefaultResponseParser
     val document: Document by lazy { Jsoup.parse(text, url) }
     val isSuccessful: Boolean get() = code in 200..299
+    val cookies: Map<String, String> by lazy {
+        val out = LinkedHashMap<String, String>()
+        headers.entries.forEach { (k, v) ->
+            if (k.equals("set-cookie", ignoreCase = true) && v.isNotBlank()) {
+                val pair = v.substringBefore(';')
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val ck = pair.substring(0, eq).trim()
+                    val cv = pair.substring(eq + 1).trim()
+                    if (ck.isNotEmpty()) out[ck] = cv
+                }
+            }
+        }
+        out
+    }
     inline fun <reified T : Any> parsed(): T = parser.parse(text, T::class)
     inline fun <reified T : Any> parsedSafe(): T? = parser.parseSafe(text, T::class)
 }

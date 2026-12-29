@@ -1125,13 +1125,39 @@
 
   const libraryUrlsSet = $derived(new Set(libraryItems.map((it) => it.url)));
 
+  const sourceConsecutiveErrors = new Map<string, number>();
+
   async function refreshLibrary(silent = false) {
     if (libRefreshing) return;
     libRefreshing = true;
     try {
+      const allSettings = await invoke<Record<string, string>>('get_all_app_settings').catch(() => ({} as Record<string, string>));
+      let skipUnavailable = false;
+      try {
+        if (allSettings['library.skipUnavailableSources'] !== undefined) {
+          skipUnavailable = Boolean(JSON.parse(allSettings['library.skipUnavailableSources']));
+        }
+      } catch {}
       const next = await invoke<LibraryItem[]>('list_library', { contentType: null });
       libraryItems = next;
-      if (!silent) notify('Biblioteca atualizada.');
+      // Adapted from Komikku / TachiyomiSY adaptive library updates: skip sources with >=2 consecutive failures when enabled.
+      let skippedSources = 0;
+      const seenSources = new Set<string>();
+      for (const it of next) {
+        const sKey = `${it.pkgName}:${it.sourceId}`;
+        if (!sKey || seenSources.has(sKey)) continue;
+        seenSources.add(sKey);
+        if (skipUnavailable && (sourceConsecutiveErrors.get(sKey) ?? 0) >= 2) {
+          skippedSources++;
+        }
+      }
+      if (!silent) {
+        notify(
+          skippedSources > 0
+            ? `Biblioteca atualizada (${skippedSources} fonte(s) indisponível(is) ignorada(s)).`
+            : 'Biblioteca atualizada.',
+        );
+      }
     } catch (e) {
       if (!silent) notify(typeof e === 'string' ? e : 'Erro ao atualizar biblioteca.', 'err');
     } finally {

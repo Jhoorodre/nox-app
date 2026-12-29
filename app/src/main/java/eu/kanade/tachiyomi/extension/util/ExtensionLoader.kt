@@ -297,21 +297,8 @@ internal object ExtensionLoader {
             }
         }
 
-        val privateByPkg = privateExtPkgs.associateBy { it.packageInfo.packageName }
-        val seenPkgs = HashSet<String>(sharedExtPkgs.size + privateExtPkgs.size)
-        val extPkgs = ArrayList<ExtensionInfo>(sharedExtPkgs.size + privateExtPkgs.size)
-        for (sharedPkg in sharedExtPkgs) {
-            val pkg = sharedPkg.packageInfo.packageName
-            if (seenPkgs.add(pkg)) {
-                selectExtensionPackage(sharedPkg, privateByPkg[pkg])?.let { extPkgs += it }
-            }
-        }
-        for (privatePkg in privateExtPkgs) {
-            val pkg = privatePkg.packageInfo.packageName
-            if (seenPkgs.add(pkg)) {
-                extPkgs += privatePkg
-            }
-        }
+        val extPkgs = extensionCandidates(sharedExtPkgs.asSequence(), privateExtPkgs.asSequence()) { it.packageInfo.packageName }
+            .mapNotNull { (candidate, local) -> selectExtensionPackage(candidate, local) }
 
         if (extPkgs.isEmpty()) return emptyList()
 
@@ -334,6 +321,19 @@ internal object ExtensionLoader {
                 deferred.awaitAll()
             }
         }
+    }
+
+    // Adapted from Yomotsu v0.24.0 (14002549df, Apache-2.0): consume private APK metadata once, avoid re-reading APKs.
+    internal fun <T : Any> extensionCandidates(
+        shared: Sequence<T>,
+        local: Sequence<T>,
+        name: (T) -> String?,
+    ): List<Pair<T, T?>> {
+        val privateByName = local.groupBy(name)
+        return (shared + privateByName.values.asSequence().map { it.first() })
+            .distinctBy(name)
+            .map { it to privateByName[name(it)]?.singleOrNull() }
+            .toList()
     }
 
     /**

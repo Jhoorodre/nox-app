@@ -274,15 +274,14 @@ data object LibraryTab : Tab {
                 androidx.compose.runtime.DisposableEffect(Unit) {
                     onDispose { eu.kanade.tachiyomi.ui.home.HomeScreen.setSelectionModeActive(false) }
                 }
-                val globalProgress by eu.kanade.tachiyomi.data.GlobalProgressBus.state.collectAsState()
                 androidx.compose.foundation.layout.Column {
                     if (state.selectionMode) {
-                        globalProgress?.let { progress ->
-                            eu.kanade.presentation.components.GlobalProgressBanner(
-                                state = progress,
-                                compact = true,
-                            )
-                        }
+                        // Adapted from Animetail #820 (Apache-2.0): scope progress reads to the banner lambda.
+                        val liveProgress by eu.kanade.tachiyomi.data.GlobalProgressBus.state.collectAsState()
+                        eu.kanade.presentation.components.GlobalProgressBanner(
+                            stateProvider = { liveProgress },
+                            compact = true,
+                        )
                     }
                     LibraryBottomActionMenu(
                         visible = state.selectionMode,

@@ -34,10 +34,8 @@ object WebViewUtil {
      *   Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.3
      */
     fun getInferredUserAgent(context: Context): String {
-        return WebView(context)
-            .getDefaultUserAgentString()
-            .replace("; Android .*?\\)".toRegex(), "; Android 10; K)")
-            .replace("Version/.* Chrome/".toRegex(), "Chrome/")
+        val raw = WebView(context).getDefaultUserAgentString()
+        return eu.kanade.tachiyomi.network.NetworkPreferences.buildChromeUserAgentFromWebView(raw, raw)
     }
 
     fun getVersion(context: Context): String {
@@ -117,9 +115,11 @@ fun WebView.setUserAgent(userAgent: String) {
     val versionMatch = CHROME_VERSION_REGEX.find(userAgent) ?: return
     val majorVersion = versionMatch.groupValues[1]
     val fullVersion = majorVersion + versionMatch.groupValues[2].ifEmpty { ".0.0.0" }
+    val isDesktopUa = !userAgent.contains("Mobile", ignoreCase = true) && !userAgent.contains("Android", ignoreCase = true)
 
     try {
         val metadata = WebSettingsCompat.getUserAgentMetadata(settings)
+        // Adapted from Komikku b70e394a6e / b724cec2cf (Apache-2.0): align Sec-CH-UA brands & exact version with UA.
         val brandVersionList = metadata.brandVersionList.map { brandVersion ->
             val brand = when (brandVersion.brand) {
                 WEBVIEW_BRAND -> CHROME_BRAND
@@ -134,12 +134,15 @@ fun WebView.setUserAgent(userAgent: String) {
                 .build()
         }
 
+        val builder = UserAgentMetadata.Builder(metadata)
+            .setBrandVersionList(brandVersionList)
+            .setFullVersion(fullVersion)
+        if (isDesktopUa) {
+            builder.setMobile(false)
+        }
         WebSettingsCompat.setUserAgentMetadata(
             settings,
-            UserAgentMetadata.Builder(metadata)
-                .setBrandVersionList(brandVersionList)
-                .setFullVersion(fullVersion)
-                .build(),
+            builder.build(),
         )
     } catch (e: Exception) {
         logcat(LogPriority.ERROR, e) { "Failed to set user agent metadata" }

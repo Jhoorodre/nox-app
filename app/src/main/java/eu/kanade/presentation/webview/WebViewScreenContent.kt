@@ -187,7 +187,8 @@ fun WebViewScreenContent(
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (isRendererGone) return true
+                // Adapted from Komikku 415f204994 (Apache-2.0): ignore renderer death after screen disposal.
+                if (!isActive || isRendererGone) return true
                 isRendererGone = true
                 logcat(LogPriority.ERROR) {
                     "WebView renderer gone: crashed=${detail.didCrash()}, priority=${detail.rendererPriorityAtExit()}, url=$currentUrl"
