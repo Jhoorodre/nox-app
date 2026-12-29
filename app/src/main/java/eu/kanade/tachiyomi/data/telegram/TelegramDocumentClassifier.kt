@@ -104,8 +104,13 @@ object TelegramDocumentClassifier {
     // Precompiled Regexes — zero per-call allocation during batch indexing.
     private val TAG_HASH_REGEX = Regex("""#\S+""")
     private val TAG_MENTION_REGEX = Regex("""@[A-Za-z0-9_]{3,}""")
-    private val BRACKET_TAG_REGEX = Regex("""\[(?:scan|raw|pt-?br|pt|en|es|hd|hq|full|complete|completo|v\d+|dl|web|digital)[^\]]*]""", RegexOption.IGNORE_CASE)
-    private val PAREN_TAG_REGEX = Regex("""\((?:pt-?br|en|es|raw|full|completo|digital|hd|cbr|cbz|pdf|epub)[^)]*\)""", RegexOption.IGNORE_CASE)
+    private val BRACKET_TAG_REGEX =
+        Regex(
+            """\[(?:scan|raw|pt-?br|pt|en|es|hd|hq|full|complete|completo|v\d+|dl|web|digital)[^\]]*]""",
+            RegexOption.IGNORE_CASE,
+        )
+    private val PAREN_TAG_REGEX =
+        Regex("""\((?:pt-?br|en|es|raw|full|completo|digital|hd|cbr|cbz|pdf|epub)[^)]*\)""", RegexOption.IGNORE_CASE)
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
     private val DIACRITICS_REGEX = Regex("""[\p{InCombiningDiacriticalMarks}]""")
     private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
@@ -138,6 +143,9 @@ object TelegramDocumentClassifier {
         RegexOption.IGNORE_CASE,
     )
     private val SUFFIX_TRAIL_NUM_REGEX = Regex("""^(.*?[A-Za-zÀ-ÿ])\s*(?:[-–—]\s*|#)(\d{1,4}(?:[.,]\d+)?)\s*$""")
+
+    // Titles that end in a number: "Mob Psycho 100 - 05".
+    private val TITLE_NUMBER_THEN_CHAPTER_REGEX = Regex("""^(.*?[A-Za-zÀ-ÿ].*\d)\s+[-–—]\s+(\d{1,4}(?:[.,]\d+)?)\s*$""")
     private val VOLUME_REGEX = Regex("""\b(?:vol(?:ume)?|v)\.?\s*(\d+(?:[.,]\d+)?)\b""", RegexOption.IGNORE_CASE)
     private val PURE_NUMBER_ONLY_REGEX = Regex("""^\d+(?:[.,]\d+)?$""")
 
@@ -145,7 +153,8 @@ object TelegramDocumentClassifier {
     private val LEADING_DECOR_REGEX = Regex("""^[^\p{L}\p{N}#@]+""")
     private val DIVIDER_LINE_REGEX = Regex("""^[═─━\-_*=~•·.\s]{4,}$""")
     private val URL_TOKEN_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
-    private val MENU_LINK_REGEX = Regex("""https?://t\.me/(?:c/\d+|[A-Za-z0-9_]{3,})/(\d+)(?:\?\S*)?""", RegexOption.IGNORE_CASE)
+    private val MENU_LINK_REGEX =
+        Regex("""https?://t\.me/(?:c/\d+|[A-Za-z0-9_]{3,})/(\d+)(?:\?\S*)?""", RegexOption.IGNORE_CASE)
     private val CAPTION_KEY_VALUE_REGEX = Regex(
         """^(t[íi]tulo|nome|obra|title|manhwa|mang[áa]|manhua|novel|light\s*novel|web\s*novel|webtoon|hq|quadrinho|autor|author|roteiro|arte|artista|artist|desenho|g[êe]neros?|genres?|tags?|ano|lan[çc]amento|year|idioma|language|status|situa[çc][ãa]o|cap[íi]tulos?|chapters?|sinopse|descri[çc][ãa]o|synopsis|description|media|tipo)\s*:\s*(.*)$""",
         RegexOption.IGNORE_CASE,
@@ -255,9 +264,10 @@ object TelegramDocumentClassifier {
             val prefixRange = PREFIX_RANGE_REGEX.matchEntire(working)
             val suffixKeywordSingle = SUFFIX_KEYWORD_SINGLE_REGEX.matchEntire(working)
             val prefixSingle = PREFIX_SINGLE_REGEX.matchEntire(working)
-            val suffixGluedRange = SUFFIX_GLUED_OR_SPACED_RANGE_REGEX.matchEntire(working)
+            val suffixGluedRange = SUFFIX_GLUED_OR_SPACED_RANGE_REGEX.matchEntire(working)?.takeIf(::isPlausibleRange)
             val suffixSpecial = SUFFIX_SPECIAL_REGEX.matchEntire(working)
             val suffixTrailNum = SUFFIX_TRAIL_NUM_REGEX.matchEntire(working)
+                ?: TITLE_NUMBER_THEN_CHAPTER_REGEX.matchEntire(working)
 
             when {
                 suffixKeywordRange != null -> {
@@ -344,6 +354,23 @@ object TelegramDocumentClassifier {
         )
     }
 
+    /**
+     * "Mob Psycho 100 - 05" and "Kaiju No. 8 - 12" end in a title number and a chapter, not a range.
+     * A range never goes backwards, and when its dash is spaced it starts at 1 or is zero padded.
+     */
+    private fun isPlausibleRange(match: MatchResult): Boolean {
+        val (_, startText, endText) = match.destructured
+        val start = startText.replace(',', '.').toFloatOrNull() ?: return false
+        val end = endText.replace(',', '.').toFloatOrNull() ?: return false
+        if (end < start) return false
+        val separator = match.value.substring(
+            match.groups[2]!!.range.last + 1 - match.range.first,
+            match.groups[3]!!.range.first - match.range.first,
+        )
+        val spacedDash = separator.length > 1 && separator.trim() in setOf("-", "–", "—")
+        return !spacedDash || start == 1f || startText.startsWith('0')
+    }
+
     fun parseTopicPresentation(
         messageTexts: List<String>,
         fallbackTopicTitle: String,
@@ -376,7 +403,9 @@ object TelegramDocumentClassifier {
             }
             val line = rawLine.replace(LEADING_DECOR_REGEX, "").trim()
             if (line.isEmpty()) continue
-            if (line.contains("+18") || line.contains("nsfw", ignoreCase = true) || line.contains("adulto", ignoreCase = true)) {
+            if (line.contains("+18") || line.contains("nsfw", ignoreCase = true) ||
+                line.contains("adulto", ignoreCase = true)
+            ) {
                 isAdult = true
             }
             if (line.startsWith("#")) {
@@ -396,7 +425,9 @@ object TelegramDocumentClassifier {
                 inSynopsisBlock = false
                 foundStructuredMeta = true
                 when (key) {
-                    "titulo", "nome", "obra", "title", "manhwa", "manga", "manhua", "novel", "light novel", "web novel", "webtoon", "hq", "quadrinho" -> {
+                    "titulo", "nome", "obra", "title", "manhwa", "manga", "manhua", "novel", "light novel",
+                    "web novel", "webtoon", "hq", "quadrinho",
+                    -> {
                         if (value.isNotBlank() && !value.matches(PURE_NUMBER_ONLY_REGEX)) {
                             title = value
                         }
@@ -433,7 +464,9 @@ object TelegramDocumentClassifier {
                     }
                 }
             } else if (inSynopsisBlock) {
-                if (!line.startsWith("#") && !line.startsWith("http", ignoreCase = true) && !DIVIDER_LINE_REGEX.matches(rawLine)) {
+                if (!line.startsWith("#") && !line.startsWith("http", ignoreCase = true) &&
+                    !DIVIDER_LINE_REGEX.matches(rawLine)
+                ) {
                     descLines.add(rawLine)
                 } else {
                     inSynopsisBlock = false
@@ -515,20 +548,31 @@ object TelegramDocumentClassifier {
         // JPEG: FF D8 FF
         if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) return true
         // PNG: 89 50 4E 47
-        if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) return true
+        if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        ) {
+            return true
+        }
         // GIF87a / GIF89a
         if (bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte()) return true
         // WEBP: RIFF....WEBP
         if (length >= 12 &&
-            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
-            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() && bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
-        ) return true
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() && bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) {
+            return true
+        }
         // BMP: BM
         if (bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte()) return true
         // AVIF / HEIC ftyp box at offset 4
         if (length >= 12 &&
-            bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() && bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()
-        ) return true
+            bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() && bytes[6] == 'y'.code.toByte() &&
+            bytes[7] == 'p'.code.toByte()
+        ) {
+            return true
+        }
         return false
     }
 
@@ -580,7 +624,11 @@ object TelegramDocumentClassifier {
      */
     fun inspectZipArchiveSafely(file: File): ArchiveInspectionResult {
         if (!file.exists() || !file.isFile || file.length() <= 0L) {
-            return ArchiveInspectionResult(isValid = false, hasInternalChapterSplit = false, errorReason = "MISSING_FILE")
+            return ArchiveInspectionResult(
+                isValid = false,
+                hasInternalChapterSplit = false,
+                errorReason = "MISSING_FILE",
+            )
         }
         return runCatching {
             ZipFile(file).use { zip ->
@@ -673,8 +721,16 @@ object TelegramDocumentClassifier {
                             val parsed = extractDocInfo(path.substringAfterLast('/'))
                             subChapters.add(
                                 InternalSubChapter(
-                                    title = parsed.displayChapterTitle.ifBlank { path.substringAfterLast('/').substringBeforeLast('.') },
-                                    chapterNumber = if (parsed.chapterStart >= 0f) parsed.chapterStart else (idx + 1).toFloat(),
+                                    title = parsed.displayChapterTitle.ifBlank {
+                                        path.substringAfterLast('/').substringBeforeLast('.')
+                                    },
+                                    chapterNumber = if (parsed.chapterStart >=
+                                        0f
+                                    ) {
+                                        parsed.chapterStart
+                                    } else {
+                                        (idx + 1).toFloat()
+                                    },
                                     internalPath = path,
                                     isNestedArchive = true,
                                 ),
@@ -698,7 +754,13 @@ object TelegramDocumentClassifier {
                                 subChapters.add(
                                     InternalSubChapter(
                                         title = cleanTitle,
-                                        chapterNumber = if (parsed.chapterStart >= 0f) parsed.chapterStart else (idx + 1).toFloat(),
+                                        chapterNumber = if (parsed.chapterStart >=
+                                            0f
+                                        ) {
+                                            parsed.chapterStart
+                                        } else {
+                                            (idx + 1).toFloat()
+                                        },
                                         internalPath = dirPath,
                                         isNestedArchive = false,
                                     ),
@@ -741,7 +803,9 @@ object TelegramDocumentClassifier {
                 XmlPullParser.START_TAG -> currentTag = parser.name?.lowercase(Locale.ROOT).orEmpty()
                 XmlPullParser.TEXT -> {
                     val txt = parser.text?.trim().orEmpty()
-                    if (txt.isNotEmpty() && currentTag in setOf("series", "title", "summary", "writer", "penciller", "genre")) {
+                    if (txt.isNotEmpty() &&
+                        currentTag in setOf("series", "title", "summary", "writer", "penciller", "genre")
+                    ) {
                         map[currentTag] = txt
                     }
                 }
@@ -800,7 +864,8 @@ object TelegramDocumentClassifier {
     private fun detectLanguageHint(text: String): String {
         val lower = text.lowercase(Locale.ROOT)
         return when {
-            "pt-br" in lower || "ptbr" in lower || "portugu" in lower || "capitulo" in lower || "capítulo" in lower -> "pt-BR"
+            "pt-br" in lower || "ptbr" in lower || "portugu" in lower || "capitulo" in lower ||
+                "capítulo" in lower -> "pt-BR"
             "[en]" in lower || "english" in lower || "chapter" in lower -> "en"
             "[es]" in lower || "espanol" in lower || "español" in lower -> "es"
             else -> ""
@@ -817,8 +882,10 @@ object TelegramDocumentClassifier {
     private fun parseStatusString(raw: String): Int {
         val lower = normalizeSearchKey(raw)
         return when {
-            "atualizando" in lower || "lancamento" in lower || "andamento" in lower || "ongoing" in lower -> SManga.ONGOING
-            "completo" in lower || "finalizado" in lower || "concluido" in lower || "completed" in lower -> SManga.COMPLETED
+            "atualizando" in lower || "lancamento" in lower || "andamento" in lower || "ongoing" in lower ->
+                SManga.ONGOING
+            "completo" in lower || "finalizado" in lower || "concluido" in lower || "completed" in lower ->
+                SManga.COMPLETED
             "hiato" in lower || "pausado" in lower || "hiatus" in lower -> SManga.ON_HIATUS
             "cancelado" in lower || "cancelled" in lower || "dropped" in lower -> SManga.CANCELLED
             else -> SManga.UNKNOWN
