@@ -232,7 +232,9 @@ object ZipCentralDirectoryReader {
                     errorReason = "ENTRY_TOO_LARGE",
                 )
             }
-            if (entry.compressedSize > 0L && size > 10_000_000L && size / entry.compressedSize > TelegramDocumentClassifier.MAX_COMPRESSION_RATIO) {
+            if (entry.compressedSize > 0L && size > 10_000_000L &&
+                size / entry.compressedSize > TelegramDocumentClassifier.MAX_COMPRESSION_RATIO
+            ) {
                 return ArchiveInspectionResult(
                     isValid = false,
                     hasInternalChapterSplit = false,
@@ -264,7 +266,9 @@ object ZipCentralDirectoryReader {
                     val parsed = TelegramDocumentClassifier.extractDocInfo(path.substringAfterLast('/'))
                     subChapters.add(
                         InternalSubChapter(
-                            title = parsed.displayChapterTitle.ifBlank { path.substringAfterLast('/').substringBeforeLast('.') },
+                            title = parsed.displayChapterTitle.ifBlank {
+                                path.substringAfterLast('/').substringBeforeLast('.')
+                            },
                             chapterNumber = if (parsed.chapterStart >= 0f) parsed.chapterStart else (idx + 1).toFloat(),
                             internalPath = path,
                             isNestedArchive = true,
@@ -294,7 +298,13 @@ object ZipCentralDirectoryReader {
                         subChapters.add(
                             InternalSubChapter(
                                 title = cleanTitle,
-                                chapterNumber = if (parsed.chapterStart >= 0f) parsed.chapterStart else (idx + 1).toFloat(),
+                                chapterNumber = if (parsed.chapterStart >=
+                                    0f
+                                ) {
+                                    parsed.chapterStart
+                                } else {
+                                    (idx + 1).toFloat()
+                                },
                                 internalPath = dirPath,
                                 isNestedArchive = false,
                             ),
