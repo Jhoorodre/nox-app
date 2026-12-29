@@ -67,6 +67,9 @@ fun novelSourcesTab(
                 onChangeSearchQuery = viewModel::search,
                 onOpenFilters = { navigator.push(SourcesFilterScreen(SourceFilterCategory.NOVEL)) },
                 onOpenContentSettings = { navigator.push(SettingsScreen(SettingsScreen.Destination.Browse)) },
+                onOpenLocal = { navigator.push(SettingsScreen(SettingsScreen.Destination.DataAndStorage)) },
+                onOpenTelegram = { navigator.push(eu.kanade.presentation.more.settings.screen.TelegramExtensionScreen()) },
+                localSubtitle = "Light Novels locais",
             )
 
             state.dialog?.let { dialog ->

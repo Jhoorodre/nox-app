@@ -70,6 +70,9 @@ fun Screen.sourcesTab(
                 onChangeSearchQuery = viewModel::search,
                 onOpenFilters = { navigator.push(SourcesFilterScreen()) },
                 onOpenContentSettings = { navigator.push(SettingsScreen(SettingsScreen.Destination.Browse)) },
+                onOpenLocal = { navigator.push(SettingsScreen(SettingsScreen.Destination.DataAndStorage)) },
+                onOpenTelegram = { navigator.push(eu.kanade.presentation.more.settings.screen.TelegramExtensionScreen()) },
+                localSubtitle = "Mangás locais offline",
             )
 
             state.dialog?.let { dialog ->

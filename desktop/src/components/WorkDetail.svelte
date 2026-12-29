@@ -233,8 +233,38 @@
   let prefSortAscLoaded = $state(false);
   let prefSortAsc = $state(false);
   let localSortOverride = $state<boolean | null>(null);
+  let chapterFilterModalOpen = $state(false);
+  let chapterFilterTab = $state<'filter' | 'sort' | 'display'>('filter');
   let swipeStartAction = $state<ChQuickAction>('toggle_read');
   let swipeEndAction = $state<ChQuickAction>('toggle_bookmark');
+
+  const activeChapterFilterCount = $derived(
+    (prefFilterRead !== 'all' ? 1 : 0) +
+    (prefFilterDl !== 'all' ? 1 : 0) +
+    (prefFilterBm !== 'all' ? 1 : 0) +
+    (prefSortMode !== 'source' ? 1 : 0) +
+    (prefDisplayMode !== 'name' ? 1 : 0)
+  );
+
+  function saveChapterSetting(key: string, val: any) {
+    invoke('set_app_setting', { key, valueJson: JSON.stringify(val) }).catch(() => {});
+  }
+
+  function resetChapterFilters() {
+    prefFilterRead = 'all';
+    prefFilterDl = 'all';
+    prefFilterBm = 'all';
+    prefSortMode = 'source';
+    prefDisplayMode = 'name';
+    prefSortAsc = false;
+    localSortOverride = null;
+    saveChapterSetting('library.defaultChapterFilterRead', 'all');
+    saveChapterSetting('library.defaultChapterFilterDownloaded', 'all');
+    saveChapterSetting('library.defaultChapterFilterBookmarked', 'all');
+    saveChapterSetting('library.defaultChapterSortMode', 'source');
+    saveChapterSetting('library.defaultChapterDisplayMode', 'name');
+    saveChapterSetting('library.defaultChapterSortAsc', false);
+  }
 
   let readMap = $state<Record<string, boolean>>({});
   let progressMeta = $state<Record<string, any>>({});
@@ -746,8 +776,19 @@
         </button>
       {/if}
       <input class="nox-input" style="max-width:190px;height:34px;font-size:0.86rem" placeholder="Filtrar..." value={chapterFilter} oninput={(e) => onFilterChange((e.currentTarget as HTMLInputElement).value)} />
-      <button class="btn btn-ghost btn-sm" onclick={() => { localSortOverride = !effectiveSortAsc; onToggleSort(); }}>
-        {effectiveSortAsc ? '↑ Crescente' : '↓ Recentes'}
+      <button
+        type="button"
+        class="btn btn-sm"
+        class:btn-accent={activeChapterFilterCount > 0}
+        class:btn-ghost={activeChapterFilterCount === 0}
+        aria-label="Filtros de capítulos"
+        data-testid="wd-chapter-filter-btn"
+        onclick={() => { chapterFilterTab = 'filter'; chapterFilterModalOpen = true; }}
+      >
+        <Icon name="filterList" size={16} />
+        {#if activeChapterFilterCount > 0}
+          <span>{activeChapterFilterCount}</span>
+        {/if}
       </button>
       {#if chapters.length > 0}
         <button class="btn btn-ghost btn-sm" class:btn-tonal={selectMode} onclick={() => (selectMode ? clearSelection() : (selectMode = true))}>
@@ -799,23 +840,89 @@
     </div>
   {/if}
 
-  <div class="wd-ch-controls">
-    <button type="button" class="chip" class:active={prefFilterRead !== 'all'} onclick={() => (prefFilterRead = prefFilterRead === 'all' ? 'unread' : prefFilterRead === 'unread' ? 'read' : 'all')}>
-      {prefFilterRead === 'all' ? 'Leitura: Todos' : prefFilterRead === 'unread' ? 'Não lidos' : 'Lidos'}
-    </button>
-    <button type="button" class="chip" class:active={prefFilterBm !== 'all'} onclick={() => (prefFilterBm = prefFilterBm === 'all' ? 'bookmarked' : prefFilterBm === 'bookmarked' ? 'not_bookmarked' : 'all')}>
-      {prefFilterBm === 'all' ? 'Favoritos: Todos' : prefFilterBm === 'bookmarked' ? 'Favoritos' : 'Não favoritos'}
-    </button>
-    <button type="button" class="chip" class:active={prefFilterDl !== 'all'} onclick={() => (prefFilterDl = prefFilterDl === 'all' ? 'downloaded' : prefFilterDl === 'downloaded' ? 'not_downloaded' : 'all')}>
-      {prefFilterDl === 'all' ? 'Download: Todos' : prefFilterDl === 'downloaded' ? 'Baixados' : 'Não baixados'}
-    </button>
-    <button type="button" class="chip" class:active={prefSortMode !== 'source'} onclick={() => (prefSortMode = prefSortMode === 'source' ? 'number' : prefSortMode === 'number' ? 'upload_date' : 'source')}>
-      {prefSortMode === 'source' ? 'Ordem: Fonte' : prefSortMode === 'number' ? 'Ordem: Número' : 'Ordem: Data'}
-    </button>
-    <button type="button" class="chip" class:active={prefDisplayMode !== 'name'} onclick={() => (prefDisplayMode = prefDisplayMode === 'name' ? 'number' : 'name')}>
-      {prefDisplayMode === 'name' ? 'Exibir: Nome' : 'Exibir: Número'}
-    </button>
-  </div>
+  {#if chapterFilterModalOpen}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label={mediaTab === 'anime' ? 'Filtros de episódios' : 'Filtros de capítulos'} tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) chapterFilterModalOpen = false; }}>
+      <div class="modal-card" style="max-width:440px;gap:14px" data-testid="wd-chapter-filter-modal">
+        <div class="modal-head">
+          <h2 style="margin:0;font-size:1.08rem">{mediaTab === 'anime' ? 'Configurações de episódios' : 'Configurações de capítulos'}</h2>
+          <button type="button" class="icon-btn" aria-label="Fechar" onclick={() => (chapterFilterModalOpen = false)}><Icon name="close" size={18} /></button>
+        </div>
+        <div style="display:flex;gap:6px;border-bottom:1px solid var(--outline-variant);padding-bottom:8px">
+          <button type="button" class="chip" class:active={chapterFilterTab === 'filter'} onclick={() => (chapterFilterTab = 'filter')}>Filtros</button>
+          <button type="button" class="chip" class:active={chapterFilterTab === 'sort'} onclick={() => (chapterFilterTab = 'sort')}>Ordenação</button>
+          <button type="button" class="chip" class:active={chapterFilterTab === 'display'} onclick={() => (chapterFilterTab = 'display')}>Exibição</button>
+        </div>
+        {#if chapterFilterTab === 'filter'}
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div>
+              <div style="font-size:0.8rem;font-weight:600;color:var(--text-dim);margin-bottom:6px">Baixados</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                {#each [['all', 'Todos'], ['downloaded', 'Baixados'], ['not_downloaded', 'Não baixados']] as [val, lbl]}
+                  <button type="button" class="chip" class:active={prefFilterDl === val} onclick={() => { prefFilterDl = val as ChDlFilter; saveChapterSetting('library.defaultChapterFilterDownloaded', val); }}>{lbl}</button>
+                {/each}
+              </div>
+            </div>
+            <div>
+              <div style="font-size:0.8rem;font-weight:600;color:var(--text-dim);margin-bottom:6px">{mediaTab === 'anime' ? 'Assistidos' : 'Leitura'}</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                {#each [['all', 'Todos'], ['unread', mediaTab === 'anime' ? 'Não assistidos' : 'Não lidos'], ['read', mediaTab === 'anime' ? 'Assistidos' : 'Lidos']] as [val, lbl]}
+                  <button type="button" class="chip" class:active={prefFilterRead === val} onclick={() => { prefFilterRead = val as ChReadFilter; saveChapterSetting('library.defaultChapterFilterRead', val); }}>{lbl}</button>
+                {/each}
+              </div>
+            </div>
+            <div>
+              <div style="font-size:0.8rem;font-weight:600;color:var(--text-dim);margin-bottom:6px">Favoritos</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                {#each [['all', 'Todos'], ['bookmarked', 'Favoritos'], ['not_bookmarked', 'Não favoritos']] as [val, lbl]}
+                  <button type="button" class="chip" class:active={prefFilterBm === val} onclick={() => { prefFilterBm = val as ChBmFilter; saveChapterSetting('library.defaultChapterFilterBookmarked', val); }}>{lbl}</button>
+                {/each}
+              </div>
+            </div>
+          </div>
+        {:else if chapterFilterTab === 'sort'}
+          <div style="display:flex;flex-direction:column;gap:8px">
+            {#each [['source', 'Por fonte'], ['number', 'Por número'], ['upload_date', 'Por data de envio']] as [val, lbl]}
+              <button
+                type="button"
+                class="chip"
+                class:active={prefSortMode === val}
+                style="justify-content:space-between"
+                onclick={() => {
+                  if (prefSortMode === val) {
+                    const nextAsc = !effectiveSortAsc;
+                    localSortOverride = nextAsc;
+                    prefSortAsc = nextAsc;
+                    saveChapterSetting('library.defaultChapterSortAsc', nextAsc);
+                    onToggleSort();
+                  } else {
+                    prefSortMode = val as ChSortMode;
+                    saveChapterSetting('library.defaultChapterSortMode', val);
+                  }
+                }}
+              >
+                <span>{lbl}</span>
+                {#if prefSortMode === val}
+                  <span>{effectiveSortAsc ? '↑ Crescente' : '↓ Decrescente'}</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {:else}
+          <div style="display:flex;flex-direction:column;gap:8px">
+            {#each [['name', 'Mostrar título'], ['number', mediaTab === 'anime' ? 'Mostrar número do episódio' : 'Mostrar número do capítulo']] as [val, lbl]}
+              <button type="button" class="chip" class:active={prefDisplayMode === val} style="justify-content:flex-start" onclick={() => { prefDisplayMode = val as ChDisplayMode; saveChapterSetting('library.defaultChapterDisplayMode', val); }}>
+                {lbl}
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <div style="display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--outline-variant);padding-top:10px">
+          <button type="button" class="btn btn-ghost btn-sm" onclick={resetChapterFilters}>Limpar filtros</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick={() => (chapterFilterModalOpen = false)}>Fechar</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   {#if detailsLoading}
     <StatusState mode="loading" title="Carregando obra e capítulos..." message="Aguardando resposta da fonte..." />

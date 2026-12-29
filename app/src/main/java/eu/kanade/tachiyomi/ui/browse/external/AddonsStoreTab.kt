@@ -601,7 +601,8 @@ fun addonsStoreTab(): TabContent {
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                             listOf("Instalados", "Repositórios").forEach { t ->
-                                FilterChip(selected = subTab == t, onClick = { subTab = t }, label = { Text(t) })
+                                val lbl = if (t == "Repositórios") "Repositórios (${addons.size})" else "Instalados (${addons.size + installedPlugins.size})"
+                                FilterChip(selected = subTab == t, onClick = { subTab = t }, label = { Text(lbl) })
                             }
                         }
                         if (addons.isNotEmpty() || installedPlugins.isNotEmpty()) {
@@ -1063,6 +1064,24 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (selectedManifest == null && selectedPlugin == null) {
+                    item(key = "streaming-permanent-local-tg") {
+                        eu.kanade.presentation.browse.PermanentLocalAndTelegramRow(
+                            localSubtitle = "Vídeos locais",
+                            telegramConnected = false,
+                            onOpenLocal = {
+                                navigator.push(
+                                    eu.kanade.tachiyomi.ui.setting.SettingsScreen(
+                                        eu.kanade.tachiyomi.ui.setting.SettingsScreen.Destination.DataAndStorage,
+                                    ),
+                                )
+                            },
+                            onOpenTelegram = {
+                                navigator.push(eu.kanade.presentation.more.settings.screen.TelegramExtensionScreen())
+                            },
+                        )
+                    }
+                }
                 if (!hasAnySource && hasAnyInstalled) {
                     item {
                         Surface(

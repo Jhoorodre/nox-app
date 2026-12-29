@@ -18,7 +18,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -75,32 +77,56 @@ fun SourcesScreen(
     onChangeSearchQuery: (String?) -> Unit = {},
     onOpenFilters: () -> Unit = {},
     onOpenContentSettings: () -> Unit = {},
+    onOpenLocal: (() -> Unit)? = null,
+    onOpenTelegram: (() -> Unit)? = null,
+    localSubtitle: String = "Arquivos locais offline",
+    telegramConnected: Boolean = false,
 ) {
     val layoutDirection = LocalLayoutDirection.current
-    when {
-        state.isLoading -> LoadingScreen(Modifier.padding(contentPadding))
-        state.searchQuery.isNullOrBlank() && state.isEmpty && state.hiddenSummary.totalHidden > 0 -> {
-            HiddenSourcesEmptyState(
-                hiddenSummary = state.hiddenSummary,
-                onOpenFilters = onOpenFilters,
-                onOpenContentSettings = onOpenContentSettings,
-                modifier = Modifier.padding(contentPadding),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                top = contentPadding.calculateTopPadding(),
+                end = contentPadding.calculateEndPadding(layoutDirection),
+            ),
+    ) {
+        if (onOpenLocal != null || onOpenTelegram != null) {
+            PermanentLocalAndTelegramRow(
+                localSubtitle = localSubtitle,
+                telegramConnected = telegramConnected,
+                onOpenLocal = onOpenLocal,
+                onOpenTelegram = onOpenTelegram,
+                modifier = Modifier.padding(
+                    horizontal = MaterialTheme.padding.medium,
+                    vertical = MaterialTheme.padding.small,
+                ),
             )
         }
-        state.searchQuery.isNullOrBlank() && state.isEmpty -> EmptyScreen(
-            stringRes = MR.strings.source_empty_screen,
-            modifier = Modifier.padding(contentPadding),
-        )
-        else -> {
-            Column(
+        when {
+            state.isLoading -> LoadingScreen(
+                Modifier
+                    .weight(1f)
+                    .padding(bottom = contentPadding.calculateBottomPadding()),
+            )
+            state.searchQuery.isNullOrBlank() && state.isEmpty && state.hiddenSummary.totalHidden > 0 -> {
+                HiddenSourcesEmptyState(
+                    hiddenSummary = state.hiddenSummary,
+                    onOpenFilters = onOpenFilters,
+                    onOpenContentSettings = onOpenContentSettings,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(bottom = contentPadding.calculateBottomPadding()),
+                )
+            }
+            state.searchQuery.isNullOrBlank() && state.isEmpty -> EmptyScreen(
+                stringRes = MR.strings.source_empty_screen,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        start = contentPadding.calculateStartPadding(layoutDirection),
-                        top = contentPadding.calculateTopPadding(),
-                        end = contentPadding.calculateEndPadding(layoutDirection),
-                    ),
-            ) {
+                    .weight(1f)
+                    .padding(bottom = contentPadding.calculateBottomPadding()),
+            )
+            else -> {
                 SourcesSearchBox(
                     searchQuery = state.searchQuery,
                     onChangeSearchQuery = onChangeSearchQuery,
@@ -354,6 +380,93 @@ private fun HiddenSourcesNoticeBanner(
             if (hiddenSummary.byContentRating > 0) {
                 TextButton(onClick = onOpenContentSettings) {
                     Text(text = "Ajustes")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PermanentLocalAndTelegramRow(
+    localSubtitle: String,
+    telegramConnected: Boolean,
+    onOpenLocal: (() -> Unit)?,
+    onOpenTelegram: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (onOpenLocal != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenLocal),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Pasta local",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = localSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        if (onOpenTelegram != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenTelegram),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudQueue,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Telegram Cloud",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = if (telegramConnected) "Arquivos na nuvem" else "Conectar conta",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

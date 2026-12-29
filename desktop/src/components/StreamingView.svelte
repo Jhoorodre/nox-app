@@ -66,9 +66,12 @@
     sortMode = 'name_asc',
     filterFormats = ['Stremio', 'CloudStream', 'Nuvio JS'],
     pinnedIds = [],
+    telegramConnected = false,
     onTogglePin,
     onOpenGlobalSearch,
     onOpenAddonsStore,
+    onOpenLocal,
+    onOpenTelegram,
     onOpenFilter,
     onResetFilter,
     onPlayStream,
@@ -83,9 +86,12 @@
     sortMode?: string;
     filterFormats?: string[];
     pinnedIds?: string[];
+    telegramConnected?: boolean;
     onTogglePin?: (id: string) => void;
     onOpenGlobalSearch?: () => void;
     onOpenAddonsStore: () => void;
+    onOpenLocal?: () => void;
+    onOpenTelegram?: () => void;
     onOpenFilter?: () => void;
     onResetFilter?: () => void;
     onPlayStream: (
@@ -736,6 +742,29 @@
             <span class="toolbar-label">Busca global</span>
           </button>
         {/if}
+      </div>
+
+      <div class="ext-grid" style="margin-bottom:12px" data-testid="streaming-permanent-sources">
+        <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => onOpenLocal?.()}>
+          <div class="empty-icon-ring" style="width:46px;height:46px;margin:0;flex-shrink:0">
+            <Icon name="folder" size={22} />
+          </div>
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:650;font-size:0.98rem">Pasta local</div>
+            <div style="font-size:0.8rem;color:var(--text-dim)">Vídeos e arquivos locais de Streaming</div>
+          </div>
+          <Icon name="forward" size={18} />
+        </button>
+        <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => onOpenTelegram?.()}>
+          <div class="empty-icon-ring" style="width:46px;height:46px;margin:0;flex-shrink:0">
+            <Icon name="cloud" size={22} />
+          </div>
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:650;font-size:0.98rem">Telegram Cloud</div>
+            <div style="font-size:0.8rem;color:var(--text-dim)">{telegramConnected ? 'Arquivos salvos na nuvem' : 'Conectar conta'}</div>
+          </div>
+          <Icon name="forward" size={18} />
+        </button>
       </div>
     {/if}
 

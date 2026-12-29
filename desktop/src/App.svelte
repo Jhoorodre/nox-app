@@ -426,6 +426,7 @@
   let srcSearch = $state('');
   let showExtMenu = $state(false);
   let showRepoModal = $state(false);
+  let extSubTab = $state<'available' | 'installed' | 'updates'>('available');
   let showImportLocalModal = $state(false);
   let importLocalPath = $state('');
   let signatureConflictMsg = $state('');
@@ -5456,9 +5457,12 @@
             sortMode={srcSortByMedia.streaming || 'name_asc'}
             filterFormats={srcStreamingFormats}
             pinnedIds={pinnedSourcesByMedia.streaming || []}
+            telegramConnected={Boolean(telegramInfo?.authorized)}
             onTogglePin={(id) => togglePinSource(id)}
             onOpenGlobalSearch={() => { srcGlobalSearchQuery = srcSearch; showGlobalSearchModal = true; }}
             onOpenAddonsStore={() => (browseTab = 'addons')}
+            onOpenLocal={() => { activeTab = 'more'; openMoreSection('local'); }}
+            onOpenTelegram={() => { activeTab = 'more'; openMoreSection('telegram'); }}
             onOpenFilter={() => (showInstalledSourcesFilterModal = true)}
             onResetFilter={() => resetSrcFilterForMedia('streaming')}
             onPlayStream={(url, title, opts, subs, reqHdrs, meta) => {
@@ -5488,6 +5492,31 @@
               <Icon name="search" size={18} />
               <input type="text" placeholder={t.searchSources} bind:value={srcSearch} />
             </div>
+          </div>
+
+          <div class="ext-grid" style="margin-bottom:12px" data-testid={`permanent-sources-${mediaTab}`}>
+            <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
+              <div class="empty-icon-ring" style="width:46px;height:46px;margin:0;flex-shrink:0">
+                <Icon name="folder" size={22} />
+              </div>
+              <div style="flex:1;min-width:0">
+                <div style="font-weight:650;font-size:0.98rem">{t.localFolder}</div>
+                <div style="font-size:0.8rem;color:var(--text-dim)">
+                  {mediaTab === 'anime' ? 'Animes locais offline' : mediaTab === 'novel' ? 'Light Novels locais (.epub, .mobi, .azw3, .pdf)' : 'Mangás locais offline'}
+                </div>
+              </div>
+              <Icon name="forward" size={18} />
+            </button>
+            <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => { activeTab = 'more'; openMoreSection('telegram'); }}>
+              <div class="empty-icon-ring" style="width:46px;height:46px;margin:0;flex-shrink:0">
+                <Icon name="cloud" size={22} />
+              </div>
+              <div style="flex:1;min-width:0">
+                <div style="font-weight:650;font-size:0.98rem">Telegram Cloud</div>
+                <div style="font-size:0.8rem;color:var(--text-dim)">{telegramInfo?.authorized ? 'Arquivos salvos na nuvem' : 'Conectar conta'}</div>
+              </div>
+              <Icon name="forward" size={18} />
+            </button>
           </div>
 
           {#if totalHiddenSourcesCount > 0 && installedSourcesList.length > 0}
@@ -5549,22 +5578,10 @@
               </div>
             </div>
           {:else if installedSourcesList.length === 0 && !srcSearch.trim()}
-            <div class="ext-grid" style="margin-bottom:14px">
-              <button class="surface-card" style="display:flex;align-items:center;gap:12px;text-align:start;cursor:pointer" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
-                <div class="empty-icon-ring" style="width:42px;height:42px;margin:0">
-                  <Icon name="folder" size={20} />
-                </div>
-                <div style="flex:1;min-width:0">
-                  <div style="font-weight:600;font-size:14.5px">{t.localFolder}</div>
-                  <div style="font-size:12px;color:var(--text-dim)">{t.manga}, {t.anime}, {t.novel}</div>
-                </div>
-                <Icon name="forward" size={18} />
-              </button>
-            </div>
             <div class="empty-state" style="min-height:240px">
               <div class="empty-icon-ring"><Icon name="globe" size={34} /></div>
               <h3>Nenhuma extensão online instalada</h3>
-              <p>Use a Pasta local acima para arquivos no computador ou instale fontes na aba Extensões.</p>
+              <p>Use a Pasta local ou o Telegram Cloud acima, ou instale fontes na aba Extensões.</p>
               <button class="btn btn-primary" onclick={() => (browseTab = 'extensions')}>
                 <Icon name="ext" size={16} /> <span>{t.extensions}</span>
               </button>
@@ -5620,18 +5637,35 @@
                 </button>
               {/if}
             </div>
-            <button class="btn btn-tonal toolbar-compact-btn" onclick={() => (showLangFilterModal = true)} title={t.selectedLanguages} aria-label={t.selectedLanguages}>
-              <Icon name="globe" size={16} />
-              <span class="toolbar-label">{enabledExtLangs.map(langBadge).join(' · ')}</span>
+            <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => (showRepoModal = true)} data-testid="extensions-repos-btn">
+              <Icon name="folder" size={16} />
+              <span class="toolbar-label">Repositórios ({savedRepos.length})</span>
             </button>
             {#if allExtensionsForMedia.length > 0 || installed.length > 0}
               <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => (extSelectMode ? clearExtSelection() : (extSelectMode = true))}>
                 <span>{extSelectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
               </button>
-              <button class="btn btn-primary" onclick={() => (showRepoModal = true)}>
-                <Icon name="plus" size={16} /> <span>{t.addRepo}</span>
-              </button>
             {/if}
+            <button class="btn btn-primary" onclick={() => (showRepoModal = true)} data-testid="extensions-add-repo-btn">
+              <Icon name="plus" size={16} /> <span>{t.addRepo}</span>
+            </button>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="chip" class:active={extSubTab === 'available'} onclick={() => (extSubTab = 'available')}>
+                Disponíveis ({availableExtensionsGrouped.reduce((a, g) => a + g.items.length, 0)})
+              </button>
+              <button type="button" class="chip" class:active={extSubTab === 'installed'} onclick={() => (extSubTab = 'installed')}>
+                Instaladas ({installedExtensionsFiltered.length})
+              </button>
+              <button type="button" class="chip" class:active={extSubTab === 'updates'} onclick={() => (extSubTab = 'updates')}>
+                Atualizações ({updatesExtensionsFiltered.length})
+              </button>
+            </div>
+            <button class="btn btn-tonal btn-sm" onclick={() => (showLangFilterModal = true)} title={t.selectedLanguages} aria-label={t.selectedLanguages}>
+              <Icon name="globe" size={15} />
+              <span>{enabledExtLangs.map(langBadge).join(' · ')}</span>
+            </button>
           </div>
           {#if extSelectMode}
             {@const selPkgs = Object.entries(extSelectedPkgs).filter(([, v]) => v).map(([k]) => k)}
@@ -5661,12 +5695,9 @@
               <div class="empty-icon-ring"><Icon name="ext" size={34} /></div>
               <h3>{t.noReposTitle}</h3>
               <p>{t.noReposDesc}</p>
-              <button class="btn btn-primary" onclick={() => (showRepoModal = true)}>
-                <Icon name="plus" size={16} /> <span>{t.addRepo}</span>
-              </button>
             </div>
           {:else}
-            {#if updatesExtensionsFiltered.length > 0}
+            {#if extSubTab === 'updates' && updatesExtensionsFiltered.length > 0}
               <div class="section-heading" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
                 <span>{t.update} ({updatesExtensionsFiltered.length})</span>
                 <button class="btn btn-accent btn-sm" disabled={busy} onclick={updateAllExtensionsSafe}>
@@ -5696,9 +5727,15 @@
                   </div>
                 {/each}
               </div>
+            {:else if extSubTab === 'updates'}
+              <div class="empty-state" style="min-height:200px">
+                <div class="empty-icon-ring"><Icon name="check" size={28} /></div>
+                <h3>Tudo atualizado</h3>
+                <p>Nenhuma atualização pendente para as extensões desta categoria.</p>
+              </div>
             {/if}
 
-            {#if installedExtensionsFiltered.length > 0}
+            {#if extSubTab === 'installed' && installedExtensionsFiltered.length > 0}
               <div class="section-heading"><span>{t.installed} ({installedExtensionsFiltered.length})</span></div>
               <div class="ext-grid">
                 {#each installedExtensionsFiltered as ext (ext.repoUrl + ext.pkgName)}
@@ -5725,9 +5762,15 @@
                   />
                 {/each}
               </div>
+            {:else if extSubTab === 'installed'}
+              <div class="empty-state" style="min-height:200px">
+                <div class="empty-icon-ring"><Icon name="ext" size={28} /></div>
+                <h3>Nenhuma extensão instalada</h3>
+                <p>Instale extensões na aba Disponíveis.</p>
+              </div>
             {/if}
 
-            {#if availableExtensionsGrouped.length === 0 && installedExtensionsFiltered.length === 0}
+            {#if extSubTab === 'available' && availableExtensionsGrouped.length === 0}
               <div class="empty-state">
                 <div class="empty-icon-ring"><Icon name="filter" size={30} /></div>
                 <h3>{t.emptyExtensionsMatch}</h3>
@@ -5735,7 +5778,7 @@
                   <Icon name="globe" size={16} /> <span>{t.selectedLanguages}</span>
                 </button>
               </div>
-            {:else}
+            {:else if extSubTab === 'available'}
               {#each availableExtensionsGrouped as group (group.lang)}
                 <div class="section-heading">
                   <span>{group.label} ({group.items.length})</span>
@@ -6235,7 +6278,7 @@
                 </button>
               </div>
               {#if localItems.length === 0}
-                <div style="font-size:0.86rem;color:var(--text-dim)">Coloque ou arraste arquivos CBZ, EPUB, MOBI, AZW, AZW3, MP4 ou MKV em local/, localanime/ ou localnovel/.</div>
+                <div style="font-size:0.86rem;color:var(--text-dim)">Coloque ou arraste arquivos CBZ, EPUB, MOBI, AZW, AZW3, MP4 ou MKV em local/, localanime/, localnovel/ ou localstreaming/.</div>
               {:else}
                 <div class="chapter-list">
                   {#each localItems as item}

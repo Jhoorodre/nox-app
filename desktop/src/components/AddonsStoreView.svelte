@@ -392,10 +392,6 @@
       <Icon name="folder" size={16} />
       <span class="toolbar-label">Repositórios ({externalRepos.length})</span>
     </button>
-    <button type="button" class="btn btn-tonal toolbar-compact-btn" disabled={checkingUpdates || batchRunning || externalRepos.length === 0} onclick={checkUpdatesOnly} data-testid="streaming-check-updates-btn">
-      <Icon name="refresh" size={16} />
-      <span class="toolbar-label">{checkingUpdates ? 'Verificando...' : 'Atualizações'}</span>
-    </button>
     {#if filteredAvailablePlugins.length > 0 || filteredUpdates.length > 0}
       <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => { selectMode = !selectMode; selectedIds = {}; }}>
         <span>{selectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
