@@ -214,6 +214,7 @@ class NoxSyncScreen : Screen() {
         val database = remember { Injekt.get<Database>() }
         val updateManga = remember { Injekt.get<UpdateManga>() }
         val mediaTypeResolver = remember { Injekt.get<MediaTypeResolver>() }
+        val entryMediaTypeRepository = remember { Injekt.get<tachiyomi.domain.manga.repository.EntryMediaTypeRepository>() }
         val getCategories = remember { Injekt.get<GetCategories>() }
         val createCategoryWithName = remember { Injekt.get<CreateCategoryWithName>() }
         val getChaptersByMangaId = remember { Injekt.get<GetChaptersByMangaId>() }
@@ -781,6 +782,11 @@ class NoxSyncScreen : Screen() {
                                     // 1b. Works (upsert incoming favorite works from peer).
                                     for (inc in incoming.works) {
                                         if (inc.title.isBlank() || inc.key.normalizedUrl.isBlank()) continue
+                                        val mappedContentType = when (inc.key.contentType) {
+                                            SyncContentType.ANIME -> ContentType.ANIME
+                                            SyncContentType.NOVEL -> ContentType.NOVEL
+                                            SyncContentType.MANGA -> ContentType.MANGA
+                                        }
                                         val existing = getMangaByUrlAndSourceId.await(
                                             inc.key.normalizedUrl,
                                             inc.key.sourceId,
@@ -790,7 +796,7 @@ class NoxSyncScreen : Screen() {
                                         }
                                         if (existing == null) {
                                             if (!inc.revision.deleted && inc.favorite) {
-                                                val inserted = runCatching {
+                                                val insertedId = runCatching {
                                                     database.mangasQueries.insertReturningId(
                                                         source = inc.key.sourceId,
                                                         url = inc.key.normalizedUrl,
@@ -815,22 +821,32 @@ class NoxSyncScreen : Screen() {
                                                         notes = "",
                                                         memo = kotlinx.serialization.json.JsonObject(emptyMap()),
                                                     ).awaitAsOne()
-                                                }.isSuccess
-                                                if (inserted) {
+                                                }.getOrNull()
+                                                if (insertedId != null) {
+                                                    runCatching {
+                                                        entryMediaTypeRepository.set(insertedId, mappedContentType)
+                                                    }
                                                     applied += 1L
                                                 }
                                             }
-                                        } else if (!inc.revision.deleted && !existing.favorite && inc.favorite) {
-                                            updateManga.await(
-                                                MangaUpdate(
-                                                    id = existing.id,
-                                                    favorite = true,
-                                                    title = existing.title.ifBlank { inc.title },
-                                                    author = existing.author?.takeIf { it.isNotBlank() } ?: inc.author,
-                                                    thumbnailUrl = existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: safeCover,
-                                                ),
-                                            )
-                                            applied += 1L
+                                        } else if (!inc.revision.deleted && inc.favorite) {
+                                            runCatching {
+                                                if (entryMediaTypeRepository.get(existing.id) != mappedContentType) {
+                                                    entryMediaTypeRepository.set(existing.id, mappedContentType)
+                                                }
+                                            }
+                                            if (!existing.favorite) {
+                                                updateManga.await(
+                                                    MangaUpdate(
+                                                        id = existing.id,
+                                                        favorite = true,
+                                                        title = existing.title.ifBlank { inc.title },
+                                                        author = existing.author?.takeIf { it.isNotBlank() } ?: inc.author,
+                                                        thumbnailUrl = existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: safeCover,
+                                                    ),
+                                                )
+                                                applied += 1L
+                                            }
                                         } else if (inc.revision.deleted && existing.favorite && inc.revision.updatedAtMs > existing.lastModifiedAt) {
                                             updateManga.await(
                                                 MangaUpdate(
