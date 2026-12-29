@@ -181,9 +181,11 @@ abstract class SearchViewModel(
         val disabledIds = disabledSourceIds
         val disabledStr = disabledSources
         val pinnedIds = pinnedSourceIds
+        val allowsNsfw = sourcePreferences.contentRatingValue().allowsNsfw
         return getAllCategorySources()
             .filter {
-                SourceLanguageMatcher.matchesInstalledSource(it.lang, langs) &&
+                (allowsNsfw || !extensionManager.isSourceNsfw(it.id)) &&
+                    SourceLanguageMatcher.matchesInstalledSource(it.lang, langs) &&
                     it.id !in disabledIds &&
                     "${it.id}" !in disabledStr
             }

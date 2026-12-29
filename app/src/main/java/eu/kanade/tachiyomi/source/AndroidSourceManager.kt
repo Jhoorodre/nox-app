@@ -200,9 +200,9 @@ class AndroidSourceManager(
                 if (stubsToRegister.isNotEmpty()) {
                     registerStubSourcesBatch(stubsToRegister)
                 }
-                mutableMap to (updatedFastMeta to resolved.legacyAliases)
-            }.collectLatest { (mutableMap, metaPair) ->
-                val (updatedFastMeta, nextLegacyAliases) = metaPair
+                mutableMap to Triple(updatedFastMeta, resolved.legacyAliases, Pair(mangaExtensions, novelExtensions))
+            }.collectLatest { (mutableMap, metaTriple) ->
+                val (updatedFastMeta, nextLegacyAliases, extSnapshot) = metaTriple
                 mutableMap.putAll(temporaryDebugSources)
                 legacyAnimeAliasMap.clear()
                 legacyAnimeAliasMap.putAll(nextLegacyAliases)
@@ -210,6 +210,12 @@ class AndroidSourceManager(
                 if (extensionManager.isInitialized.value) {
                     _isInitialized.value = true
                 }
+                eu.kanade.domain.source.interactor.auditInstalledVsRegistered(
+                    installedExtensions = extSnapshot.first,
+                    installedNovelExtensions = extSnapshot.second,
+                    registeredSources = mutableMap.values.toList(),
+                    preferences = sourcePreferences,
+                )
                 if (updatedFastMeta.isNotEmpty()) {
                     persistFastMetaChanges(updatedFastMeta)
                 }

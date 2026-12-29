@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.browse.anime
 
 import androidx.lifecycle.viewModelScope
 import eu.kanade.domain.source.interactor.GetEnabledAnimeSources
+import eu.kanade.domain.source.interactor.HiddenSourcesSummary
 import eu.kanade.domain.source.interactor.ToggleSource
 import eu.kanade.domain.source.interactor.ToggleSourcePin
 import eu.kanade.domain.source.model.SourceFilterCategory
@@ -52,8 +53,10 @@ class AnimeSourcesViewModel(
                         logcat(LogPriority.ERROR, it)
                         _events.send(SourcesViewModel.Event.FailedFetchingSources)
                     },
+                getEnabledAnimeSources.observeHiddenSummary()
+                    .catch { emit(HiddenSourcesSummary()) },
                 searchQueryFlow.map { it.trim() }.distinctUntilChanged(),
-            ) { sources, query ->
+            ) { sources, hiddenSummary, query ->
                 val effectiveQuery = query.ifEmpty { null }
                 val filtered = if (effectiveQuery.isNullOrBlank()) {
                     sources
@@ -62,14 +65,15 @@ class AnimeSourcesViewModel(
                         SourceSearchMatcher.matches(effectiveQuery, src.name, src.lang, src.id.toString())
                     }
                 }
-                effectiveQuery to SourcesViewModel.groupSourcesUiModels(filtered)
+                Triple(effectiveQuery, SourcesViewModel.groupSourcesUiModels(filtered), hiddenSummary)
             }
                 .flowOn(Dispatchers.Default)
-                .collectLatest { (_, items) ->
+                .collectLatest { (_, items, hiddenSummary) ->
                     mutableState.update { state ->
                         state.copy(
                             isLoading = false,
                             items = items,
+                            hiddenSummary = hiddenSummary,
                         )
                     }
                 }

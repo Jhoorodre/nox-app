@@ -2,21 +2,26 @@ package eu.kanade.domain.source.interactor
 
 import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.util.system.LocaleHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import tachiyomi.domain.source.model.Source
 import tachiyomi.domain.source.repository.SourceRepository
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.util.SortedMap
 
 class GetLanguagesWithSources(
     private val repository: SourceRepository,
     private val preferences: SourcePreferences,
+    private val extensionManager: ExtensionManager = Injekt.get(),
 ) {
 
     fun subscribe(
         category: SourceFilterCategory = SourceFilterCategory.MANGA,
     ): Flow<SortedMap<String, List<Source>>> {
+        preferences.contentRatingValue()
         val langPref = preferences.installedSourceLanguages(category)
         val disabledPref = preferences.disabledSourcesFor(category)
         val sortPref = preferences.sourceSortMode(category)
@@ -24,15 +29,29 @@ class GetLanguagesWithSources(
             langPref.changes(),
             disabledPref.changes(),
             sortPref.changes(),
+            preferences.contentRating.changes(),
+            extensionManager.nsfwSourceIdsFlow,
             repository.getOnlineSources(),
-        ) { enabledLanguage, disabledSource, sortMode, onlineSources ->
+        ) { values ->
+            @Suppress("UNCHECKED_CAST")
+            val enabledLanguage = values[0] as Set<String>
+            @Suppress("UNCHECKED_CAST")
+            val disabledSource = values[1] as Set<String>
+            val sortMode = values[2] as String
+            val ratingOrdinal = values[3] as Int
+            @Suppress("UNCHECKED_CAST")
+            val nsfwSourceIds = values[4] as Set<Long>
+            @Suppress("UNCHECKED_CAST")
+            val onlineSources = values[5] as List<Source>
+            val allowsNsfw = resolveAllowsNsfw(ratingOrdinal, preferences)
             val categorySources = onlineSources.filter { src ->
-                when (category) {
+                val catMatch = when (category) {
                     SourceFilterCategory.MANGA -> !src.isAnime && !src.isNovel
                     SourceFilterCategory.ANIME -> src.isAnime
                     SourceFilterCategory.NOVEL -> src.isNovel
                     SourceFilterCategory.STREAMING -> false
                 }
+                catMatch && (allowsNsfw || src.id !in nsfwSourceIds)
             }
             val enabledCanonical = enabledLanguage
                 .filter { it != SourceLanguageMatcher.MULTI_OFF_SENTINEL }

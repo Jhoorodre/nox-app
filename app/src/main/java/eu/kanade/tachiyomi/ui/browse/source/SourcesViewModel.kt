@@ -3,9 +3,11 @@ package eu.kanade.tachiyomi.ui.browse.source
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.viewModelScope
 import eu.kanade.domain.source.interactor.GetEnabledSources
+import eu.kanade.domain.source.interactor.HiddenSourcesSummary
 import eu.kanade.domain.source.interactor.ToggleSource
 import eu.kanade.domain.source.interactor.ToggleSourcePin
 import eu.kanade.presentation.browse.SourceUiModel
+import eu.kanade.tachiyomi.util.system.LocaleHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,8 +56,10 @@ class SourcesViewModel(
                         logcat(LogPriority.ERROR, it)
                         _events.send(Event.FailedFetchingSources)
                     },
+                getEnabledSources.observeHiddenSummary()
+                    .catch { emit(HiddenSourcesSummary()) },
                 searchQueryFlow.map { it.trim() }.distinctUntilChanged(),
-            ) { sources, query ->
+            ) { sources, hiddenSummary, query ->
                 val effectiveQuery = query.ifEmpty { null }
                 val filtered = if (effectiveQuery.isNullOrBlank()) {
                     sources
@@ -64,14 +68,15 @@ class SourcesViewModel(
                         SourceSearchMatcher.matches(effectiveQuery, src.name, src.lang, src.id.toString())
                     }
                 }
-                effectiveQuery to groupSourcesUiModels(filtered)
+                Triple(effectiveQuery, groupSourcesUiModels(filtered), hiddenSummary)
             }
                 .flowOn(Dispatchers.Default)
-                .collectLatest { (_, items) ->
+                .collectLatest { (_, items, hiddenSummary) ->
                     mutableState.update { state ->
                         state.copy(
                             isLoading = false,
                             items = items,
+                            hiddenSummary = hiddenSummary,
                         )
                     }
                 }
@@ -132,6 +137,7 @@ class SourcesViewModel(
         val isLoading: Boolean = true,
         val searchQuery: String? = null,
         val items: List<SourceUiModel> = listOf(),
+        val hiddenSummary: HiddenSourcesSummary = HiddenSourcesSummary(),
     ) {
         val isEmpty = items.isEmpty()
     }
@@ -156,7 +162,7 @@ class SourcesViewModel(
                 when {
                     it.isUsedLast -> LAST_USED_KEY
                     Pin.Actual in it.pin -> PINNED_KEY
-                    else -> it.lang
+                    else -> LocaleHelper.canonicalizeLanguageCode(it.lang)
                 }
             }
             return byLang.flatMap { (key, list) ->

@@ -280,12 +280,14 @@ class SearchViewModelTest {
             every { disabledSourcesFor(any()) } returns emptySetPref
             every { pinnedSources } returns emptySetPref
             every { globalSearchFilterState } returns filterStatePref
+            every { contentRatingValue() } returns eu.kanade.domain.source.model.ContentRating.MIXED
         }
         val sourceManager = mockk<SourceManager>()
         every { sourceManager.getAll() } returns sources
         every { sourceManager.sources } returns flowOf(sources)
         val extensionManager = mockk<ExtensionManager> {
             every { installedExtensionsFlow } returns MutableStateFlow(emptyList())
+            every { isSourceNsfw(any()) } returns false
         }
         val networkToLocalManga = mockk<NetworkToLocalManga>()
         coEvery {

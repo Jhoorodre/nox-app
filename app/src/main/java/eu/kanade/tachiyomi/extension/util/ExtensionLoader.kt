@@ -66,9 +66,22 @@ internal object ExtensionLoader {
     private const val METADATA_NSFW = "tachiyomi.extension.nsfw"
 
     private const val METADATA_NAME = "tachiyomix.name"
+    private const val METADATA_ANIME_NAME = "aniyomix.name"
     private const val METADATA_EXTENSION_LIB = "tachiyomix.extensionLib"
     private const val METADATA_CONTENT_WARNING = "tachiyomix.contentWarning"
+    private const val METADATA_ANIME_CONTENT_WARNING = "aniyomix.contentWarning"
     private const val CONTENT_WARNING_MIXED = 2
+
+    private val lastLoadErrors = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun getLastLoadError(pkgName: String): String? = lastLoadErrors[pkgName]
+
+    fun snapshotLoadErrors(): Map<String, String> = HashMap(lastLoadErrors)
+
+    private fun recordLoadError(pkgName: String, reason: String) {
+        lastLoadErrors[pkgName] = reason
+        logcat(LogPriority.ERROR) { "[NoxSourceAudit] Extension load error [$pkgName]: $reason" }
+    }
 
     private val SUPPORTED_LIB_VERSIONS = listOf(1.4, 1.6)
 
@@ -414,7 +427,9 @@ internal object ExtensionLoader {
             appInfo.publicSourceDir = apkPath
 
             val extName = try {
-                appInfo.metaData?.getString(METADATA_NAME)
+                (if (isAnime) appInfo.metaData?.getString(METADATA_ANIME_NAME) else null)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: appInfo.metaData?.getString(METADATA_NAME)?.takeIf { it.isNotBlank() }
                     ?: pkgManager.getApplicationLabel(appInfo).toString()
                         .substringAfter("Aniyomi: ")
                         .substringAfter("Tachiyomi: ")
@@ -486,14 +501,16 @@ internal object ExtensionLoader {
             }
 
             val nsfwKey = if (isAnime) "tachiyomi.animeextension.nsfw" else METADATA_NSFW
+            val tachiyomixWarning = appInfo.metaData?.getInt(METADATA_CONTENT_WARNING) ?: 0
+            val aniyomixWarning = if (isAnime) appInfo.metaData?.getInt(METADATA_ANIME_CONTENT_WARNING) ?: 0 else 0
             val isNsfw = isContentWarningNsfw(
-                contentWarning = appInfo.metaData?.getInt(METADATA_CONTENT_WARNING) ?: 0,
+                contentWarning = maxOf(tachiyomixWarning, aniyomixWarning),
                 legacyNsfw = appInfo.metaData?.getInt(nsfwKey) ?: 0,
             )
-            if (!loadNsfwSource && isNsfw) {
-                logcat(LogPriority.WARN) { "NSFW extension $pkgName not allowed" }
-                return LoadResult.Error
-            }
+            // Keep NSFW extensions loaded in memory with isNsfw=true so ContentRating switches
+            // take effect immediately without restart and handlePrivateExtensionInstalled never
+            // deletes a legitimately installed adult extension. All UI lists and Global Search
+            // filter dynamically against preferences.contentRating.
 
             val classLoader = try {
                 ChildFirstPathClassLoader(appInfo.sourceDir, appInfo.nativeLibraryDir, context.classLoader)
@@ -515,7 +532,7 @@ internal object ExtensionLoader {
                 ?: (if (isAnime) appInfo.metaData?.getString("aniyomi.animeextension.factory") else null)
                 ?: appInfo.metaData?.getString(METADATA_SOURCE_FACTORY)
             if (sourceClassString == null) {
-                logcat(LogPriority.WARN) { "Missing source class metadata for extension $extName ($pkgName)" }
+                recordLoadError(pkgName, "Missing source class metadata (isAnime=$isAnime, isShared=${extensionInfo.isShared})")
                 return LoadResult.Error
             }
 
@@ -539,9 +556,7 @@ internal object ExtensionLoader {
                         }
                     } catch (e: Throwable) {
                         if (e is LinkageError || e is ClassNotFoundException || e.cause is LinkageError) {
-                            logcat(LogPriority.ERROR, e) {
-                                "Extension linkage/class error (no duplicate DEX retry): $extName ($it): ${e.message}"
-                            }
+                            recordLoadError(pkgName, "Linkage/class error ($it): ${e.message}")
                             return LoadResult.Error
                         }
                         try {
@@ -563,7 +578,7 @@ internal object ExtensionLoader {
                                 else -> throw Exception("Unknown source class type: ${obj.javaClass}")
                             }
                         } catch (e2: Throwable) {
-                            logcat(LogPriority.ERROR, e2) { "Extension load error: $extName ($it): ${e2.message}" }
+                            recordLoadError(pkgName, "Fallback classload error ($it): ${e2.message}")
                             return LoadResult.Error
                         }
                     }
@@ -607,9 +622,10 @@ internal object ExtensionLoader {
                 storeIndexUrl = origin?.storeIndexUrl,
                 isDebuggable = isDebuggable,
             )
+            lastLoadErrors.remove(pkgName)
             LoadResult.Success(extension)
         } catch (e: Throwable) {
-            logcat(LogPriority.ERROR, e) { "Failed to load extension ${extensionInfo.packageInfo.packageName}" }
+            recordLoadError(extensionInfo.packageInfo.packageName ?: "unknown", "Exception: ${e.message}")
             LoadResult.Error
         }
     }

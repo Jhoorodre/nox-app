@@ -92,6 +92,12 @@ class ExtensionManager(
     private val installedExtensionMapFlow = MutableStateFlow(emptyMap<String, Extension.Installed>())
     val installedExtensionsFlow = installedExtensionMapFlow.mapExtensions(scope)
 
+    val nsfwSourceIdsFlow: StateFlow<Set<Long>> = installedExtensionMapFlow
+        .map { map -> collectNsfwSourceIds(map.values) }
+        .stateIn(scope, SharingStarted.Eagerly, emptySet())
+
+    fun isSourceNsfw(sourceId: Long): Boolean = sourceId in nsfwSourceIdsFlow.value
+
     private val availableExtensionMapFlow = MutableStateFlow(emptyMap<String, Extension.Available>())
     val availableExtensionsFlow = availableExtensionMapFlow.mapExtensions(scope)
 
@@ -232,15 +238,36 @@ class ExtensionManager(
             }
         }
 
-        installedExtensionMapFlow.value = successExtensions
+        var mergedInstalled = emptyMap<String, Extension.Installed>()
+        installedExtensionMapFlow.update { current ->
+            val merged = LinkedHashMap<String, Extension.Installed>(successExtensions.size + current.size)
+            merged.putAll(successExtensions)
+            for ((pkg, existing) in current) {
+                val loaded = merged[pkg]
+                if (loaded == null || existing.versionCode >= loaded.versionCode) {
+                    merged[pkg] = existing
+                }
+            }
+            mergedInstalled = merged
+            merged
+        }
 
-        untrustedExtensionMapFlow.value = extensions
+        val untrustedMap = extensions
             .filterIsInstance<LoadResult.Untrusted>()
             .associate { it.extension.pkgName to it.extension }
+        var mergedUntrusted = emptyMap<String, Extension.Untrusted>()
+        untrustedExtensionMapFlow.update { current ->
+            val merged = LinkedHashMap<String, Extension.Untrusted>(untrustedMap.size + current.size)
+            merged.putAll(untrustedMap)
+            merged.putAll(current)
+            mergedInstalled.keys.forEach { merged.remove(it) }
+            mergedUntrusted = merged
+            merged
+        }
 
         ExtensionOriginStore.pruneMissingPackages(
             context = context,
-            activePkgNames = successExtensions.keys + untrustedExtensionMapFlow.value.keys,
+            activePkgNames = mergedInstalled.keys + mergedUntrusted.keys,
         )
 
         _isInitialized.value = true
@@ -700,6 +727,21 @@ class ExtensionManager(
     private fun <T : Extension> StateFlow<Map<String, T>>.mapExtensions(scope: CoroutineScope): StateFlow<List<T>> {
         return map { it.values.toList() }.stateIn(scope, SharingStarted.Lazily, value.values.toList())
     }
+}
+
+internal fun collectNsfwSourceIds(extensions: Iterable<Extension.Installed>): Set<Long> {
+    val ids = HashSet<Long>()
+    for (ext in extensions) {
+        if (!ext.isNsfw) continue
+        for (src in ext.sources) {
+            val id = runCatching { src.id }.getOrNull() ?: continue
+            ids.add(id)
+            if (ext.isAnime) {
+                ids.add(eu.kanade.tachiyomi.animesource.online.AnimeHttpSource.toAnimeSourceId(id))
+            }
+        }
+    }
+    return ids
 }
 
 internal fun availableExtensionKey(pkgName: String, storeIndexUrl: String): String {

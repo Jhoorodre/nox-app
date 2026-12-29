@@ -1,5 +1,6 @@
 package eu.kanade.domain.extension.interactor
 
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.model.Extension
 import eu.kanade.tachiyomi.source.Source
@@ -14,8 +15,9 @@ class GetExtensionSources(
         val isMultiSource = extension.sources.size > 1
         val isMultiLangSingleSource =
             isMultiSource && extension.sources.map { it.name }.distinct().size == 1
+        val category = if (extension.isAnime) SourceFilterCategory.ANIME else SourceFilterCategory.MANGA
 
-        return preferences.disabledSources.changes().map { disabledSources ->
+        return preferences.disabledSourcesFor(category).changes().map { disabledSources ->
             fun Source.isEnabled() = id.toString() !in disabledSources
 
             extension.sources

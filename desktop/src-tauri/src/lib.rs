@@ -1126,6 +1126,68 @@ fn is_novel_js_extension(entry: &RepoExtension) -> bool {
         || entry.pkg_name.starts_with("lnreader.")
 }
 
+async fn fetch_sources_from_bridge(
+    state: &State<'_, AppState>,
+    trust_origin: &str,
+    jar_name: &str,
+    jar_path: &std::path::Path,
+    pkg_name: &str,
+    ext_class: &str,
+    fallback_name: &str,
+) -> Vec<RepoSource> {
+    #[cfg(target_os = "linux")]
+    let container_jar = format!("/ext/{jar_name}");
+    #[cfg(not(target_os = "linux"))]
+    let container_jar = jar_path.to_string_lossy().to_string();
+    match state
+        .bridge
+        .call_rpc(
+            trust_origin,
+            "load_extension",
+            json!({
+                "jarPath": container_jar,
+                "packageName": pkg_name,
+                "extensionClass": ext_class
+            }),
+        )
+        .await
+    {
+        Ok(resp) => resp
+            .get("sources")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| {
+                        let id = s.get("id")?.as_str()?.to_string();
+                        let name = s
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(fallback_name)
+                            .to_string();
+                        let lang = s
+                            .get("lang")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("all")
+                            .to_string();
+                        let base_url = s
+                            .get("baseUrl")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        Some(RepoSource {
+                            id,
+                            name,
+                            lang,
+                            base_url,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+        Err(_) => vec![],
+    }
+}
+
 #[tauri::command]
 async fn install_extension(
     state: State<'_, AppState>,
@@ -1333,11 +1395,20 @@ async fn install_extension(
         .await?;
     let _ = load_res;
 
-    // Fetch exact sources from bridge so IDs match Android bit-for-bit
+    // Fetch exact sources from bridge so IDs match Android bit-for-bit and never persist empty sources.
     let sources: Vec<RepoSource> = if !entry.sources.is_empty() {
         entry.sources
     } else {
-        vec![]
+        fetch_sources_from_bridge(
+            &state,
+            &trust_origin,
+            &jar_name,
+            &jar_path,
+            &meta.package_name,
+            &meta.extension_class,
+            &entry.name,
+        )
+        .await
     };
 
     // Persist local icon so Fontes/Busca/Favoritos/Historico NEVER fall back to generic icon.
@@ -1640,6 +1711,21 @@ async fn import_local_extension(
         })
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| meta.package_name.rsplit('.').next().unwrap_or(&meta.package_name).to_string());
+    let final_jar_name = format!("{safe_pkg}.jar");
+    let local_sources = if state.bridge.sandbox.available {
+        fetch_sources_from_bridge(
+            &state,
+            &trust_origin,
+            &final_jar_name,
+            &final_jar,
+            &meta.package_name,
+            &meta.extension_class,
+            &resolved_name,
+        )
+        .await
+    } else {
+        vec![]
+    };
     let installed = InstalledExtension {
         pkg_name: meta.package_name.clone(),
         name: resolved_name,
@@ -1659,7 +1745,7 @@ async fn import_local_extension(
         signature_sha256: meta.signing_cert_sha256,
         is_debuggable: meta.is_debuggable,
         install_origin: "manual_local".into(),
-        sources: vec![],
+        sources: local_sources,
         installed_at: chrono::Utc::now().to_rfc3339(),
     };
     state.db.upsert_extension(&installed)?;

@@ -1,29 +1,44 @@
 package eu.kanade.presentation.browse
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import eu.kanade.domain.source.interactor.HiddenSourcesSummary
 import eu.kanade.presentation.browse.components.BaseSourceItem
 import eu.kanade.presentation.components.SourcesSearchBox
 import eu.kanade.tachiyomi.ui.browse.source.SourcesViewModel
@@ -58,10 +73,20 @@ fun SourcesScreen(
     onClickPin: (Source) -> Unit,
     onLongClickItem: (Source) -> Unit,
     onChangeSearchQuery: (String?) -> Unit = {},
+    onOpenFilters: () -> Unit = {},
+    onOpenContentSettings: () -> Unit = {},
 ) {
     val layoutDirection = LocalLayoutDirection.current
     when {
         state.isLoading -> LoadingScreen(Modifier.padding(contentPadding))
+        state.searchQuery.isNullOrBlank() && state.isEmpty && state.hiddenSummary.totalHidden > 0 -> {
+            HiddenSourcesEmptyState(
+                hiddenSummary = state.hiddenSummary,
+                onOpenFilters = onOpenFilters,
+                onOpenContentSettings = onOpenContentSettings,
+                modifier = Modifier.padding(contentPadding),
+            )
+        }
         state.searchQuery.isNullOrBlank() && state.isEmpty -> EmptyScreen(
             stringRes = MR.strings.source_empty_screen,
             modifier = Modifier.padding(contentPadding),
@@ -85,6 +110,18 @@ fun SourcesScreen(
                         vertical = MaterialTheme.padding.small,
                     ),
                 )
+
+                if (state.hiddenSummary.totalHidden > 0) {
+                    HiddenSourcesNoticeBanner(
+                        hiddenSummary = state.hiddenSummary,
+                        onOpenFilters = onOpenFilters,
+                        onOpenContentSettings = onOpenContentSettings,
+                        modifier = Modifier.padding(
+                            horizontal = MaterialTheme.padding.medium,
+                            vertical = 4.dp,
+                        ),
+                    )
+                }
 
                 if (state.isEmpty) {
                     EmptyScreen(
@@ -246,4 +283,140 @@ fun SourceOptionsDialog(
 sealed interface SourceUiModel {
     data class Item(val source: Source) : SourceUiModel
     data class Header(val language: String) : SourceUiModel
+}
+
+private fun hiddenSourcesMessage(summary: HiddenSourcesSummary): String {
+    val parts = buildList {
+        if (summary.byLanguage > 0) {
+            add(if (summary.byLanguage == 1) "1 por idioma" else "${summary.byLanguage} por idioma")
+        }
+        if (summary.byDisabled > 0) {
+            add(if (summary.byDisabled == 1) "1 desativada" else "${summary.byDisabled} desativadas")
+        }
+        if (summary.byContentRating > 0) {
+            // Preserve privacy: never display adult source names or details in SAFE mode.
+            add("outras pelas preferências de conteúdo")
+        }
+    }
+    return when {
+        summary.hasFilterHidden && summary.byContentRating > 0 ->
+            "Há fontes instaladas ocultas (${parts.joinToString(", ")})."
+        summary.byFilters == 1 ->
+            "Existe 1 fonte instalada oculta pelos filtros (${parts.joinToString(", ")})."
+        summary.hasFilterHidden ->
+            "Existem ${summary.byFilters} fontes instaladas ocultas pelos filtros (${parts.joinToString(", ")})."
+        else ->
+            "Há fontes instaladas ocultas pelas preferências de conteúdo."
+    }
+}
+
+@Composable
+private fun HiddenSourcesNoticeBanner(
+    hiddenSummary: HiddenSourcesSummary,
+    onOpenFilters: () -> Unit,
+    onOpenContentSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (hiddenSummary.hasFilterHidden) {
+                    Icons.Outlined.FilterList
+                } else {
+                    Icons.Outlined.VisibilityOff
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = hiddenSourcesMessage(hiddenSummary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (hiddenSummary.hasFilterHidden) {
+                TextButton(onClick = onOpenFilters) {
+                    Text(text = "Filtros")
+                }
+            }
+            if (hiddenSummary.byContentRating > 0) {
+                TextButton(onClick = onOpenContentSettings) {
+                    Text(text = "Ajustes")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HiddenSourcesEmptyState(
+    hiddenSummary: HiddenSourcesSummary,
+    onOpenFilters: () -> Unit,
+    onOpenContentSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = if (hiddenSummary.hasFilterHidden) {
+                Icons.Outlined.FilterList
+            } else {
+                Icons.Outlined.VisibilityOff
+            },
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Suas fontes instaladas estão ocultas",
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = hiddenSourcesMessage(hiddenSummary),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (hiddenSummary.hasFilterHidden) {
+                Button(onClick = onOpenFilters) {
+                    Text(text = "Revisar filtros")
+                }
+            }
+            if (hiddenSummary.byContentRating > 0) {
+                if (hiddenSummary.hasFilterHidden) {
+                    OutlinedButton(onClick = onOpenContentSettings) {
+                        Text(text = "Conteúdo")
+                    }
+                } else {
+                    Button(onClick = onOpenContentSettings) {
+                        Text(text = "Preferências de conteúdo")
+                    }
+                }
+            }
+        }
+    }
 }

@@ -2,6 +2,7 @@ package eu.kanade.domain.source.interactor
 
 import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.util.system.LocaleHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -18,9 +19,11 @@ class GetEnabledAnimeSources(
     private val repository: SourceRepository = Injekt.get(),
     private val preferences: SourcePreferences = Injekt.get(),
     private val sourceManager: SourceManager = Injekt.get(),
+    private val extensionManager: ExtensionManager = Injekt.get(),
 ) {
 
     fun subscribe(): Flow<List<Source>> {
+        preferences.contentRatingValue()
         val langPref = preferences.installedSourceLanguages(SourceFilterCategory.ANIME)
         val disabledPref = preferences.disabledSourcesFor(SourceFilterCategory.ANIME)
         val sortPref = preferences.sourceSortMode(SourceFilterCategory.ANIME)
@@ -30,6 +33,8 @@ class GetEnabledAnimeSources(
             disabledPref.changes(),
             sortPref.changes(),
             preferences.lastUsedSource.changes(),
+            preferences.contentRating.changes(),
+            extensionManager.nsfwSourceIdsFlow,
             repository.getSources(),
         ) { values ->
             @Suppress("UNCHECKED_CAST")
@@ -40,8 +45,12 @@ class GetEnabledAnimeSources(
             val disabledSources = values[2] as Set<String>
             val sortMode = values[3] as String
             val lastUsedSource = values[4] as Long
+            val ratingOrdinal = values[5] as Int
             @Suppress("UNCHECKED_CAST")
-            val sources = values[5] as List<Source>
+            val nsfwSourceIds = values[6] as Set<Long>
+            @Suppress("UNCHECKED_CAST")
+            val sources = values[7] as List<Source>
+            val allowsNsfw = resolveAllowsNsfw(ratingOrdinal, preferences)
             formatEnabledAnimeSources(
                 sources = sources,
                 pinnedSourceIds = pinnedSourceIds,
@@ -49,9 +58,32 @@ class GetEnabledAnimeSources(
                 disabledSources = disabledSources,
                 sortMode = sortMode,
                 lastUsedSource = lastUsedSource,
+                allowsNsfw = allowsNsfw,
+                nsfwSourceIds = nsfwSourceIds,
             )
         }
             .distinctUntilChanged()
+    }
+
+    fun observeHiddenSummary(): Flow<HiddenSourcesSummary> {
+        preferences.contentRatingValue()
+        val langPref = preferences.installedSourceLanguages(SourceFilterCategory.ANIME)
+        val disabledPref = preferences.disabledSourcesFor(SourceFilterCategory.ANIME)
+        return combine(
+            langPref.changes(),
+            disabledPref.changes(),
+            preferences.contentRating.changes(),
+            extensionManager.nsfwSourceIdsFlow,
+            repository.getSources(),
+        ) { enabledLanguages, disabledSources, ratingOrdinal, nsfwSourceIds, sources ->
+            computeHiddenSourcesSummary(
+                categorySources = sources.filter { it.isAnime },
+                enabledLanguages = enabledLanguages,
+                disabledSources = disabledSources,
+                allowsNsfw = resolveAllowsNsfw(ratingOrdinal, preferences),
+                nsfwSourceIds = nsfwSourceIds,
+            )
+        }.distinctUntilChanged()
     }
 
     fun snapshot(): List<Source> {
@@ -76,6 +108,8 @@ class GetEnabledAnimeSources(
             disabledSources = preferences.disabledSourcesFor(SourceFilterCategory.ANIME).get(),
             sortMode = preferences.sourceSortMode(SourceFilterCategory.ANIME).get(),
             lastUsedSource = preferences.lastUsedSource.get(),
+            allowsNsfw = preferences.contentRatingValue().allowsNsfw,
+            nsfwSourceIds = extensionManager.nsfwSourceIdsFlow.value,
         )
     }
 
@@ -86,6 +120,8 @@ class GetEnabledAnimeSources(
         disabledSources: Set<String>,
         sortMode: String,
         lastUsedSource: Long,
+        allowsNsfw: Boolean,
+        nsfwSourceIds: Set<Long>,
     ): List<Source> {
         val comparator = when (sortMode) {
             "name_desc" -> compareByDescending<Source, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -95,6 +131,7 @@ class GetEnabledAnimeSources(
         }
         return sources
             .filter { it.isAnime }
+            .filter { allowsNsfw || it.id !in nsfwSourceIds }
             .filter { SourceLanguageMatcher.matchesInstalledSource(it.lang, enabledLanguages) }
             .filterNot { it.id.toString() in disabledSources }
             .distinctBy { it.id }

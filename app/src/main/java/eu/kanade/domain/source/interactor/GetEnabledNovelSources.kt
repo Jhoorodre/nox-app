@@ -2,6 +2,7 @@ package eu.kanade.domain.source.interactor
 
 import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.util.system.LocaleHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -17,9 +18,11 @@ import uy.kohesive.injekt.api.get
 class GetEnabledNovelSources(
     private val repository: SourceRepository = Injekt.get(),
     private val preferences: SourcePreferences = Injekt.get(),
+    private val extensionManager: ExtensionManager = Injekt.get(),
 ) {
 
     fun subscribe(): Flow<List<Source>> {
+        preferences.contentRatingValue()
         val langPref = preferences.installedSourceLanguages(SourceFilterCategory.NOVEL)
         val disabledPref = preferences.disabledSourcesFor(SourceFilterCategory.NOVEL)
         val sortPref = preferences.sourceSortMode(SourceFilterCategory.NOVEL)
@@ -29,6 +32,8 @@ class GetEnabledNovelSources(
             disabledPref.changes(),
             sortPref.changes(),
             preferences.lastUsedSource.changes(),
+            preferences.contentRating.changes(),
+            extensionManager.nsfwSourceIdsFlow,
             repository.getSources(),
         ) { values ->
             @Suppress("UNCHECKED_CAST")
@@ -39,8 +44,12 @@ class GetEnabledNovelSources(
             val disabledSources = values[2] as Set<String>
             val sortMode = values[3] as String
             val lastUsedSource = values[4] as Long
+            val ratingOrdinal = values[5] as Int
             @Suppress("UNCHECKED_CAST")
-            val sources = values[5] as List<Source>
+            val nsfwSourceIds = values[6] as Set<Long>
+            @Suppress("UNCHECKED_CAST")
+            val sources = values[7] as List<Source>
+            val allowsNsfw = resolveAllowsNsfw(ratingOrdinal, preferences)
             val comparator = when (sortMode) {
                 "name_desc" -> compareByDescending<Source, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
                 "lang_asc" -> compareBy<Source, String>(LocaleHelper.comparator) { LocaleHelper.canonicalizeLanguageCode(it.lang) }
@@ -49,6 +58,7 @@ class GetEnabledNovelSources(
             }
             sources
                 .filter { it.isNovel || it.id == LocalSource.ID }
+                .filter { allowsNsfw || it.id !in nsfwSourceIds }
                 .filter {
                     it.id == LocalSource.ID ||
                         SourceLanguageMatcher.matchesInstalledSource(it.lang, enabledLanguages)
@@ -67,5 +77,26 @@ class GetEnabledNovelSources(
                 }
         }
             .distinctUntilChanged()
+    }
+
+    fun observeHiddenSummary(): Flow<HiddenSourcesSummary> {
+        preferences.contentRatingValue()
+        val langPref = preferences.installedSourceLanguages(SourceFilterCategory.NOVEL)
+        val disabledPref = preferences.disabledSourcesFor(SourceFilterCategory.NOVEL)
+        return combine(
+            langPref.changes(),
+            disabledPref.changes(),
+            preferences.contentRating.changes(),
+            extensionManager.nsfwSourceIdsFlow,
+            repository.getSources(),
+        ) { enabledLanguages, disabledSources, ratingOrdinal, nsfwSourceIds, sources ->
+            computeHiddenSourcesSummary(
+                categorySources = sources.filter { it.isNovel },
+                enabledLanguages = enabledLanguages,
+                disabledSources = disabledSources,
+                allowsNsfw = resolveAllowsNsfw(ratingOrdinal, preferences),
+                nsfwSourceIds = nsfwSourceIds,
+            )
+        }.distinctUntilChanged()
     }
 }

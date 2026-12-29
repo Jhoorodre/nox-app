@@ -226,6 +226,7 @@ class Issue93AnimeSearchRegressionTest {
             every { disabledSourcesFor(any()) } returns emptySetPref
             every { pinnedSources } returns emptySetPref
             every { globalSearchFilterState } returns filterStatePref
+            every { contentRatingValue() } returns eu.kanade.domain.source.model.ContentRating.MIXED
         }
         val sourceManager = mockk<SourceManager> {
             every { getAll() } returns sources
@@ -233,6 +234,7 @@ class Issue93AnimeSearchRegressionTest {
         }
         val extensionManager = mockk<ExtensionManager> {
             every { installedExtensionsFlow } returns MutableStateFlow(emptyList())
+            every { isSourceNsfw(any()) } returns false
         }
         val networkToLocalManga = mockk<NetworkToLocalManga>()
         coEvery {

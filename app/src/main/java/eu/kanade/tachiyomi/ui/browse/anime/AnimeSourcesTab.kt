@@ -18,6 +18,7 @@ import eu.kanade.presentation.components.TabContent
 import eu.kanade.tachiyomi.ui.browse.source.SourcesFilterScreen
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalAnimeSearchScreen
+import eu.kanade.tachiyomi.ui.setting.SettingsScreen
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_filter
 import tachiyomi.i18n.action_global_search
@@ -63,6 +64,8 @@ fun animeSourcesTab(
                 onClickPin = viewModel::togglePin,
                 onLongClickItem = viewModel::showSourceDialog,
                 onChangeSearchQuery = viewModel::search,
+                onOpenFilters = { navigator.push(SourcesFilterScreen(SourceFilterCategory.ANIME)) },
+                onOpenContentSettings = { navigator.push(SettingsScreen(SettingsScreen.Destination.Browse)) },
             )
 
             state.dialog?.let { dialog ->

@@ -4542,4 +4542,82 @@ mod tests {
         );
         assert!(is_installed_compatible_with_repo(&ext, &ext.repo_url, "NOVEL_REPO"));
     }
+
+    #[test]
+    fn homonymous_muitohentai_manga_and_anime_coexist_across_reopen() {
+        let dir = std::env::temp_dir().join(format!("nox_ad3_coexist_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("nox.db");
+        let shared_id = "1062606379654091909";
+        {
+            let db = AppDb::open(&db_path).unwrap();
+            let manga = InstalledExtension {
+                pkg_name: "eu.kanade.tachiyomi.extension.pt.muitohentai".into(),
+                name: "Muito Hentai".into(),
+                version_name: "1.6.2".into(),
+                version_code: 2,
+                apk_sha256: "sha-m".into(),
+                trust_origin: "repo-manga".into(),
+                jar_path: "/tmp/mh_m.jar".into(),
+                ext_class: "keiyoushi.source.Generated".into(),
+                repo_url: "https://example.invalid/manga/index.min.json".into(),
+                icon_url: String::new(),
+                icon_path: String::new(),
+                media_type: "manga".into(),
+                is_nsfw: true,
+                bridge_sha256: "bridge".into(),
+                converter_version: 2,
+                signature_sha256: "sig".into(),
+                is_debuggable: false,
+                install_origin: "repo".into(),
+                sources: vec![RepoSource {
+                    id: shared_id.into(),
+                    name: "Muito Hentai".into(),
+                    lang: "pt-BR".into(),
+                    base_url: "https://www.muitohentai.com".into(),
+                }],
+                installed_at: "2026-12-28T00:00:00Z".into(),
+            };
+            let anime = InstalledExtension {
+                pkg_name: "eu.kanade.tachiyomi.animeextension.pt.muitohentai".into(),
+                name: "Muito Hentai".into(),
+                version_name: "16.8".into(),
+                version_code: 8,
+                apk_sha256: "sha-a".into(),
+                trust_origin: "repo-anime".into(),
+                jar_path: "/tmp/mh_a.jar".into(),
+                ext_class: ".ExtensionGenerated".into(),
+                repo_url: "https://raw.githubusercontent.com/ProjectNox-org/anime-extensoes/repo/index.min.json".into(),
+                icon_url: String::new(),
+                icon_path: String::new(),
+                media_type: "anime".into(),
+                is_nsfw: true,
+                bridge_sha256: "bridge".into(),
+                converter_version: 2,
+                signature_sha256: "sig".into(),
+                is_debuggable: false,
+                install_origin: "repo".into(),
+                sources: vec![RepoSource {
+                    id: shared_id.into(),
+                    name: "Muito Hentai".into(),
+                    lang: "pt-BR".into(),
+                    base_url: "https://www.muitohentai.com".into(),
+                }],
+                installed_at: "2026-12-28T00:00:00Z".into(),
+            };
+            db.upsert_extension(&manga).unwrap();
+            db.upsert_extension(&anime).unwrap();
+        }
+        let reopened = AppDb::open(&db_path).unwrap();
+        let all = reopened.list_extensions().unwrap();
+        let mangas = reopened.list_extensions_by_media(Some("manga")).unwrap();
+        let animes = reopened.list_extensions_by_media(Some("anime")).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(mangas.len(), 1);
+        assert_eq!(animes.len(), 1);
+        assert_eq!(mangas[0].sources[0].id, shared_id);
+        assert_eq!(animes[0].sources[0].id, shared_id);
+        assert!(animes[0].is_nsfw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -18,6 +18,7 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.TabContent
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
+import eu.kanade.tachiyomi.ui.setting.SettingsScreen
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import tachiyomi.i18n.MR
@@ -67,6 +68,8 @@ fun Screen.sourcesTab(
                 onClickPin = viewModel::togglePin,
                 onLongClickItem = viewModel::showSourceDialog,
                 onChangeSearchQuery = viewModel::search,
+                onOpenFilters = { navigator.push(SourcesFilterScreen()) },
+                onOpenContentSettings = { navigator.push(SettingsScreen(SettingsScreen.Destination.Browse)) },
             )
 
             state.dialog?.let { dialog ->

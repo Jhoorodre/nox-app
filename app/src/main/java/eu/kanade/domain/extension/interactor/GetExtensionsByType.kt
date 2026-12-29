@@ -1,6 +1,7 @@
 package eu.kanade.domain.extension.interactor
 
 import eu.kanade.domain.extension.model.Extensions
+import eu.kanade.domain.source.model.ContentRating
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.model.Extension
@@ -15,14 +16,18 @@ class GetExtensionsByType(
 ) {
 
     fun subscribe(): Flow<Extensions> {
-        val showNsfwSources = preferences.contentRatingValue().allowsNsfw
+        preferences.contentRatingValue()
 
         return combine(
             preferences.enabledLanguages.changes(),
+            preferences.contentRating.changes(),
             extensionManager.installedExtensionsFlow,
             extensionManager.untrustedExtensionsFlow,
             extensionManager.availableExtensionsFlow,
-        ) { enabledLanguages, _installed, _untrusted, _available ->
+        ) { enabledLanguages, ratingOrdinal, _installed, _untrusted, _available ->
+            val showNsfwSources = ContentRating.entries.getOrElse(ratingOrdinal) {
+                preferences.contentRatingValue()
+            }.allowsNsfw
             val (updates, installed) = _installed
                 .filter { (showNsfwSources || !it.isNsfw) && !isAnimeExtension(it) }
                 .sortedWith(

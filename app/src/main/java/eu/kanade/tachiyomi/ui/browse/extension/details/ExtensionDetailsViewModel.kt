@@ -11,6 +11,7 @@ import eu.kanade.domain.extension.interactor.ExtensionSourceItem
 import eu.kanade.domain.extension.interactor.GetExtensionSources
 import eu.kanade.domain.source.interactor.ToggleIncognito
 import eu.kanade.domain.source.interactor.ToggleSource
+import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.model.Extension
@@ -140,14 +141,18 @@ class ExtensionDetailsViewModel(
         extensionManager.uninstallExtension(extension)
     }
 
+    private fun currentFilterCategory(): SourceFilterCategory =
+        if (state.value.extension?.isAnime == true) SourceFilterCategory.ANIME else SourceFilterCategory.MANGA
+
     fun toggleSource(sourceId: Long) {
-        toggleSource.await(sourceId)
+        toggleSource.await(sourceId, category = currentFilterCategory())
     }
 
     fun toggleSources(enable: Boolean) {
+        val category = currentFilterCategory()
         state.value.extension?.sources
             ?.map { it.id }
-            ?.let { toggleSource.await(it, enable) }
+            ?.let { toggleSource.await(it, enable, category = category) }
     }
 
     fun toggleIncognito(enable: Boolean) {

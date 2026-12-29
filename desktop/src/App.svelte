@@ -573,10 +573,16 @@
 
   function resolveSourceName(sourceId: number | string, contentType = 'manga'): string {
     const sid = String(sourceId);
-    const match = installed.find(
+    const exactMatch = installed.find(
       (ex) => (ex.mediaType || 'manga') === contentType && ex.sources.some((s) => matchesSourceIdForMedia(s.id, sid, contentType))
     );
-    return match?.sources.find((s) => matchesSourceIdForMedia(s.id, sid, contentType))?.name || match?.name || `Fonte ${sid}`;
+    if (exactMatch) {
+      return exactMatch.sources.find((s) => matchesSourceIdForMedia(s.id, sid, contentType))?.name || exactMatch.name || `Fonte ${sid}`;
+    }
+    const fallbackMatch = installed.find((ex) =>
+      ex.sources.some((s) => String(s.id) === sid)
+    );
+    return fallbackMatch?.sources.find((s) => String(s.id) === sid)?.name || fallbackMatch?.name || `Fonte ${sid}`;
   }
 
   function togglePinSource(sourceId: string) {
@@ -1427,8 +1433,10 @@
     }
   }
 
+  const allowNsfwContent = $derived(showNsfw && extContentRating !== 'safe');
+
   const installedSourcesAllForMedia = $derived.by(() => {
-    const rows: { pkgName: string; sourceId: string; name: string; lang: string; baseUrl: string; iconUrl: string; mediaType: string }[] = [];
+    const rows: { pkgName: string; sourceId: string; name: string; lang: string; baseUrl: string; iconUrl: string; mediaType: string; isNsfw: boolean }[] = [];
     for (const ex of installedForMedia) {
       for (const s of ex.sources) {
         rows.push({
@@ -1439,18 +1447,23 @@
           baseUrl: s.baseUrl,
           iconUrl: ex.iconUrl || '',
           mediaType: ex.mediaType || mediaTab,
+          isNsfw: Boolean(ex.isNsfw),
         });
       }
     }
     return rows;
   });
 
+  const installedSourcesAllowedForMedia = $derived(
+    installedSourcesAllForMedia.filter((s) => allowNsfwContent || !s.isNsfw)
+  );
+
   const srcFilterAvailableLangs = $derived.by(() => {
     const counts = new Map<string, number>();
     if (mediaTab === 'streaming') {
       for (const c of ['pt-BR', 'pt', 'en', 'es', 'all']) counts.set(c, 0);
     } else {
-      for (const s of installedSourcesAllForMedia) {
+      for (const s of installedSourcesAllowedForMedia) {
         const c = canonicalizeLang(s.lang || 'all');
         counts.set(c, (counts.get(c) ?? 0) + 1);
       }
@@ -1471,7 +1484,7 @@
     const langs = srcFilterLangsByMedia[mediaTab] || defaultEnabledExtLangs('pt-BR');
     const hidden = new Set(srcHiddenByMedia[mediaTab] || []);
     const sortMode = srcSortByMedia[mediaTab] || 'name_asc';
-    const rows = installedSourcesAllForMedia.filter((s) => {
+    const rows = installedSourcesAllowedForMedia.filter((s) => {
       if (hidden.has(s.sourceId)) return false;
       if (!srcMatchesLangFilter(s.lang, langs)) return false;
       if (q && !s.name.toLowerCase().includes(q) && !s.pkgName.toLowerCase().includes(q)) return false;
@@ -1482,15 +1495,30 @@
     return [...rows].sort((a, b) => a.name.localeCompare(b.name));
   });
 
+  const hiddenSourcesByRatingCount = $derived.by(() => {
+    if (mediaTab === 'streaming' || allowNsfwContent) return 0;
+    return installedSourcesAllForMedia.filter((s) => s.isNsfw).length;
+  });
+
+  const hiddenSourcesManualCount = $derived.by(() => {
+    if (mediaTab === 'streaming') return 0;
+    const hidden = new Set(srcHiddenByMedia[mediaTab] || []);
+    return installedSourcesAllowedForMedia.filter((s) => hidden.has(s.sourceId)).length;
+  });
+
   const hiddenSourcesByLangCount = $derived.by(() => {
     if (mediaTab === 'streaming') return 0;
     const langs = srcFilterLangsByMedia[mediaTab] || defaultEnabledExtLangs('pt-BR');
     const hidden = new Set(srcHiddenByMedia[mediaTab] || []);
-    return installedSourcesAllForMedia.filter((s) => !hidden.has(s.sourceId) && !srcMatchesLangFilter(s.lang, langs)).length;
+    return installedSourcesAllowedForMedia.filter((s) => !hidden.has(s.sourceId) && !srcMatchesLangFilter(s.lang, langs)).length;
   });
 
+  const totalHiddenSourcesCount = $derived(
+    hiddenSourcesByRatingCount + hiddenSourcesManualCount + hiddenSourcesByLangCount
+  );
+
   const srcFilterActiveCount = $derived.by(() => {
-    const hiddenN = (srcHiddenByMedia[mediaTab] || []).length;
+    const hiddenN = hiddenSourcesManualCount;
     const sortMode = srcSortByMedia[mediaTab] || 'name_asc';
     const fmtChanged = mediaTab === 'streaming' && srcStreamingFormats.length < 3 ? 1 : 0;
     const langs = srcFilterLangsByMedia[mediaTab];
@@ -5422,34 +5450,62 @@
             </div>
           </div>
 
-          {#if hiddenSourcesByLangCount > 0 && installedSourcesList.length > 0}
+          {#if totalHiddenSourcesCount > 0 && installedSourcesList.length > 0}
+            {@const filterHidden = hiddenSourcesByLangCount + hiddenSourcesManualCount}
             <div class="surface-card" data-testid="sources-hidden-lang-notice" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin-bottom:12px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:8px;font-size:0.86rem;color:var(--text-dim)">
                 <Icon name="filter" size={16} />
                 <span>
-                  {hiddenSourcesByLangCount === 1
-                    ? 'Existe 1 fonte instalada oculta pelos filtros de idioma.'
-                    : `Existem ${hiddenSourcesByLangCount} fontes instaladas ocultas pelos filtros de idioma.`}
+                  {#if filterHidden > 0 && hiddenSourcesByRatingCount > 0}
+                    Há fontes instaladas ocultas ({hiddenSourcesByLangCount > 0 ? `${hiddenSourcesByLangCount} por idioma` : ''}{hiddenSourcesByLangCount > 0 && hiddenSourcesManualCount > 0 ? ', ' : ''}{hiddenSourcesManualCount > 0 ? `${hiddenSourcesManualCount} desativada(s)` : ''}, outras pelas preferências de conteúdo).
+                  {:else if filterHidden === 1}
+                    Existe 1 fonte instalada oculta pelos filtros ({hiddenSourcesByLangCount === 1 ? 'idioma' : 'desativada'}).
+                  {:else if filterHidden > 1}
+                    Existem {filterHidden} fontes instaladas ocultas pelos filtros ({hiddenSourcesByLangCount > 0 ? `${hiddenSourcesByLangCount} por idioma` : ''}{hiddenSourcesByLangCount > 0 && hiddenSourcesManualCount > 0 ? ', ' : ''}{hiddenSourcesManualCount > 0 ? `${hiddenSourcesManualCount} desativada(s)` : ''}).
+                  {:else}
+                    Há fontes instaladas ocultas pelas preferências de conteúdo.
+                  {/if}
                 </span>
               </div>
-              <button type="button" class="btn btn-tonal" style="min-height:32px;padding:4px 12px;font-size:0.82rem" onclick={() => (showInstalledSourcesFilterModal = true)}>
-                Revisar filtros
-              </button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                {#if filterHidden > 0}
+                  <button type="button" class="btn btn-tonal" style="min-height:32px;padding:4px 12px;font-size:0.82rem" onclick={() => (showInstalledSourcesFilterModal = true)}>
+                    Revisar filtros
+                  </button>
+                {/if}
+                {#if hiddenSourcesByRatingCount > 0}
+                  <button type="button" class="btn btn-tonal" style="min-height:32px;padding:4px 12px;font-size:0.82rem" onclick={() => { activeTab = 'more'; openMoreSection('settings'); settingsCategory = 'browse'; }}>
+                    Preferências de conteúdo
+                  </button>
+                {/if}
+              </div>
             </div>
           {/if}
 
           {#if installedSourcesList.length === 0 && !srcSearch.trim() && installedSourcesAllForMedia.length > 0}
+            {@const filterHiddenEmpty = hiddenSourcesByLangCount + hiddenSourcesManualCount}
             <div class="empty-state" style="min-height:240px" data-testid="sources-filtered-empty">
               <div class="empty-icon-ring"><Icon name="filter" size={32} /></div>
               <h3>Nenhuma fonte corresponde aos filtros ativos</h3>
               <p>
-                {hiddenSourcesByLangCount > 0
-                  ? `${hiddenSourcesByLangCount} fonte(s) instalada(s) estão ocultas pelos filtros de idioma. Revise os filtros para exibi-las.`
-                  : 'Suas fontes continuam instaladas. Ajuste os idiomas ou a visibilidade no painel de filtros.'}
+                {#if filterHiddenEmpty > 0 && hiddenSourcesByRatingCount > 0}
+                  Há fontes instaladas ocultas pelos filtros ({filterHiddenEmpty}) e pelas preferências de conteúdo.
+                {:else if filterHiddenEmpty > 0}
+                  {filterHiddenEmpty} fonte(s) instalada(s) estão ocultas pelos filtros de idioma ou desativadas.
+                {:else}
+                  Há fontes instaladas ocultas pelas preferências de conteúdo.
+                {/if}
               </p>
               <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
-                <button class="btn btn-primary" onclick={() => (showInstalledSourcesFilterModal = true)}>Revisar filtros</button>
-                <button class="btn btn-tonal" onclick={() => resetSrcFilterForMedia(mediaTab)}>Restaurar padrões</button>
+                {#if filterHiddenEmpty > 0}
+                  <button class="btn btn-primary" onclick={() => (showInstalledSourcesFilterModal = true)}>Revisar filtros</button>
+                  <button class="btn btn-tonal" onclick={() => resetSrcFilterForMedia(mediaTab)}>Restaurar padrões</button>
+                {/if}
+                {#if hiddenSourcesByRatingCount > 0}
+                  <button class={filterHiddenEmpty > 0 ? 'btn btn-tonal' : 'btn btn-primary'} onclick={() => { activeTab = 'more'; openMoreSection('settings'); settingsCategory = 'browse'; }}>
+                    Preferências de conteúdo
+                  </button>
+                {/if}
               </div>
             </div>
           {:else if installedSourcesList.length === 0 && !srcSearch.trim()}
@@ -5475,7 +5531,7 @@
             </div>
           {:else}
             <div class="ext-grid">
-              {#each installedSourcesList as src (src.sourceId)}
+              {#each installedSourcesList as src (`${src.pkgName}:${src.sourceId}`)}
                 <div class="surface-card" style="display:flex;align-items:center;gap:14px;padding:14px 16px">
                   <button
                     style="display:flex;align-items:center;gap:14px;flex:1;min-width:0;border:none;background:transparent;padding:0;text-align:start;color:inherit"
@@ -6932,10 +6988,10 @@
             </label>
           {/each}
         </div>
-        {#if mediaTab !== 'streaming' && installedSourcesAllForMedia.length > 0}
+        {#if mediaTab !== 'streaming' && installedSourcesAllowedForMedia.length > 0}
           <div style="display:flex;flex-direction:column;gap:4px;max-height:200px;overflow-y:auto">
             <div style="font-size:0.82rem;font-weight:600;color:var(--text-dim)">Fontes instaladas (ocultar sem desinstalar)</div>
-            {#each installedSourcesAllForMedia as s (s.sourceId)}
+            {#each installedSourcesAllowedForMedia as s (`${s.pkgName}:${s.sourceId}`)}
               <label class="chapter-row" style="cursor:pointer">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
                   <input
@@ -6963,7 +7019,7 @@
     <GlobalSearchModal
       {mediaTab}
       initialQuery={srcGlobalSearchQuery}
-      allSourcesForMedia={installedSourcesAllForMedia}
+      allSourcesForMedia={installedSourcesAllowedForMedia}
       visibleSourcesForMedia={installedSourcesList}
       pinnedIds={pinnedSourcesByMedia[mediaTab] || []}
       {externalRepos}
