@@ -2646,4 +2646,10 @@
     <string name="feed_row_source_missing">A fonte \"%1$s\" não está instalada ou está desativada.</string>
     <string name="feed_row_empty">Nenhuma obra retornada no momento.</string>
     <string name="feed_section_saved_search_prefix">Busca salva: %1$s</string>
+    <string name="ext_install_all_menu">Instalar todas</string>
+    <string name="ext_uninstall_all_menu">Desinstalar todas</string>
+    <string name="ext_uninstall_all_title">Desinstalar todas as extensões de %1$s?</string>
+    <string name="ext_uninstall_all_confirm">Está prestes a desinstalar %1$d extensões. A sua biblioteca, histórico, transferências e repositórios serão preservados.</string>
+    <string name="ext_uninstall_all_confirm_single">Está prestes a desinstalar 1 extensão. A sua biblioteca, histórico, transferências e repositórios serão preservados.</string>
+    <string name="ext_batch_uninstall_mode">Desinstalação</string>
 </resources>

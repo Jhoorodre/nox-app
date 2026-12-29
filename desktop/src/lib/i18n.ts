@@ -22,8 +22,10 @@ export interface Strings {
   searchExtensions: string;
   filter: string;
   manageRepos: string;
+  extensionStore: string;
   addRepo: string;
   batchInstall: string;
+  batchUninstall: string;
   batchInstallTitle: string;
   batchInstallConfirm: string;
   installed: string;
@@ -127,8 +129,10 @@ const ptBR: Strings = {
   searchExtensions: 'Pesquisar extensões',
   filter: 'Filtrar',
   manageRepos: 'Gerenciar repositórios',
+  extensionStore: 'Loja de extensões',
   addRepo: 'Adicionar repositório',
-  batchInstall: 'Instalar extensões em massa',
+  batchInstall: 'Instalar todas',
+  batchUninstall: 'Desinstalar todas',
   batchInstallTitle: 'Instalar extensões por idioma',
   batchInstallConfirm: 'Instalar selecionadas',
   installed: 'Instaladas',
@@ -232,8 +236,10 @@ const en: Strings = {
   searchExtensions: 'Search extensions',
   filter: 'Filter',
   manageRepos: 'Manage repositories',
+  extensionStore: 'Extension store',
   addRepo: 'Add repository',
-  batchInstall: 'Batch install extensions',
+  batchInstall: 'Install all',
+  batchUninstall: 'Uninstall all',
   batchInstallTitle: 'Install extensions by language',
   batchInstallConfirm: 'Install selected',
   installed: 'Installed',
@@ -341,8 +347,10 @@ export const LOCALES: Record<LocaleCode, Strings> = {
     searchSources: 'البحث في المصادر',
     searchExtensions: 'البحث في الإضافات',
     manageRepos: 'إدارة المستودعات',
+    extensionStore: 'متجر الإضافات',
     addRepo: 'إضافة مستودع',
-    batchInstall: 'تثبيت جماعي حسب اللغة',
+    batchInstall: 'تثبيت الكل',
+    batchUninstall: 'إزالة الكل',
     installed: 'مثبتة',
     available: 'متاحة',
     install: 'تثبيت',

@@ -2640,4 +2640,10 @@
     <string name="feed_row_source_missing">소스 \"%1$s\"이(가) 설치되지 않았거나 비활성화되었습니다.</string>
     <string name="feed_row_empty">현재 반환된 항목이 없습니다.</string>
     <string name="feed_section_saved_search_prefix">저장된 검색: %1$s</string>
+    <string name="ext_install_all_menu">모두 설치</string>
+    <string name="ext_uninstall_all_menu">모두 제거</string>
+    <string name="ext_uninstall_all_title">%1$s 확장 프로그램을 모두 제거하시겠습니까?</string>
+    <string name="ext_uninstall_all_confirm">확장 프로그램 %1$d개를 제거하려고 합니다. 라이브러리, 기록, 다운로드 및 저장소는 유지됩니다.</string>
+    <string name="ext_uninstall_all_confirm_single">확장 프로그램 1개를 제거하려고 합니다. 라이브러리, 기록, 다운로드 및 저장소는 유지됩니다.</string>
+    <string name="ext_batch_uninstall_mode">제거</string>
 </resources>

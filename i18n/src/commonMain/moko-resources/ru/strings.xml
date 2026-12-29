@@ -2640,4 +2640,10 @@
     <string name="feed_row_source_missing">Источник \"%1$s\" не установлен или отключён.</string>
     <string name="feed_row_empty">Сейчас нет доступных записей.</string>
     <string name="feed_section_saved_search_prefix">Сохранённый поиск: %1$s</string>
+    <string name="ext_install_all_menu">Установить все</string>
+    <string name="ext_uninstall_all_menu">Удалить все</string>
+    <string name="ext_uninstall_all_title">Удалить все расширения %1$s?</string>
+    <string name="ext_uninstall_all_confirm">Вы собираетесь удалить %1$d расширений. Библиотека, история, загрузки и репозитории будут сохранены.</string>
+    <string name="ext_uninstall_all_confirm_single">Вы собираетесь удалить 1 расширение. Библиотека, история, загрузки и репозитории будут сохранены.</string>
+    <string name="ext_batch_uninstall_mode">Удаление</string>
 </resources>

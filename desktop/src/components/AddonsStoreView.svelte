@@ -53,16 +53,22 @@
     onRefreshRepos,
     onExploreAddon,
     onNotify,
+    onStateChange,
   }: {
     externalRepos: ExternalRepo[];
     onRefreshRepos: () => Promise<void>;
     onExploreAddon: (repo: ExternalRepo) => void;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
+    onStateChange?: (info: { installedCount: number; availableCount: number; batchBusy: boolean }) => void;
   } = $props();
 
   let storeTab = $state<'available' | 'installed' | 'updates'>('available');
   let showAddRepoModal = $state(false);
   let showReposModal = $state(false);
+  let showFilterModal = $state(false);
+  let showUninstallConfirm = $state(false);
+  let uninstallConfirmMode = $state<'all' | 'selected'>('all');
+  let uninstallSummary = $state<{ ok: number; failed: Array<{ name: string; error: string }> } | null>(null);
   let detailPlugin = $state<RepoPluginItem | InstalledPluginItem | null>(null);
 
   let urlInput = $state('');
@@ -154,6 +160,53 @@
   }));
 
   const selectedCount = $derived(Object.values(selectedIds).filter(Boolean).length);
+  const stremioAllRepos = $derived(externalRepos.filter((r) => r.format === 'Stremio'));
+  const totalRemovableStreaming = $derived(installedPlugins.length + stremioAllRepos.length);
+  const totalUninstalledAvailable = $derived(filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id)).length);
+
+  $effect(() => {
+    onStateChange?.({
+      installedCount: totalRemovableStreaming,
+      availableCount: totalUninstalledAvailable,
+      batchBusy: batchRunning,
+    });
+  });
+
+  export function openStore() {
+    showReposModal = true;
+  }
+
+  export function openFilter() {
+    showFilterModal = true;
+  }
+
+  export function triggerInstallAll() {
+    const queue = filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id));
+    if (queue.length === 0) {
+      if (externalRepos.filter((r) => r.format !== 'Stremio').length === 0) {
+        showAddRepoModal = true;
+      } else {
+        onNotify('Todas as extensões disponíveis já estão instaladas.');
+      }
+      return;
+    }
+    void runBatchPlugins(queue, 'Instalando');
+  }
+
+  export function triggerUninstallAll() {
+    if (totalRemovableStreaming === 0 || batchRunning) return;
+    uninstallConfirmMode = 'all';
+    showUninstallConfirm = true;
+  }
+
+  export function toggleSelectMode() {
+    selectMode = !selectMode;
+    selectedIds = {};
+  }
+
+  export function triggerCheckUpdates() {
+    void checkUpdatesOnly();
+  }
 
   function isPluginInstalled(id: string): boolean {
     return installedPlugins.some((p) => p.id === id);
@@ -366,10 +419,67 @@
     selectedIds = { ...selectedIds, [id]: !selectedIds[id] };
   }
 
+  async function runBatchUninstallStreaming(targetPluginIds: string[] | null, targetStremioIds: string[] | null) {
+    if (batchRunning) return;
+    const plugQueue = installedPlugins.filter((p) => targetPluginIds === null || targetPluginIds.includes(p.id));
+    const stremioQueue = stremioAllRepos.filter((r) => targetStremioIds === null || targetStremioIds.includes(r.id));
+    const total = plugQueue.length + stremioQueue.length;
+    if (total === 0) return;
+    batchRunning = true;
+    cancelBatch = false;
+    uninstallSummary = null;
+    let ok = 0;
+    const failed: Array<{ name: string; error: string }> = [];
+    try {
+      let idx = 0;
+      for (const p of plugQueue) {
+        if (cancelBatch) break;
+        batchProgress = { phase: `Desinstalando: ${p.name}`, done: idx, total, ok, failed: failed.length };
+        try {
+          await invoke('uninstall_external_plugin', { id: p.id });
+          ok++;
+        } catch (e) {
+          failed.push({ name: p.name, error: friendlyErr(e) });
+        }
+        idx++;
+      }
+      for (const r of stremioQueue) {
+        if (cancelBatch) break;
+        batchProgress = { phase: `Desinstalando: ${r.name}`, done: idx, total, ok, failed: failed.length };
+        try {
+          await invoke('remove_external_repo', { id: r.id });
+          if (openRepo?.id === r.id) { openRepo = null; repoPlugins = []; }
+          ok++;
+        } catch (e) {
+          failed.push({ name: r.name, error: friendlyErr(e) });
+        }
+        idx++;
+      }
+      await refreshAll();
+      selectedIds = {};
+      selectMode = false;
+      if (cancelBatch) {
+        onNotify(`Desinstalação cancelada (${ok}/${total} removidas).`);
+      } else if (failed.length > 0) {
+        uninstallSummary = { ok, failed };
+        onNotify(`Desinstalação concluída: ${ok}/${total} removidas, ${failed.length} falha(s).`, 'err');
+      } else {
+        onNotify(`Desinstalação concluída (${ok}/${total}).`);
+      }
+    } finally {
+      batchRunning = false;
+      batchProgress = null;
+      cancelBatch = false;
+    }
+  }
+
   function selectAllFiltered() {
     const next: Record<string, boolean> = {};
     if (storeTab === 'available') {
       for (const p of filteredAvailablePlugins) next[p.id] = true;
+    } else if (storeTab === 'installed') {
+      for (const r of stremioInstalled) next[r.id] = true;
+      for (const p of filteredInstalledPlugins) next[p.id] = true;
     } else if (storeTab === 'updates') {
       for (const u of filteredUpdates) next[u.id] = true;
     }
@@ -378,7 +488,7 @@
 </script>
 
 <div class="addons-store" data-testid="addons-plugins-store">
-  <!-- Barra superior enxuta em 2 linhas (AD1-04 / R10P2-04) -->
+  <!-- Barra de pesquisa enxuta (ações centralizadas no menu ⋮) -->
   <div class="toolbar-row" style="flex-wrap:nowrap">
     <div class="search-box" style="flex:1;min-width:180px">
       <Icon name="search" size={18} />
@@ -389,22 +499,9 @@
         </button>
       {/if}
     </div>
-    <button type="button" class="btn btn-tonal btn-sm toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={() => (showReposModal = true)}>
-      <Icon name="folder" size={15} />
-      <span class="toolbar-label">Repositórios ({externalRepos.length})</span>
-    </button>
-    {#if filteredAvailablePlugins.length > 0 || filteredUpdates.length > 0}
-      <button type="button" class="btn btn-tonal btn-sm toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={() => { selectMode = !selectMode; selectedIds = {}; }}>
-        <span>{selectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
-      </button>
-    {/if}
-    <button type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;white-space:nowrap" onclick={() => (showAddRepoModal = true)} data-testid="streaming-add-repo-btn">
-      <Icon name="plus" size={15} />
-      <span>Adicionar repositório</span>
-    </button>
   </div>
 
-  <!-- Sub-navegação enxuta + filtros discretos -->
+  <!-- Sub-navegação enxuta + filtros ativos discretos -->
   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
     <div style="display:flex;gap:6px;flex-wrap:wrap">
       <button type="button" class="chip" class:active={storeTab === 'available'} onclick={() => (storeTab = 'available')}>
@@ -421,36 +518,18 @@
           {openRepo.name} ×
         </button>
       {/if}
-    </div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-      {#each [['all', 'Todos'], ['CloudStream', 'CloudStream'], ['Nuvio JS', 'Nuvio JS'], ['Stremio', 'Stremio']] as [val, label]}
-        <button type="button" class="chip" class:active={filterFormat === val} onclick={() => (filterFormat = val as any)} style="font-size:0.76rem">{label}</button>
-      {/each}
-      {#if availableLangs.length > 1}
-        <select class="nox-input" style="height:30px;font-size:0.78rem;padding:0 8px" bind:value={filterLang} aria-label="Filtrar idioma">
-          <option value="all">Todos os idiomas</option>
-          {#each availableLangs as lc}
-            <option value={lc}>{langLabel(lc)}</option>
-          {/each}
-        </select>
+      {#if filterFormat !== 'all'}
+        <button type="button" class="chip active" onclick={() => (filterFormat = 'all')}>{filterFormat} ×</button>
       {/if}
-      {#if storeTab === 'available' && filteredAvailablePlugins.some((p) => !isPluginInstalled(p.id))}
-        <button
-          type="button"
-          class="btn btn-tonal btn-sm"
-          style="flex-shrink:0;white-space:nowrap;padding:4px 10px;font-size:0.76rem"
-          disabled={batchRunning}
-          onclick={() => void runBatchPlugins(filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id)), 'Instalando')}
-        >
-          Instalar todas ({filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id)).length})
-        </button>
+      {#if filterLang !== 'all'}
+        <button type="button" class="chip active" onclick={() => (filterLang = 'all')}>{langLabel(filterLang)} ×</button>
       {/if}
     </div>
   </div>
 
   <!-- Barra contextual de lote / progresso -->
   {#if batchProgress}
-    <div class="surface-card" style="padding:10px 14px;display:flex;align-items:center;gap:12px">
+    <div class="surface-card" data-testid="streaming-batch-progress" style="padding:10px 14px;display:flex;align-items:center;gap:12px">
       <div style="flex:1;min-width:0">
         <div style="font-size:0.84rem;font-weight:600">{batchProgress.phase}</div>
         <progress value={batchProgress.done} max={Math.max(1, batchProgress.total)} style="width:100%;height:4px;accent-color:var(--accent)"></progress>
@@ -459,13 +538,18 @@
       <button type="button" class="btn btn-ghost btn-sm" onclick={() => (cancelBatch = true)} data-testid="streaming-cancel-update-all-btn">Cancelar</button>
     </div>
   {:else if selectMode}
-    <div class="surface-card" style="padding:10px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    <div class="surface-card" data-testid="streaming-multiselect-bar" style="padding:10px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <strong style="font-size:0.86rem;flex:1">{pluralize(selectedCount, 'selecionada', 'selecionadas')}</strong>
       <button type="button" class="btn btn-ghost btn-sm" onclick={selectAllFiltered}>Selecionar todas as filtradas</button>
       {#if storeTab === 'available'}
         {@const selInstall = filteredAvailablePlugins.filter((p) => selectedIds[p.id] && !isPluginInstalled(p.id))}
         <button type="button" class="btn btn-primary btn-sm" disabled={selInstall.length === 0} onclick={() => void runBatchPlugins(selInstall, 'Instalando')}>
           Instalar selecionadas ({selInstall.length})
+        </button>
+      {:else if storeTab === 'installed'}
+        {@const selRem = filteredInstalledPlugins.filter((p) => selectedIds[p.id]).length + stremioInstalled.filter((r) => selectedIds[r.id]).length}
+        <button type="button" class="btn btn-danger btn-sm" disabled={selRem === 0} onclick={() => { uninstallConfirmMode = 'selected'; showUninstallConfirm = true; }}>
+          Desinstalar selecionadas ({selRem})
         </button>
       {:else if storeTab === 'updates'}
         {@const selUpd = filteredUpdates.filter((u) => selectedIds[u.id]).map((u) => allCachedPlugins.find((x) => x.id === u.id)).filter((x): x is RepoPluginItem => Boolean(x))}
@@ -548,6 +632,9 @@
       <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
         {#each stremioInstalled as repo (repo.id)}
           <div class="surface-card ext-compact-card">
+            {#if selectMode}
+              <input type="checkbox" aria-label={`Selecionar ${repo.name}`} checked={!!selectedIds[repo.id]} onchange={() => toggleSelect(repo.id)} />
+            {/if}
             <div class="ext-icon-box"><Icon name="streaming" size={22} /></div>
             <div class="ext-card-text">
               <div class="ext-card-title">{repo.name}</div>
@@ -566,6 +653,9 @@
         {/each}
         {#each filteredInstalledPlugins as p (p.id)}
           <div class="surface-card ext-compact-card">
+            {#if selectMode}
+              <input type="checkbox" aria-label={`Selecionar ${p.name}`} checked={!!selectedIds[p.id]} onchange={() => toggleSelect(p.id)} />
+            {/if}
             <button type="button" class="ext-card-main" onclick={() => (detailPlugin = p)}>
               <div class="ext-icon-box">
                 {#if getStreamingImg(p.iconUrl, '', true)}
@@ -686,6 +776,103 @@
           <button type="button" class="btn btn-primary btn-sm" onclick={() => { showReposModal = false; showAddRepoModal = true; }}>
             <Icon name="plus" size={14} /> <span>Adicionar repositório</span>
           </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Modal: Filtrar Streaming -->
+  {#if showFilterModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) showFilterModal = false; }}>
+      <div class="modal-card" style="max-width:440px;gap:14px">
+        <div class="modal-head">
+          <h2 style="margin:0;font-size:1.08rem">Filtrar extensões</h2>
+          <button type="button" class="icon-btn" onclick={() => (showFilterModal = false)}><Icon name="close" size={18} /></button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <span style="font-size:0.84rem;color:var(--text-dim)">Formato</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            {#each [['all', 'Todos'], ['CloudStream', 'CloudStream'], ['Nuvio JS', 'Nuvio JS'], ['Stremio', 'Stremio']] as [val, label]}
+              <button type="button" class="chip" class:active={filterFormat === val} onclick={() => (filterFormat = val as any)}>{label}</button>
+            {/each}
+          </div>
+        </div>
+        {#if availableLangs.length > 0}
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <span style="font-size:0.84rem;color:var(--text-dim)">Idioma</span>
+            <select class="nox-input" bind:value={filterLang} aria-label="Filtrar idioma">
+              <option value="all">Todos os idiomas</option>
+              {#each availableLangs as lc}
+                <option value={lc}>{langLabel(lc)}</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
+        <div style="display:flex;justify-content:flex-end">
+          <button type="button" class="btn btn-primary btn-sm" onclick={() => (showFilterModal = false)}>Concluir</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Modal: Confirmação Desinstalar todas / selecionadas (Adendo 02) -->
+  {#if showUninstallConfirm}
+    {@const selPIds = installedPlugins.filter((p) => selectedIds[p.id]).map((p) => p.id)}
+    {@const selSIds = stremioAllRepos.filter((r) => selectedIds[r.id]).map((r) => r.id)}
+    {@const count = uninstallConfirmMode === 'all' ? totalRemovableStreaming : selPIds.length + selSIds.length}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="batch-uninstall-modal">
+      <div class="modal-card" style="max-width:520px;gap:14px">
+        <div class="modal-head">
+          <h2 style="margin:0;font-size:1.08rem">
+            {uninstallConfirmMode === 'all' ? 'Desinstalar todas as extensões de Streaming?' : 'Desinstalar extensões selecionadas?'}
+          </h2>
+          <button type="button" class="icon-btn" onclick={() => (showUninstallConfirm = false)}><Icon name="close" size={18} /></button>
+        </div>
+        <p style="margin:0;font-size:0.9rem;color:var(--text-muted);line-height:1.5">
+          Você está prestes a desinstalar {count} {count === 1 ? 'extensão' : 'extensões'}. Sua biblioteca, histórico, downloads e repositórios serão preservados.
+        </p>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button type="button" class="btn btn-ghost" data-testid="batch-uninstall-cancel" onclick={() => (showUninstallConfirm = false)}>Cancelar</button>
+          <button
+            type="button"
+            class="btn btn-danger"
+            data-testid="batch-uninstall-confirm"
+            disabled={count === 0}
+            onclick={() => {
+              const pCopy = selPIds.slice();
+              const sCopy = selSIds.slice();
+              showUninstallConfirm = false;
+              if (uninstallConfirmMode === 'all') {
+                void runBatchUninstallStreaming(null, null);
+              } else {
+                void runBatchUninstallStreaming(pCopy, sCopy);
+              }
+            }}
+          >
+            {uninstallConfirmMode === 'all' ? 'Desinstalar todas' : 'Desinstalar selecionadas'}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if uninstallSummary}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card" style="max-width:460px;gap:12px">
+        <div class="modal-head">
+          <h2 style="margin:0;font-size:1.05rem">Desinstalação em lote concluída</h2>
+          <button type="button" class="icon-btn" onclick={() => (uninstallSummary = null)}><Icon name="close" size={18} /></button>
+        </div>
+        <p style="margin:0;font-size:0.88rem">{uninstallSummary.ok} removida(s), {uninstallSummary.failed.length} falha(s).</p>
+        {#if uninstallSummary.failed.length > 0}
+          <div style="max-height:180px;overflow-y:auto;font-size:0.82rem;color:var(--danger,#f87171)">
+            {#each uninstallSummary.failed as f}
+              <div>• {f.name}: {f.error}</div>
+            {/each}
+          </div>
+        {/if}
+        <div style="display:flex;justify-content:flex-end">
+          <button type="button" class="btn btn-primary btn-sm" onclick={() => (uninstallSummary = null)}>OK</button>
         </div>
       </div>
     </div>

@@ -2640,4 +2640,10 @@
     <string name="feed_row_source_missing">Sumber \"%1$s\" tidak terpasang atau dinonaktifkan.</string>
     <string name="feed_row_empty">Belum ada entri yang dikembalikan saat ini.</string>
     <string name="feed_section_saved_search_prefix">Pencarian tersimpan: %1$s</string>
+    <string name="ext_install_all_menu">Pasang semua</string>
+    <string name="ext_uninstall_all_menu">Hapus semua</string>
+    <string name="ext_uninstall_all_title">Hapus semua ekstensi %1$s?</string>
+    <string name="ext_uninstall_all_confirm">Anda akan menghapus %1$d ekstensi. Pustaka, riwayat, unduhan, dan repositori akan tetap tersimpan.</string>
+    <string name="ext_uninstall_all_confirm_single">Anda akan menghapus 1 ekstensi. Pustaka, riwayat, unduhan, dan repositori akan tetap tersimpan.</string>
+    <string name="ext_batch_uninstall_mode">Penghapusan</string>
 </resources>

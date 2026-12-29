@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.extension.util.ExtensionInstallReceiver
 import eu.kanade.tachiyomi.extension.util.ExtensionInstaller
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
 import eu.kanade.tachiyomi.extension.util.ExtensionOriginStore
+import eu.kanade.tachiyomi.util.system.isPackageInstalled
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -504,6 +505,39 @@ class ExtensionManager(
     fun uninstallExtension(extension: Extension) {
         val isPrivate = (extension as? Extension.Installed)?.isShared == false
         installer.uninstallApk(extension.pkgName, isPrivate = isPrivate)
+    }
+
+    /**
+     * Uninstalls a single extension and waits for removal confirmation without stacking Android system dialogs.
+     * Preserves library, history, downloads, repositories, local files, Telegram and preferences.
+     */
+    suspend fun uninstallExtensionSuspend(
+        extension: Extension,
+        timeoutMs: Long = 45_000L,
+    ): Result<Unit> = runCatching {
+        val canonicalPkg = ExtensionInstaller.canonicalPackageKey(extension.pkgName)
+        require(canonicalPkg.isNotBlank() && !canonicalPkg.equals("local", ignoreCase = true) && !canonicalPkg.startsWith("local.", ignoreCase = true)) {
+            "Fonte local protegida"
+        }
+        val sysInstalledBefore = context.isPackageInstalled(canonicalPkg)
+        val isPrivate = (extension as? Extension.Installed)?.isShared == false || !sysInstalledBefore
+        withUIContext {
+            uninstallExtension(extension)
+        }
+        val deadline = System.currentTimeMillis() + if (isPrivate) 4_000L else timeoutMs
+        val pollMs = if (isPrivate) 150L else 350L
+        while (System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(pollMs)
+            val stillInMap = canonicalPkg in installedExtensionMapFlow.value ||
+                extension.pkgName in installedExtensionMapFlow.value ||
+                canonicalPkg in untrustedExtensionMapFlow.value ||
+                extension.pkgName in untrustedExtensionMapFlow.value
+            val stillSys = !isPrivate && context.isPackageInstalled(canonicalPkg)
+            if (!stillInMap && !stillSys) {
+                return@runCatching Unit
+            }
+        }
+        throw IllegalStateException("Não removida ou confirmação cancelada")
     }
 
     /**

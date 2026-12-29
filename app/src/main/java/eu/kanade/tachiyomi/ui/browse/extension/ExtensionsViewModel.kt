@@ -57,6 +57,11 @@ class ExtensionsViewModel(
                 _searchQuery.map { SourceSearchMatcher.splitTerms(it) },
                 currentDownloads,
                 getExtensions.subscribe().map { (_updates, _installed, _available, _untrusted) ->
+                    val categoryRemovable = (_updates + _installed + _untrusted)
+                        .filter { it.pkgName.isNotBlank() && !it.pkgName.equals("local", ignoreCase = true) && !it.pkgName.startsWith("local.", ignoreCase = true) }
+                        .distinctBy { it.pkgName }
+                    _installedCategoryExtensions.value = categoryRemovable
+                    _installedCategoryCount.value = categoryRemovable.size
                     ExtensionSearchHelper.indexTuple(_updates, _installed, _available, _untrusted)
                 },
                 state.map { it.selectedRepoUrl to it.groupByRepo }.distinctUntilChanged(),
@@ -126,6 +131,116 @@ class ExtensionsViewModel(
 
     private val _batchSummary = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?>(null)
     val batchSummary: StateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?> = _batchSummary.asStateFlow()
+
+    private val _installedCategoryExtensions = MutableStateFlow<List<Extension>>(emptyList())
+    private val _installedCategoryCount = MutableStateFlow(0)
+    val installedCategoryCount: StateFlow<Int> = _installedCategoryCount.asStateFlow()
+
+    private val _selectionMode = MutableStateFlow(false)
+    val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
+
+    private val _selectedPkgNames = MutableStateFlow<Set<String>>(emptySet())
+    val selectedPkgNames: StateFlow<Set<String>> = _selectedPkgNames.asStateFlow()
+
+    fun toggleSelectionMode() {
+        val next = !_selectionMode.value
+        _selectionMode.value = next
+        if (!next) _selectedPkgNames.value = emptySet()
+    }
+
+    fun toggleSelect(extension: Extension) {
+        if (!_selectionMode.value) _selectionMode.value = true
+        val key = extension.pkgName
+        _selectedPkgNames.update { cur -> if (key in cur) cur - key else cur + key }
+    }
+
+    fun selectAllVisible() {
+        val keys = state.value.items.values.flatten().map { it.extension.pkgName }.toSet()
+        _selectionMode.value = true
+        _selectedPkgNames.value = keys
+    }
+
+    fun clearSelection() {
+        _selectedPkgNames.value = emptySet()
+        _selectionMode.value = false
+    }
+
+    fun installSelectedExtensions(concurrencyLimit: Int) {
+        val sel = _selectedPkgNames.value
+        val targets = visibleAvailableExtensions().filter { it.pkgName in sel }
+        clearSelection()
+        runBatchInstall(targets, concurrencyLimit)
+    }
+
+    fun updateSelectedExtensions(concurrencyLimit: Int = 2) {
+        val sel = _selectedPkgNames.value
+        val targets = state.value.items.values.flatten()
+            .map { it.extension }
+            .filterIsInstance<Extension.Installed>()
+            .filter { it.hasUpdate && it.pkgName in sel }
+            .distinctBy { it.pkgName }
+        clearSelection()
+        runBatchUpdate(targets, concurrencyLimit)
+    }
+
+    fun uninstallSelectedExtensions() {
+        val sel = _selectedPkgNames.value
+        val targets = _installedCategoryExtensions.value.filter { it.pkgName in sel }
+        clearSelection()
+        runBatchUninstall(targets)
+    }
+
+    fun uninstallAllCategoryExtensions() {
+        runBatchUninstall(_installedCategoryExtensions.value)
+    }
+
+    private fun runBatchUninstall(targets: List<Extension>) {
+        if (batchInstallJob?.isActive == true) return
+        val uniqueTargets = targets
+            .filter { it.pkgName.isNotBlank() && !it.pkgName.equals("local", ignoreCase = true) && !it.pkgName.startsWith("local.", ignoreCase = true) }
+            .distinctBy { it.pkgName }
+        if (uniqueTargets.isEmpty()) return
+        lastBatchMode = "uninstall"
+        val total = uniqueTargets.size
+        var completed = 0
+        var failed = 0
+        val failedNames = mutableListOf<String>()
+        failedBatchTargets = emptyList()
+        failedBatchUpdateTargets = emptyList()
+        _batchSummary.value = null
+        _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "", modeLabel = "Desinstalação")
+        batchInstallJob = viewModelScope.launchIO {
+            try {
+                for (ext in uniqueTargets) {
+                    _batchProgress.update { p -> p?.copy(currentName = ext.name, modeLabel = "Desinstalação") }
+                    val res = extensionManager.uninstallExtensionSuspend(ext)
+                    if (res.isSuccess) {
+                        completed++
+                    } else {
+                        failed++
+                        val reason = res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        failedNames.add(if (reason != null) "${ext.name} ($reason)" else ext.name)
+                    }
+                    _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(
+                        total = total,
+                        completed = completed,
+                        failed = failed,
+                        currentName = ext.name,
+                        modeLabel = "Desinstalação",
+                    )
+                }
+                _batchSummary.value = eu.kanade.presentation.browse.components.BatchInstallSummary(
+                    installed = completed,
+                    failed = failed,
+                    canRetry = false,
+                    modeLabel = "Desinstalação",
+                    failedNames = failedNames,
+                )
+            } finally {
+                _batchProgress.value = null
+            }
+        }
+    }
 
     private var batchInstallJob: kotlinx.coroutines.Job? = null
     @Volatile

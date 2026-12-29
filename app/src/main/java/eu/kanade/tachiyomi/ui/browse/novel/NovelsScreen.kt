@@ -200,8 +200,14 @@ fun NovelsScreen(
             ) { extension ->
                 NovelExtensionItem(
                     extension = extension,
-                    onOpenDetails = { detailsExtension = extension },
-                    onAction = { detailsExtension = extension },
+                    selectionMode = selectionMode,
+                    selected = extension.plugin.id in selectedIds,
+                    onOpenDetails = {
+                        if (selectionMode) onToggleSelect(extension.plugin.id) else detailsExtension = extension
+                    },
+                    onAction = {
+                        if (selectionMode) onToggleSelect(extension.plugin.id) else detailsExtension = extension
+                    },
                     onOpenWebView = { onOpenWebView(extension.plugin) },
                     isUpdate = false,
                 )

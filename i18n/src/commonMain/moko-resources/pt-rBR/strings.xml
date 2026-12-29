@@ -2570,6 +2570,12 @@
     <string name="ext_install_all_action">Instalar todas</string>
     <string name="ext_install_all_done_title">Instalação em lote concluída</string>
     <string name="ext_install_all_summary">%1$d instaladas, %2$d com falha.</string>
+    <string name="ext_install_all_menu">Instalar todas</string>
+    <string name="ext_uninstall_all_menu">Desinstalar todas</string>
+    <string name="ext_uninstall_all_title">Desinstalar todas as extensões de %1$s?</string>
+    <string name="ext_uninstall_all_confirm">Você está prestes a desinstalar %1$d extensões. Sua biblioteca, histórico, downloads e repositórios serão preservados.</string>
+    <string name="ext_uninstall_all_confirm_single">Você está prestes a desinstalar 1 extensão. Sua biblioteca, histórico, downloads e repositórios serão preservados.</string>
+    <string name="ext_batch_uninstall_mode">Desinstalação</string>
     <string name="novel_dl_queue">Fila de novels</string>
     <string name="novel_dl_paused">Fila pausada</string>
     <string name="novel_dl_empty">Nenhum download de novel na fila</string>

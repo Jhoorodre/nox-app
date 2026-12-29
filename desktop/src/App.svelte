@@ -443,6 +443,27 @@
     failed: 0,
   });
 
+  // Adendo 02: unified batch uninstall state & Streaming store bridge
+  let addonsStoreRef = $state<{
+    openStore: () => void;
+    openFilter: () => void;
+    triggerInstallAll: () => void;
+    triggerUninstallAll: () => void;
+    toggleSelectMode: () => void;
+    triggerCheckUpdates: () => void;
+  } | null>(null);
+  let streamingStoreState = $state<{ installedCount: number; availableCount: number; batchBusy: boolean }>({
+    installedCount: 0,
+    availableCount: 0,
+    batchBusy: false,
+  });
+  let showBatchUninstallModal = $state(false);
+  let batchUninstallMode = $state<'all' | 'selected'>('all');
+  let batchUninstallRunning = $state(false);
+  let batchUninstallCancelRequested = false;
+  let batchUninstallProgress = $state<{ done: number; total: number; current: string; failed: number } | null>(null);
+  let batchUninstallSummary = $state<{ ok: number; failed: Array<{ name: string; error: string }> } | null>(null);
+
   // External audiovisual repos (strictly inside Anime -> Extensions!)
   let externalRepos = $state<ExternalRepo[]>([]);
   let externalUrl = $state('');
@@ -604,14 +625,71 @@
     extSelectedPkgs = {};
   }
 
+  function mediaCategoryLabel(m: string): string {
+    if (m === 'anime') return 'Anime';
+    if (m === 'novel') return 'Light Novel';
+    if (m === 'streaming') return 'Streaming';
+    return 'Mangá';
+  }
+
+  const installedCategoryUninstallTargets = $derived.by(() =>
+    installedForMedia.filter((e) => e.pkgName && e.pkgName.toLowerCase() !== 'local' && !e.pkgName.toLowerCase().startsWith('local.')),
+  );
+
+  const activeCategoryInstalledCount = $derived(
+    mediaTab === 'streaming' && browseTab === 'addons'
+      ? streamingStoreState.installedCount
+      : installedCategoryUninstallTargets.length,
+  );
+
   function selectAllFilteredExts() {
     const next: Record<string, boolean> = {};
     for (const e of updatesExtensionsFiltered) next[e.pkgName] = true;
+    for (const e of installedExtensionsFiltered) next[e.pkgName] = true;
     for (const g of availableExtensionsGrouped) {
       for (const e of g.items) next[e.pkgName] = true;
     }
     extSelectMode = true;
     extSelectedPkgs = next;
+  }
+
+  async function runBatchUninstall(targets: InstalledExt[]) {
+    if (batchUninstallRunning || targets.length === 0) return;
+    batchUninstallRunning = true;
+    batchUninstallCancelRequested = false;
+    batchUninstallSummary = null;
+    const unique = Array.from(new Map(targets.map((e) => [e.pkgName, e])).values());
+    let ok = 0;
+    const failed: Array<{ name: string; error: string }> = [];
+    batchUninstallProgress = { done: 0, total: unique.length, current: '', failed: 0 };
+    try {
+      for (let i = 0; i < unique.length; i++) {
+        if (batchUninstallCancelRequested) break;
+        const ext = unique[i];
+        batchUninstallProgress = { done: i, total: unique.length, current: ext.name, failed: failed.length };
+        try {
+          await invoke('remove_extension', { pkgName: ext.pkgName });
+          ok++;
+        } catch (e) {
+          failed.push({ name: ext.name, error: typeof e === 'string' ? e : 'Falha ao desinstalar' });
+        }
+        batchUninstallProgress = { done: i + 1, total: unique.length, current: ext.name, failed: failed.length };
+      }
+      installed = await invoke<InstalledExt[]>('list_installed_extensions');
+      extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => []);
+      if (batchUninstallCancelRequested) {
+        notify(`Desinstalação cancelada (${ok}/${unique.length} removidas).`);
+      } else if (failed.length > 0) {
+        batchUninstallSummary = { ok, failed };
+        notify(`Desinstalação concluída: ${ok}/${unique.length} removidas, ${failed.length} falha(s).`, 'err');
+      } else {
+        notify(`Desinstalação concluída (${ok}/${unique.length}).`);
+      }
+    } finally {
+      batchUninstallRunning = false;
+      batchUninstallProgress = null;
+      batchUninstallCancelRequested = false;
+    }
   }
 
   async function installSelectedExts() {
@@ -4876,31 +4954,108 @@
             <Icon name="filter" size={20} />
           </button>
         {/if}
-        {#if activeTab === 'browse' && browseTab === 'extensions'}
-          <button class="icon-btn" onclick={() => (showLangFilterModal = true)} title={t.selectedLanguages}>
-            <Icon name="globe" size={20} />
-          </button>
-          <button class="icon-btn" onclick={() => (showExtMenu = !showExtMenu)} title="Opções">
+        {#if activeTab === 'browse' && (browseTab === 'extensions' || (browseTab === 'addons' && mediaTab === 'streaming'))}
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="extensions-overflow-btn"
+            onclick={() => (showExtMenu = !showExtMenu)}
+            title="Mais opções"
+            aria-label="Mais opções"
+          >
             <Icon name="dots" size={22} />
           </button>
           {#if showExtMenu}
-            <div class="dropdown-menu">
-              <button class="dropdown-item" onclick={() => { showExtMenu = false; showRepoModal = true; }}>
-                <Icon name="plus" size={18} /> <span>{t.manageRepos}</span>
+            <div class="dropdown-menu" data-testid="extensions-overflow-menu">
+              <button
+                type="button"
+                class="dropdown-item"
+                data-testid="ext-menu-store"
+                onclick={() => {
+                  showExtMenu = false;
+                  if (mediaTab === 'streaming' && browseTab === 'addons') addonsStoreRef?.openStore();
+                  else showRepoModal = true;
+                }}
+              >
+                <Icon name="folder" size={18} /> <span>{t.extensionStore || 'Loja de extensões'}</span>
               </button>
-              <button class="dropdown-item" onclick={() => { showExtMenu = false; showImportLocalModal = true; }}>
-                <Icon name="upload" size={18} /> <span>Importar local (.apk / .js)</span>
+              <button
+                type="button"
+                class="dropdown-item"
+                data-testid="ext-menu-filter"
+                onclick={() => {
+                  showExtMenu = false;
+                  if (mediaTab === 'streaming' && browseTab === 'addons') addonsStoreRef?.openFilter();
+                  else showLangFilterModal = true;
+                }}
+              >
+                <Icon name="filter" size={18} /> <span>{t.filter || 'Filtrar'}</span>
               </button>
-              <button class="dropdown-item" onclick={() => {
-                showExtMenu = false;
-                const init: Record<string, boolean> = {};
-                for (const opt of batchLangOptions) init[opt.code] = extMatchesEnabledLangs(opt.code, enabledExtLangs);
-                batchSelectedLangs = init;
-                showBatchModal = true;
-              }}>
+              <button
+                type="button"
+                class="dropdown-item"
+                data-testid="ext-menu-install-all"
+                disabled={batchRunning || batchUninstallRunning || (mediaTab === 'streaming' && streamingStoreState.batchBusy)}
+                onclick={() => {
+                  showExtMenu = false;
+                  if (mediaTab === 'streaming' && browseTab === 'addons') {
+                    addonsStoreRef?.triggerInstallAll();
+                  } else {
+                    const init: Record<string, boolean> = {};
+                    for (const opt of batchLangOptions) init[opt.code] = extMatchesEnabledLangs(opt.code, enabledExtLangs);
+                    batchSelectedLangs = init;
+                    showBatchModal = true;
+                  }
+                }}
+              >
                 <Icon name="download" size={18} /> <span>{t.batchInstall}</span>
               </button>
-              <button class="dropdown-item" onclick={() => { showExtMenu = false; refreshAllRepos(); }}>
+              <button
+                type="button"
+                class="dropdown-item"
+                data-testid="ext-menu-uninstall-all"
+                style="color:var(--danger,#f87171)"
+                disabled={activeCategoryInstalledCount === 0 || batchRunning || batchUninstallRunning || (mediaTab === 'streaming' && streamingStoreState.batchBusy)}
+                onclick={() => {
+                  showExtMenu = false;
+                  if (mediaTab === 'streaming' && browseTab === 'addons') {
+                    addonsStoreRef?.triggerUninstallAll();
+                  } else {
+                    batchUninstallMode = 'all';
+                    showBatchUninstallModal = true;
+                  }
+                }}
+              >
+                <Icon name="trash" size={18} /> <span>{t.batchUninstall || 'Desinstalar todas'}</span>
+              </button>
+              <div style="height:1px;background:var(--outline-variant);margin:4px 8px"></div>
+              <button
+                type="button"
+                class="dropdown-item"
+                data-testid="ext-menu-multiselect"
+                onclick={() => {
+                  showExtMenu = false;
+                  if (mediaTab === 'streaming' && browseTab === 'addons') addonsStoreRef?.toggleSelectMode();
+                  else if (extSelectMode) clearExtSelection();
+                  else extSelectMode = true;
+                }}
+              >
+                <Icon name="check" size={18} /> <span>{extSelectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
+              </button>
+              {#if !(mediaTab === 'streaming' && browseTab === 'addons')}
+                <button type="button" class="dropdown-item" onclick={() => { showExtMenu = false; showImportLocalModal = true; }}>
+                  <Icon name="upload" size={18} /> <span>Importar local (.apk / .js)</span>
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="dropdown-item"
+                onclick={() => {
+                  showExtMenu = false;
+                  if (mediaTab === 'streaming' && browseTab === 'addons') addonsStoreRef?.triggerCheckUpdates();
+                  else refreshAllRepos();
+                }}
+              >
                 <Icon name="refresh" size={18} /> <span>{t.refresh}</span>
               </button>
             </div>
@@ -5656,18 +5811,6 @@
                 </button>
               {/if}
             </div>
-            <button type="button" class="btn btn-tonal btn-sm toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={() => (showRepoModal = true)} data-testid="extensions-repos-btn">
-              <Icon name="folder" size={15} />
-              <span class="toolbar-label">Repositórios ({savedRepos.length})</span>
-            </button>
-            {#if allExtensionsForMedia.length > 0 || installed.length > 0}
-              <button type="button" class="btn btn-tonal btn-sm toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={() => (extSelectMode ? clearExtSelection() : (extSelectMode = true))}>
-                <span>{extSelectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
-              </button>
-            {/if}
-            <button class="btn btn-primary btn-sm" style="flex-shrink:0;white-space:nowrap" onclick={() => (showRepoModal = true)} data-testid="extensions-add-repo-btn">
-              <Icon name="plus" size={15} /> <span>{t.addRepo}</span>
-            </button>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
             <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -5686,10 +5829,20 @@
               <span>{enabledExtLangs.map(langBadge).join(' · ')}</span>
             </button>
           </div>
+          {#if batchUninstallProgress}
+            <div class="surface-card" data-testid="batch-uninstall-progress" style="padding:10px 14px;display:flex;align-items:center;gap:12px;margin-bottom:10px">
+              <div style="flex:1;min-width:0">
+                <div style="font-size:0.84rem;font-weight:600">Desinstalando ({batchUninstallProgress.done}/{batchUninstallProgress.total}): {batchUninstallProgress.current}</div>
+                <progress value={batchUninstallProgress.done} max={Math.max(1, batchUninstallProgress.total)} style="width:100%;height:4px;accent-color:var(--accent)"></progress>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" data-testid="batch-uninstall-abort" onclick={() => (batchUninstallCancelRequested = true)}>Cancelar</button>
+            </div>
+          {/if}
           {#if extSelectMode}
             {@const selPkgs = Object.entries(extSelectedPkgs).filter(([, v]) => v).map(([k]) => k)}
             {@const selUpd = updatesExtensionsFiltered.filter((e) => selPkgs.includes(e.pkgName)).length}
             {@const selAvail = availableExtensionsGrouped.flatMap((g) => g.items).filter((e) => selPkgs.includes(e.pkgName)).length}
+            {@const selInst = installedCategoryUninstallTargets.filter((e) => selPkgs.includes(e.pkgName)).length}
             <div class="surface-card" data-testid="ext-multiselect-bar" style="display:flex;align-items:center;gap:8px;padding:10px 14px;flex-wrap:wrap">
               <strong style="font-size:0.86rem;flex:1">{selPkgs.length} selecionada(s)</strong>
               <button type="button" class="btn btn-ghost btn-sm" onclick={selectAllFilteredExts}>Selecionar todas</button>
@@ -5701,6 +5854,11 @@
               {#if selUpd > 0}
                 <button type="button" class="btn btn-accent btn-sm" disabled={busy} onclick={() => void updateSelectedExts()}>
                   Atualizar selecionadas ({selUpd})
+                </button>
+              {/if}
+              {#if selInst > 0}
+                <button type="button" class="btn btn-danger btn-sm" disabled={batchUninstallRunning} onclick={() => { batchUninstallMode = 'selected'; showBatchUninstallModal = true; }}>
+                  Desinstalar selecionadas ({selInst})
                 </button>
               {/if}
               <button type="button" class="btn btn-ghost btn-sm" onclick={clearExtSelection}>Limpar</button>
@@ -5758,27 +5916,34 @@
               <div class="section-heading"><span>{t.installed} ({installedExtensionsFiltered.length})</span></div>
               <div class="ext-grid">
                 {#each installedExtensionsFiltered as ext (ext.repoUrl + ext.pkgName)}
-                  <ExtensionCard
-                    {ext}
-                    isInstalled={true}
-                    installedIcon={sourceIconCache[ext.pkgName] || ''}
-                    originBadge={installedOriginBadge(installedByPkg.get(ext.pkgName))}
-                    {busy}
-                    installLabel={t.install}
-                    updateLabel={t.update}
-                    removeLabel={t.uninstall}
-                    onInstall={installSingleExtension}
-                    onRemove={removeSingleExtension}
-                    onSettings={(e) => {
-                      const s = e.sources?.[0];
-                      settingsModalTarget = {
-                        pkgName: e.pkgName,
-                        sourceId: s?.id || '',
-                        name: e.name,
-                        baseUrl: s?.baseUrl || '',
-                      };
-                    }}
-                  />
+                  <div style="display:flex;align-items:center;gap:8px">
+                    {#if extSelectMode}
+                      <input type="checkbox" aria-label={`Selecionar ${ext.name}`} checked={!!extSelectedPkgs[ext.pkgName]} onchange={() => toggleExtSelect(ext.pkgName)} />
+                    {/if}
+                    <div style="flex:1;min-width:0">
+                      <ExtensionCard
+                        {ext}
+                        isInstalled={true}
+                        installedIcon={sourceIconCache[ext.pkgName] || ''}
+                        originBadge={installedOriginBadge(installedByPkg.get(ext.pkgName))}
+                        {busy}
+                        installLabel={t.install}
+                        updateLabel={t.update}
+                        removeLabel={t.uninstall}
+                        onInstall={installSingleExtension}
+                        onRemove={removeSingleExtension}
+                        onSettings={(e) => {
+                          const s = e.sources?.[0];
+                          settingsModalTarget = {
+                            pkgName: e.pkgName,
+                            sourceId: s?.id || '',
+                            name: e.name,
+                            baseUrl: s?.baseUrl || '',
+                          };
+                        }}
+                      />
+                    </div>
+                  </div>
                 {/each}
               </div>
             {:else if extSubTab === 'installed'}
@@ -5908,7 +6073,9 @@
 
         {:else if browseTab === 'addons' && mediaTab === 'streaming'}
           <AddonsStoreView
+            bind:this={addonsStoreRef}
             {externalRepos}
+            onStateChange={(st) => { streamingStoreState = st; }}
             onRefreshRepos={async () => {
               externalRepos = await invoke<ExternalRepo[]>('list_external_repos').catch(() => externalRepos);
             }}
@@ -7233,6 +7400,66 @@
             </div>
           </div>
         {/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- Modal: Confirmação Desinstalar todas / selecionadas (Adendo 02) -->
+  {#if showBatchUninstallModal}
+    {@const selTargets = installedCategoryUninstallTargets.filter((e) => !!extSelectedPkgs[e.pkgName])}
+    {@const targets = batchUninstallMode === 'all' ? installedCategoryUninstallTargets : selTargets}
+    {@const count = targets.length}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="batch-uninstall-modal">
+      <div class="modal-card" style="max-width:520px;gap:14px">
+        <div class="modal-head">
+          <h2>{batchUninstallMode === 'all' ? `Desinstalar todas as extensões de ${mediaCategoryLabel(mediaTab)}?` : 'Desinstalar extensões selecionadas?'}</h2>
+          <button class="icon-btn" onclick={() => (showBatchUninstallModal = false)}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <p style="margin:0;font-size:0.9rem;color:var(--text-muted);line-height:1.5">
+          Você está prestes a desinstalar {count} {count === 1 ? 'extensão' : 'extensões'}. Sua biblioteca, histórico, downloads e repositórios serão preservados.
+        </p>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="btn btn-ghost" data-testid="batch-uninstall-cancel" onclick={() => (showBatchUninstallModal = false)}>{t.cancel}</button>
+          <button
+            class="btn btn-danger"
+            data-testid="batch-uninstall-confirm"
+            disabled={count === 0}
+            onclick={() => {
+              const chosen = targets.slice();
+              showBatchUninstallModal = false;
+              clearExtSelection();
+              void runBatchUninstall(chosen);
+            }}
+          >
+            {batchUninstallMode === 'all' ? (t.batchUninstall || 'Desinstalar todas') : 'Desinstalar selecionadas'}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if batchUninstallSummary}
+    <div class="modal-backdrop" role="dialog" aria-modal="true">
+      <div class="modal-card" style="max-width:460px;gap:12px">
+        <div class="modal-head">
+          <h2>Desinstalação em lote concluída</h2>
+          <button class="icon-btn" onclick={() => (batchUninstallSummary = null)}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <p style="margin:0;font-size:0.88rem">{batchUninstallSummary.ok} removida(s), {batchUninstallSummary.failed.length} falha(s).</p>
+        {#if batchUninstallSummary.failed.length > 0}
+          <div style="max-height:180px;overflow-y:auto;font-size:0.82rem;color:var(--danger,#f87171)">
+            {#each batchUninstallSummary.failed as f}
+              <div>• {f.name}: {f.error}</div>
+            {/each}
+          </div>
+        {/if}
+        <div style="display:flex;justify-content:flex-end">
+          <button class="btn btn-primary btn-sm" onclick={() => (batchUninstallSummary = null)}>OK</button>
+        </div>
       </div>
     </div>
   {/if}

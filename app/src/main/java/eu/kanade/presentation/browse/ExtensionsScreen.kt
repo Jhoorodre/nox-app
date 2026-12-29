@@ -124,6 +124,9 @@ fun ExtensionScreen(
     onSelectRepo: (String?) -> Unit = {},
     onToggleGroupByRepo: () -> Unit = {},
     onChangeSearchQuery: ((String?) -> Unit)? = null,
+    selectionMode: Boolean = false,
+    selectedPkgs: Set<String> = emptySet(),
+    onToggleSelect: (Extension) -> Unit = {},
 ) {
     val navigator = LocalNavigator.currentOrThrow
     val layoutDirection = LocalLayoutDirection.current
@@ -196,6 +199,9 @@ fun ExtensionScreen(
                                 onClickUpdateAll = onClickUpdateAll,
                                 onSelectRepo = onSelectRepo,
                                 onToggleGroupByRepo = onToggleGroupByRepo,
+                                selectionMode = selectionMode,
+                                selectedPkgs = selectedPkgs,
+                                onToggleSelect = onToggleSelect,
                             )
                         }
                     }
@@ -221,6 +227,9 @@ private fun ExtensionContent(
     onClickUpdateAll: () -> Unit,
     onSelectRepo: (String?) -> Unit,
     onToggleGroupByRepo: () -> Unit,
+    selectionMode: Boolean = false,
+    selectedPkgs: Set<String> = emptySet(),
+    onToggleSelect: (Extension) -> Unit = {},
 ) {
     val context = LocalContext.current
     var trustState by remember { mutableStateOf<Extension.Untrusted?>(null) }
@@ -359,12 +368,19 @@ private fun ExtensionContent(
                 ExtensionItem(
                     modifier = if (useAnimations) Modifier.animateItem() else Modifier,
                     item = item,
+                    selectionMode = selectionMode,
+                    isSelected = item.extension.pkgName in selectedPkgs,
+                    onToggleSelect = onToggleSelect,
                     onClickItem = {
-                        when (it) {
-                            is Extension.Available -> onInstallExtension(it)
-                            is Extension.Installed -> onOpenExtension(it)
-                            is Extension.Untrusted -> {
-                                trustState = it
+                        if (selectionMode) {
+                            onToggleSelect(it)
+                        } else {
+                            when (it) {
+                                is Extension.Available -> onInstallExtension(it)
+                                is Extension.Installed -> onOpenExtension(it)
+                                is Extension.Untrusted -> {
+                                    trustState = it
+                                }
                             }
                         }
                     },
@@ -422,6 +438,9 @@ private fun ExtensionItem(
     onClickItemAction: (Extension) -> Unit,
     onClickItemSecondaryAction: (Extension) -> Unit,
     modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: (Extension) -> Unit = {},
 ) {
     val (extension, installStep) = item
     BaseBrowseItem(
@@ -429,29 +448,37 @@ private fun ExtensionItem(
         onClickItem = { onClickItem(extension) },
         onLongClickItem = { onLongClickItem(extension) },
         icon = {
-            Box(
-                modifier = Modifier
-                    .size(40.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val idle = installStep.isCompleted()
-                if (!idle) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(40.dp),
-                        strokeWidth = 2.dp,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (selectionMode) {
+                    androidx.compose.material3.Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect(extension) },
                     )
                 }
-
-                val padding by animateDpAsState(
-                    targetValue = if (idle) 0.dp else 8.dp,
-                    label = "iconPadding",
-                )
-                ExtensionIcon(
-                    extension = extension,
+                Box(
                     modifier = Modifier
-                        .matchParentSize()
-                        .padding(padding),
-                )
+                        .size(40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val idle = installStep.isCompleted()
+                    if (!idle) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(40.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+
+                    val padding by animateDpAsState(
+                        targetValue = if (idle) 0.dp else 8.dp,
+                        label = "iconPadding",
+                    )
+                    ExtensionIcon(
+                        extension = extension,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(padding),
+                    )
+                }
             }
         },
         action = {

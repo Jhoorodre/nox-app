@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import eu.kanade.presentation.browse.components.BatchInstallLanguageSheet
 import eu.kanade.presentation.browse.components.BatchInstallProgressBanner
 import eu.kanade.presentation.browse.components.BatchInstallSummaryDialog
+import eu.kanade.presentation.browse.components.BatchUninstallConfirmDialog
 import eu.kanade.presentation.browse.components.batchInstallConcurrencyLimit
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -46,7 +47,8 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_filter
 import tachiyomi.i18n.empty_screen
-import tachiyomi.i18n.ext_batch_install_menu
+import tachiyomi.i18n.ext_install_all_menu
+import tachiyomi.i18n.ext_uninstall_all_menu
 import tachiyomi.i18n.extensionStores
 import tachiyomi.i18n.label_extensions
 import tachiyomi.i18n.no_results_found
@@ -69,7 +71,10 @@ fun novelsTab(
     val batchSummary by viewModel.batchSummary.collectAsState()
     val selectionMode by viewModel.selectionMode.collectAsState()
     val selectedPluginIds by viewModel.selectedPluginIds.collectAsState()
+    val installedCount by viewModel.installedCategoryCount.collectAsState()
     var showBatchSheet by remember { mutableStateOf(false) }
+    var showUninstallAllConfirm by remember { mutableStateOf(false) }
+    var showUninstallSelectedConfirm by remember { mutableStateOf(false) }
     var initialRefreshTriggered by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -85,12 +90,8 @@ fun novelsTab(
         searchEnabled = false,
         actions = listOf(
             AppBar.OverflowAction(
-                title = if (selectionMode) "Sair da seleção múltipla" else "Selecionar várias",
-                onClick = { viewModel.toggleSelectionMode() },
-            ),
-            AppBar.OverflowAction(
-                title = stringResource(MR.strings.ext_batch_install_menu),
-                onClick = { showBatchSheet = true },
+                title = stringResource(MR.strings.extensionStores),
+                onClick = { navigator.push(ExtensionStoresScreen()) },
             ),
             AppBar.OverflowAction(
                 title = stringResource(MR.strings.action_filter),
@@ -103,8 +104,18 @@ fun novelsTab(
                 },
             ),
             AppBar.OverflowAction(
-                title = stringResource(MR.strings.extensionStores),
-                onClick = { navigator.push(ExtensionStoresScreen()) },
+                title = stringResource(MR.strings.ext_install_all_menu),
+                enabled = batchProgress == null,
+                onClick = { showBatchSheet = true },
+            ),
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.ext_uninstall_all_menu),
+                enabled = installedCount > 0 && batchProgress == null,
+                onClick = { showUninstallAllConfirm = true },
+            ),
+            AppBar.OverflowAction(
+                title = if (selectionMode) "Sair da seleção múltipla" else "Selecionar várias",
+                onClick = { viewModel.toggleSelectionMode() },
             ),
         ),
         content = { contentPadding, _ ->
@@ -165,6 +176,7 @@ fun novelsTab(
                                 if (selectionMode) {
                                     val selectedUpdCount = state.updates.count { it.plugin.id in selectedPluginIds }
                                     val selectedInstCount = state.available.count { it.plugin.id in selectedPluginIds }
+                                    val selectedRemCount = (state.updates + state.installed).count { it.plugin.id in selectedPluginIds }
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                         modifier = Modifier
@@ -197,6 +209,11 @@ fun novelsTab(
                                                     onClick = { viewModel.updateSelectedExtensions(batchInstallConcurrencyLimit(context)) },
                                                 ) { Text("Atualizar ($selectedUpdCount)") }
                                             }
+                                            if (selectedRemCount > 0) {
+                                                androidx.compose.material3.TextButton(
+                                                    onClick = { showUninstallSelectedConfirm = true },
+                                                ) { Text("Desinstalar ($selectedRemCount)", color = MaterialTheme.colorScheme.error) }
+                                            }
                                             androidx.compose.material3.TextButton(onClick = viewModel::clearSelection) {
                                                 Text("Limpar")
                                             }
@@ -213,6 +230,23 @@ fun novelsTab(
                                             viewModel.installExtensionsByLanguages(langs, batchInstallConcurrencyLimit(context))
                                         },
                                         onDismiss = { showBatchSheet = false },
+                                    )
+                                }
+                                if (showUninstallAllConfirm) {
+                                    BatchUninstallConfirmDialog(
+                                        categoryLabel = "Light Novel",
+                                        count = installedCount,
+                                        onConfirm = viewModel::uninstallAllExtensions,
+                                        onDismiss = { showUninstallAllConfirm = false },
+                                    )
+                                }
+                                if (showUninstallSelectedConfirm) {
+                                    BatchUninstallConfirmDialog(
+                                        categoryLabel = "Light Novel",
+                                        count = selectedPluginIds.size,
+                                        titleOverride = "Desinstalar extensões selecionadas?",
+                                        onConfirm = viewModel::uninstallSelectedExtensions,
+                                        onDismiss = { showUninstallSelectedConfirm = false },
                                     )
                                 }
                                 batchSummary?.let { summary ->

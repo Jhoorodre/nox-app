@@ -319,6 +319,7 @@ fun AppBarActions(
         ) {
             overflowActions.map {
                 DropdownMenuItem(
+                    enabled = it.enabled,
                     onClick = {
                         it.onClick()
                         showMenu = false
@@ -534,5 +535,6 @@ sealed interface AppBar {
     data class OverflowAction(
         val title: String,
         val onClick: () -> Unit,
+        val enabled: Boolean = true,
     ) : AppBarAction
 }

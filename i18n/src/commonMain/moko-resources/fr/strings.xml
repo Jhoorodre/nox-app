@@ -2640,4 +2640,10 @@
     <string name="feed_row_source_missing">La source \"%1$s\" n\'est pas installée ou est désactivée.</string>
     <string name="feed_row_empty">Aucune entrée retournée pour le moment.</string>
     <string name="feed_section_saved_search_prefix">Recherche enregistrée : %1$s</string>
+    <string name="ext_install_all_menu">Tout installer</string>
+    <string name="ext_uninstall_all_menu">Tout désinstaller</string>
+    <string name="ext_uninstall_all_title">Désinstaller toutes les extensions de %1$s ?</string>
+    <string name="ext_uninstall_all_confirm">Vous allez désinstaller %1$d extensions. Votre bibliothèque, votre historique, vos téléchargements et vos dépôts seront conservés.</string>
+    <string name="ext_uninstall_all_confirm_single">Vous allez désinstaller 1 extension. Votre bibliothèque, votre historique, vos téléchargements et vos dépôts seront conservés.</string>
+    <string name="ext_batch_uninstall_mode">Désinstallation</string>
 </resources>

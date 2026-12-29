@@ -1368,18 +1368,25 @@ input[type="radio"]:checked::before {
 /* === Menus & Modals === */
 .dropdown-menu {
   position: absolute;
-  top: 44px;
+  top: 50px;
   inset-inline-end: 0;
   z-index: 60;
   min-width: 248px;
   padding: 6px;
   border-radius: var(--radius-md);
-  background: var(--surface-glass-strong);
+  background: var(--surface-high, #181028);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   border: 1px solid var(--outline-variant);
   box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.dropdown-item:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 .dropdown-item {
   display: flex;

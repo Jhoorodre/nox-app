@@ -328,20 +328,33 @@ class NovelExtensionManager(
 
     fun uninstallPlugin(pluginId: String) {
         scope.launch {
-            val targetFile = runCatching { resolveSafePluginFile(pluginId, "js") }.getOrNull() ?: return@launch
-            if (targetFile.exists()) {
-                targetFile.delete()
-            }
-            val metaFile = runCatching { resolveSafePluginFile(pluginId, "json") }.getOrNull() ?: return@launch
-            if (metaFile.exists()) {
-                metaFile.delete()
-            }
-            stateMutex.withLock {
-                loadInstalledExtensions()
-                reconcileInstalledWithAvailableCache()
-            }
+            uninstallPluginSuspend(pluginId, deferReload = false)
         }
     }
+
+    suspend fun uninstallPluginSuspend(pluginId: String, deferReload: Boolean = false): Result<Unit> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                require(pluginId.isNotBlank() && !pluginId.startsWith("local", ignoreCase = true)) {
+                    "Plugin local protegido"
+                }
+                val targetFile = resolveSafePluginFile(pluginId, "js")
+                if (targetFile.exists() && !targetFile.delete()) {
+                    throw java.io.IOException("Não foi possível remover ${targetFile.name}")
+                }
+                val metaFile = resolveSafePluginFile(pluginId, "json")
+                if (metaFile.exists() && !metaFile.delete()) {
+                    throw java.io.IOException("Não foi possível remover ${metaFile.name}")
+                }
+                if (!deferReload) {
+                    stateMutex.withLock {
+                        loadInstalledExtensions()
+                        reconcileInstalledWithAvailableCache()
+                    }
+                }
+                Unit
+            }
+        }
 }
 
 internal fun validateNovelPluginScript(code: String) {

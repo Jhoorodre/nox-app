@@ -2647,4 +2647,10 @@
     <string name="feed_row_source_missing">图源“%1$s”未安装或已禁用。</string>
     <string name="feed_row_empty">当前暂无返回内容。</string>
     <string name="feed_section_saved_search_prefix">已保存的搜索：%1$s</string>
+    <string name="ext_install_all_menu">全部安装</string>
+    <string name="ext_uninstall_all_menu">全部卸载</string>
+    <string name="ext_uninstall_all_title">卸载所有 %1$s 扩展？</string>
+    <string name="ext_uninstall_all_confirm">即将卸载 %1$d 个扩展。您的书库、历史记录、下载内容和仓库都会保留。</string>
+    <string name="ext_uninstall_all_confirm_single">即将卸载 1 个扩展。您的书库、历史记录、下载内容和仓库都会保留。</string>
+    <string name="ext_batch_uninstall_mode">卸载</string>
 </resources>

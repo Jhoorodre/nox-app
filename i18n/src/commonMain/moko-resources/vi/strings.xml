@@ -2637,4 +2637,10 @@
     <string name="feed_row_source_missing">Nguồn \"%1$s\" chưa được cài đặt hoặc đã bị tắt.</string>
     <string name="feed_row_empty">Hiện chưa có mục nào được trả về.</string>
     <string name="feed_section_saved_search_prefix">Tìm kiếm đã lưu: %1$s</string>
+    <string name="ext_install_all_menu">Cài đặt tất cả</string>
+    <string name="ext_uninstall_all_menu">Gỡ tất cả</string>
+    <string name="ext_uninstall_all_title">Gỡ tất cả tiện ích %1$s?</string>
+    <string name="ext_uninstall_all_confirm">Bạn sắp gỡ %1$d tiện ích. Thư viện, lịch sử, bản tải xuống và kho lưu trữ sẽ được giữ nguyên.</string>
+    <string name="ext_uninstall_all_confirm_single">Bạn sắp gỡ 1 tiện ích. Thư viện, lịch sử, bản tải xuống và kho lưu trữ sẽ được giữ nguyên.</string>
+    <string name="ext_batch_uninstall_mode">Gỡ cài đặt</string>
 </resources>

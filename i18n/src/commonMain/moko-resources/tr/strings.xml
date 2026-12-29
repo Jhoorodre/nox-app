@@ -2640,4 +2640,10 @@
     <string name="feed_row_source_missing">\"%1$s\" kaynağı yüklü değil veya devre dışı.</string>
     <string name="feed_row_empty">Şu anda hiçbir içerik döndürülmedi.</string>
     <string name="feed_section_saved_search_prefix">Kayıtlı arama: %1$s</string>
+    <string name="ext_install_all_menu">Tümünü yükle</string>
+    <string name="ext_uninstall_all_menu">Tümünü kaldır</string>
+    <string name="ext_uninstall_all_title">Tüm %1$s uzantıları kaldırılsın mı?</string>
+    <string name="ext_uninstall_all_confirm">%1$d uzantıyı kaldırmak üzeresiniz. Kitaplığınız, geçmişiniz, indirmeleriniz ve depolarınız korunacaktır.</string>
+    <string name="ext_uninstall_all_confirm_single">1 uzantıyı kaldırmak üzeresiniz. Kitaplığınız, geçmişiniz, indirmeleriniz ve depolarınız korunacaktır.</string>
+    <string name="ext_batch_uninstall_mode">Kaldırma</string>
 </resources>

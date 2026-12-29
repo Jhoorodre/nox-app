@@ -2634,4 +2634,10 @@
     <string name="feed_row_source_missing">المصدر \"%1$s\" غير مثبت أو معطل.</string>
     <string name="feed_row_empty">لا توجد نتائج حالياً.</string>
     <string name="feed_section_saved_search_prefix">بحث محفوظ: %1$s</string>
+    <string name="ext_install_all_menu">تثبيت الكل</string>
+    <string name="ext_uninstall_all_menu">إزالة الكل</string>
+    <string name="ext_uninstall_all_title">إزالة جميع إضافات %1$s؟</string>
+    <string name="ext_uninstall_all_confirm">أنت على وشك إزالة %1$d إضافة. سيتم الاحتفاظ بمكتبتك وسجلك وتنزيلاتك ومستودعاتك.</string>
+    <string name="ext_uninstall_all_confirm_single">أنت على وشك إزالة إضافة واحدة. سيتم الاحتفاظ بمكتبتك وسجلك وتنزيلاتك ومستودعاتك.</string>
+    <string name="ext_batch_uninstall_mode">إزالة التثبيت</string>
 </resources>

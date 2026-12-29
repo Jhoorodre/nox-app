@@ -55,11 +55,20 @@ import coil3.request.ImageRequest
 import eu.kanade.domain.source.interactor.SourceLanguageMatcher
 import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.presentation.browse.components.BatchInstallProgress
+import eu.kanade.presentation.browse.components.BatchInstallProgressBanner
+import eu.kanade.presentation.browse.components.BatchInstallSummary
+import eu.kanade.presentation.browse.components.BatchInstallSummaryDialog
+import eu.kanade.presentation.browse.components.BatchUninstallConfirmDialog
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.TabContent
 import eu.kanade.tachiyomi.util.system.LocaleHelper
+import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_filter
 import tachiyomi.i18n.action_global_search
+import tachiyomi.i18n.ext_install_all_menu
+import tachiyomi.i18n.ext_uninstall_all_menu
+import tachiyomi.i18n.extensionStores
 import tachiyomi.presentation.core.i18n.stringResource
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -82,6 +91,7 @@ import eu.kanade.tachiyomi.extension.external.StremioMetaPreview
 import eu.kanade.tachiyomi.extension.external.StremioStreamItem
 import eu.kanade.tachiyomi.extension.external.StremioVideoItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -316,6 +326,20 @@ fun addonsStoreTab(): TabContent {
     var nuvioPlugins by remember { mutableStateOf<List<NuvioPluginEntry>>(emptyList()) }
     var installingId by remember { mutableStateOf<String?>(null) }
 
+    // Adendo 02: unified overflow menu, batch install/uninstall & multi-select
+    var showStoreDialog by remember { mutableStateOf(false) }
+    var showFilterDialog by remember { mutableStateOf(false) }
+    var showUninstallAllConfirm by remember { mutableStateOf(false) }
+    var showUninstallSelectedConfirm by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var batchJob by remember { mutableStateOf<Job?>(null) }
+    var batchProgress by remember { mutableStateOf<BatchInstallProgress?>(null) }
+    var batchSummary by remember { mutableStateOf<BatchInstallSummary?>(null) }
+
+    val stremioAll = remember(addons) { addons.filter { it.format == "Stremio" } }
+    val installedStreamingCount = installedPlugins.size + stremioAll.size
+
     val filteredAddons = remember(addons, formatFilter) {
         addons.filter { formatFilter == "Todos" || it.format == formatFilter }
     }
@@ -330,10 +354,331 @@ fun addonsStoreTab(): TabContent {
             .build()
     }
 
+    fun startStreamingBatchUninstall(targetPluginIds: Set<String>?, targetStremioIds: Set<String>?) {
+        if (batchJob?.isActive == true) return
+        val curPlugins = ExternalAddonsStore.listPlugins(context)
+            .filter { targetPluginIds == null || it.id in targetPluginIds }
+        val curStremio = ExternalAddonsStore.list(context)
+            .filter { it.format == "Stremio" && (targetStremioIds == null || it.id in targetStremioIds) }
+        val total = curPlugins.size + curStremio.size
+        if (total == 0) return
+        batchProgress = BatchInstallProgress(total, 0, 0, "", modeLabel = "Desinstalação")
+        batchSummary = null
+        batchJob = scope.launch {
+            var completed = 0
+            var failed = 0
+            val failedNames = mutableListOf<String>()
+            try {
+                for (p in curPlugins) {
+                    batchProgress = BatchInstallProgress(total, completed, failed, p.name, modeLabel = "Desinstalação")
+                    val res = withContext(Dispatchers.IO) { runCatching { ExternalAddonsStore.uninstallPlugin(context, p.id) } }
+                    if (res.isSuccess) completed++ else {
+                        failed++
+                        failedNames.add("${p.name} (${res.exceptionOrNull()?.message ?: "erro"})")
+                    }
+                    batchProgress = BatchInstallProgress(total, completed, failed, p.name, modeLabel = "Desinstalação")
+                }
+                for (ad in curStremio) {
+                    batchProgress = BatchInstallProgress(total, completed, failed, ad.name, modeLabel = "Desinstalação")
+                    val res = withContext(Dispatchers.IO) { runCatching { ExternalAddonsStore.remove(context, ad.id) } }
+                    if (res.isSuccess) completed++ else {
+                        failed++
+                        failedNames.add("${ad.name} (${res.exceptionOrNull()?.message ?: "erro"})")
+                    }
+                    batchProgress = BatchInstallProgress(total, completed, failed, ad.name, modeLabel = "Desinstalação")
+                }
+                batchSummary = BatchInstallSummary(
+                    installed = completed,
+                    failed = failed,
+                    canRetry = false,
+                    modeLabel = "Desinstalação",
+                    failedNames = failedNames,
+                )
+            } finally {
+                batchProgress = null
+                batchJob = null
+            }
+        }
+    }
+
+    fun startStreamingBatchInstall() {
+        if (batchJob?.isActive == true) return
+        val reposToScan = if (openRepo != null && openRepo!!.format != "Stremio") {
+            listOf(openRepo!!)
+        } else {
+            ExternalAddonsStore.list(context).filter { it.format == "CloudStream" || it.format == "Nuvio JS" }
+        }
+        if (reposToScan.isEmpty()) {
+            message = "Adicione um repositório CloudStream ou Nuvio JS em Loja de extensões."
+            showStoreDialog = true
+            return
+        }
+        batchProgress = BatchInstallProgress(1, 0, 0, "Carregando catálogos...", modeLabel = "Instalação")
+        batchSummary = null
+        batchJob = scope.launch {
+            var completed = 0
+            var failed = 0
+            val failedNames = mutableListOf<String>()
+            try {
+                val installedIds = ExternalAddonsStore.listPlugins(context).map { it.id }.toSet()
+                val queueCs3 = mutableListOf<Pair<ExternalAddonEntry, CloudStreamPluginEntry>>()
+                val queueNuv = mutableListOf<Pair<ExternalAddonEntry, NuvioPluginEntry>>()
+                withContext(Dispatchers.IO) {
+                    for (repo in reposToScan) {
+                        if (repo.format == "CloudStream") {
+                            runCatching { CloudStreamRepoParser().fetchRepository(repo.url).plugins }.getOrDefault(emptyList()).forEach { p ->
+                                if ("cs3:${repo.id}:${p.internalName}" !in installedIds) queueCs3.add(repo to p)
+                            }
+                        } else {
+                            runCatching { NuvioRepoParser().fetchRepository(repo.url).plugins }.getOrDefault(emptyList()).forEach { p ->
+                                if ("nuvio:${repo.id}:${p.id}" !in installedIds) queueNuv.add(repo to p)
+                            }
+                        }
+                    }
+                }
+                val total = queueCs3.size + queueNuv.size
+                if (total == 0) {
+                    message = "Todas as extensões dos repositórios já estão instaladas."
+                    return@launch
+                }
+                for ((repo, p) in queueCs3) {
+                    batchProgress = BatchInstallProgress(total, completed, failed, p.name, modeLabel = "Instalação")
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val file = CloudStreamRuntimeShim.downloadCs3Archive(context, p.url, httpClient = httpClient)
+                            val loaded = CloudStreamRuntimeShim.inspectAndGate(file, allowNativeLibs = false, context = context)
+                            require(loaded.status == eu.kanade.tachiyomi.extension.external.CloudStreamLoadResult.CompatibilityStatus.LOADED) {
+                                file.delete()
+                                "Não foi possível iniciar esta fonte."
+                            }
+                            ExternalAddonsStore.installPlugin(
+                                context,
+                                InstalledExternalPlugin(
+                                    id = "cs3:${repo.id}:${p.internalName}",
+                                    repoId = repo.id,
+                                    name = p.name,
+                                    format = "CloudStream",
+                                    pluginUrl = p.url,
+                                    version = "v${p.version}",
+                                    language = p.language,
+                                    enabled = true,
+                                    localPath = file.absolutePath,
+                                    providerNames = loaded.registeredProviders,
+                                ),
+                            )
+                        }
+                    }
+                    if (res.isSuccess) completed++ else {
+                        failed++
+                        failedNames.add("${p.name} (${res.exceptionOrNull()?.message ?: "erro"})")
+                    }
+                    batchProgress = BatchInstallProgress(total, completed, failed, p.name, modeLabel = "Instalação")
+                }
+                for ((repo, p) in queueNuv) {
+                    batchProgress = BatchInstallProgress(total, completed, failed, p.name, modeLabel = "Instalação")
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val safeUrl = ExternalUrlGuard.normalizeAndValidate(p.scriptUrl)
+                            val src = httpClient.newCall(Request.Builder().url(safeUrl).get().build()).execute().use { resp ->
+                                require(resp.isSuccessful) { "HTTP ${resp.code}" }
+                                resp.body.string()
+                            }
+                            NuvioPluginSafety.validateScriptSource(src)
+                            val dir = File(context.applicationContext.filesDir, "external_ecosystems/nuvio").apply { mkdirs() }
+                            val file = File(dir, "${p.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")}.js")
+                            file.writeText(src, Charsets.UTF_8)
+                            ExternalAddonsStore.installPlugin(
+                                context,
+                                InstalledExternalPlugin(
+                                    id = "nuvio:${repo.id}:${p.id}",
+                                    repoId = repo.id,
+                                    name = p.name,
+                                    format = "Nuvio JS",
+                                    pluginUrl = safeUrl,
+                                    version = p.version,
+                                    language = p.lang,
+                                    enabled = true,
+                                    localPath = file.absolutePath,
+                                ),
+                            )
+                        }
+                    }
+                    if (res.isSuccess) completed++ else {
+                        failed++
+                        failedNames.add("${p.name} (${res.exceptionOrNull()?.message ?: "erro"})")
+                    }
+                    batchProgress = BatchInstallProgress(total, completed, failed, p.name, modeLabel = "Instalação")
+                }
+                batchSummary = BatchInstallSummary(
+                    installed = completed,
+                    failed = failed,
+                    canRetry = false,
+                    modeLabel = "Instalação",
+                    failedNames = failedNames,
+                )
+            } finally {
+                batchProgress = null
+                batchJob = null
+            }
+        }
+    }
+
     return TabContent(
         titleRes = MR.strings.label_extensions,
         titleOverride = "Extensões",
+        actions = listOf(
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.extensionStores),
+                onClick = { showStoreDialog = true },
+            ),
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.action_filter),
+                onClick = { showFilterDialog = true },
+            ),
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.ext_install_all_menu),
+                enabled = batchProgress == null,
+                onClick = { startStreamingBatchInstall() },
+            ),
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.ext_uninstall_all_menu),
+                enabled = installedStreamingCount > 0 && batchProgress == null,
+                onClick = { showUninstallAllConfirm = true },
+            ),
+            AppBar.OverflowAction(
+                title = if (selectionMode) "Sair da seleção múltipla" else "Selecionar várias",
+                onClick = {
+                    selectionMode = !selectionMode
+                    if (!selectionMode) selectedIds = emptySet()
+                },
+            ),
+        ),
         content = { contentPadding, _ ->
+            if (showStoreDialog) {
+                AlertDialog(
+                    onDismissRequest = { showStoreDialog = false },
+                    title = { Text("Loja de extensões") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Adicione um repositório CloudStream, Nuvio JS ou addon Stremio. O formato é detectado automaticamente.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = urlInput,
+                                onValueChange = { urlInput = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("https://... ou stremio://...") },
+                            )
+                            message?.let { msg ->
+                                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = !busy && urlInput.isNotBlank(),
+                            onClick = {
+                                busy = true
+                                message = null
+                                val target = urlInput.trim()
+                                val hint = formatHint
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) { ExternalAddonsStore.add(context, target, hint) }
+                                    res.onSuccess { added ->
+                                        urlInput = ""
+                                        showStoreDialog = false
+                                        if (added.format == "CloudStream" || added.format == "Nuvio JS") {
+                                            openRepo = added
+                                            repoLoading = true
+                                            cs3Plugins = emptyList()
+                                            nuvioPlugins = emptyList()
+                                            val listRes = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    if (added.format == "CloudStream") {
+                                                        CloudStreamRepoParser().fetchRepository(added.url).plugins to emptyList<NuvioPluginEntry>()
+                                                    } else {
+                                                        emptyList<CloudStreamPluginEntry>() to NuvioRepoParser().fetchRepository(added.url).plugins
+                                                    }
+                                                }
+                                            }
+                                            repoLoading = false
+                                            listRes.onSuccess { (cs3, nuv) ->
+                                                cs3Plugins = cs3
+                                                nuvioPlugins = nuv
+                                                message = "${added.name}: ${formatItemCount(added.itemCount)}."
+                                            }.onFailure { t ->
+                                                message = t.message ?: "Não foi possível carregar as extensões do repositório."
+                                            }
+                                        } else {
+                                            subTab = "Instalados"
+                                            message = "Extensão adicionada: ${added.name}."
+                                        }
+                                        busy = false
+                                    }.onFailure { t ->
+                                        busy = false
+                                        message = t.message ?: "Endereço inválido ou incompatível."
+                                    }
+                                }
+                            },
+                        ) { Text(if (busy) "Validando..." else "Adicionar repositório") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showStoreDialog = false }) { Text("Fechar") }
+                    },
+                )
+            }
+            if (showFilterDialog) {
+                AlertDialog(
+                    onDismissRequest = { showFilterDialog = false },
+                    title = { Text("Filtrar extensões") },
+                    text = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Todos", "Stremio", "Nuvio JS", "CloudStream").forEach { label ->
+                                FilterChip(
+                                    selected = formatFilter == label,
+                                    onClick = { formatFilter = label },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showFilterDialog = false }) { Text("OK") }
+                    },
+                )
+            }
+            if (showUninstallAllConfirm) {
+                BatchUninstallConfirmDialog(
+                    categoryLabel = "Streaming",
+                    count = installedStreamingCount,
+                    onConfirm = { startStreamingBatchUninstall(null, null) },
+                    onDismiss = { showUninstallAllConfirm = false },
+                )
+            }
+            if (showUninstallSelectedConfirm) {
+                val pIds = selectedIds.filter { it.startsWith("cs3:") || it.startsWith("nuvio:") }.toSet()
+                val sIds = selectedIds.filter { it.startsWith("stremio:") }.toSet()
+                BatchUninstallConfirmDialog(
+                    categoryLabel = "Streaming",
+                    count = pIds.size + sIds.size,
+                    titleOverride = "Desinstalar extensões selecionadas?",
+                    onConfirm = {
+                        selectionMode = false
+                        selectedIds = emptySet()
+                        startStreamingBatchUninstall(pIds, sIds)
+                    },
+                    onDismiss = { showUninstallSelectedConfirm = false },
+                )
+            }
+            batchSummary?.let { summary ->
+                BatchInstallSummaryDialog(
+                    summary = summary,
+                    onDismiss = { batchSummary = null },
+                )
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -344,6 +689,44 @@ fun addonsStoreTab(): TabContent {
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                batchProgress?.let { activeProg ->
+                    item {
+                        BatchInstallProgressBanner(
+                            progress = activeProg,
+                            onCancel = {
+                                batchJob?.cancel()
+                                batchJob = null
+                                batchProgress = null
+                            },
+                        )
+                    }
+                }
+                if (selectionMode) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("${selectedIds.size} sel.", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    selectedIds = filteredPlugins.map { it.id }.toSet() +
+                                        filteredAddons.filter { it.format == "Stremio" }.map { it.id }.toSet()
+                                }) { Text("Todas") }
+                                if (selectedIds.isNotEmpty()) {
+                                    TextButton(onClick = { showUninstallSelectedConfirm = true }) {
+                                        Text("Desinstalar (${selectedIds.size})", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                                TextButton(onClick = { selectedIds = emptySet(); selectionMode = false }) { Text("Limpar") }
+                            }
+                        }
+                    }
+                }
                 if (openRepo != null) {
                     val repo = openRepo!!
                     item {
@@ -507,89 +890,18 @@ fun addonsStoreTab(): TabContent {
                     return@LazyColumn
                 }
 
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Extensões",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Adicione um repositório ou extensão de Streaming. O formato é detectado automaticamente.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OutlinedTextField(
-                                value = urlInput,
-                                onValueChange = { urlInput = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                label = { Text("https://... ou stremio://...") },
-                            )
-                            Button(
-                                enabled = !busy && urlInput.isNotBlank(),
-                                onClick = {
-                                    busy = true
-                                    message = null
-                                    val target = urlInput.trim()
-                                    val hint = formatHint
-                                    scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            ExternalAddonsStore.add(context, target, hint)
-                                        }
-                                        res.onSuccess { added ->
-                                            urlInput = ""
-                                            if (added.format == "CloudStream" || added.format == "Nuvio JS") {
-                                                openRepo = added
-                                                repoLoading = true
-                                                cs3Plugins = emptyList()
-                                                nuvioPlugins = emptyList()
-                                                val listRes = withContext(Dispatchers.IO) {
-                                                    runCatching {
-                                                        if (added.format == "CloudStream") {
-                                                            CloudStreamRepoParser().fetchRepository(added.url).plugins to emptyList<NuvioPluginEntry>()
-                                                        } else {
-                                                            emptyList<CloudStreamPluginEntry>() to NuvioRepoParser().fetchRepository(added.url).plugins
-                                                        }
-                                                    }
-                                                }
-                                                repoLoading = false
-                                                listRes.onSuccess { (cs3, nuv) ->
-                                                    cs3Plugins = cs3
-                                                    nuvioPlugins = nuv
-                                                    message = "${added.name}: ${formatItemCount(added.itemCount)}."
-                                                }.onFailure { t ->
-                                                    message = t.message ?: "Não foi possível carregar as extensões do repositório."
-                                                }
-                                            } else {
-                                                subTab = "Instalados"
-                                                message = "Extensão adicionada: ${added.name}."
-                                            }
-                                            busy = false
-                                        }.onFailure { t ->
-                                            busy = false
-                                            message = t.message ?: "Endereço inválido ou incompatível."
-                                        }
-                                    }
-                                },
-                            ) {
-                                Text(if (busy) "Validando..." else "Adicionar repositório")
-                            }
-                            message?.let { msg ->
-                                Text(
-                                    text = msg,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
+                if (formatFilter != "Todos") {
+                    item {
+                        FilterChip(
+                            selected = true,
+                            onClick = { formatFilter = "Todos" },
+                            label = { Text("$formatFilter ×") },
+                        )
+                    }
+                }
+                message?.let { msg ->
+                    item {
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
 
@@ -704,17 +1016,7 @@ fun addonsStoreTab(): TabContent {
                     }
                 }
 
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Todos", "Stremio", "Nuvio JS", "CloudStream").forEach { label ->
-                            FilterChip(
-                                selected = formatFilter == label,
-                                onClick = { formatFilter = label },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                }
+                // Format filter lives in the overflow menu (⋮ -> Filtrar)
 
                 if (subTab == "Instalados") {
                     val stremioInstalled = filteredAddons.filter { it.format == "Stremio" }
@@ -724,12 +1026,16 @@ fun addonsStoreTab(): TabContent {
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                             ) {
-                                Text(
-                                    text = "Nenhum addon ou plugin instalado. Adicione um addon Stremio ou abra um repositório em Repositórios.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(16.dp),
-                                )
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Nenhuma extensão de Streaming instalada. Use o menu ⋮ para abrir a Loja de extensões.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    OutlinedButton(onClick = { showStoreDialog = true }) {
+                                        Text("Loja de extensões")
+                                    }
+                                }
                             }
                         }
                     }
@@ -740,6 +1046,14 @@ fun addonsStoreTab(): TabContent {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                if (selectionMode) {
+                                    Checkbox(
+                                        checked = entry.id in selectedIds,
+                                        onCheckedChange = {
+                                            selectedIds = if (entry.id in selectedIds) selectedIds - entry.id else selectedIds + entry.id
+                                        },
+                                    )
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("${entry.format} · ${formatItemCount(entry.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -757,6 +1071,14 @@ fun addonsStoreTab(): TabContent {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                if (selectionMode) {
+                                    Checkbox(
+                                        checked = plugin.id in selectedIds,
+                                        onCheckedChange = {
+                                            selectedIds = if (plugin.id in selectedIds) selectedIds - plugin.id else selectedIds + plugin.id
+                                        },
+                                    )
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(plugin.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("${plugin.format} · ${plugin.language.uppercase()} · ${plugin.version}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

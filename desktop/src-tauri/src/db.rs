@@ -3884,6 +3884,114 @@ mod tests {
     }
 
     #[test]
+    fn adendo02_batch_uninstall_preserves_user_data_and_repos() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("adendo02.db")).unwrap();
+
+        // Seed repo, external CS3 repo, library item, history, settings
+        db.upsert_repo_full(
+            "https://example.invalid/repo/index.min.json",
+            "Repo QA",
+            "keiyoushi",
+            "",
+            "anime",
+            2,
+        )
+        .unwrap();
+        db.upsert_external_repo(&ExternalRepoDto {
+            id: "cs3:repo1".into(),
+            name: "CS3 Repo".into(),
+            format: "CloudStream".into(),
+            url: "https://example.invalid/cs3.json".into(),
+            enabled: true,
+            item_count: 5,
+            added_at: "2026-12-29T00:00:00Z".into(),
+        })
+        .unwrap();
+        db.upsert_library_item(&LibraryItemDto {
+            stable_id: "anime:1:/bleach".into(),
+            content_type: "anime".into(),
+            source_id: 1,
+            url: "/bleach".into(),
+            title: "Bleach".into(),
+            author: Some("Tite Kubo".into()),
+            cover_url: None,
+            original_cover_url: None,
+            category: "Default".into(),
+            favorite: true,
+            chapters_read: 5,
+            chapters_total: 366,
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        })
+        .unwrap();
+        db.record_history(&HistoryEntryDto {
+            content_type: "anime".into(),
+            manga_title: "Bleach".into(),
+            manga_url: "/bleach".into(),
+            chapter_name: "Episódio 05".into(),
+            chapter_url: "/bleach/ep-5".into(),
+            source_pkg: "eu.kanade.tachiyomi.animeextension.pt.a1".into(),
+            source_id: "1".into(),
+            cover_url: None,
+            page_index: 0,
+            position_sec: 300.0,
+            duration_sec: 1440.0,
+            read_at: "2026-12-29T00:00:00Z".into(),
+        })
+        .unwrap();
+        db.set_setting("ui.theme", "\"cosmic\"").unwrap();
+
+        // Install 2 anime + 1 manga extensions
+        for (pkg, media, sid) in [
+            ("eu.kanade.tachiyomi.animeextension.pt.a1", "anime", "101"),
+            ("eu.kanade.tachiyomi.animeextension.pt.a2", "anime", "102"),
+            ("eu.kanade.tachiyomi.extension.pt.m1", "manga", "201"),
+        ] {
+            db.upsert_extension(&InstalledExtension {
+                pkg_name: pkg.into(),
+                name: pkg.into(),
+                version_name: "1.0.0".into(),
+                version_code: 1,
+                apk_sha256: "deadbeef".into(),
+                trust_origin: format!("example.invalid:{pkg}"),
+                jar_path: "".into(),
+                ext_class: "keiyoushi.source.Generated".into(),
+                repo_url: "https://example.invalid/repo/index.min.json".into(),
+                sources: vec![RepoSource {
+                    id: sid.into(),
+                    name: pkg.into(),
+                    lang: "pt-BR".into(),
+                    base_url: "https://example.invalid".into(),
+                }],
+                installed_at: "2026-12-29T00:00:00Z".into(),
+                icon_url: String::new(),
+                icon_path: String::new(),
+                media_type: media.into(),
+                is_nsfw: false,
+                bridge_sha256: "test".into(),
+                converter_version: 2,
+                signature_sha256: String::new(),
+                is_debuggable: false,
+                install_origin: "repo".into(),
+            })
+            .unwrap();
+        }
+
+        // Batch uninstall ONLY anime extensions
+        db.remove_extension("eu.kanade.tachiyomi.animeextension.pt.a1").unwrap();
+        db.remove_extension("eu.kanade.tachiyomi.animeextension.pt.a2").unwrap();
+
+        // Verify manga extension, repos, library, history, and settings are all intact
+        assert_eq!(db.list_extensions().unwrap().len(), 1);
+        assert_eq!(db.list_extensions().unwrap()[0].pkg_name, "eu.kanade.tachiyomi.extension.pt.m1");
+        assert_eq!(db.list_repos(None).unwrap().len(), 1);
+        assert_eq!(db.list_external_repos().unwrap().len(), 1);
+        assert_eq!(db.list_library_items(Some("anime")).unwrap().len(), 1);
+        assert_eq!(db.list_history(Some("anime")).unwrap().len(), 1);
+        assert_eq!(db.get_setting("ui.theme").unwrap().as_deref(), Some("\"cosmic\""));
+    }
+
+    #[test]
     fn bleach_ep1_ep366_history_fallback_matches_android() {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = AppDb::open(&tmp.path().join("hist_fb.db")).unwrap();

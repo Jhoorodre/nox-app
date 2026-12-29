@@ -2639,4 +2639,10 @@
     <string name="feed_row_source_missing">來源「%1$s」未安裝或已停用。</string>
     <string name="feed_row_empty">目前沒有傳回任何項目。</string>
     <string name="feed_section_saved_search_prefix">已儲存的搜尋：%1$s</string>
+    <string name="ext_install_all_menu">全部安裝</string>
+    <string name="ext_uninstall_all_menu">全部解除安裝</string>
+    <string name="ext_uninstall_all_title">解除安裝所有 %1$s 擴充功能？</string>
+    <string name="ext_uninstall_all_confirm">即將解除安裝 %1$d 個擴充功能。您的書庫、紀錄、下載內容與儲存庫皆會保留。</string>
+    <string name="ext_uninstall_all_confirm_single">即將解除安裝 1 個擴充功能。您的書庫、紀錄、下載內容與儲存庫皆會保留。</string>
+    <string name="ext_batch_uninstall_mode">解除安裝</string>
 </resources>

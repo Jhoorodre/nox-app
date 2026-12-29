@@ -2644,4 +2644,10 @@
     <string name="feed_row_source_missing">Źródło \"%1$s\" nie jest zainstalowane lub jest wyłączone.</string>
     <string name="feed_row_empty">Obecnie nie zwrócono żadnych wpisów.</string>
     <string name="feed_section_saved_search_prefix">Zapisane wyszukiwanie: %1$s</string>
+    <string name="ext_install_all_menu">Zainstaluj wszystkie</string>
+    <string name="ext_uninstall_all_menu">Odinstaluj wszystkie</string>
+    <string name="ext_uninstall_all_title">Odinstalować wszystkie rozszerzenia %1$s?</string>
+    <string name="ext_uninstall_all_confirm">Zamierzasz odinstalować %1$d rozszerzeń. Biblioteka, historia, pobrane pliki i repozytoria zostaną zachowane.</string>
+    <string name="ext_uninstall_all_confirm_single">Zamierzasz odinstalować 1 rozszerzenie. Biblioteka, historia, pobrane pliki i repozytoria zostaną zachowane.</string>
+    <string name="ext_batch_uninstall_mode">Odinstalowywanie</string>
 </resources>

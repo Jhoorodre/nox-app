@@ -2640,4 +2640,10 @@
     <string name="feed_row_source_missing">Quelle \"%1$s\" ist nicht installiert oder deaktiviert.</string>
     <string name="feed_row_empty">Derzeit wurden keine Einträge zurückgegeben.</string>
     <string name="feed_section_saved_search_prefix">Gespeicherte Suche: %1$s</string>
+    <string name="ext_install_all_menu">Alle installieren</string>
+    <string name="ext_uninstall_all_menu">Alle deinstallieren</string>
+    <string name="ext_uninstall_all_title">Alle %1$s-Erweiterungen deinstallieren?</string>
+    <string name="ext_uninstall_all_confirm">Sie sind dabei, %1$d Erweiterungen zu deinstallieren. Bibliothek, Verlauf, Downloads und Repositories bleiben erhalten.</string>
+    <string name="ext_uninstall_all_confirm_single">Sie sind dabei, 1 Erweiterung zu deinstallieren. Bibliothek, Verlauf, Downloads und Repositories bleiben erhalten.</string>
+    <string name="ext_batch_uninstall_mode">Deinstallation</string>
 </resources>

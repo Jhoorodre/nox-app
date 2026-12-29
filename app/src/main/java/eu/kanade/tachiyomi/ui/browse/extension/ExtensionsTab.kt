@@ -1,12 +1,18 @@
 package eu.kanade.tachiyomi.ui.browse.extension
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -15,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -22,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.browse.components.BatchInstallLanguageSheet
 import eu.kanade.presentation.browse.components.BatchInstallProgressBanner
 import eu.kanade.presentation.browse.components.BatchInstallSummaryDialog
+import eu.kanade.presentation.browse.components.BatchUninstallConfirmDialog
 import eu.kanade.presentation.browse.components.batchInstallConcurrencyLimit
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
@@ -36,9 +44,10 @@ import eu.kanade.tachiyomi.util.system.isPackageInstalled
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_filter
-import tachiyomi.i18n.ext_batch_install_menu
 import tachiyomi.i18n.ext_confirm_remove
+import tachiyomi.i18n.ext_install_all_menu
 import tachiyomi.i18n.ext_remove
+import tachiyomi.i18n.ext_uninstall_all_menu
 import tachiyomi.i18n.extensionStores
 import tachiyomi.i18n.label_extensions
 import tachiyomi.i18n.remove_private_extension_message
@@ -54,7 +63,12 @@ fun extensionsTab(
     val state by extensionsViewModel.state.collectAsState()
     val batchProgress by extensionsViewModel.batchProgress.collectAsState()
     val batchSummary by extensionsViewModel.batchSummary.collectAsState()
+    val installedCount by extensionsViewModel.installedCategoryCount.collectAsState()
+    val selectionMode by extensionsViewModel.selectionMode.collectAsState()
+    val selectedPkgNames by extensionsViewModel.selectedPkgNames.collectAsState()
     var showBatchSheet by remember { mutableStateOf(false) }
+    var showUninstallAllConfirm by remember { mutableStateOf(false) }
+    var showUninstallSelectedConfirm by remember { mutableStateOf(false) }
     var privateExtensionToUninstall by remember { mutableStateOf<Extension?>(null) }
 
     return TabContent(
@@ -63,16 +77,26 @@ fun extensionsTab(
         searchEnabled = false,
         actions = listOf(
             AppBar.OverflowAction(
-                title = stringResource(MR.strings.ext_batch_install_menu),
-                onClick = { showBatchSheet = true },
+                title = stringResource(MR.strings.extensionStores),
+                onClick = { navigator.push(ExtensionStoresScreen()) },
             ),
             AppBar.OverflowAction(
                 title = stringResource(MR.strings.action_filter),
                 onClick = { navigator.push(ExtensionFilterScreen(ExtensionFilterType.MANGA)) },
             ),
             AppBar.OverflowAction(
-                title = stringResource(MR.strings.extensionStores),
-                onClick = { navigator.push(ExtensionStoresScreen()) },
+                title = stringResource(MR.strings.ext_install_all_menu),
+                enabled = batchProgress == null,
+                onClick = { showBatchSheet = true },
+            ),
+            AppBar.OverflowAction(
+                title = stringResource(MR.strings.ext_uninstall_all_menu),
+                enabled = installedCount > 0 && batchProgress == null,
+                onClick = { showUninstallAllConfirm = true },
+            ),
+            AppBar.OverflowAction(
+                title = if (selectionMode) "Sair da seleção múltipla" else "Selecionar várias",
+                onClick = { extensionsViewModel.toggleSelectionMode() },
             ),
         ),
         content = { contentPadding, _ ->
@@ -106,11 +130,54 @@ fun extensionsTab(
                     contentPadding
                 }
 
+                if (selectionMode) {
+                    val allItems = state.items.values.flatten().map { it.extension }
+                    val selAvail = allItems.count { it is Extension.Available && it.pkgName in selectedPkgNames }
+                    val selUpd = allItems.count { it is Extension.Installed && it.hasUpdate && it.pkgName in selectedPkgNames }
+                    val selRem = allItems.count { (it is Extension.Installed || it is Extension.Untrusted) && it.pkgName in selectedPkgNames }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("${selectedPkgNames.size} sel.", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                            TextButton(onClick = extensionsViewModel::selectAllVisible) { Text("Todas") }
+                            if (selAvail > 0) {
+                                Button(onClick = { extensionsViewModel.installSelectedExtensions(batchInstallConcurrencyLimit(context)) }) {
+                                    Text("Instalar ($selAvail)")
+                                }
+                            }
+                            if (selUpd > 0) {
+                                Button(onClick = { extensionsViewModel.updateSelectedExtensions(batchInstallConcurrencyLimit(context)) }) {
+                                    Text("Atualizar ($selUpd)")
+                                }
+                            }
+                            if (selRem > 0) {
+                                TextButton(onClick = { showUninstallSelectedConfirm = true }) {
+                                    Text("Desinstalar ($selRem)", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            TextButton(onClick = extensionsViewModel::clearSelection) { Text("Limpar") }
+                        }
+                    }
+                }
                 ExtensionScreen(
                     state = state,
                     contentPadding = innerPadding,
-                searchQuery = state.searchQuery,
-                onChangeSearchQuery = extensionsViewModel::search,
+                    searchQuery = state.searchQuery,
+                    onChangeSearchQuery = extensionsViewModel::search,
+                    selectionMode = selectionMode,
+                    selectedPkgs = selectedPkgNames,
+                    onToggleSelect = extensionsViewModel::toggleSelect,
                 onLongClickItem = { extension ->
                     when (extension) {
                         is Extension.Available -> extensionsViewModel.installExtension(extension)
@@ -157,6 +224,24 @@ fun extensionsTab(
                         extensionsViewModel.installExtensionsByLanguages(langs, batchInstallConcurrencyLimit(context))
                     },
                     onDismiss = { showBatchSheet = false },
+                )
+            }
+            if (showUninstallAllConfirm) {
+                BatchUninstallConfirmDialog(
+                    categoryLabel = "Mangá",
+                    count = installedCount,
+                    onConfirm = extensionsViewModel::uninstallAllCategoryExtensions,
+                    onDismiss = { showUninstallAllConfirm = false },
+                )
+            }
+            if (showUninstallSelectedConfirm) {
+                val selCount = selectedPkgNames.size
+                BatchUninstallConfirmDialog(
+                    categoryLabel = "Mangá",
+                    count = selCount,
+                    titleOverride = "Desinstalar extensões selecionadas?",
+                    onConfirm = extensionsViewModel::uninstallSelectedExtensions,
+                    onDismiss = { showUninstallSelectedConfirm = false },
                 )
             }
             batchSummary?.let { summary ->

@@ -57,6 +57,10 @@ import tachiyomi.i18n.ext_batch_install_sheet_title
 import tachiyomi.i18n.ext_install_all_done_title
 import tachiyomi.i18n.ext_install_all_progress
 import tachiyomi.i18n.ext_install_all_summary
+import tachiyomi.i18n.ext_uninstall_all_confirm
+import tachiyomi.i18n.ext_uninstall_all_confirm_single
+import tachiyomi.i18n.ext_uninstall_all_menu
+import tachiyomi.i18n.ext_uninstall_all_title
 import tachiyomi.presentation.core.i18n.stringResource
 
 data class BatchInstallProgress(
@@ -426,6 +430,47 @@ fun BatchInstallSummaryDialog(
             }
         } else {
             null
+        },
+    )
+}
+
+@Composable
+fun BatchUninstallConfirmDialog(
+    categoryLabel: String,
+    count: Int,
+    titleOverride: String? = null,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = titleOverride ?: stringResource(MR.strings.ext_uninstall_all_title, categoryLabel))
+        },
+        text = {
+            Text(
+                text = if (count == 1) {
+                    stringResource(MR.strings.ext_uninstall_all_confirm_single)
+                } else {
+                    stringResource(MR.strings.ext_uninstall_all_confirm, count)
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Text(text = stringResource(MR.strings.ext_uninstall_all_menu), fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
         },
     )
 }

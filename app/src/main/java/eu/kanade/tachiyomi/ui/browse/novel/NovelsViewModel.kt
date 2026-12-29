@@ -48,6 +48,9 @@ class NovelsViewModel(
         }
         viewModelScope.launch {
             val installedIndexedFlow = manager.installedExtensions.map { list ->
+                val removable = list.filter { it.plugin.id.isNotBlank() && !it.plugin.id.startsWith("local", ignoreCase = true) }
+                _installedCategoryExtensions.value = removable
+                _installedCategoryCount.value = removable.size
                 list.map {
                     it to SourceSearchMatcher.buildNormalizedBlob(
                         it.plugin.name,
@@ -172,6 +175,10 @@ class NovelsViewModel(
     private val _batchSummary = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?>(null)
     val batchSummary: StateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?> = _batchSummary.asStateFlow()
 
+    private val _installedCategoryExtensions = MutableStateFlow<List<NovelExtension.Installed>>(emptyList())
+    private val _installedCategoryCount = MutableStateFlow(0)
+    val installedCategoryCount: StateFlow<Int> = _installedCategoryCount.asStateFlow()
+
     private var batchInstallJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var failedBatchTargets: List<NovelExtension.Available> = emptyList()
@@ -201,6 +208,7 @@ class NovelsViewModel(
         val s = state.value
         val allIds = buildSet {
             s.updates.forEach { add(it.plugin.id) }
+            s.installed.forEach { add(it.plugin.id) }
             s.available.forEach { add(it.plugin.id) }
         }
         _selectionMode.value = true
@@ -251,6 +259,66 @@ class NovelsViewModel(
         val targets = state.value.updates.filter { it.plugin.id in ids }
         clearSelection()
         runBatchUpdate(targets, concurrencyLimit)
+    }
+
+    fun uninstallSelectedExtensions() {
+        val ids = _selectedPluginIds.value
+        val targets = _installedCategoryExtensions.value.filter { it.plugin.id in ids }
+        clearSelection()
+        runBatchUninstall(targets)
+    }
+
+    fun uninstallAllExtensions() {
+        runBatchUninstall(_installedCategoryExtensions.value)
+    }
+
+    private fun runBatchUninstall(targets: List<NovelExtension.Installed>) {
+        if (batchInstallJob?.isActive == true) return
+        val uniqueTargets = targets
+            .filter { it.plugin.id.isNotBlank() && !it.plugin.id.startsWith("local", ignoreCase = true) }
+            .distinctBy { it.plugin.id }
+        if (uniqueTargets.isEmpty()) return
+        lastBatchMode = "uninstall"
+        val total = uniqueTargets.size
+        var completed = 0
+        var failed = 0
+        val failedNames = mutableListOf<String>()
+        failedBatchTargets = emptyList()
+        failedBatchUpdateTargets = emptyList()
+        _batchSummary.value = null
+        _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "", modeLabel = "Desinstalação")
+        batchInstallJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                for (ext in uniqueTargets) {
+                    _batchProgress.update { p -> p?.copy(currentName = ext.plugin.name, modeLabel = "Desinstalação") }
+                    val res = manager.uninstallPluginSuspend(ext.plugin.id, deferReload = true)
+                    if (res.isSuccess) {
+                        completed++
+                    } else {
+                        failed++
+                        val reason = res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        failedNames.add(if (reason != null) "${ext.plugin.name} ($reason)" else ext.plugin.name)
+                    }
+                    _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(
+                        total = total,
+                        completed = completed,
+                        failed = failed,
+                        currentName = ext.plugin.name,
+                        modeLabel = "Desinstalação",
+                    )
+                }
+                _batchSummary.value = eu.kanade.presentation.browse.components.BatchInstallSummary(
+                    installed = completed,
+                    failed = failed,
+                    canRetry = false,
+                    modeLabel = "Desinstalação",
+                    failedNames = failedNames,
+                )
+            } finally {
+                runCatching { manager.reloadAndReconcile() }
+                _batchProgress.value = null
+            }
+        }
     }
 
     fun retryFailedBatchInstall(concurrencyLimit: Int) {

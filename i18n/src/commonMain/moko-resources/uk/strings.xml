@@ -2636,4 +2636,10 @@
     <string name="feed_row_source_missing">Джерело \"%1$s\" не встановлено або вимкнено.</string>
     <string name="feed_row_empty">Наразі немає доступних записів.</string>
     <string name="feed_section_saved_search_prefix">Збережений пошук: %1$s</string>
+    <string name="ext_install_all_menu">Установити всі</string>
+    <string name="ext_uninstall_all_menu">Видалити всі</string>
+    <string name="ext_uninstall_all_title">Видалити всі розширення %1$s?</string>
+    <string name="ext_uninstall_all_confirm">Ви збираєтеся видалити %1$d розширень. Бібліотека, історія, завантаження та репозиторії збережуться.</string>
+    <string name="ext_uninstall_all_confirm_single">Ви збираєтеся видалити 1 розширення. Бібліотека, історія, завантаження та репозиторії збережуться.</string>
+    <string name="ext_batch_uninstall_mode">Видалення</string>
 </resources>

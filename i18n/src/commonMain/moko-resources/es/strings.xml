@@ -2642,4 +2642,10 @@
     <string name="feed_row_source_missing">La fuente \"%1$s\" no está instalada o está desactivada.</string>
     <string name="feed_row_empty">No se encontraron resultados por ahora.</string>
     <string name="feed_section_saved_search_prefix">Búsqueda guardada: %1$s</string>
+    <string name="ext_install_all_menu">Instalar todas</string>
+    <string name="ext_uninstall_all_menu">Desinstalar todas</string>
+    <string name="ext_uninstall_all_title">¿Desinstalar todas las extensiones de %1$s?</string>
+    <string name="ext_uninstall_all_confirm">Estás a punto de desinstalar %1$d extensiones. Tu biblioteca, historial, descargas y repositorios se conservarán.</string>
+    <string name="ext_uninstall_all_confirm_single">Estás a punto de desinstalar 1 extensión. Tu biblioteca, historial, descargas y repositorios se conservarán.</string>
+    <string name="ext_batch_uninstall_mode">Desinstalación</string>
 </resources>
