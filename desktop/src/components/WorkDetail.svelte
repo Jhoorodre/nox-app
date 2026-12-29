@@ -965,7 +965,7 @@
       onOpenWebView={onOpenWebView}
     />
   {:else if filteredChapters.length === 0}
-    <StatusState mode="empty" icon="inbox" title="Nenhum capítulo disponível" message="A fonte retornou uma lista vazia para esta obra." onRetry={onRefresh} />
+    <StatusState mode="empty" icon="inbox" title={mediaTab === 'anime' ? 'Nenhum episódio disponível' : 'Nenhum capítulo disponível'} message="A fonte retornou uma lista vazia para esta obra." onRetry={onRefresh} />
   {:else}
     <div class="chapter-list">
       {#each filteredChapters.slice(0, visibleChCount) as ch, idx (ch.url)}

@@ -107,7 +107,7 @@ object MobiEpubConverter {
         if (!inputFile.isFile || inputFile.length() <= 0L) {
             throw MobiCorruptedException("Arquivo MOBI/AZW/AZW3 inválido ou vazio.")
         }
-        val key = sha256Hex("${inputFile.canonicalPath}|${inputFile.length()}|${inputFile.lastModified()}|v2").take(24)
+        val key = sha256Hex("${inputFile.canonicalPath}|${inputFile.length()}|${inputFile.lastModified()}|v3").take(24)
         val root = File(cacheRootDir, CACHE_DIR_NAME).apply { mkdirs() }
         val entryDir = File(root, key)
         val cachedEpub = File(entryDir, "book.epub")
@@ -182,16 +182,24 @@ object MobiEpubConverter {
                 throw MobiCorruptedException("Nenhum conteúdo HTML extraído do livro.")
             }
 
+            val resolvedImgRegex = Regex("""<img\b[^>]*\bsrc\s*=\s*["']images/""", RegexOption.IGNORE_CASE)
+            val zeroPaddedIdxRegex = Regex("""^\d{2,}$""")
             val chapters = mutableListOf<Pair<String, String>>()
             if (isKf8 && rawParts.size > 1) {
-                rawParts.forEachIndexed { idx, pf ->
+                rawParts.forEachIndexed { _, pf ->
                     if (chapters.size >= MAX_CHAPTERS) return@forEachIndexed
                     val raw = pf.readText(Charsets.UTF_8)
                     val safeHtml = sanitizeAndRewriteHtml(raw, resByUid, resByIndex)
                     val plain = Jsoup.parseBodyFragment(safeHtml).text().trim()
-                    if (plain.length >= 10 || safeHtml.contains("<img", ignoreCase = true)) {
-                        val heading = ncxLabels.getOrNull(chapters.size)?.takeIf { it.isNotBlank() }
-                            ?: Jsoup.parseBodyFragment(safeHtml).selectFirst("h1, h2, h3, title")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                    val hasResolvedImg = resolvedImgRegex.containsMatchIn(safeHtml)
+                    if (plain.length >= 10 || hasResolvedImg) {
+                        val rawDoc = Jsoup.parse(raw, "", Parser.htmlParser())
+                        val htmlHeading = rawDoc.selectFirst("h1, h2, h3, title")?.text()?.trim()
+                            ?.takeIf { it.isNotBlank() && !it.equals("\"Cover\"", ignoreCase = true) && !it.equals("Cover", ignoreCase = true) }
+                        val ncxLabel = ncxLabels.getOrNull(chapters.size)?.trim().orEmpty()
+                        val useNcx = ncxLabel.isNotBlank() && !(zeroPaddedIdxRegex.matches(ncxLabel) && htmlHeading != null)
+                        val heading = (if (useNcx) ncxLabel else null)
+                            ?: htmlHeading
                             ?: "Capítulo ${chapters.size + 1}"
                         chapters.add(heading to safeHtml)
                     }
