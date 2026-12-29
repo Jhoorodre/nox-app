@@ -3855,6 +3855,25 @@ async fn sync_webview_cookies(
 }
 
 #[tauri::command]
+async fn check_source_session(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    url: String,
+) -> Result<Value, String> {
+    let trimmed = url.trim();
+    if pkg_name.trim().is_empty() || trimmed.is_empty() {
+        return Ok(json!({ "hasSession": false, "count": 0 }));
+    }
+    match call_ext(&state, &pkg_name, "get_cookies", json!({ "url": trimmed })).await {
+        Ok(res) => {
+            let count = res.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+            Ok(json!({ "hasSession": count > 0, "count": count }))
+        }
+        Err(_) => Ok(json!({ "hasSession": false, "count": 0 })),
+    }
+}
+
+#[tauri::command]
 async fn clear_source_cookies(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -8199,6 +8218,7 @@ pub fn run() {
             open_source_webview,
             source_webview_action,
             sync_webview_cookies,
+            check_source_session,
             clear_source_cookies,
             get_bridge_status,
             get_bridge_diagnostics,

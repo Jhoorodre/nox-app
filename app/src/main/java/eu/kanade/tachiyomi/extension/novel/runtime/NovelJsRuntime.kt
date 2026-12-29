@@ -1512,6 +1512,12 @@ class NovelJsModuleRegistry(
             if (!response) {
               throw new PluginError("Empty HTTP response", { code: "EMPTY_RESPONSE", url: opts.url || null, recoverable: true });
             }
+            if ((opts.search || opts.allowNotFound) && response.status === 404) {
+              return response;
+            }
+            if (response.status === 404 && opts.notFoundCode) {
+              throw createPluginError(opts.notFoundCode, { status: 404, message: opts.message, url: response.url || opts.url || null });
+            }
             if (response.ok === false || (typeof response.status === "number" && response.status >= 400)) {
               throw httpError(response, opts.message || ("HTTP " + response.status), opts.url || response.url || null, opts.details);
             }

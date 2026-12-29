@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import Icon from './Icon.svelte';
+  import { ensureStreamingImg, getStreamingImg, inferReferer } from '../lib/streamingImages.svelte';
   import type { ExternalRepo, InstalledExt } from '../lib/types';
 
   interface SourceRow {
@@ -41,6 +42,7 @@
     concurrency = 3,
     installedExts = [],
     coverDisplaySrc,
+    onRequestCover,
     onClose,
     onOpenExtensions,
     onOpenFilters,
@@ -56,6 +58,7 @@
     concurrency?: number;
     installedExts?: InstalledExt[];
     coverDisplaySrc: (url: string, eager?: boolean) => string;
+    onRequestCover?: (url: string, pkgName?: string, sourceId?: string) => void;
     onClose: () => void;
     onOpenExtensions: () => void;
     onOpenFilters: () => void;
@@ -111,6 +114,47 @@
   const catLabel = $derived(
     mediaTab === 'anime' ? 'Animes' : mediaTab === 'novel' ? 'Light Novels' : mediaTab === 'streaming' ? 'Streaming' : 'Mangás'
   );
+
+  function langLabel(raw: string): string {
+    const c = (raw || 'all').trim().toLowerCase().replace('_', '-');
+    const map: Record<string, string> = {
+      'pt-br': 'Português (BR)', pt: 'Português', en: 'Inglês', es: 'Espanhol',
+      ja: 'Japonês', ko: 'Coreano', zh: 'Chinês', hi: 'Hindi', fr: 'Francês',
+      de: 'Alemão', it: 'Italiano', ru: 'Russo', pl: 'Polonês', tr: 'Turco',
+      id: 'Indonésio', ar: 'Árabe', vi: 'Vietnamita', th: 'Tailandês',
+      ta: 'Tâmil', te: 'Telugu', all: 'Multilíngue', multi: 'Multilíngue',
+    };
+    return map[c] || raw || 'Multilíngue';
+  }
+
+  function itemRawCover(item: any): string {
+    return (item?.thumbnailUrl || item?.poster || item?.posterUrl || item?.cover || '').trim();
+  }
+
+  function resolvedItemCover(p: ProviderEntry, item: any): string {
+    const raw = itemRawCover(item);
+    if (!raw) return '';
+    if (p.format === 'Stremio' || p.format === 'CloudStream') {
+      return getStreamingImg(raw, inferReferer(raw, p.manifestUrl || p.baseUrl), true);
+    }
+    return coverDisplaySrc(raw, true) || coverDisplaySrc(raw, false);
+  }
+
+  $effect(() => {
+    for (const p of providers) {
+      const r = results[p.id];
+      if (!r || r.status !== 'ok' || !r.items.length) continue;
+      for (const item of r.items.slice(0, 24)) {
+        const raw = itemRawCover(item);
+        if (!raw) continue;
+        if (p.format === 'Stremio' || p.format === 'CloudStream') {
+          ensureStreamingImg(raw, inferReferer(raw, p.manifestUrl || p.baseUrl), true);
+        } else {
+          onRequestCover?.(raw, p.pkgName, p.sourceId);
+        }
+      }
+    }
+  });
 
   function normalizeQuery(q: string): string {
     return q.trim().replace(/\s+/g, ' ');
@@ -402,7 +446,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <div>
               <strong>{p.name}</strong>
-              <span style="font-size:0.78rem;color:var(--text-dim);margin-left:6px">{p.format} · {p.lang}</span>
+              <span style="font-size:0.78rem;color:var(--text-dim);margin-left:6px">{p.format} · {langLabel(p.lang)}</span>
             </div>
             {#if res?.status === 'ok'}
               <span class="count-pill">{res.items.length}</span>
@@ -420,6 +464,7 @@
           {:else}
             <div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px">
               {#each res.items as item (item.url || item.id || item.title)}
+                {@const imgSrc = resolvedItemCover(p, item)}
                 <button
                   type="button"
                   class="media-card"
@@ -433,8 +478,8 @@
                   }}
                 >
                   <div style="width:128px;height:180px;border-radius:10px;overflow:hidden;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
-                    {#if item.thumbnailUrl || item.poster || item.posterUrl || item.cover}
-                      <img src={coverDisplaySrc(item.thumbnailUrl || item.poster || item.posterUrl || item.cover, false)} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+                    {#if imgSrc}
+                      <img src={imgSrc} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
                     {:else}
                       <span>{(item.title || item.name || '?').slice(0, 1).toUpperCase()}</span>
                     {/if}

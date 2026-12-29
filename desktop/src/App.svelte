@@ -7132,6 +7132,7 @@
       concurrency={globalSearchConcurrency}
       installedExts={installed}
       coverDisplaySrc={(u, eager) => coverDisplaySrc(u, eager)}
+      onRequestCover={(u, pkg, sid) => void fetchCoverLazy(u, pkg, sid, true)}
       onClose={() => (showGlobalSearchModal = false)}
       onOpenExtensions={() => { browseTab = mediaTab === 'streaming' ? 'addons' : 'extensions'; }}
       onOpenFilters={() => (showInstalledSourcesFilterModal = true)}

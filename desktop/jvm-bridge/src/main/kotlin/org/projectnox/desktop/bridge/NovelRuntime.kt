@@ -1126,16 +1126,16 @@ object NovelRuntime {
           clear: function() { __noxJava.sessionStorageClear(__pid); }
         };
 
-        function __noxHtmlParser2Walk(node, cbs) {
-          if (!node || !cbs) return;
+        function __noxHtmlParser2Walk(node, cbs, state) {
+          if (!node || !cbs || (state && state._paused)) return;
           var nn = '';
           try { nn = String(node.nodeName ? node.nodeName() : '').toLowerCase(); } catch (_e) {}
           if (nn === '#text') {
-            if (cbs.ontext) { try { cbs.ontext(String(node.getWholeText ? node.getWholeText() : node.text())); } catch (_e) {} }
+            if (cbs.ontext && !(state && state._paused)) { try { cbs.ontext(String(node.getWholeText ? node.getWholeText() : node.text())); } catch (_e) {} }
             return;
           }
           if (nn === '#comment') {
-            if (cbs.oncomment) { try { cbs.oncomment(String(node.getData ? node.getData() : '')); } catch (_e) {} }
+            if (cbs.oncomment && !(state && state._paused)) { try { cbs.oncomment(String(node.getData ? node.getData() : '')); } catch (_e) {} }
             return;
           }
           var isElem = (nn !== '#document' && nn !== '#root' && nn !== '');
@@ -1148,18 +1148,28 @@ object NovelRuntime {
                 while (it.hasNext()) { var a = it.next(); at[String(a.getKey())] = String(a.getValue()); }
               }
             } catch (_e) {}
-            if (cbs.onopentag) { try { cbs.onopentag(nn, at); } catch (_e) {} }
+            if (cbs.onopentag && !(state && state._paused)) { try { cbs.onopentag(nn, at); } catch (_e) {} }
+            if (state && state._paused) return;
             if (cbs.onattribute) {
-              try { for (var ak in at) if (Object.prototype.hasOwnProperty.call(at, ak)) cbs.onattribute(ak, at[ak]); } catch (_e) {}
+              try {
+                for (var ak in at) {
+                  if (state && state._paused) return;
+                  if (Object.prototype.hasOwnProperty.call(at, ak)) cbs.onattribute(ak, at[ak]);
+                }
+              } catch (_e) {}
             }
           }
+          if (state && state._paused) return;
           try {
             var cnodes = node.childNodes ? node.childNodes() : null;
             if (cnodes) {
-              for (var ci = 0; ci < cnodes.size(); ci++) __noxHtmlParser2Walk(cnodes.get(ci), cbs);
+              for (var ci = 0; ci < cnodes.size(); ci++) {
+                if (state && state._paused) return;
+                __noxHtmlParser2Walk(cnodes.get(ci), cbs, state);
+              }
             }
           } catch (_e) {}
-          if (isElem && cbs.onclosetag) { try { cbs.onclosetag(nn); } catch (_e) {} }
+          if (isElem && cbs.onclosetag && !(state && state._paused)) { try { cbs.onclosetag(nn); } catch (_e) {} }
         }
 
         // Jsoup-backed Cheerio implementation
@@ -1543,6 +1553,156 @@ object NovelRuntime {
         __makeDayjs.extend = function(){};
         __makeDayjs.locale = function(){};
 
+        var __noxPluginErrorMod = (function() {
+          function PluginError(message, options) {
+            var opts = (options && typeof options === "object") ? options : {};
+            var msg = message != null ? String(message) : (opts.message != null ? String(opts.message) : "PluginError");
+            var err = new Error(msg);
+            if (Object.setPrototypeOf) Object.setPrototypeOf(err, PluginError.prototype);
+            err.name = "PluginError";
+            err.message = msg;
+            err.code = opts.code != null ? String(opts.code) : "UNKNOWN";
+            err.status = opts.status !== undefined ? opts.status : null;
+            err.url = opts.url !== undefined ? opts.url : null;
+            err.details = opts.details !== undefined ? opts.details : null;
+            if (opts.recoverable !== undefined) {
+              err.recoverable = Boolean(opts.recoverable);
+            } else {
+              var st = typeof err.status === "number" ? err.status : -1;
+              err.recoverable = (st === 429 || st === 408 || (st >= 500 && st < 600));
+            }
+            return err;
+          }
+          PluginError.prototype = Object.create(Error.prototype);
+          PluginError.prototype.constructor = PluginError;
+          PluginError.prototype.name = "PluginError";
+          PluginError.Unknown = "UNKNOWN";
+          PluginError.NetworkError = "NETWORK_ERROR";
+          PluginError.Timeout = "TIMEOUT";
+          PluginError.Cloudflare = "CLOUDFLARE";
+          PluginError.Captcha = "CAPTCHA";
+          PluginError.RateLimited = "RATE_LIMITED";
+          PluginError.AuthRequired = "AUTH_REQUIRED";
+          PluginError.NotFound = "NOT_FOUND";
+          PluginError.NovelNotFound = "NOVEL_NOT_FOUND";
+          PluginError.ChapterNotFound = "CHAPTER_NOT_FOUND";
+          PluginError.InvalidResponse = "INVALID_RESPONSE";
+          PluginError.EmptyContent = "EMPTY_CONTENT";
+          PluginError.ParseError = "PARSE_ERROR";
+
+          function createPluginError(codeOrMessage, options) {
+            var opts = (options && typeof options === "object") ? Object.assign({}, options) : {};
+            if (opts.code != null) return new PluginError(codeOrMessage, opts);
+            if (typeof codeOrMessage === "string" && /^[A-Z][A-Z0-9_]+$/.test(codeOrMessage)) {
+              opts.code = codeOrMessage;
+              return new PluginError(opts.message || codeOrMessage, opts);
+            }
+            return new PluginError(codeOrMessage, opts);
+          }
+
+          function httpError(statusOrRes, codeOrMsg, msgOrUrl, extraUrl) {
+            var status = null, code = null, message = null;
+            var resolvedUrl = extraUrl != null ? extraUrl : null;
+            var resolvedDetails = null;
+            if (statusOrRes && typeof statusOrRes === "object") {
+              if (statusOrRes.status !== undefined) status = statusOrRes.status;
+              if (statusOrRes.url != null) resolvedUrl = statusOrRes.url;
+              if (statusOrRes.details !== undefined) resolvedDetails = statusOrRes.details;
+              if (statusOrRes.message != null) message = statusOrRes.message;
+              if (statusOrRes.code != null) code = statusOrRes.code;
+            } else if (typeof statusOrRes === "number") {
+              status = statusOrRes;
+            }
+            if (typeof codeOrMsg === "string") {
+              if (/^[A-Z][A-Z0-9_]+$/.test(codeOrMsg) && code == null) code = codeOrMsg;
+              else if (message == null) message = codeOrMsg;
+            }
+            if (typeof msgOrUrl === "string") {
+              if (/^https?:\/\//i.test(msgOrUrl) && resolvedUrl == null) resolvedUrl = msgOrUrl;
+              else if (message == null) message = msgOrUrl;
+            } else if (msgOrUrl && typeof msgOrUrl === "object") {
+              if (msgOrUrl.url != null && resolvedUrl == null) resolvedUrl = msgOrUrl.url;
+              if (msgOrUrl.message != null && message == null) message = msgOrUrl.message;
+              if (msgOrUrl.code != null && code == null) code = msgOrUrl.code;
+              if (msgOrUrl.details !== undefined && resolvedDetails == null) resolvedDetails = msgOrUrl.details;
+            }
+            var finalMsg = message != null ? String(message) : ("HTTP " + (status != null ? status : "error"));
+            var finalCode = code || (status === 429 ? PluginError.RateLimited : (status != null ? ("HTTP_" + status) : "HTTP_ERROR"));
+            return new PluginError(finalMsg, { code: finalCode, status: status, url: resolvedUrl, details: resolvedDetails });
+          }
+
+          function isChallengeHtml(html, headers) {
+            if (!html || typeof html !== "string") return false;
+            var lower = html.toLowerCase();
+            if (
+              lower.indexOf("just a moment...") !== -1 ||
+              lower.indexOf("cf-browser-verification") !== -1 ||
+              lower.indexOf("cf_chl_") !== -1 ||
+              lower.indexOf("attention required! | cloudflare") !== -1 ||
+              lower.indexOf("ddos-guard") !== -1 ||
+              lower.indexOf("checking your browser before accessing") !== -1
+            ) {
+              return true;
+            }
+            if (headers && typeof headers === "object") {
+              var mitigated = headers["cf-mitigated"] || headers["Cf-Mitigated"];
+              if (mitigated && String(mitigated).toLowerCase().indexOf("challenge") !== -1) return true;
+            }
+            return false;
+          }
+
+          function assertNoChallenge(html, url, status) {
+            if (isChallengeHtml(html)) {
+              throw new PluginError("Anti-bot challenge detected", {
+                code: "CHALLENGE",
+                status: status !== undefined ? status : 403,
+                url: url || null,
+                recoverable: true
+              });
+            }
+            return html;
+          }
+
+          function checkResponse(response, options) {
+            var opts = (options && typeof options === "object") ? options : {};
+            if (!response) {
+              throw new PluginError("Empty HTTP response", { code: "EMPTY_RESPONSE", url: opts.url || null, recoverable: true });
+            }
+            if ((opts.search || opts.allowNotFound) && response.status === 404) {
+              return response;
+            }
+            if (response.status === 404 && opts.notFoundCode) {
+              throw createPluginError(opts.notFoundCode, { status: 404, message: opts.message, url: response.url || opts.url || null });
+            }
+            if (response.ok === false || (typeof response.status === "number" && response.status >= 400)) {
+              throw httpError(response, opts.message || ("HTTP " + response.status), opts.url || response.url || null, opts.details);
+            }
+            return response;
+          }
+
+          function isPluginError(err) {
+            return Boolean(err && (err instanceof PluginError || err.name === "PluginError"));
+          }
+
+          var exported = {
+            PluginError: PluginError,
+            createPluginError: createPluginError,
+            httpError: httpError,
+            checkResponse: checkResponse,
+            isChallengeHtml: isChallengeHtml,
+            assertNoChallenge: assertNoChallenge,
+            isPluginError: isPluginError
+          };
+          exported.default = exported;
+          return exported;
+        })();
+
+        var __noxNovelStatusObj = {
+          Unknown: 'Unknown', Ongoing: 'Ongoing', Completed: 'Completed',
+          Licensed: 'Licensed', PublishingFinished: 'Publishing Finished',
+          Cancelled: 'Cancelled', OnHiatus: 'On Hiatus', STUB: 'STUB', Inactive: 'Inactive'
+        };
+
         function require(name) {
           if (name === 'cheerio') return { load: __noxCheerioLoad, default: { load: __noxCheerioLoad } };
           if (name === '@libs/fetch') return {
@@ -1553,13 +1713,13 @@ object NovelRuntime {
             fetchViaWebview: __noxFetchViaWebview,
             default: __noxFetch
           };
-          if (name === '@libs/novelStatus') return {
-            NovelStatus: {
-              Unknown: 'Unknown', Ongoing: 'Ongoing', Completed: 'Completed',
-              Licensed: 'Licensed', PublishingFinished: 'Publishing Finished',
-              Cancelled: 'Cancelled', OnHiatus: 'On Hiatus'
-            }
+          if (name === '@libs/pluginError') return __noxPluginErrorMod;
+          if (name === '@/types/constants') return {
+            NovelStatus: __noxNovelStatusObj,
+            defaultCover: '',
+            PluginError: __noxPluginErrorMod.PluginError
           };
+          if (name === '@libs/novelStatus') return { NovelStatus: __noxNovelStatusObj };
           if (name === '@libs/filterInputs') return {
             FilterTypes: {
               Picker: 'Picker', TextInput: 'Text', CheckboxGroup: 'Checkbox',
@@ -1607,19 +1767,53 @@ object NovelRuntime {
             }
           };
           if (name === 'htmlparser2') {
-            return {
-              Parser: function(cbs) {
-                this._cbs = cbs || {};
+            var VOID_ELEMENTS = {
+              area: true, base: true, basefont: true, br: true, col: true,
+              command: true, embed: true, frame: true, hr: true, img: true,
+              input: true, isindex: true, keygen: true, link: true, meta: true,
+              param: true, source: true, track: true, wbr: true
+            };
+            var isVoidElement = function(tag) {
+              return Boolean(tag && VOID_ELEMENTS[String(tag).toLowerCase()]);
+            };
+            var Parser = function(cbs) {
+              this._cbs = cbs || {};
+              this._buf = '';
+              this._paused = false;
+              this.isVoidElement = isVoidElement;
+              this.pause = function() { this._paused = true; };
+              this.resume = function() { this._paused = false; };
+              this.reset = function() {
                 this._buf = '';
-                this.write = function(s) { this._buf += String(s || ''); };
-                this.end = function(s) {
-                  if (s !== undefined) this._buf += String(s || '');
-                  var doc = __noxJava.jsoupParse(this._buf, '');
-                  var body = doc.body();
-                  __noxHtmlParser2Walk(body, this._cbs);
-                  if (this._cbs.onend) { try { this._cbs.onend(); } catch (_e) {} }
-                };
-              }
+                this._paused = false;
+                if (this._cbs && this._cbs.onreset) { try { this._cbs.onreset(); } catch (_e) {} }
+              };
+              this.write = function(s) { this._buf += String(s || ''); };
+              this.parseComplete = function(s) {
+                this.reset();
+                this.end(s);
+              };
+              this.end = function(s) {
+                if (s !== undefined) this._buf += String(s || '');
+                var html = this._buf;
+                this._buf = '';
+                this._paused = false;
+                if (!html) {
+                  if (this._cbs && this._cbs.onend) { try { this._cbs.onend(); } catch (_e) {} }
+                  return;
+                }
+                var doc = __noxJava.jsoupParse(html, '');
+                var body = doc.body();
+                __noxHtmlParser2Walk(body, this._cbs, this);
+                if (!this._paused && this._cbs && this._cbs.onend) { try { this._cbs.onend(); } catch (_e) {} }
+              };
+            };
+            Parser.prototype.isVoidElement = isVoidElement;
+            Parser.isVoidElement = isVoidElement;
+            return {
+              Parser: Parser,
+              isVoidElement: isVoidElement,
+              Tokenizer: { isVoidElement: isVoidElement }
             };
           }
           return {};

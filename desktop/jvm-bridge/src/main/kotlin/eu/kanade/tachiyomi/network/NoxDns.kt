@@ -7,30 +7,42 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
- * IPv4-first DNS resolver with strict-TLS DoH (1.1.1.1 / 9.9.9.9) fallback when the
- * OS/sandbox resolver fails (fixes "Name or service not known" inside isolated workers
- * or broken ISP stub resolvers without disabling TLS or modifying host DNS).
+ * IPv4-first DNS resolver with bounded OS lookup timeout (1.8s) and strict-TLS DoH
+ * (1.1.1.1 / 9.9.9.9) fallback when the OS/sandbox resolver stalls or fails (fixes
+ * "Name or service not known" and 25-30s glibc stub hangs such as tsundoku.com.br).
  */
 object NoxDns : Dns {
     private const val TTL_MS = 300_000L
+    private const val SYS_LOOKUP_TIMEOUT_MS = 1_800L
     private data class Entry(val addrs: List<InetAddress>, val expiresAt: Long)
     private val cache = ConcurrentHashMap<String, Entry>()
+    private val sysLookupExec = Executors.newCachedThreadPool { r ->
+        Thread(r, "nox-dns-sys").apply { isDaemon = true }
+    }
 
     override fun lookup(hostname: String): List<InetAddress> {
         val key = hostname.trim().lowercase()
         val now = System.currentTimeMillis()
         cache[key]?.let { if (now < it.expiresAt && it.addrs.isNotEmpty()) return it.addrs }
 
+        val future = sysLookupExec.submit(Callable { Dns.SYSTEM.lookup(hostname) })
         try {
-            val sys = Dns.SYSTEM.lookup(hostname)
+            val sys = future.get(SYS_LOOKUP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             if (sys.isNotEmpty()) {
                 val sorted = sys.sortedBy { if (it is Inet4Address) 0 else 1 }
                 cache[key] = Entry(sorted, now + TTL_MS)
                 return sorted
             }
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            // Fall through immediately to strict-TLS DoH
         } catch (_: UnknownHostException) {
             // Fall through to strict-TLS DoH
         } catch (_: Exception) {
@@ -53,8 +65,8 @@ object NoxDns : Dns {
         for (endpoint in endpoints) {
             try {
                 val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 4000
-                    readTimeout = 4000
+                    connectTimeout = 2500
+                    readTimeout = 2500
                     setRequestProperty("Accept", "application/dns-json")
                     setRequestProperty("User-Agent", "ProjectNoxDesktop/0.4.1")
                 }

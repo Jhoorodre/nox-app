@@ -733,18 +733,28 @@ private fun animeSearch(params: JsonObject): JsonObject {
     }
 }
 
-private val workOpLocks = ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>()
+private class WorkLockEntry(
+    val lock: java.util.concurrent.locks.ReentrantLock = java.util.concurrent.locks.ReentrantLock(),
+    var refs: Int = 0,
+)
 
-private inline fun <T> withWorkLock(sourceId: Long, url: String, block: () -> T): T {
+private val workOpLocks = HashMap<String, WorkLockEntry>()
+
+internal fun <T> withWorkLock(sourceId: Long, url: String, block: () -> T): T {
     val key = "$sourceId::${url.trim()}"
-    val lock = workOpLocks.computeIfAbsent(key) { java.util.concurrent.locks.ReentrantLock() }
-    lock.lock()
+    val entry = synchronized(workOpLocks) {
+        workOpLocks.getOrPut(key) { WorkLockEntry() }.also { it.refs++ }
+    }
+    entry.lock.lock()
     try {
         return block()
     } finally {
-        lock.unlock()
-        if (!lock.hasQueuedThreads()) {
-            workOpLocks.remove(key, lock)
+        entry.lock.unlock()
+        synchronized(workOpLocks) {
+            entry.refs--
+            if (entry.refs == 0 && workOpLocks[key] === entry) {
+                workOpLocks.remove(key)
+            }
         }
     }
 }

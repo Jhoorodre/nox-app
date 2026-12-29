@@ -218,4 +218,80 @@ class NovelRuntimeWebViewTest {
         assertEquals("vA", NovelRuntime.storageGet("srcA", "k"))
         assertEquals("vB", NovelRuntime.storageGet("srcB", "k"))
     }
+
+    @Test
+    fun `pluginError checkResponse and htmlparser2 pause isVoidElement work`() {
+        val f = File.createTempFile("nox-hp2-pe-", ".js").apply {
+            writeText(
+                """
+                var pe = require('@libs/pluginError');
+                var cst = require('@/types/constants');
+                var hp2 = require('htmlparser2');
+                exports.default = {
+                  id: 'test-hp2-pe',
+                  name: 'Test HP2 PE',
+                  site: 'http://127.0.0.1:$contentPort',
+                  lang: 'en',
+                  version: '1.0.0',
+                  popularNovels: function() {
+                    var ok404 = pe.checkResponse({ ok: false, status: 404, url: 'http://x/s' }, { search: true });
+                    var threwNotFound = false;
+                    try {
+                      pe.checkResponse({ ok: false, status: 404, url: 'http://x/c' }, { notFoundCode: pe.PluginError.ChapterNotFound });
+                    } catch (e) {
+                      threwNotFound = pe.isPluginError(e) && e.code === pe.PluginError.ChapterNotFound;
+                    }
+                    var constantsOk = Boolean(cst.NovelStatus && cst.PluginError);
+                    var seen = [];
+                    var parser = new hp2.Parser({
+                      onopentag: function(name) {
+                        seen.push('open:' + name + ':' + parser.isVoidElement(name));
+                        if (name === 'div') parser.pause();
+                      },
+                      onclosetag: function(name) {
+                        seen.push('close:' + name);
+                      }
+                    });
+                    parser.write('<br><div><span>blocked</span></div>');
+                    parser.end();
+                    var pausedOk = seen.indexOf('open:span:false') === -1 && seen.indexOf('open:br:true') !== -1;
+                    return Promise.resolve([{ name: 'ok=' + (ok404.status === 404 && threwNotFound && constantsOk && pausedOk && hp2.isVoidElement('img')), path: '/p', cover: '' }]);
+                  }
+                };
+                """.trimIndent(),
+            )
+        }
+        try {
+            val res = NovelRuntime.popular(buildJsonObject { put("jsPath", f.absolutePath); put("page", 1) })
+            assertEquals("rhino-lnreader-js", res["runtime"]?.jsonPrimitive?.content)
+            assertEquals("ok=true", res["novels"]!!.jsonArray[0].jsonObject["title"]?.jsonPrimitive?.content)
+        } finally {
+            f.delete()
+        }
+    }
+
+    @Test
+    fun `withWorkLock serializes concurrent operations for same source and url`() {
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val futures = (1..4).map { idx ->
+                pool.submit {
+                    withWorkLock(42L, "https://toonlivre.example/obra") {
+                        val cur = active.incrementAndGet()
+                        maxActive.accumulateAndGet(cur, Math::max)
+                        if (idx == 1) started.countDown()
+                        Thread.sleep(40L)
+                        active.decrementAndGet()
+                    }
+                }
+            }
+            futures.forEach { it.get() }
+            assertEquals(1, maxActive.get(), "Concurrent work locks for same (sourceId,url) must never overlap")
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }

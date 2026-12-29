@@ -63,6 +63,17 @@
         }
       }
       editDrafts = drafts;
+      const sessionUrl = effectiveUrl || targetBaseUrl;
+      if (sessionUrl) {
+        invoke<{ hasSession: boolean; count: number }>('check_source_session', {
+          pkgName: targetPkg,
+          url: sessionUrl,
+        })
+          .then((r) => {
+            if (mounted && r?.hasSession) sessionSynced = true;
+          })
+          .catch(() => {});
+      }
     } catch (e) {
       if (mounted) err = toFriendlyError(e);
     } finally {

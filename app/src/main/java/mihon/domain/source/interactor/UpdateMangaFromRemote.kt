@@ -11,6 +11,8 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import logcat.LogPriority
 import mihon.domain.source.models.RemoteMangaUpdate
@@ -65,22 +67,24 @@ class UpdateMangaFromRemote(
                 .sortedBy { it.sourceOrder }
             var activeManga = manga
             val update = withIOContext {
-                try {
-                    source.getMangaUpdate(
-                        manga = activeManga.toSManga(),
-                        chapters = chapters.map(Chapter::toSChapter),
-                        fetchDetails = fetchDetails,
-                        fetchChapters = fetchChapters,
-                    )
-                } catch (npe: NullPointerException) {
-                    val recovered = tryRecoverMissingMemo(source, activeManga) ?: throw npe
-                    activeManga = recovered
-                    source.getMangaUpdate(
-                        manga = activeManga.toSManga(),
-                        chapters = chapters.map(Chapter::toSChapter),
-                        fetchDetails = fetchDetails,
-                        fetchChapters = fetchChapters,
-                    )
+                withWorkMutex(source.id, activeManga.url) {
+                    try {
+                        source.getMangaUpdate(
+                            manga = activeManga.toSManga(),
+                            chapters = chapters.map(Chapter::toSChapter),
+                            fetchDetails = fetchDetails,
+                            fetchChapters = fetchChapters,
+                        )
+                    } catch (npe: NullPointerException) {
+                        val recovered = tryRecoverMissingMemo(source, activeManga) ?: throw npe
+                        activeManga = recovered
+                        source.getMangaUpdate(
+                            manga = activeManga.toSManga(),
+                            chapters = chapters.map(Chapter::toSChapter),
+                            fetchDetails = fetchDetails,
+                            fetchChapters = fetchChapters,
+                        )
+                    }
                 }
             }
             awaitUpdateFromSource(activeManga, update.manga, manualFetch)
@@ -199,5 +203,31 @@ class UpdateMangaFromRemote(
             downloadManager.renameManga(localManga, title)
         }
         return success
+    }
+
+    private class WorkMutexEntry(
+        val mutex: Mutex = Mutex(),
+        var refs: Int = 0,
+    )
+
+    companion object {
+        private val workLocks = HashMap<String, WorkMutexEntry>()
+
+        internal suspend fun <T> withWorkMutex(sourceId: Long, url: String, block: suspend () -> T): T {
+            val key = "$sourceId::${url.trim()}"
+            val entry = synchronized(workLocks) {
+                workLocks.getOrPut(key) { WorkMutexEntry() }.also { it.refs++ }
+            }
+            return try {
+                entry.mutex.withLock { block() }
+            } finally {
+                synchronized(workLocks) {
+                    entry.refs--
+                    if (entry.refs == 0 && workLocks[key] === entry) {
+                        workLocks.remove(key)
+                    }
+                }
+            }
+        }
     }
 }
