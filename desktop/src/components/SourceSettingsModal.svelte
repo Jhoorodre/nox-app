@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import NoxSelect from './ui/NoxSelect.svelte';
   import type { SourcePrefItem } from '../lib/types';
   import { toFriendlyError, type FriendlyError } from '../lib/errors';
@@ -80,9 +81,34 @@
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
+    let unlistenSession: (() => void) | null = null;
+    listen<{ sourceId: string; url: string; cookies?: any[]; userAgent?: string; trigger?: string }>('nox-source-session-ready', (ev) => {
+      const p = ev.payload;
+      if (!p || p.sourceId !== targetSrc) return;
+      if (Array.isArray(p.cookies) && p.cookies.length > 0) {
+        invoke<{ ok: boolean; stored: number }>('sync_webview_cookies', {
+          pkgName: targetPkg,
+          sourceId: targetSrc,
+          url: p.url || effectiveUrl || targetBaseUrl,
+        })
+          .then((r) => {
+            if (mounted && r.stored > 0) {
+              sessionSynced = true;
+              if (p.trigger === 'window_close') onNotify('Sessão conectada automaticamente.', 'ok');
+            }
+          })
+          .catch(() => {});
+      }
+      if (p.trigger === 'window_close' && mounted) webviewOpen = false;
+    })
+      .then((u) => {
+        unlistenSession = u;
+      })
+      .catch(() => {});
     return () => {
       mounted = false;
       window.removeEventListener('keydown', onKeyDown, true);
+      if (unlistenSession) unlistenSession();
       for (const k of Object.keys(editTimers)) {
         clearTimeout(editTimers[k]);
         delete editTimers[k];
@@ -188,7 +214,7 @@
         userAgent: null,
       });
       if (mounted) webviewOpen = true;
-      onNotify('WebView aberta. Faça login e clique em "Sincronizar sessão".', 'info');
+      onNotify('Conclua o acesso na janela aberta — sua sessão será conectada automaticamente.', 'info');
     } catch (e) {
       onNotify(toFriendlyError(e).message, 'err');
     }
@@ -249,37 +275,45 @@
 
     <div class="wv-panel">
       <div class="wv-info">
-        <Icon name="globe" size={20} />
-        <div>
-          <strong>WebView e Sessão</strong>
+        <Icon name={sessionSynced ? 'check' : 'user'} size={20} />
+        <div style="flex:1;min-width:0">
+          <strong>{sessionSynced ? 'Conta conectada' : 'Acesso e sessão'}</strong>
           <div class="wv-sub">
             {#if sessionSynced}
-              Sessão web sincronizada com a extensão.
+              Sessão ativa e sincronizada automaticamente com esta fonte.
             {:else}
-              Salvar credenciais não conclui automaticamente o login — abra a WebView ou verifique a sessão após preencher.
+              Entre com sua conta abaixo ou diretamente pelo site; a sessão será mantida automaticamente.
             {/if}
           </div>
         </div>
       </div>
       <div class="wv-actions">
         <button type="button" class="btn btn-primary btn-sm" onclick={openWebView}>
-          <Icon name="globe" size={15} /> Abrir WebView
+          <Icon name="globe" size={15} /> {sessionSynced ? 'Gerenciar acesso no site' : 'Entrar pelo site'}
         </button>
-        <button type="button" class="btn btn-tonal btn-sm" onclick={syncCookies}>
-          <Icon name="refresh" size={15} /> Sincronizar sessão
-        </button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick={clearCookies}>
-          Limpar cookies
-        </button>
+        {#if sessionSynced}
+          <button type="button" class="btn btn-ghost btn-sm" onclick={clearCookies}>
+            Desconectar
+          </button>
+        {/if}
       </div>
-      {#if webviewOpen}
-        <div class="wv-controls-row">
-          <button type="button" class="btn btn-ghost btn-sm" onclick={() => invoke('source_webview_action', { sourceId: targetSrc, action: 'back', url: null }).catch(() => {})}>← Voltar</button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick={() => invoke('source_webview_action', { sourceId: targetSrc, action: 'forward', url: null }).catch(() => {})}>Avançar →</button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick={() => invoke('source_webview_action', { sourceId: targetSrc, action: 'reload', url: null }).catch(() => {})}>Recarregar</button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick={() => { invoke('source_webview_action', { sourceId: targetSrc, action: 'close', url: null }).catch(() => {}); webviewOpen = false; }}>Fechar WebView</button>
+      <details class="wv-advanced">
+        <summary>Avançado</summary>
+        <div class="wv-actions" style="margin-top:8px">
+          <button type="button" class="btn btn-tonal btn-sm" onclick={syncCookies}>
+            <Icon name="refresh" size={15} /> Sincronizar sessão
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={clearCookies}>
+            Limpar cookies
+          </button>
+          {#if webviewOpen}
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => invoke('source_webview_action', { sourceId: targetSrc, action: 'back', url: null }).catch(() => {})}>← Voltar</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => invoke('source_webview_action', { sourceId: targetSrc, action: 'forward', url: null }).catch(() => {})}>Avançar →</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => invoke('source_webview_action', { sourceId: targetSrc, action: 'reload', url: null }).catch(() => {})}>Recarregar</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => { invoke('source_webview_action', { sourceId: targetSrc, action: 'close', url: null }).catch(() => {}); webviewOpen = false; }}>Fechar janela</button>
+          {/if}
         </div>
-      {/if}
+      </details>
     </div>
 
     <div class="prefs-body">
@@ -395,6 +429,8 @@
   .pref-meta { display: flex; flex-direction: column; gap: 3px; min-width: 180px; flex: 1; }
   .pref-label { font-size: 0.96rem; font-weight: 600; color: var(--text); }
   .pref-desc { font-size: 0.82rem; color: var(--text-dim); }
-  .pref-inline-input { display: flex; gap: 8px; align-items: center; flex: 1; min-width: 240px; }
-  .pref-inline-input .nox-input { flex: 1; }
+  .pref-inline-input { display: flex; gap: 8px; align-items: center; flex: 1 1 260px; min-width: 0; width: 100%; }
+  .pref-inline-input .nox-input { flex: 1; min-width: 0; width: 100%; }
+  .wv-advanced summary { cursor: pointer; font-size: 0.8rem; color: var(--text-dim); user-select: none; }
+  .wv-advanced summary:hover { color: var(--text); }
 </style>

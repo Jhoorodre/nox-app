@@ -208,6 +208,12 @@ class CloudflareInterceptor : okhttp3.Interceptor {
 
         val urlStr = originalReq.url.toString()
         val host = originalReq.url.host.lowercase()
+        val wvTargetUrl = if (originalReq.method != "GET" || originalReq.url.encodedPath.startsWith("/api/")) {
+            val portPart = if (originalReq.url.port != okhttp3.HttpUrl.defaultPort(originalReq.url.scheme)) ":${originalReq.url.port}" else ""
+            "${originalReq.url.scheme}://${originalReq.url.host}$portPart/"
+        } else {
+            urlStr
+        }
         // Passo 2: WebView headless real (se disponível) para coletar cookies + User-Agent pareados
         if (android.webkit.WebViewRpcBridge.isAvailable()) {
             val prevCookie = DesktopCookieJar.getCookieHeader(urlStr)
@@ -225,12 +231,12 @@ class CloudflareInterceptor : okhttp3.Interceptor {
                         val wv = android.webkit.WebView(null)
                         val wvId = wv.instanceId
                         try {
-                            val pk = android.webkit.WebViewRpcBridge.deriveProfileKey(urlStr)
+                            val pk = android.webkit.WebViewRpcBridge.deriveProfileKey(wvTargetUrl)
                             wv.setProfileKey(pk)
                             val ua = DesktopCookieJar.getUserAgent(host) ?: originalReq.header("User-Agent") ?: ""
                             val headersMap = mutableMapOf<String, String>()
                             originalReq.header("Referer")?.let { headersMap["Referer"] = it }
-                            android.webkit.WebViewRpcBridge.loadUrl(wv, null, null, wvId, pk, urlStr, ua, headersMap)
+                            android.webkit.WebViewRpcBridge.loadUrl(wv, null, null, wvId, pk, wvTargetUrl, ua, headersMap)
                             android.webkit.WebViewRpcBridge.evalJs(wv, wvId, "document.documentElement ? document.documentElement.outerHTML.slice(0,32768) : ''")
                         } finally {
                             wv.destroy()
@@ -257,12 +263,12 @@ class CloudflareInterceptor : okhttp3.Interceptor {
                     val wv2 = android.webkit.WebView(null)
                     val wv2Id = wv2.instanceId
                     try {
-                        val pk = android.webkit.WebViewRpcBridge.deriveProfileKey(urlStr)
+                        val pk = android.webkit.WebViewRpcBridge.deriveProfileKey(wvTargetUrl)
                         wv2.setProfileKey(pk)
                         val ua = DesktopCookieJar.getUserAgent(host) ?: originalReq.header("User-Agent") ?: ""
                         val headersMap = mutableMapOf<String, String>()
                         originalReq.header("Referer")?.let { headersMap["Referer"] = it }
-                        android.webkit.WebViewRpcBridge.loadUrl(wv2, null, null, wv2Id, pk, urlStr, ua, headersMap)
+                        android.webkit.WebViewRpcBridge.loadUrl(wv2, null, null, wv2Id, pk, wvTargetUrl, ua, headersMap)
                         android.webkit.WebViewRpcBridge.evalJs(wv2, wv2Id, "document.documentElement ? document.documentElement.outerHTML.slice(0,32768) : ''")
                     } finally {
                         wv2.destroy()

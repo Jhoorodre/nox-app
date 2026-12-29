@@ -153,19 +153,19 @@
         <span class="pref-title">Fontes simultâneas ({prefs['downloads.parallelSourceLimit']})</span>
         <span class="pref-sub">Quantas fontes diferentes podem baixar ao mesmo tempo</span>
       </div>
-      <input type="range" min="1" max="5" step="1" value={prefs['downloads.parallelSourceLimit']} oninput={(e) => { const v = Number((e.currentTarget as HTMLInputElement).value); save('downloads.parallelSourceLimit', v); save('downloads.parallelWorkers', v); }} />
+      <input type="range" min="1" max="10" step="1" value={prefs['downloads.parallelSourceLimit']} oninput={(e) => { const v = Number((e.currentTarget as HTMLInputElement).value); save('downloads.parallelSourceLimit', v); save('downloads.parallelWorkers', v); }} />
     </div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Páginas simultâneas por capítulo ({prefs['downloads.parallelPageLimit']})</span>
         <span class="pref-sub">Equilibra velocidade e estabilidade em cada capítulo</span>
       </div>
-      <input type="range" min="1" max="10" step="1" value={prefs['downloads.parallelPageLimit']} oninput={(e) => save('downloads.parallelPageLimit', Number((e.currentTarget as HTMLInputElement).value))} />
+      <input type="range" min="1" max="15" step="1" value={prefs['downloads.parallelPageLimit']} oninput={(e) => save('downloads.parallelPageLimit', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Restringir downloads em conexões limitadas (Wi-Fi)</span>
-        <span class="pref-sub">Preferência mantida para sincronização com o Android; em desktops cabeados/ilimitados os downloads não são bloqueados</span>
+        <span class="pref-sub">Pausa automaticamente downloads em conexões medidas/limitadas quando ativado</span>
       </div>
       <button type="button" aria-label="Downloads apenas em Wi-Fi" class="nox-switch" class:on={prefs['downloads.onlyOverWifi']} onclick={() => save('downloads.onlyOverWifi', !prefs['downloads.onlyOverWifi'])}></button>
     </div>
@@ -246,6 +246,7 @@
           { value: 'AFTER_1', label: 'Último lido' },
           { value: 'AFTER_2', label: '2º último lido' },
           { value: 'AFTER_3', label: '3º último lido' },
+          { value: 'AFTER_4', label: '4º último lido' },
           { value: 'AFTER_5', label: '5º último lido' },
         ]}
         onchange={(v) => save('downloads.removeAfterRead', String(v))}
@@ -265,6 +266,7 @@
           { value: 1, label: 'Penúltimo assistido' },
           { value: 2, label: '2º anterior' },
           { value: 3, label: '3º anterior' },
+          { value: 4, label: '4º anterior' },
           { value: 5, label: '5º anterior' },
         ]}
         onchange={(v) => save('downloads.removeEpisodeAfterSeenSlots', Number(v))}

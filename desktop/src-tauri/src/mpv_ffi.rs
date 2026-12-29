@@ -867,6 +867,123 @@ fn build_screenshot_path() -> Result<PathBuf, String> {
     Ok(base.join(format!("nox-capture-{ts}.png")))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuHwdecProfile {
+    pub hwdec_list: String,
+    pub driver_hint: String,
+    pub is_software_fallback: bool,
+    pub reason: String,
+}
+
+/// Probes runtime GPU/DRI environment (Intel Arc/iHD, AMD/radeonsi, NVIDIA, NixOS)
+/// and returns a safe hwdec fallback order without hardcoding unsupported decoders.
+pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
+    #[cfg(target_os = "windows")]
+    {
+        return GpuHwdecProfile {
+            hwdec_list: "d3d11va-copy,dxva2-copy,auto-copy,no".into(),
+            driver_hint: "windows-d3d11va".into(),
+            is_software_fallback: false,
+            reason: "Windows hardware decode chain (d3d11va/dxva2 -> auto -> sw)".into(),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if Path::new("/run/opengl-driver/lib/dri").is_dir() && std::env::var_os("LIBVA_DRIVERS_PATH").is_none() {
+            std::env::set_var("LIBVA_DRIVERS_PATH", "/run/opengl-driver/lib/dri");
+        }
+        let libva = std::env::var("LIBVA_DRIVER_NAME").unwrap_or_default().to_lowercase();
+        let has_dri = Path::new("/dev/dri")
+            .read_dir()
+            .ok()
+            .map(|it| {
+                it.flatten().any(|e| {
+                    e.file_name().to_string_lossy().starts_with("renderD")
+                })
+            })
+            .unwrap_or(false);
+        let is_sw_gl = std::env::var("LIBGL_ALWAYS_SOFTWARE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+            || std::env::var("GALLIUM_DRIVER")
+                .map(|v| matches!(v.to_ascii_lowercase().as_str(), "llvmpipe" | "softpipe" | "swrast"))
+                .unwrap_or(false);
+        let dri_dirs: Vec<&str> = ["/run/opengl-driver/lib/dri", "/usr/lib/dri", "/usr/lib/x86_64-linux-gnu/dri"]
+            .into_iter()
+            .filter(|d| Path::new(d).is_dir())
+            .collect();
+        let has_driver = |needle: &str| {
+            dri_dirs.iter().any(|d| {
+                Path::new(d).join(format!("{needle}_dri_video.so")).exists()
+                    || Path::new(d).join(format!("{needle}_drv_video.so")).exists()
+            })
+        };
+        let is_nixos = Path::new("/run/opengl-driver/lib/dri").is_dir();
+        if !has_dri || is_sw_gl {
+            return GpuHwdecProfile {
+                hwdec_list: "no".into(),
+                driver_hint: if is_sw_gl { "software-gl".into() } else { "no-render-node".into() },
+                is_software_fallback: true,
+                reason: "Sem /dev/dri/renderD* ou renderização em software — usando decode SW seguro.".into(),
+            };
+        }
+        if libva.contains("ihd") || (libva.is_empty() && has_driver("iHD") && !has_driver("radeonsi")) {
+            return GpuHwdecProfile {
+                hwdec_list: "vaapi-copy,auto-copy,no".into(),
+                driver_hint: if is_nixos { "nixos-intel-iHD".into() } else { "intel-iHD".into() },
+                is_software_fallback: false,
+                reason: "Intel VA-API (iHD) detectado; fallback automático para software.".into(),
+            };
+        }
+        if libva.contains("radeonsi") || has_driver("radeonsi") {
+            return GpuHwdecProfile {
+                hwdec_list: "vaapi-copy,vulkan-copy,auto-copy,no".into(),
+                driver_hint: if is_nixos { "nixos-amd-radeonsi".into() } else { "amd-radeonsi".into() },
+                is_software_fallback: false,
+                reason: "AMD VA-API (radeonsi) detectado; fallback automático para software.".into(),
+            };
+        }
+        if libva.contains("nvidia") || Path::new("/dev/nvidiactl").exists() {
+            return GpuHwdecProfile {
+                hwdec_list: "nvdec-copy,auto-copy,no".into(),
+                driver_hint: if is_nixos { "nixos-nvidia-nvdec".into() } else { "nvidia-nvdec".into() },
+                is_software_fallback: false,
+                reason: "NVIDIA NVDEC detectado; fallback automático para software.".into(),
+            };
+        }
+        return GpuHwdecProfile {
+            hwdec_list: "vaapi-copy,nvdec-copy,auto-copy,no".into(),
+            driver_hint: if is_nixos { "nixos-generic-dri".into() } else { "generic-dri".into() },
+            is_software_fallback: false,
+            reason: "DRI genérico detectado; cadeia segura com fallback SW.".into(),
+        };
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        GpuHwdecProfile {
+            hwdec_list: "auto-copy,no".into(),
+            driver_hint: "generic".into(),
+            is_software_fallback: false,
+            reason: "Perfil padrão com fallback SW.".into(),
+        }
+    }
+}
+
+pub fn should_guard_anime4k(render_api: &str, profile: &GpuHwdecProfile) -> Option<String> {
+    if render_api != "opengl" {
+        return Some(format!(
+            "Anime4K desativado automaticamente: renderizador atual é '{render_api}' (requer OpenGL/EGL)."
+        ));
+    }
+    if profile.is_software_fallback {
+        return Some(format!(
+            "Anime4K desativado automaticamente para evitar travamentos ({}).",
+            profile.driver_hint
+        ));
+    }
+    None
+}
+
 fn resolve_anime4k_shaders(mode: &str, shaders_dir: Option<&Path>) -> (Vec<PathBuf>, Option<String>) {
     let norm = mode.trim().to_ascii_uppercase();
     if norm.is_empty() || norm == "OFF" || norm == "NONE" {
@@ -1268,13 +1385,12 @@ impl EmbeddedMpvController {
                     fn_opt(ctx, ck.as_ptr(), cv.as_ptr());
                 }
             };
-            let default_hwdec = if cfg!(target_os = "linux") {
-                "vaapi-copy,nvdec-copy,auto-copy"
-            } else if cfg!(target_os = "windows") {
-                "d3d11va-copy,dxva2-copy,auto-copy"
-            } else {
-                "auto-copy"
-            };
+            let gpu_profile = probe_gpu_hwdec_profile();
+            let default_hwdec = gpu_profile.hwdec_list.as_str();
+            eprintln!(
+                "[NOX-MPV] gpu_driver={} hwdec_order={} sw_fallback={} ({})",
+                gpu_profile.driver_hint, gpu_profile.hwdec_list, gpu_profile.is_software_fallback, gpu_profile.reason
+            );
             let default_ao = if cfg!(target_os = "linux") {
                 "pipewire,pulse,alsa,null"
             } else if cfg!(target_os = "windows") {
@@ -1708,10 +1824,20 @@ impl EmbeddedMpvController {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| "sw".into());
+        let gpu_profile = probe_gpu_hwdec_profile();
         let anime4k_mode = get_str(&["player.anime4k", "player.anime4k_mode"]);
-        let (anime4k_paths, anime4k_note) = match anime4k_mode.as_deref() {
-            Some(m) => resolve_anime4k_shaders(m, effective_shaders_dir),
-            None => (Vec::new(), None),
+        let anime4k_guard_note = anime4k_mode.as_deref().and_then(|m| {
+            let up = m.trim().to_ascii_uppercase();
+            if up.is_empty() || up == "OFF" || up == "NONE" {
+                None
+            } else {
+                should_guard_anime4k(&render_api_now, &gpu_profile)
+            }
+        });
+        let (anime4k_paths, anime4k_note) = match (anime4k_mode.as_deref(), &anime4k_guard_note) {
+            (Some(_), Some(guard_msg)) => (Vec::new(), Some(guard_msg.clone())),
+            (Some(m), None) => resolve_anime4k_shaders(m, effective_shaders_dir),
+            (None, _) => (Vec::new(), None),
         };
         if anime4k_mode.is_some() {
             self.active_shaders_count.store(anime4k_paths.len(), Ordering::Relaxed);
@@ -1719,16 +1845,11 @@ impl EmbeddedMpvController {
         if let Some(n) = anime4k_note {
             new_notes.push(n);
         } else if !anime4k_paths.is_empty() {
-            if render_api_now == "opengl" {
-                new_notes.push(format!(
-                    "Shaders Anime4K ativos via backend GPU OpenGL/EGL ({} arquivos em glsl-shaders).",
-                    anime4k_paths.len()
-                ));
-            } else {
-                new_notes.push(
-                    "Shaders Anime4K carregados em glsl-shaders (requer backend GPU OpenGL/EGL para execução acelerada; renderizador atual é sw).".into(),
-                );
-            }
+            new_notes.push(format!(
+                "Shaders Anime4K ativos via {} ({} arquivos em glsl-shaders).",
+                gpu_profile.driver_hint,
+                anime4k_paths.len()
+            ));
         }
 
         let Ok(guard) = self.runtime.lock() else {
@@ -1760,13 +1881,7 @@ impl EmbeddedMpvController {
 
             // Decoder & caching
             if let Some(hw) = get_bool(&["player.hwdec"]) {
-                let hw_val = if cfg!(target_os = "linux") {
-                    "vaapi-copy,nvdec-copy,auto-copy"
-                } else if cfg!(target_os = "windows") {
-                    "d3d11va-copy,dxva2-copy,auto-copy"
-                } else {
-                    "auto-copy"
-                };
+                let hw_val = gpu_profile.hwdec_list.as_str();
                 set_str("hwdec", if hw { hw_val } else { "no" });
             }
             if let Some(hr) = get_bool(&["player.smoothSeek", "player.hrSeek", "player.hr_seek"]) {
@@ -2482,6 +2597,32 @@ mod tests {
         assert!(!is_mpv_conf_key_allowed("include", true));
         assert!(!is_mpv_conf_key_allowed("input-ipc-server", true));
         assert!(!is_mpv_conf_key_allowed("vo", true));
+    }
+
+    #[test]
+    fn gpu_hwdec_profile_and_anime4k_guard() {
+        let p = probe_gpu_hwdec_profile();
+        assert!(!p.hwdec_list.is_empty());
+        assert!(!p.driver_hint.is_empty());
+        let sw_prof = GpuHwdecProfile {
+            hwdec_list: "no".into(),
+            driver_hint: "software-gl".into(),
+            is_software_fallback: true,
+            reason: "sw".into(),
+        };
+        assert!(should_guard_anime4k("opengl", &sw_prof).is_some());
+        assert!(should_guard_anime4k("sw", &GpuHwdecProfile {
+            hwdec_list: "vaapi-copy,no".into(),
+            driver_hint: "intel-iHD".into(),
+            is_software_fallback: false,
+            reason: "hw".into(),
+        }).is_some());
+        assert!(should_guard_anime4k("opengl", &GpuHwdecProfile {
+            hwdec_list: "vaapi-copy,no".into(),
+            driver_hint: "intel-iHD".into(),
+            is_software_fallback: false,
+            reason: "hw".into(),
+        }).is_none());
     }
 
     #[test]

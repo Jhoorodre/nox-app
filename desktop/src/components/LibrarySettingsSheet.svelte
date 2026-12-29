@@ -430,21 +430,23 @@
               {/each}
             </div>
 
-            <div class="lib-subsection-title">Itens por linha</div>
-            <div class="lib-slider-row">
-              <input
-                type="range"
-                min="0"
-                max="10"
-                step="1"
-                value={gridColumns}
-                aria-label="Itens por linha"
-                oninput={(e) => onGridColumnsChange(Number((e.currentTarget as HTMLInputElement).value))}
-              />
-              <span class="lib-slider-val">
-                {gridColumns === 0 ? 'Auto' : gridColumns}
-              </span>
-            </div>
+            {#if displayMode !== 'list' && displayMode !== 'yokai_grid'}
+              <div class="lib-subsection-title">Itens por linha</div>
+              <div class="lib-slider-row">
+                <input
+                  type="range"
+                  min="0"
+                  max="10"
+                  step="1"
+                  value={gridColumns}
+                  aria-label="Itens por linha"
+                  oninput={(e) => onGridColumnsChange(Number((e.currentTarget as HTMLInputElement).value))}
+                />
+                <span class="lib-slider-val">
+                  {gridColumns === 0 ? 'Auto' : gridColumns}
+                </span>
+              </div>
+            {/if}
 
             <div class="lib-subsection-title">Sobreposições</div>
             <div class="lib-section-list">

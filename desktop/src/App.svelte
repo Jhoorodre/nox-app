@@ -1014,8 +1014,8 @@
     for (let i = 0; i < libraryItems.length; i++) {
       const it = libraryItems[i];
       if (it.contentType !== mediaTab) continue;
-      const isLocal = it.category === 'Local';
-      if (downloadedOnly && !(it.chaptersRead > 0 && isLocal)) continue;
+      const isLocal = it.category === 'Local' || it.url.startsWith('local:') || it.url.startsWith('/') || /^[A-Za-z]:[\\/]/.test(it.url);
+      if (downloadedOnly && !isLocal) continue;
       if (fDl !== 'DISABLED' && !matchTri(fDl, isLocal)) continue;
       if (fUn !== 'DISABLED' && !matchTri(fUn, it.chaptersTotal > it.chaptersRead)) continue;
       if (fSt !== 'DISABLED' && !matchTri(fSt, it.chaptersRead > 0)) continue;

@@ -1028,6 +1028,10 @@
                 value={aspectMode}
                 options={[
                   { value: 'auto', label: 'Auto' },
+                  { value: 'fit', label: 'Ajustar' },
+                  { value: 'crop', label: 'Cortar' },
+                  { value: 'zoom', label: 'Zoom' },
+                  { value: 'stretch', label: 'Esticar' },
                   { value: '16:9', label: '16:9' },
                   { value: '4:3', label: '4:3' },
                   { value: '21:9', label: '21:9' },

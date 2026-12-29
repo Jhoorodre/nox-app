@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
@@ -293,9 +293,49 @@ pub async fn open_isolated_webview_async(
         }});"#
     ));
 
-    builder
+    let label_for_events = label.clone();
+    let src_for_events = source_id.to_string();
+    let url_for_events = parsed.to_string();
+    let app_for_load = app.clone();
+    let app_for_close = app.clone();
+    let src_for_load = src_for_events.clone();
+    let url_for_load = url_for_events.clone();
+    let win = builder
+        .on_page_load(move |_wv, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                if let Ok((cookies, ua)) = collect_cookies_and_ua_for_url(&app_for_load, &src_for_load, &url_for_load) {
+                    let _ = app_for_load.emit(
+                        "nox-source-session-ready",
+                        serde_json::json!({
+                            "sourceId": src_for_load,
+                            "url": url_for_load,
+                            "cookies": cookies,
+                            "userAgent": ua,
+                            "trigger": "page_load",
+                        }),
+                    );
+                }
+            }
+        })
         .build()
         .map_err(|e| format!("Falha ao abrir WebView isolada: {e}"))?;
+    win.on_window_event(move |ev| {
+        if matches!(ev, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+            if let Ok((cookies, ua)) = collect_cookies_and_ua_for_url(&app_for_close, &src_for_events, &url_for_events) {
+                let _ = app_for_close.emit(
+                    "nox-source-session-ready",
+                    serde_json::json!({
+                        "sourceId": src_for_events,
+                        "url": url_for_events,
+                        "cookies": cookies,
+                        "userAgent": ua,
+                        "trigger": "window_close",
+                    }),
+                );
+            }
+            let _ = &label_for_events;
+        }
+    });
     Ok(label)
 }
 
