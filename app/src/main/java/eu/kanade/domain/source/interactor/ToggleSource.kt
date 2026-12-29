@@ -11,7 +11,7 @@ class ToggleSource(
 
     fun await(
         source: Source,
-        enable: Boolean = isEnabled(source.id, inferCategory(source)),
+        enable: Boolean? = null,
         category: SourceFilterCategory = inferCategory(source),
     ) {
         await(source.id, enable, category)
@@ -19,11 +19,12 @@ class ToggleSource(
 
     fun await(
         sourceId: Long,
-        enable: Boolean = isEnabled(sourceId, SourceFilterCategory.MANGA),
+        enable: Boolean? = null,
         category: SourceFilterCategory = SourceFilterCategory.MANGA,
     ) {
+        val shouldEnable = enable ?: isEnabled(sourceId, category)
         preferences.disabledSourcesFor(category).getAndSet { disabled ->
-            if (enable) disabled.minus("$sourceId") else disabled.plus("$sourceId")
+            if (shouldEnable) disabled.minus("$sourceId") else disabled.plus("$sourceId")
         }
     }
 

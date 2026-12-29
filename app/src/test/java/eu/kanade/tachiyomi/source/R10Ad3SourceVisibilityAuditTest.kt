@@ -197,10 +197,18 @@ class R10Ad3SourceVisibilityAuditTest {
         val getExtSources = GetExtensionSources(prefs)
         val toggle = ToggleSource(prefs)
 
-        toggle.await(mhAnime.id, enable = false, category = SourceFilterCategory.ANIME)
+        // Calling await WITHOUT explicit enable must invert against the target category (ANIME), not MANGA.
+        toggle.await(mhAnime.id, category = SourceFilterCategory.ANIME)
         assertFalse(getExtSources.subscribe(extAnime).first().single().enabled)
         assertTrue(getExtSources.subscribe(extManga).first().single().enabled)
         assertTrue(mhAnime.id.toString() in disabledAnimeFlow.value)
+        assertFalse(mhAnime.id.toString() in disabledMangaFlow.value)
+
+        // Calling await again WITHOUT explicit enable must re-enable inside ANIME immediately.
+        toggle.await(mhAnime.id, category = SourceFilterCategory.ANIME)
+        assertTrue(getExtSources.subscribe(extAnime).first().single().enabled)
+        assertTrue(getExtSources.subscribe(extManga).first().single().enabled)
+        assertFalse(mhAnime.id.toString() in disabledAnimeFlow.value)
         assertFalse(mhAnime.id.toString() in disabledMangaFlow.value)
     }
 
