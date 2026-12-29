@@ -1885,6 +1885,18 @@
       const vHideStreaming = get('ui.hideStreaming');
       if (typeof vHideStreaming === 'boolean') hideStreaming = vHideStreaming;
       if (hideMangas && hideAnimes && hideNovels && hideStreaming) hideMangas = false;
+      const mapPrefMedia = (v: unknown): MediaTab | null => {
+        const s = String(v || '').trim().toLowerCase();
+        if (s === 'manga' || s === 'mangá') return 'manga';
+        if (s === 'anime') return 'anime';
+        if (s === 'novel' || s === 'light novel') return 'novel';
+        if (s === 'streaming') return 'streaming';
+        return null;
+      };
+      const initLibMedia = mapPrefMedia(get('ui.lastUsedLibraryMedia'));
+      const initBrowseMedia = mapPrefMedia(get('ui.lastUsedBrowseMedia'));
+      if (activeTab === 'browse' && initBrowseMedia) mediaTab = initBrowseMedia;
+      else if (initLibMedia) mediaTab = initLibMedia;
       ensureVisibleMediaTab();
       const vCatPopup = get('ui.categoryCustomizationPopupShown');
       categoryCustomizationPopupShown = vCatPopup === true;

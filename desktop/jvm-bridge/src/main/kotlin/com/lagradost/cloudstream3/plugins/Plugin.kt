@@ -18,6 +18,12 @@ abstract class Plugin {
     fun registerExtractorAPI(api: ExtractorApi) {
         APIHolder.registerExtractor(api)
     }
+
+    companion object {
+        // Compose stability field referenced by plugins compiled with newer CloudStream APIs.
+        @JvmField
+        val `$stable`: Int = 0
+    }
 }
 
 abstract class BasePlugin : Plugin() {

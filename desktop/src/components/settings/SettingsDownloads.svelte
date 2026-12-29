@@ -302,6 +302,7 @@
           { value: 2, label: 'Próximos 2 capítulos' },
           { value: 3, label: 'Próximos 3 capítulos' },
           { value: 5, label: 'Próximos 5 capítulos' },
+          { value: 10, label: 'Próximos 10 capítulos' },
         ]}
         onchange={(v) => save('downloads.autoDownloadAhead', Number(v))}
       />

@@ -1,17 +1,20 @@
 //! Dedicated loopback HTTP/1.1 binary server for MangaReader pages & ultra-tall strip slices.
 //! Eliminates base64 JSON IPC for offline chapters, avoids synchronous WebKitGTK custom URI
-//! scheme stalls on the main thread, and slices >8192px webtoon strips into GPU-safe chunks.
+//! scheme stalls on the main thread, and lazily slices >8192px webtoon strips into GPU-safe chunks.
 
-use crate::cache::GlobalCacheManager;
+use crate::cache::{CachedBlob, GlobalCacheManager};
 use rand::RngCore;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const DEFAULT_SLICE_THRESHOLD_PX: u32 = 8192;
 pub const DEFAULT_SLICE_CHUNK_PX: u32 = 4096;
+
+type SliceLocks = Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +41,7 @@ pub struct ReaderHttpServer {
     port: u16,
     token: String,
     cache: Arc<GlobalCacheManager>,
+    slice_locks: SliceLocks,
     started: Arc<OnceLock<()>>,
 }
 
@@ -61,6 +65,7 @@ impl ReaderHttpServer {
             port,
             token,
             cache,
+            slice_locks: Arc::new(Mutex::new(HashMap::new())),
             started: Arc::new(OnceLock::new()),
         };
         Ok((srv, listener))
@@ -71,6 +76,7 @@ impl ReaderHttpServer {
             return;
         }
         let cache = self.cache.clone();
+        let locks = self.slice_locks.clone();
         let token = self.token.clone();
         tauri::async_runtime::spawn(async move {
             let listener = match TcpListener::from_std(std_listener) {
@@ -80,7 +86,7 @@ impl ReaderHttpServer {
                     return;
                 }
             };
-            run_accept_loop(listener, cache, token).await;
+            run_accept_loop(listener, cache, locks, token).await;
         });
     }
 
@@ -96,8 +102,9 @@ impl ReaderHttpServer {
         format!("{}/slice/{key}/{slice_idx}", self.base_url())
     }
 
-    /// Probes cached image dimensions and lazily slices ultra-tall webtoon strips (>8192px)
-    /// into GPU-safe chunks (<=4096px). Runs synchronously; call via `spawn_blocking` if decoding.
+    /// Probes cached image dimensions from headers only and plans GPU-safe slice URLs
+    /// for ultra-tall webtoon strips (>8192px). Actual decoding & encoding happen lazily
+    /// on the first HTTP GET for a slice so chapter open stays sub-second.
     pub fn build_page_ref(
         &self,
         index: usize,
@@ -154,61 +161,26 @@ impl ReaderHttpServer {
             };
         }
 
-        // Decode and slice ultra-tall strip into safe chunks
         let chunk_h = DEFAULT_SLICE_CHUNK_PX.min(threshold);
-        let Ok(decoded) = image::load_from_memory(&blob.bytes) else {
-            return ReaderPageRefDto {
-                index,
-                name,
-                url: self.page_url(key),
-                width: Some(w),
-                height: Some(h),
-                slices: None,
-            };
-        };
-        let mut slices = Vec::new();
-        let mut slice_heights = Vec::new();
-        let mut y = 0u32;
-        let mut idx = 0usize;
-        let is_opaque = !decoded.color().has_alpha();
-        while y < h {
-            let sh = chunk_h.min(h - y);
-            let sub = decoded.crop_imm(0, y, w, sh);
-            let mut out = Vec::new();
-            let (mime, ok) = if is_opaque {
-                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88);
-                ("image/jpeg", enc.encode_image(&sub.to_rgb8()).is_ok())
-            } else {
-                let ok = sub
-                    .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
-                    .is_ok();
-                ("image/png", ok)
-            };
-            if ok && !out.is_empty() {
-                let skey = GlobalCacheManager::hash_key("page_slice", &format!("{key}:{idx}"));
-                if self.cache.put_sync("pages", &skey, mime, &out).is_ok() {
-                    slices.push(ReaderSliceDto {
-                        url: self.slice_url(key, idx),
-                        width: w,
-                        height: sh,
-                    });
-                    slice_heights.push(sh.to_string());
-                    idx += 1;
-                }
-            }
-            y += sh;
-        }
-        if slices.is_empty() {
-            return ReaderPageRefDto {
-                index,
-                name,
-                url: self.page_url(key),
-                width: Some(w),
-                height: Some(h),
-                slices: None,
-            };
-        }
-        let meta = format!("{w},{h},{},{}", slices.len(), slice_heights.join(":"));
+        let heights = compute_slice_heights(h, chunk_h);
+        let slices: Vec<ReaderSliceDto> = heights
+            .iter()
+            .enumerate()
+            .map(|(idx, &sh)| ReaderSliceDto {
+                url: self.slice_url(key, idx),
+                width: w,
+                height: sh,
+            })
+            .collect();
+        let meta = format!(
+            "{w},{h},{},{}",
+            slices.len(),
+            heights
+                .iter()
+                .map(|sh| sh.to_string())
+                .collect::<Vec<_>>()
+                .join(":")
+        );
         let _ = self.cache.put_sync("pages", &meta_key, "text/plain", meta.as_bytes());
         ReaderPageRefDto {
             index,
@@ -219,6 +191,18 @@ impl ReaderHttpServer {
             slices: Some(slices),
         }
     }
+}
+
+fn compute_slice_heights(h: u32, chunk_h: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let step = chunk_h.max(1);
+    let mut y = 0u32;
+    while y < h {
+        let sh = step.min(h - y);
+        out.push(sh);
+        y += sh;
+    }
+    out
 }
 
 fn parse_dim_meta(
@@ -246,10 +230,6 @@ fn parse_dim_meta(
     let mut slices = Vec::with_capacity(count);
     for (i, hs) in heights_str.split(':').enumerate() {
         let sh: u32 = hs.parse().ok()?;
-        let skey = GlobalCacheManager::hash_key("page_slice", &format!("{key}:{i}"));
-        if !srv.cache.has_key("pages", &skey) {
-            return None;
-        }
         slices.push(ReaderSliceDto {
             url: srv.slice_url(key, i),
             width: w,
@@ -267,6 +247,70 @@ fn parse_dim_meta(
         height: Some(h),
         slices: Some(slices),
     })
+}
+
+fn ensure_slices_materialized(
+    cache: &GlobalCacheManager,
+    locks: &SliceLocks,
+    parent_key: &str,
+    target_idx: usize,
+    chunk_h: u32,
+) -> Option<CachedBlob> {
+    let target_skey = GlobalCacheManager::hash_key("page_slice", &format!("{parent_key}:{target_idx}"));
+    if let Some(hit) = cache.get_sync("pages", &target_skey) {
+        return Some(hit);
+    }
+
+    let key_lock = {
+        let mut map = locks.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(parent_key.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let _guard = key_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Double-check after acquiring per-strip lock so concurrent GETs decode once.
+    if let Some(hit) = cache.get_sync("pages", &target_skey) {
+        return Some(hit);
+    }
+
+    let parent_blob = cache.get_sync("pages", parent_key)?;
+    let decoded = image::load_from_memory(&parent_blob.bytes).ok()?;
+    let w = decoded.width();
+    let h = decoded.height();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let is_opaque = !decoded.color().has_alpha();
+    let heights = compute_slice_heights(h, chunk_h);
+    let mut y = 0u32;
+    let mut target_out: Option<CachedBlob> = None;
+
+    for (idx, sh) in heights.into_iter().enumerate() {
+        let sub = decoded.crop_imm(0, y, w, sh);
+        let mut out = Vec::new();
+        let (mime, ok) = if is_opaque {
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88);
+            ("image/jpeg", enc.encode_image(&sub.to_rgb8()).is_ok())
+        } else {
+            let ok = sub
+                .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+                .is_ok();
+            ("image/png", ok)
+        };
+        if ok && !out.is_empty() {
+            let skey = GlobalCacheManager::hash_key("page_slice", &format!("{parent_key}:{idx}"));
+            let _ = cache.put_sync("pages", &skey, mime, &out);
+            if idx == target_idx {
+                target_out = Some(CachedBlob {
+                    mime: mime.to_string(),
+                    bytes: out,
+                });
+            }
+        }
+        y += sh;
+    }
+    target_out
 }
 
 /// Extracts the `pages` cache key from a loopback URL generated by `ReaderHttpServer`.
@@ -306,16 +350,22 @@ fn is_valid_key(k: &str) -> bool {
     !k.is_empty() && k.len() <= 128 && k.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-async fn run_accept_loop(listener: TcpListener, cache: Arc<GlobalCacheManager>, token: String) {
+async fn run_accept_loop(
+    listener: TcpListener,
+    cache: Arc<GlobalCacheManager>,
+    locks: SliceLocks,
+    token: String,
+) {
     let token = Arc::new(token);
     loop {
         match listener.accept().await {
             Ok((stream, _addr)) => {
                 let _ = stream.set_nodelay(true);
                 let cache_c = cache.clone();
+                let locks_c = locks.clone();
                 let tok_c = token.clone();
                 tokio::spawn(async move {
-                    let _ = handle_conn(stream, cache_c, tok_c).await;
+                    let _ = handle_conn(stream, cache_c, locks_c, tok_c).await;
                 });
             }
             Err(_) => {
@@ -328,6 +378,7 @@ async fn run_accept_loop(listener: TcpListener, cache: Arc<GlobalCacheManager>, 
 async fn handle_conn(
     stream: TcpStream,
     cache: Arc<GlobalCacheManager>,
+    locks: SliceLocks,
     token: Arc<String>,
 ) -> std::io::Result<()> {
     let (rd, mut wr) = stream.into_split();
@@ -400,18 +451,23 @@ async fn handle_conn(
             continue;
         };
 
-        let key_opt = if let Some(k) = rest.strip_prefix("page/") {
+        enum ReqTarget {
+            Page(String),
+            Slice(String, usize),
+        }
+
+        let target_opt = if let Some(k) = rest.strip_prefix("page/") {
             if is_valid_key(k) {
-                Some(k.to_string())
+                Some(ReqTarget::Page(k.to_string()))
             } else {
                 None
             }
         } else if let Some(tail) = rest.strip_prefix("slice/") {
             let mut sp = tail.split('/');
             let k = sp.next().unwrap_or("");
-            let idx = sp.next().unwrap_or("");
-            if is_valid_key(k) && !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()) {
-                Some(GlobalCacheManager::hash_key("page_slice", &format!("{k}:{idx}")))
+            let idx_s = sp.next().unwrap_or("");
+            if is_valid_key(k) && !idx_s.is_empty() && idx_s.bytes().all(|b| b.is_ascii_digit()) {
+                idx_s.parse::<usize>().ok().map(|i| ReqTarget::Slice(k.to_string(), i))
             } else {
                 None
             }
@@ -419,7 +475,7 @@ async fn handle_conn(
             None
         };
 
-        let Some(key) = key_opt else {
+        let Some(target) = target_opt else {
             write_simple(&mut wr, "404 Not Found", "text/plain", b"", keep_alive).await?;
             if !keep_alive {
                 break;
@@ -428,10 +484,20 @@ async fn handle_conn(
         };
 
         let cache_c = cache.clone();
-        let blob = tokio::task::spawn_blocking(move || cache_c.get_sync("pages", &key))
-            .await
-            .ok()
-            .flatten();
+        let locks_c = locks.clone();
+        let blob = tokio::task::spawn_blocking(move || match target {
+            ReqTarget::Page(key) => cache_c.get_sync("pages", &key),
+            ReqTarget::Slice(parent_key, idx) => ensure_slices_materialized(
+                &cache_c,
+                &locks_c,
+                &parent_key,
+                idx,
+                DEFAULT_SLICE_CHUNK_PX,
+            ),
+        })
+        .await
+        .ok()
+        .flatten();
 
         let Some(blob) = blob else {
             write_simple(&mut wr, "404 Not Found", "text/plain", b"", keep_alive).await?;
@@ -493,7 +559,7 @@ mod tests {
         let (srv, std_l) = ReaderHttpServer::bind_sync(cache.clone()).unwrap();
         let listener = TcpListener::from_std(std_l).unwrap();
         let tok = srv.token.clone();
-        let task = tokio::spawn(run_accept_loop(listener, cache.clone(), tok));
+        let task = tokio::spawn(run_accept_loop(listener, cache.clone(), srv.slice_locks.clone(), tok));
 
         let client = reqwest::Client::new();
         let ok_resp = client.get(srv.page_url(key)).send().await.unwrap();
@@ -514,8 +580,8 @@ mod tests {
         task.abort();
     }
 
-    #[test]
-    fn slices_ultra_tall_webtoon_strip_and_caches_metadata() {
+    #[tokio::test]
+    async fn slices_ultra_tall_webtoon_strip_and_caches_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Arc::new(GlobalCacheManager::new(dir.path()));
         let img = image::RgbImage::from_fn(200, 9600, |x, y| {
@@ -528,17 +594,43 @@ mod tests {
         let key = "00112233445566778899aabbccddeeff";
         cache.put_sync("pages", key, "image/jpeg", &buf).unwrap();
 
-        let (srv, _l) = ReaderHttpServer::bind_sync(cache.clone()).unwrap();
+        let (srv, std_l) = ReaderHttpServer::bind_sync(cache.clone()).unwrap();
         let r1 = srv.build_page_ref(0, "001.jpg".into(), key, Some(8192));
         assert_eq!(r1.width, Some(200));
         assert_eq!(r1.height, Some(9600));
-        let slices = r1.slices.as_ref().expect("should slice >8192px strip");
+        let slices = r1.slices.as_ref().expect("should plan slices for >8192px strip");
         assert_eq!(slices.len(), 3);
         assert_eq!(slices.iter().map(|s| s.height).sum::<u32>(), 9600);
-        assert!(cache.has_key("pages", &GlobalCacheManager::hash_key("page_slice", &format!("{key}:0"))));
+        // Lazy: slices must NOT be decoded/encoded before the first HTTP GET.
+        assert!(!cache.has_key("pages", &GlobalCacheManager::hash_key("page_slice", &format!("{key}:0"))));
+
+        let listener = TcpListener::from_std(std_l).unwrap();
+        let task = tokio::spawn(run_accept_loop(
+            listener,
+            cache.clone(),
+            srv.slice_locks.clone(),
+            srv.token.clone(),
+        ));
+        let client = reqwest::Client::new();
+        let mut decoded_sum = 0u32;
+        for (idx, s) in slices.iter().enumerate() {
+            let resp = client.get(&s.url).send().await.unwrap();
+            assert_eq!(resp.status(), 200, "slice {idx} failed");
+            let bytes = resp.bytes().await.unwrap();
+            let (sw, sh) = image::ImageReader::new(Cursor::new(&bytes))
+                .with_guessed_format()
+                .unwrap()
+                .into_dimensions()
+                .unwrap();
+            assert_eq!(sw, 200);
+            assert_eq!(sh, s.height);
+            decoded_sum += sh;
+        }
+        assert_eq!(decoded_sum, 9600);
         assert!(cache.has_key("pages", &GlobalCacheManager::hash_key("page_slice", &format!("{key}:2"))));
 
         let r2 = srv.build_page_ref(0, "001.jpg".into(), key, Some(8192));
         assert_eq!(r2.slices.as_ref().unwrap().len(), 3);
+        task.abort();
     }
 }

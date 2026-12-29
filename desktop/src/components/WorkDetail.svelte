@@ -212,7 +212,7 @@
   type ChReadFilter = 'all' | 'unread' | 'read';
   type ChDlFilter = 'all' | 'downloaded' | 'not_downloaded';
   type ChBmFilter = 'all' | 'bookmarked' | 'not_bookmarked';
-  type ChSortMode = 'source' | 'number' | 'upload_date';
+  type ChSortMode = 'source' | 'number' | 'upload_date' | 'alphabetical';
   type ChDisplayMode = 'name' | 'number';
   type ChQuickAction = 'toggle_read' | 'toggle_bookmark' | 'download' | 'disabled';
 
@@ -228,6 +228,7 @@
   let prefFilterRead = $state<ChReadFilter>('all');
   let prefFilterDl = $state<ChDlFilter>('all');
   let prefFilterBm = $state<ChBmFilter>('all');
+  let prefFilterScanlator = $state<string>('all');
   let prefSortMode = $state<ChSortMode>('source');
   let prefDisplayMode = $state<ChDisplayMode>('name');
   let prefSortAscLoaded = $state(false);
@@ -238,10 +239,21 @@
   let swipeStartAction = $state<ChQuickAction>('toggle_read');
   let swipeEndAction = $state<ChQuickAction>('toggle_bookmark');
 
+  const availableScanlators = $derived(
+    Array.from(
+      new Set(
+        chapters
+          .map((c) => String(c?.scanlator || '').trim())
+          .filter(Boolean)
+      )
+    ).sort((a, b) => a.localeCompare(b))
+  );
+
   const activeChapterFilterCount = $derived(
     (prefFilterRead !== 'all' ? 1 : 0) +
     (prefFilterDl !== 'all' ? 1 : 0) +
     (prefFilterBm !== 'all' ? 1 : 0) +
+    (prefFilterScanlator !== 'all' ? 1 : 0) +
     (prefSortMode !== 'source' ? 1 : 0) +
     (prefDisplayMode !== 'name' ? 1 : 0)
   );
@@ -254,6 +266,7 @@
     prefFilterRead = 'all';
     prefFilterDl = 'all';
     prefFilterBm = 'all';
+    prefFilterScanlator = 'all';
     prefSortMode = 'source';
     prefDisplayMode = 'name';
     prefSortAsc = false;
@@ -281,7 +294,7 @@
       prefFilterDl = val;
     } else if (key === 'library.defaultChapterFilterBookmarked' && (val === 'all' || val === 'bookmarked' || val === 'not_bookmarked')) {
       prefFilterBm = val;
-    } else if (key === 'library.defaultChapterSortMode' && (val === 'source' || val === 'number' || val === 'upload_date')) {
+    } else if (key === 'library.defaultChapterSortMode' && (val === 'source' || val === 'number' || val === 'upload_date' || val === 'alphabetical')) {
       prefSortMode = val;
     } else if (key === 'library.defaultChapterDisplayMode' && (val === 'name' || val === 'number')) {
       prefDisplayMode = val;
@@ -579,6 +592,7 @@
       if (prefFilterDl === 'not_downloaded' && isChapterDownloaded(c)) return false;
       if (prefFilterBm === 'bookmarked' && !isChapterBookmarked(c)) return false;
       if (prefFilterBm === 'not_bookmarked' && isChapterBookmarked(c)) return false;
+      if (prefFilterScanlator !== 'all' && String(c?.scanlator || '').trim() !== prefFilterScanlator) return false;
       return true;
     });
 
@@ -593,6 +607,12 @@
     if (prefSortMode === 'upload_date') {
       const sorted = [...list].sort((a, b) => Number(b?.dateUpload ?? 0) - Number(a?.dateUpload ?? 0));
       return effectiveSortAsc ? sorted.reverse() : sorted;
+    }
+    if (prefSortMode === 'alphabetical') {
+      const sorted = [...list].sort((a, b) =>
+        String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { numeric: true, sensitivity: 'base' })
+      );
+      return effectiveSortAsc ? sorted : sorted.reverse();
     }
     return effectiveSortAsc ? [...list].reverse() : list;
   });
@@ -878,10 +898,21 @@
                 {/each}
               </div>
             </div>
+            {#if availableScanlators.length > 0}
+              <div>
+                <div style="font-size:0.8rem;font-weight:600;color:var(--text-dim);margin-bottom:6px">Scanlator</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;max-height:110px;overflow-y:auto">
+                  <button type="button" class="chip" class:active={prefFilterScanlator === 'all'} onclick={() => (prefFilterScanlator = 'all')}>Todos</button>
+                  {#each availableScanlators as sc}
+                    <button type="button" class="chip" class:active={prefFilterScanlator === sc} onclick={() => (prefFilterScanlator = sc)}>{sc}</button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
           </div>
         {:else if chapterFilterTab === 'sort'}
           <div style="display:flex;flex-direction:column;gap:8px">
-            {#each [['source', 'Por fonte'], ['number', 'Por número'], ['upload_date', 'Por data de envio']] as [val, lbl]}
+            {#each [['source', 'Por fonte'], ['number', 'Por número'], ['upload_date', 'Por data de envio'], ['alphabetical', 'Alfabética (A–Z)']] as [val, lbl]}
               <button
                 type="button"
                 class="chip"

@@ -184,7 +184,9 @@ pub fn build_send_document_request(
 }
 
 struct TdFfi {
-    _lib: Library,
+    // Keep TDLib mapped for process lifetime so its C++ atexit/thread destructors
+    // never execute unmapped code after dlclose() on Linux glibc.
+    _lib: std::mem::ManuallyDrop<Library>,
     create_client_id: unsafe extern "C" fn() -> c_int,
     send: unsafe extern "C" fn(c_int, *const c_char),
     receive: unsafe extern "C" fn(c_double) -> *const c_char,
@@ -217,6 +219,18 @@ impl TdFfi {
                     }
                 }
             }
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            let lib = {
+                use libloading::os::unix::Library as UnixLibrary;
+                // Isolate libtdjson's statically linked OpenSSL 3 symbols from host libcrypto/aws-lc
+                // so TDLib does not abort in crypto.cpp:950 on Arch/CachyOS/OpenSSL 4 hosts.
+                let flags = libc::RTLD_NOW | libc::RTLD_LOCAL | libc::RTLD_DEEPBIND;
+                match UnixLibrary::open(Some(path), flags) {
+                    Ok(ul) => Library::from(ul),
+                    Err(_) => Library::new(path).map_err(|e| format!("Falha carregando TDLib: {e}"))?,
+                }
+            };
+            #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
             let lib = Library::new(path).map_err(|e| format!("Falha carregando TDLib: {e}"))?;
             let create_client_id = *lib
                 .get::<unsafe extern "C" fn() -> c_int>(b"td_create_client_id\0")
@@ -231,7 +245,7 @@ impl TdFfi {
                 .get::<unsafe extern "C" fn(*const c_char) -> *const c_char>(b"td_execute\0")
                 .map_err(|e| format!("Símbolo td_execute ausente: {e}"))?;
             Ok(Self {
-                _lib: lib,
+                _lib: std::mem::ManuallyDrop::new(lib),
                 create_client_id,
                 send,
                 receive,
@@ -760,5 +774,23 @@ mod tests {
         let req_main = build_send_document_request(-100123456, None, "/tmp/ch1.cbz", "Cap 1", 0);
         assert!(req_main.get("topic_id").is_none());
         assert!(req_main["input_message_content"]["caption"].get("entities").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tdlib_loads_and_executes_version_without_crypto_abort() {
+        let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("tdlib")
+            .join("libtdjson.so");
+        if !bundled.is_file() {
+            return;
+        }
+        let ffi = TdFfi::load(&bundled).expect("TdFfi::load with RTLD_DEEPBIND must succeed");
+        let resp = ffi
+            .execute_json(&json!({ "@type": "getOption", "name": "version" }))
+            .expect("getOption version");
+        assert_eq!(resp["@type"], "optionValueString");
+        assert!(!resp["value"].as_str().unwrap_or("").is_empty());
     }
 }

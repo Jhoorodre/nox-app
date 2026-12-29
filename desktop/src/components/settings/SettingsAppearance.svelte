@@ -1121,7 +1121,7 @@
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Capa panorâmica na obra</span></div><button class="nox-switch" class:on={panoramaCover} onclick={() => { panoramaCover = !panoramaCover; save('ui.panoramaCover', panoramaCover); }}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Agrupar atualizações por título</span></div><button type="button" aria-label="Agrupar atualizações por título" class="nox-switch" class:on={groupUpdates} onclick={() => { groupUpdates = !groupUpdates; save('ui.groupUpdates', groupUpdates); }}></button></div>
     <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Mídia padrão da Biblioteca</span><span class="pref-sub">Preferência salva localmente (integração de inicialização pendente no shell)</span></div>
+      <div class="pref-copy"><span class="pref-title">Mídia padrão da Biblioteca</span><span class="pref-sub">Define a aba inicial ao abrir o aplicativo</span></div>
       <NoxSelect
         value={lastUsedLibraryMedia}
         options={[
@@ -1133,7 +1133,7 @@
       />
     </div>
     <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Mídia padrão do Explorar</span><span class="pref-sub">Preferência salva localmente (integração de inicialização pendente no shell)</span></div>
+      <div class="pref-copy"><span class="pref-title">Mídia padrão do Explorar</span><span class="pref-sub">Define a mídia inicial quando a aba Explorar é aberta</span></div>
       <NoxSelect
         value={lastUsedBrowseMedia}
         options={[
