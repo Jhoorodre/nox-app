@@ -42,6 +42,10 @@ class NovelsViewModel(
     val state: StateFlow<State> = _state.asStateFlow()
 
     init {
+        // Recover/clear any stale interrupted batch queue persisted from a prior process kill.
+        if (manager.loadPendingBatchQueue() != null) {
+            manager.clearPendingBatchQueue()
+        }
         viewModelScope.launch {
             val installedIndexedFlow = manager.installedExtensions.map { list ->
                 list.map {
@@ -285,7 +289,7 @@ class NovelsViewModel(
                             semaphore.acquire()
                             try {
                                 _batchProgress.update { p -> p?.copy(currentName = ext.plugin.name) }
-                                val ok = manager.installPluginSuspend(ext.plugin).isSuccess
+                                val ok = manager.installPluginSuspend(ext.plugin, deferReload = true).isSuccess
                                 if (ok) {
                                     completed.incrementAndGet()
                                 } else {
@@ -320,6 +324,7 @@ class NovelsViewModel(
                     failedNames = failedBatchTargets.map { it.plugin.name },
                 )
             } finally {
+                runCatching { manager.reloadAndReconcile() }
                 _batchProgress.value = null
             }
         }
@@ -348,7 +353,7 @@ class NovelsViewModel(
                             semaphore.acquire()
                             try {
                                 _batchProgress.update { p -> p?.copy(currentName = ext.plugin.name) }
-                                val ok = manager.updatePluginSuspend(ext).isSuccess
+                                val ok = manager.updatePluginSuspend(ext, deferReload = true).isSuccess
                                 if (ok) {
                                     completed.incrementAndGet()
                                 } else {
@@ -383,6 +388,7 @@ class NovelsViewModel(
                     failedNames = failedBatchUpdateTargets.map { it.plugin.name },
                 )
             } finally {
+                runCatching { manager.reloadAndReconcile() }
                 _batchProgress.value = null
             }
         }

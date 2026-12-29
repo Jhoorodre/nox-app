@@ -205,7 +205,8 @@
       if (p.format === 'novel') {
         const ext = installedExts.find((e) => e.pkgName === p.pkgName);
         const pluginUrl = ext?.repoUrl || '';
-        const res: any = await invoke('novel_search', { pluginUrl, site: p.baseUrl || '', query: q, page: 1 });
+        const jsPath = ext?.jarPath || '';
+        const res: any = await invoke('novel_search', { pluginUrl, jsPath, pkgName: p.pkgName, site: p.baseUrl || '', query: q, page: 1 });
         items = Array.isArray(res?.novels) ? res.novels : Array.isArray(res?.mangas) ? res.mangas : [];
       } else if (p.format === 'anime') {
         const res: any = await invoke('anime_search', { pkgName: p.pkgName, sourceId: p.sourceId, query: q, page: 1 });

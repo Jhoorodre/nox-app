@@ -323,6 +323,7 @@ private fun serve(dataDir: File, idleSec: Long) {
 
     val out = java.io.PrintStream(System.out, true, Charsets.UTF_8)
     System.setOut(System.err)
+    android.webkit.WebViewRpcBridge.registerStdioSender { raw -> writeJson(out, raw) }
     val reader = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
     try {
         while (true) {
@@ -338,6 +339,11 @@ private fun serve(dataDir: File, idleSec: Long) {
                 json.parseToJsonElement(line).jsonObject
             } catch (e: Exception) {
                 writeJson(out, errorJson(null, "INVALID_JSON", e.message ?: "Bad JSON"))
+                continue
+            }
+            val wvRespId = (req["wvRespId"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            if (wvRespId != null) {
+                android.webkit.WebViewRpcBridge.deliverStdioResponse(wvRespId, req["wvResp"]?.toString() ?: "{}")
                 continue
             }
             val id = req["id"]
@@ -393,6 +399,7 @@ private fun serve(dataDir: File, idleSec: Long) {
             }
         }
     } finally {
+        android.webkit.WebViewRpcBridge.failAllStdio("Bridge shutting down")
         activeRequests.values.forEach { it.cancelAll() }
         activeRequests.clear()
         generalPool.shutdown()
@@ -726,12 +733,28 @@ private fun animeSearch(params: JsonObject): JsonObject {
     }
 }
 
+private val workOpLocks = ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>()
+
+private inline fun <T> withWorkLock(sourceId: Long, url: String, block: () -> T): T {
+    val key = "$sourceId::${url.trim()}"
+    val lock = workOpLocks.computeIfAbsent(key) { java.util.concurrent.locks.ReentrantLock() }
+    lock.lock()
+    try {
+        return block()
+    } finally {
+        lock.unlock()
+        if (!lock.hasQueuedThreads()) {
+            workOpLocks.remove(key, lock)
+        }
+    }
+}
+
 private fun animeDetails(params: JsonObject): JsonObject {
     val source = requireAnimeSource(params)
     val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
     val target = SAnime.create().apply { this.url = url }
     val base = if (source is AnimeHttpSource) source.baseUrl else ""
-    val res = runBlocking { source.getAnimeDetails(target) }
+    val res = withWorkLock(source.id, url) { runBlocking { source.getAnimeDetails(target) } }
     return animeToJson(res, base)
 }
 
@@ -739,7 +762,7 @@ private fun animeEpisodes(params: JsonObject): JsonObject {
     val source = requireAnimeSource(params)
     val url = params["url"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing url")
     val target = SAnime.create().apply { this.url = url }
-    val eps = runBlocking { source.getEpisodeList(target) }
+    val eps = withWorkLock(source.id, url) { runBlocking { source.getEpisodeList(target) } }
     return buildJsonObject {
         put("episodes", buildJsonArray {
             for (ep in eps) {
@@ -1576,14 +1599,14 @@ private fun searchManga(params: JsonObject): JsonObject {
 private fun mangaDetails(params: JsonObject): JsonObject {
     val source = requireSource(params)
     val manga = jsonToManga(params)
-    val updated = runBlocking { source.getMangaDetails(manga) }
+    val updated = withWorkLock(source.id, manga.url) { runBlocking { source.getMangaDetails(manga) } }
     return mangaToJson(updated)
 }
 
 private fun chapterList(params: JsonObject): JsonObject {
     val source = requireSource(params)
     val manga = jsonToManga(params)
-    val chapters = runBlocking { source.getChapterList(manga) }
+    val chapters = withWorkLock(source.id, manga.url) { runBlocking { source.getChapterList(manga) } }
     return buildJsonObject {
         put("chapters", buildJsonArray {
             for (c in chapters) {

@@ -1676,12 +1676,16 @@ object NovelRuntime {
     fun popular(params: JsonObject): JsonObject {
         val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
         val siteHint = params["site"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse { "" to "" }
+        var loadError: String? = null
+        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse {
+            loadError = it.message ?: it.javaClass.simpleName
+            "" to ""
+        }
         val meta = if (script.isNotBlank()) runCatching { evalPluginCall(script, scriptUrl, "__noxGetMeta();") }.getOrNull() else null
         val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: siteHint).trimEnd('/')
 
         // 1. Primary: Execute real LNReader plugin JS popularNovels(page, { showLatestNovels: false, filters })
-        var rhinoError: String? = null
+        var rhinoError: String? = loadError
         val pluginIdKey = meta?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: scriptUrl
         if (script.isNotBlank()) {
             try {
@@ -1759,11 +1763,15 @@ object NovelRuntime {
         if (query.isEmpty()) return popular(params)
         val page = params["page"]?.jsonPrimitive?.intOrNull ?: 1
         val siteHint = params["site"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse { "" to "" }
+        var loadError: String? = null
+        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse {
+            loadError = it.message ?: it.javaClass.simpleName
+            "" to ""
+        }
         val meta = if (script.isNotBlank()) runCatching { evalPluginCall(script, scriptUrl, "__noxGetMeta();") }.getOrNull() else null
         val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: siteHint).trimEnd('/')
 
-        var rhinoError: String? = null
+        var rhinoError: String? = loadError
         val pluginIdKey = meta?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: scriptUrl
         if (script.isNotBlank()) {
             try {
@@ -1771,7 +1779,7 @@ object NovelRuntime {
                 val res = evalPluginCall(
                     script,
                     scriptUrl,
-                    "__noxCallResult(__noxPlugin().searchNovels($escaped, $page));",
+                    "__noxCallResult(__noxPlugin().searchNovels($escaped, $page, { filters: (__noxPlugin().filters || {}) }));",
                     pluginIdKey,
                 )
                 val err = res["__noxErr"]?.jsonPrimitive?.contentOrNull
@@ -1818,7 +1826,15 @@ object NovelRuntime {
         val qEnc = java.net.URLEncoder.encode(query, "UTF-8")
         val (code, html, finalUrl) = fetchUrl("$site/?s=$qEnc")
         if (code !in 200..299) throw IllegalStateException(rhinoError ?: "HTTP $code pesquisando novel")
-        val found = parseNovelsFromDoc(Jsoup.parse(html, finalUrl), finalUrl)
+        val found = try {
+            parseNovelsFromDoc(Jsoup.parse(html, finalUrl), finalUrl)
+        } catch (fe: Throwable) {
+            val re = if (!rhinoError.isNullOrBlank()) " | rhinoError=${rhinoError.take(240)}" else ""
+            throw IllegalStateException("${fe.message}$re")
+        }
+        if (found.isEmpty() && !rhinoError.isNullOrBlank()) {
+            throw IllegalStateException(rhinoError!!.take(300))
+        }
         return buildJsonObject {
             put("site", site)
             put("hasNextPage", false)
@@ -1832,7 +1848,11 @@ object NovelRuntime {
         val rawUrl = params["url"]?.jsonPrimitive?.contentOrNull?.trim()
             ?: throw IllegalArgumentException("Missing url")
         val rawPath = params["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse { "" to "" }
+        var loadError: String? = null
+        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse {
+            loadError = it.message ?: it.javaClass.simpleName
+            "" to ""
+        }
         val meta = if (script.isNotBlank()) runCatching { evalPluginCall(script, scriptUrl, "__noxGetMeta();") }.getOrNull() else null
         val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: runCatching { val u = URI(rawUrl); "${u.scheme}://${u.host}" }.getOrDefault("")).trimEnd('/')
@@ -1843,7 +1863,7 @@ object NovelRuntime {
             else -> rawUrl
         }
 
-        var rhinoError: String? = null
+        var rhinoError: String? = loadError
         val pluginIdKey = meta?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: scriptUrl
         if (script.isNotBlank()) {
             try {
@@ -1933,7 +1953,11 @@ object NovelRuntime {
         val rawUrl = params["url"]?.jsonPrimitive?.contentOrNull?.trim()
             ?: throw IllegalArgumentException("Missing url")
         val rawPath = params["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse { "" to "" }
+        var loadError: String? = null
+        val (script, scriptUrl) = runCatching { loadPluginScript(params) }.getOrElse {
+            loadError = it.message ?: it.javaClass.simpleName
+            "" to ""
+        }
         val meta = if (script.isNotBlank()) runCatching { evalPluginCall(script, scriptUrl, "__noxGetMeta();") }.getOrNull() else null
         val site = (meta?.get("site")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: runCatching { val u = URI(rawUrl); "${u.scheme}://${u.host}" }.getOrDefault("")).trimEnd('/')
@@ -1944,7 +1968,7 @@ object NovelRuntime {
             else -> rawUrl
         }
 
-        var rhinoError: String? = null
+        var rhinoError: String? = loadError
         val pluginIdKey = meta?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: scriptUrl
         if (script.isNotBlank()) {
             try {

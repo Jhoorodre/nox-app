@@ -231,6 +231,19 @@ pub fn is_installed_compatible_with_repo(
 /// `version_code = lib_ver * 100000 + manifest_vc` (e.g. `1600007`) while the APK
 /// `AndroidManifest.xml` reports `versionCode = 7` for the exact same `version_name` (`16.7`).
 /// Also compares major `libVersion` component (matching Android `ExtensionManager.kt:725-748`).
+pub fn parse_semver_parts(raw: &str) -> Option<Vec<i64>> {
+    let trimmed = raw.trim().trim_start_matches(|c| c == 'v' || c == 'V');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let core = trimmed.split(&['-', '+'][..]).next().unwrap_or(trimmed);
+    let parts: Result<Vec<i64>, _> = core
+        .split('.')
+        .map(|p| p.trim().parse::<i64>())
+        .collect();
+    parts.ok().filter(|v| !v.is_empty() && v.iter().all(|x| *x >= 0))
+}
+
 pub fn is_extension_update_available(inst_vc: i64, inst_vn: &str, avail_vc: i64, avail_vn: &str) -> bool {
     let iv = inst_vn.trim();
     let av = avail_vn.trim();
@@ -238,15 +251,17 @@ pub fn is_extension_update_available(inst_vc: i64, inst_vn: &str, avail_vc: i64,
         if iv == av {
             return false;
         }
-        // Compare semantic dot components when both look like version strings (e.g. "16.7" vs "16.8")
-        let parse_parts = |s: &str| -> Option<Vec<i64>> {
-            let parts: Result<Vec<i64>, _> = s.split('.').map(|p| p.parse::<i64>()).collect();
-            parts.ok().filter(|v| !v.is_empty())
-        };
-        if let (Some(ip), Some(ap)) = (parse_parts(iv), parse_parts(av)) {
-            if ip.len() == ap.len() {
-                return ap > ip;
+        // Compare semantic dot components with zero-padding (e.g. "1.2" vs "1.2.1", "1.0.9" vs "1.0.10")
+        if let (Some(ip), Some(ap)) = (parse_semver_parts(iv), parse_semver_parts(av)) {
+            let max_len = ip.len().max(ap.len());
+            for i in 0..max_len {
+                let a_val = *ap.get(i).unwrap_or(&0);
+                let i_val = *ip.get(i).unwrap_or(&0);
+                if a_val != i_val {
+                    return a_val > i_val;
+                }
             }
+            return false;
         }
     }
     if avail_vc <= inst_vc {
@@ -603,6 +618,27 @@ impl AppDb {
                 "UPDATE repo_catalog_cache SET media_type = 'novel' WHERE lower(repo_url) LIKE '%novel-extensoes%' OR lower(repo_url) LIKE '%lnreader%'",
                 [],
             );
+            // R10-01: Reconcile legacy repo-installed Light Novel extensions whose repo_url pointed
+            // at the individual .js bundle and whose signature_sha256 was empty.
+            let _ = conn.execute(
+                "UPDATE installed_extensions SET signature_sha256 = 'NOVEL_REPO'
+                 WHERE media_type = 'novel' AND install_origin = 'repo' AND is_debuggable = 0 AND signature_sha256 = ''",
+                [],
+            );
+            let novel_repo_url: Option<String> = conn
+                .query_row(
+                    "SELECT url FROM extension_repos WHERE media_type = 'novel' ORDER BY added_at ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(ref nr_url) = novel_repo_url {
+                let _ = conn.execute(
+                    "UPDATE installed_extensions SET repo_url = ?1
+                     WHERE media_type = 'novel' AND install_origin = 'repo' AND is_debuggable = 0 AND lower(repo_url) LIKE '%.js'",
+                    params![nr_url],
+                );
+            }
             let _ = conn.execute_batch(&format!("PRAGMA user_version = {DB_SCHEMA_VERSION};"));
         }
         Ok(Self {
@@ -4437,5 +4473,73 @@ mod tests {
         assert!(found.is_resolver_only);
         assert_eq!(found.supported_types, vec!["Anime", "Live"]);
         assert_eq!(found.main_pages.len(), 1);
+    }
+
+    #[test]
+    fn novel_repo_compatibility_migration_and_semver_edge_cases() {
+        assert!(is_extension_update_available(100, "1.2", 101, "1.2.1"));
+        assert!(is_extension_update_available(100, "1.0.9", 101, "1.0.10"));
+        assert!(!is_extension_update_available(100, "1.2", 120, "1.2.0"));
+        assert!(is_extension_update_available(100, "v1.0.0", 200, "v1.1.0-beta1"));
+        assert!(!is_extension_update_available(200, "2.0.0", 100, "1.9.9"));
+
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("legacy_novel.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE extension_repos (
+                    url TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    signing_key TEXT NOT NULL,
+                    media_type TEXT NOT NULL DEFAULT 'manga',
+                    extension_count INTEGER NOT NULL DEFAULT 0,
+                    added_at TEXT NOT NULL
+                );
+                INSERT INTO extension_repos VALUES (
+                    'https://raw.githubusercontent.com/ProjectNox-org/novel-extensoes/main/plugins.min.json',
+                    'Project Nox Novel', 'plugins.min.json', 'NOVEL_REPO', 'novel', 393, '2026-01-01T00:00:00Z'
+                );
+                CREATE TABLE installed_extensions (
+                    pkg_name TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    version_name TEXT NOT NULL,
+                    version_code INTEGER NOT NULL,
+                    apk_sha256 TEXT NOT NULL,
+                    trust_origin TEXT NOT NULL,
+                    jar_path TEXT NOT NULL,
+                    ext_class TEXT NOT NULL,
+                    repo_url TEXT NOT NULL,
+                    icon_url TEXT NOT NULL DEFAULT '',
+                    icon_path TEXT NOT NULL DEFAULT '',
+                    media_type TEXT NOT NULL DEFAULT 'novel',
+                    is_nsfw INTEGER NOT NULL DEFAULT 0,
+                    bridge_sha256 TEXT NOT NULL DEFAULT '',
+                    converter_version INTEGER NOT NULL DEFAULT 2,
+                    signature_sha256 TEXT NOT NULL DEFAULT '',
+                    is_debuggable INTEGER NOT NULL DEFAULT 0,
+                    install_origin TEXT NOT NULL DEFAULT 'repo',
+                    sources_json TEXT NOT NULL DEFAULT '[]',
+                    installed_at TEXT NOT NULL
+                );
+                INSERT INTO installed_extensions VALUES (
+                    'novel.centralnovel', 'Central Novel', '1.0.2', 10002, 'sha', 'repo',
+                    '/tmp/centralnovel.js', 'novel-js',
+                    'https://raw.githubusercontent.com/ProjectNox-org/novel-extensoes/main/plugins/centralnovel.js',
+                    '', '', 'novel', 0, '', 2, '', 0, 'repo', '[]', '2026-01-01T00:00:00Z'
+                );
+                PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let db = AppDb::open(&db_path).unwrap();
+        let ext = db.get_extension("novel.centralnovel").unwrap();
+        assert_eq!(ext.signature_sha256, "NOVEL_REPO");
+        assert_eq!(
+            ext.repo_url,
+            "https://raw.githubusercontent.com/ProjectNox-org/novel-extensoes/main/plugins.min.json"
+        );
+        assert!(is_installed_compatible_with_repo(&ext, &ext.repo_url, "NOVEL_REPO"));
     }
 }

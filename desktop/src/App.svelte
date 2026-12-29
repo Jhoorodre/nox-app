@@ -683,7 +683,7 @@
         if (String(src.id) === exactSourceId(migrateSourceWork)) continue;
         try {
           if (mt === 'novel' || ext.extClass === 'novel-js') {
-            const res: any = await invoke('novel_search', { pluginUrl: ext.repoUrl || '', site: src.baseUrl || '', query: migrateQuery.trim(), page: 1 });
+            const res: any = await invoke('novel_search', { pluginUrl: ext.repoUrl || '', jsPath: ext.jarPath || '', pkgName: ext.pkgName || '', site: src.baseUrl || '', query: migrateQuery.trim(), page: 1 });
             for (const it of (res?.novels ?? []).slice(0, 6)) {
               found.push({ extPkg: ext.pkgName, sourceId: String(src.id), sourceName: src.name || ext.name, mediaType: mt, item: it });
             }
@@ -1242,13 +1242,39 @@
     return [...localOrDivergent, ...compatItems];
   });
 
+  function parseSemverParts(raw: string): number[] | null {
+    const clean = (raw || '').trim().replace(/^[vV]/, '').split(/[-+]/)[0];
+    if (!clean) return null;
+    const parts = clean.split('.').map((p) => (/^\d+$/.test(p.trim()) ? Number(p.trim()) : NaN));
+    return parts.length > 0 && parts.every((n) => Number.isFinite(n) && n >= 0) ? parts : null;
+  }
+
+  function isNewerExtensionVersion(instVc: number, instVn: string, availVc: number, availVn: string): boolean {
+    const iv = (instVn || '').trim();
+    const av = (availVn || '').trim();
+    if (iv && av) {
+      if (iv === av) return false;
+      const ip = parseSemverParts(iv);
+      const ap = parseSemverParts(av);
+      if (ip && ap) {
+        const maxLen = Math.max(ip.length, ap.length);
+        for (let i = 0; i < maxLen; i++) {
+          const aVal = ap[i] ?? 0;
+          const iVal = ip[i] ?? 0;
+          if (aVal !== iVal) return aVal > iVal;
+        }
+        return false;
+      }
+    }
+    if (availVc >= 100000 && instVc < 100000 && availVc % 100000 === instVc) return false;
+    return availVc > instVc;
+  }
+
   const updatesExtensionsFiltered = $derived(
     filteredExtensions.filter((e) => {
       const inst = installedByPkg.get(e.pkgName);
       if (!isExtInstalledCompatible(e, inst) || !inst) return false;
-      if (e.versionName && inst.versionName && e.versionName.trim() === inst.versionName.trim()) return false;
-      if (e.versionCode >= 100000 && inst.versionCode < 100000 && e.versionCode % 100000 === inst.versionCode) return false;
-      return e.versionCode > inst.versionCode;
+      return isNewerExtensionVersion(inst.versionCode, inst.versionName, e.versionCode, e.versionName);
     })
   );
 
@@ -1438,12 +1464,19 @@
     return [...rows].sort((a, b) => a.name.localeCompare(b.name));
   });
 
+  const hiddenSourcesByLangCount = $derived.by(() => {
+    if (mediaTab === 'streaming') return 0;
+    const langs = srcFilterLangsByMedia[mediaTab] || defaultEnabledExtLangs('pt-BR');
+    const hidden = new Set(srcHiddenByMedia[mediaTab] || []);
+    return installedSourcesAllForMedia.filter((s) => !hidden.has(s.sourceId) && !srcMatchesLangFilter(s.lang, langs)).length;
+  });
+
   const srcFilterActiveCount = $derived.by(() => {
     const hiddenN = (srcHiddenByMedia[mediaTab] || []).length;
     const sortMode = srcSortByMedia[mediaTab] || 'name_asc';
     const fmtChanged = mediaTab === 'streaming' && srcStreamingFormats.length < 3 ? 1 : 0;
     const langs = srcFilterLangsByMedia[mediaTab];
-    const langChanged = mediaTab === 'streaming' ? Boolean(langs && !langs.includes('*')) : Boolean(langs && langs.length > 0 && langs.includes('__multi_off__'));
+    const langChanged = mediaTab === 'streaming' ? Boolean(langs && !langs.includes('*')) : Boolean(langs && langs.length > 0 && (langs.includes('__multi_off__') || hiddenSourcesByLangCount > 0));
     return hiddenN + (sortMode !== 'name_asc' ? 1 : 0) + fmtChanged + (langChanged ? 1 : 0);
   });
 
@@ -2967,7 +3000,7 @@
   async function updateAllExtensionsSafe() {
     busy = true;
     try {
-      const res = await invoke<{ updated: string[]; failed: [string, string][] }>('update_all_extensions', { mediaType: mediaTab });
+      const res = await invoke<{ updated: string[]; failed: [string, string][] }>('update_all_extensions', { mediaType: mediaTab, refreshRepos: true });
       installed = await invoke<InstalledExt[]>('list_installed_extensions');
       extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => []);
       notify(`Atualização em lote: ${res.updated.length} atualizada(s), ${res.failed.length} falha(s).`, res.failed.length > 0 ? 'err' : 'ok');
@@ -3270,10 +3303,12 @@
       let nextRt = '';
       if (isNovel) {
         const pluginUrl = extObj?.repoUrl || '';
+        const jsPath = extObj?.jarPath || '';
+        const pkgName = extObj?.pkgName || '';
         const baseSite = extObj?.sources?.[0]?.baseUrl || '';
         const res: any = mode === 'search' && browseQuery.trim()
-          ? await invoke('novel_search', { pluginUrl, site: baseSite, query: browseQuery, page: 1 })
-          : await invoke('novel_popular', { pluginUrl, site: baseSite, page: 1 });
+          ? await invoke('novel_search', { pluginUrl, jsPath, pkgName, site: baseSite, query: browseQuery, page: 1 })
+          : await invoke('novel_popular', { pluginUrl, jsPath, pkgName, site: baseSite, page: 1 });
         nextResults = res?.novels ?? [];
         nextHasMore = Boolean(res?.hasNextPage ?? nextResults.length >= 12);
         nextRt = res?.runtime || '';
@@ -3350,10 +3385,12 @@
       let more = false;
       if (isNovel) {
         const pluginUrl = extObj?.repoUrl || '';
+        const jsPath = extObj?.jarPath || '';
+        const pkgName = extObj?.pkgName || '';
         const baseSite = extObj?.sources?.[0]?.baseUrl || '';
         const res: any = sourceMode === 'search' && browseQuery.trim()
-          ? await invoke('novel_search', { pluginUrl, site: baseSite, query: browseQuery, page: nextPage })
-          : await invoke('novel_popular', { pluginUrl, site: baseSite, page: nextPage });
+          ? await invoke('novel_search', { pluginUrl, jsPath, pkgName, site: baseSite, query: browseQuery, page: nextPage })
+          : await invoke('novel_popular', { pluginUrl, jsPath, pkgName, site: baseSite, page: nextPage });
         batch = res?.novels ?? [];
         more = Boolean(res?.hasNextPage ?? batch.length >= 12);
       } else if (mediaTab === 'anime') {
@@ -3730,6 +3767,8 @@
       if (isNovel) {
         const det: any = await invoke('novel_details', {
           pluginUrl: extObj?.repoUrl || '',
+          jsPath: extObj?.jarPath || '',
+          pkgName: extObj?.pkgName || '',
           url: work.url,
           path: work.path || null,
           forceRefresh: Boolean(forceRefresh),
@@ -3971,6 +4010,8 @@
         }
         const res: any = await invoke('novel_chapter_content', {
           pluginUrl: extObj?.repoUrl || ((activeExtPkg || '').startsWith('http') ? activeExtPkg : ''),
+          jsPath: extObj?.jarPath || '',
+          pkgName: extObj?.pkgName || '',
           url: ch.url,
           path: ch.path || null,
         });
@@ -5262,13 +5303,33 @@
             </div>
           {/if}
 
+          {#if hiddenSourcesByLangCount > 0 && installedSourcesList.length > 0}
+            <div class="surface-card" data-testid="sources-hidden-lang-notice" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin-bottom:12px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:8px;font-size:0.86rem;color:var(--text-dim)">
+                <Icon name="filter" size={16} />
+                <span>
+                  {hiddenSourcesByLangCount === 1
+                    ? 'Existe 1 fonte instalada oculta pelos filtros de idioma.'
+                    : `Existem ${hiddenSourcesByLangCount} fontes instaladas ocultas pelos filtros de idioma.`}
+                </span>
+              </div>
+              <button type="button" class="btn btn-tonal" style="min-height:32px;padding:4px 12px;font-size:0.82rem" onclick={() => (showInstalledSourcesFilterModal = true)}>
+                Revisar filtros
+              </button>
+            </div>
+          {/if}
+
           {#if installedSourcesList.length === 0 && !srcSearch.trim() && installedSourcesAllForMedia.length > 0}
             <div class="empty-state" style="min-height:240px" data-testid="sources-filtered-empty">
               <div class="empty-icon-ring"><Icon name="filter" size={32} /></div>
               <h3>Nenhuma fonte corresponde aos filtros ativos</h3>
-              <p>Suas fontes continuam instaladas. Ajuste os idiomas ou a visibilidade no painel de filtros.</p>
+              <p>
+                {hiddenSourcesByLangCount > 0
+                  ? `${hiddenSourcesByLangCount} fonte(s) instalada(s) estão ocultas pelos filtros de idioma. Revise os filtros para exibi-las.`
+                  : 'Suas fontes continuam instaladas. Ajuste os idiomas ou a visibilidade no painel de filtros.'}
+              </p>
               <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
-                <button class="btn btn-primary" onclick={() => (showInstalledSourcesFilterModal = true)}>Abrir filtros</button>
+                <button class="btn btn-primary" onclick={() => (showInstalledSourcesFilterModal = true)}>Revisar filtros</button>
                 <button class="btn btn-tonal" onclick={() => resetSrcFilterForMedia(mediaTab)}>Restaurar padrões</button>
               </div>
             </div>

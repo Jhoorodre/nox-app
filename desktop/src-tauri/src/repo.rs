@@ -672,7 +672,7 @@ pub async fn fetch_catalog_for_media(
                             .version
                             .split('.')
                             .filter_map(|p| p.parse::<i64>().ok())
-                            .fold(0i64, |acc, x| acc.saturating_mul(100).saturating_add(x));
+                            .fold(0i64, |acc, x| acc.saturating_mul(1000).saturating_add(x));
                         RepoExtension {
                             name: if n.name.is_empty() { n.id.clone() } else { n.name.clone() },
                             pkg_name: pkg.clone(),

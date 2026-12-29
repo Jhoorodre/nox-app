@@ -108,7 +108,6 @@ class NovelExtensionManager(
             }.getOrDefault("")
             val repoLower = rawPlugin.repoUrl.orEmpty().trim().lowercase()
             val inferredLocalDev = rawPlugin.isLocalDev ||
-                repoLower.isBlank() ||
                 repoLower.startsWith("local:") ||
                 repoLower.startsWith("manual:") ||
                 repoLower.startsWith("debug:")
@@ -248,7 +247,17 @@ class NovelExtensionManager(
         }
     }
 
-    suspend fun installPluginSuspend(plugin: NovelPlugin): Result<NovelPlugin> = withContext(Dispatchers.IO) {
+    suspend fun reloadAndReconcile() {
+        stateMutex.withLock {
+            loadInstalledExtensions()
+            reconcileInstalledWithAvailableCache()
+        }
+    }
+
+    suspend fun installPluginSuspend(
+        plugin: NovelPlugin,
+        deferReload: Boolean = false,
+    ): Result<NovelPlugin> = withContext(Dispatchers.IO) {
         runCatching {
             if (!plugin.isLocalDev && checkLocalDevConflict(plugin) != null) {
                 throw IllegalStateException("Conflito com versão local/dev instalada para ${plugin.name}")
@@ -268,17 +277,23 @@ class NovelExtensionManager(
             val stamped = pluginToInstall.copy(isLocalDev = false, contentSha256 = sha)
             val metaJson = json.encodeToString(stamped)
             eu.kanade.tachiyomi.util.storage.installNovelFiles(targetFile, metaFile, code, metaJson)
-            stateMutex.withLock {
-                loadInstalledExtensions()
-                reconcileInstalledWithAvailableCache()
+            if (!deferReload) {
+                stateMutex.withLock {
+                    loadInstalledExtensions()
+                    reconcileInstalledWithAvailableCache()
+                }
             }
             stamped
         }.onFailure { e ->
+            if (e is CancellationException) throw e
             logcat(LogPriority.ERROR, e) { "Failed to install novel plugin ${plugin.name}" }
         }
     }
 
-    suspend fun updatePluginSuspend(extension: NovelExtension.Installed): Result<NovelPlugin> {
+    suspend fun updatePluginSuspend(
+        extension: NovelExtension.Installed,
+        deferReload: Boolean = false,
+    ): Result<NovelPlugin> {
         val targetRepoUrl = extension.updateRepoUrl ?: extension.plugin.repoUrl
         val candidate = stateMutex.withLock {
             availablePluginsMap[availableNovelPluginKey(extension.plugin.id, targetRepoUrl)]
@@ -290,7 +305,7 @@ class NovelExtensionManager(
         val pluginToUpdate = candidate ?: return Result.failure(
             IllegalStateException("Nenhuma atualização encontrada no catálogo para ${extension.plugin.name}"),
         )
-        return installPluginSuspend(pluginToUpdate)
+        return installPluginSuspend(pluginToUpdate, deferReload = deferReload)
     }
 
     fun installPlugin(plugin: NovelPlugin, onComplete: (Boolean) -> Unit) {
@@ -357,11 +372,13 @@ internal fun reconcileNovelPluginCatalog(
     val updatedInstalled = installed.map { inst ->
         val candidates = candidatesById[inst.plugin.id].orEmpty()
         val currentRepoUrl = inst.plugin.repoUrl?.takeIf { it.isNotBlank() }
-        val isLocalOrManual = inst.plugin.isLocalDev ||
-            currentRepoUrl == null ||
-            currentRepoUrl.startsWith("local:", ignoreCase = true) ||
-            currentRepoUrl.startsWith("manual:", ignoreCase = true) ||
-            currentRepoUrl.startsWith("debug:", ignoreCase = true)
+        val isExplicitLocalOrManual = inst.plugin.isLocalDev ||
+            (currentRepoUrl != null && (
+                currentRepoUrl.startsWith("local:", ignoreCase = true) ||
+                    currentRepoUrl.startsWith("manual:", ignoreCase = true) ||
+                    currentRepoUrl.startsWith("debug:", ignoreCase = true)
+                ))
+        val isLocalOrManual = isExplicitLocalOrManual || (currentRepoUrl == null && candidates.isEmpty())
 
         if (isLocalOrManual) {
             return@map inst.copy(
@@ -372,10 +389,26 @@ internal fun reconcileNovelPluginCatalog(
             )
         }
 
+        val adoptedCandidate = if (currentRepoUrl == null && candidates.isNotEmpty()) {
+            candidates.maxWithOrNull { a, b ->
+                when {
+                    a.version == b.version -> 0
+                    NovelCatalogParser.isNewerSemver(a.version, b.version) -> 1
+                    else -> -1
+                }
+            }
+        } else {
+            null
+        }
         val resolvedPlugin = run {
-            val refreshedName = candidates.firstOrNull { it.repoUrl == currentRepoUrl }?.repoName
+            val baseRepoUrl = currentRepoUrl ?: adoptedCandidate?.repoUrl
+            val refreshedName = candidates.firstOrNull { it.repoUrl == baseRepoUrl }?.repoName
+                ?: adoptedCandidate?.resolvedRepoName
                 ?: inst.plugin.resolvedRepoName
-            inst.plugin.copy(repoName = refreshedName)
+            inst.plugin.copy(
+                repoUrl = baseRepoUrl,
+                repoName = refreshedName,
+            )
         }
 
         val effectiveRepoUrl = resolvedPlugin.repoUrl?.takeIf { it.isNotBlank() }

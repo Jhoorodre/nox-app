@@ -1326,10 +1326,14 @@ class NovelJsModuleRegistry(
             }
             try {
               return fetchApi(url, mergedOptions)
-                .then(function(res) { return res.ok ? res.text() : ""; })
-                .catch(function() { return ""; });
+                .then(function(res) {
+                  if (!res.ok) {
+                    throw new Error("HTTP " + res.status + " fetching " + url);
+                  }
+                  return res.text();
+                });
             } catch (e) {
-              return Promise.resolve("");
+              return Promise.reject(e);
             }
           }
           function fetchFile(url, options) {

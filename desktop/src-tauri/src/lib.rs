@@ -91,6 +91,7 @@ struct AppState {
     bridge_only_cover_sources: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     meta_in_flight: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>>,
     update_cancel: Arc<AtomicBool>,
+    ext_batch_cancel: Arc<AtomicBool>,
     pending_open_files: Arc<std::sync::Mutex<Vec<String>>>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
@@ -423,14 +424,18 @@ async fn perform_safe_novel_js_update(
         trust_origin,
         jar_path: final_js.to_string_lossy().to_string(),
         ext_class: "novel-js".to_string(),
-        repo_url: if entry.apk_url.is_empty() { repo_url } else { entry.apk_url },
+        repo_url: if !repo_url.trim().is_empty() {
+            repo_url
+        } else {
+            entry.repo_url
+        },
         icon_url: if entry.icon_url.is_empty() { existing.as_ref().map(|e| e.icon_url.clone()).unwrap_or_default() } else { entry.icon_url },
         icon_path: persisted_icon_path,
         media_type: "novel".to_string(),
         is_nsfw: entry.is_nsfw,
         bridge_sha256: state.bridge.bridge_sha256.clone(),
         converter_version: 2,
-        signature_sha256: String::new(),
+        signature_sha256: "NOVEL_REPO".to_string(),
         is_debuggable: false,
         install_origin: existing.as_ref().map(|e| e.install_origin.clone()).unwrap_or_else(|| "repo".into()),
         sources,
@@ -756,26 +761,68 @@ async fn update_extension(
 }
 
 #[tauri::command]
+fn cancel_extension_batch(state: State<'_, AppState>) {
+    state.ext_batch_cancel.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
 async fn update_all_extensions(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     media_type: Option<String>,
+    refresh_repos: Option<bool>,
 ) -> Result<BatchUpdateResultDto, String> {
-    let pending = check_extension_updates(state.clone(), false).await?;
+    state.ext_batch_cancel.store(false, Ordering::Relaxed);
+    let pending = check_extension_updates(state.clone(), refresh_repos.unwrap_or(true)).await?;
     let filter_mt = media_type.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "all");
+    let targets: Vec<_> = pending
+        .into_iter()
+        .filter(|upd| {
+            if let Some(ref want) = filter_mt {
+                let ext_mt = infer_extension_media_type(&upd.pkg_name, &upd.repo_url, "", &upd.entry.media_type);
+                &ext_mt == want
+            } else {
+                true
+            }
+        })
+        .collect();
+    let total = targets.len();
     let mut updated = Vec::new();
     let mut failed = Vec::new();
-    for upd in pending {
-        if let Some(ref want) = filter_mt {
-            let ext_mt = infer_extension_media_type(&upd.pkg_name, &upd.repo_url, "", &upd.entry.media_type);
-            if &ext_mt != want {
-                continue;
-            }
+    for (idx, upd) in targets.into_iter().enumerate() {
+        if state.ext_batch_cancel.load(Ordering::Relaxed) {
+            let _ = app.emit("ext-batch-progress", json!({
+                "total": total,
+                "completed": updated.len(),
+                "failed": failed.len(),
+                "currentName": "",
+                "cancelled": true,
+                "done": true,
+            }));
+            break;
         }
+        let _ = app.emit("ext-batch-progress", json!({
+            "total": total,
+            "completed": updated.len(),
+            "failed": failed.len(),
+            "currentName": upd.name,
+            "index": idx,
+            "cancelled": false,
+            "done": false,
+        }));
         match perform_safe_extension_update(&state, upd.repo_url, upd.entry).await {
             Ok(ext) => updated.push(ext.pkg_name),
             Err(err) => failed.push((upd.pkg_name, err)),
         }
     }
+    let _ = app.emit("ext-batch-progress", json!({
+        "total": total,
+        "completed": updated.len(),
+        "failed": failed.len(),
+        "currentName": "",
+        "cancelled": state.ext_batch_cancel.load(Ordering::Relaxed),
+        "done": true,
+    }));
     Ok(BatchUpdateResultDto { updated, failed })
 }
 
@@ -1183,14 +1230,18 @@ async fn install_extension(
             trust_origin,
             jar_path: js_path.to_string_lossy().to_string(),
             ext_class: "novel-js".to_string(),
-            repo_url: entry.apk_url.clone(),
+            repo_url: if !repo_url.trim().is_empty() {
+                repo_url
+            } else {
+                entry.repo_url
+            },
             icon_url: entry.icon_url,
             icon_path: persisted_icon_path,
             media_type: "novel".to_string(),
             is_nsfw: entry.is_nsfw,
             bridge_sha256: state.bridge.bridge_sha256.clone(),
             converter_version: 2,
-            signature_sha256: String::new(),
+            signature_sha256: "NOVEL_REPO".to_string(),
             is_debuggable: false,
             install_origin: "repo".into(),
             sources: entry.sources,
@@ -1414,9 +1465,40 @@ async fn import_local_extension(
         std::fs::create_dir_all(&ext_dir).map_err(|e| format!("Erro criando dir ext: {e}"))?;
         let dest_js = ext_dir.join(format!("{stem}.js"));
         std::fs::write(&dest_js, &bytes).map_err(|e| format!("Erro salvando plugin JS: {e}"))?;
+        let js_text = String::from_utf8_lossy(&bytes);
+        let extract_field = |key: &str| -> Option<String> {
+            for line in js_text.lines() {
+                let t = line.trim();
+                let t = t.strip_prefix("this.").unwrap_or(t);
+                let Some(rest) = t.strip_prefix(key) else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                let Some(rest) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('=')) else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                let quote = match rest.chars().next() {
+                    Some(q @ ('"' | '\'' | '`')) => q,
+                    _ => continue,
+                };
+                let inner = &rest[quote.len_utf8()..];
+                if let Some(end) = inner.find(quote) {
+                    let val = inner[..end].trim();
+                    if !val.is_empty() {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+            None
+        };
+        let ext_id = extract_field("id").unwrap_or_else(|| stem.clone());
+        let ext_name = extract_field("name").unwrap_or_else(|| stem.clone());
+        let ext_site = extract_field("site").unwrap_or_default();
+        let ext_lang = extract_field("lang").unwrap_or_else(|| "all".into());
         let installed = InstalledExtension {
             pkg_name: pkg_name.clone(),
-            name: stem.clone(),
+            name: ext_name.clone(),
             version_name: "local-dev".into(),
             version_code: 0,
             apk_sha256: js_sha,
@@ -1433,7 +1515,12 @@ async fn import_local_extension(
             signature_sha256: String::new(),
             is_debuggable: true,
             install_origin: "manual_local".into(),
-            sources: vec![],
+            sources: vec![RepoSource {
+                id: format!("novel:{ext_id}"),
+                name: ext_name,
+                lang: ext_lang,
+                base_url: ext_site,
+            }],
             installed_at: chrono::Utc::now().to_rfc3339(),
         };
         state.db.upsert_extension(&installed)?;
@@ -2911,19 +2998,87 @@ async fn anime_videos(
     Ok(res)
 }
 
+fn resolve_novel_js_path(
+    db: &AppDb,
+    js_path: Option<&str>,
+    plugin_url: Option<&str>,
+    pkg_name: Option<&str>,
+    site: Option<&str>,
+) -> String {
+    if let Some(p) = js_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if std::path::Path::new(p).is_file() {
+            return p.to_string();
+        }
+    }
+    if let Some(pkg) = pkg_name.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(ext) = db.get_extension(pkg) {
+            if !ext.jar_path.is_empty() && std::path::Path::new(&ext.jar_path).is_file() {
+                return ext.jar_path;
+            }
+        }
+    }
+    let site_host = site
+        .and_then(|s| reqwest::Url::parse(s.trim()).ok())
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+    let purl = plugin_url.map(str::trim).unwrap_or("");
+    if let Ok(exts) = db.list_extensions() {
+        let novel_exts: Vec<_> = exts
+            .into_iter()
+            .filter(|e| e.media_type == "novel" || e.ext_class == "novel-js")
+            .filter(|e| !e.jar_path.is_empty() && std::path::Path::new(&e.jar_path).is_file())
+            .collect();
+        if let Some(ref host) = site_host {
+            if let Some(m) = novel_exts.iter().find(|e| {
+                e.sources.iter().any(|s| {
+                    reqwest::Url::parse(s.base_url.trim())
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                        .as_deref()
+                        == Some(host.as_str())
+                })
+            }) {
+                return m.jar_path.clone();
+            }
+        }
+        if !purl.is_empty() {
+            let matches: Vec<_> = novel_exts.iter().filter(|e| e.repo_url == purl).collect();
+            if matches.len() == 1 {
+                return matches[0].jar_path.clone();
+            }
+        }
+    }
+    String::new()
+}
+
 #[tauri::command]
 async fn novel_popular(
     state: State<'_, AppState>,
-    plugin_url: String,
+    plugin_url: Option<String>,
+    js_path: Option<String>,
+    pkg_name: Option<String>,
     site: Option<String>,
     page: Option<i32>,
 ) -> Result<Value, String> {
+    let purl = plugin_url.unwrap_or_default();
+    let site_str = site.unwrap_or_default();
+    let resolved_js = resolve_novel_js_path(
+        &state.db,
+        js_path.as_deref(),
+        Some(&purl),
+        pkg_name.as_deref(),
+        Some(&site_str),
+    );
     let res = state
         .bridge
         .call_rpc(
             "__novel_rhino__",
             "novel_popular",
-            json!({ "pluginUrl": plugin_url, "site": site.unwrap_or_default(), "page": page.unwrap_or(1) }),
+            json!({
+                "jsPath": resolved_js,
+                "pluginUrl": purl,
+                "site": site_str,
+                "page": page.unwrap_or(1)
+            }),
         )
         .await?;
     state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
@@ -2933,17 +3088,34 @@ async fn novel_popular(
 #[tauri::command]
 async fn novel_search(
     state: State<'_, AppState>,
-    plugin_url: String,
+    plugin_url: Option<String>,
+    js_path: Option<String>,
+    pkg_name: Option<String>,
     site: Option<String>,
     query: String,
     page: Option<i32>,
 ) -> Result<Value, String> {
+    let purl = plugin_url.unwrap_or_default();
+    let site_str = site.unwrap_or_default();
+    let resolved_js = resolve_novel_js_path(
+        &state.db,
+        js_path.as_deref(),
+        Some(&purl),
+        pkg_name.as_deref(),
+        Some(&site_str),
+    );
     let res = state
         .bridge
         .call_rpc(
             "__novel_rhino__",
             "novel_search",
-            json!({ "pluginUrl": plugin_url, "site": site.unwrap_or_default(), "query": query, "page": page.unwrap_or(1) }),
+            json!({
+                "jsPath": resolved_js,
+                "pluginUrl": purl,
+                "site": site_str,
+                "query": query,
+                "page": page.unwrap_or(1)
+            }),
         )
         .await?;
     state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
@@ -2953,15 +3125,25 @@ async fn novel_search(
 #[tauri::command]
 async fn novel_details(
     state: State<'_, AppState>,
-    plugin_url: String,
+    plugin_url: Option<String>,
+    js_path: Option<String>,
+    pkg_name: Option<String>,
     url: String,
     path: Option<String>,
     force_refresh: Option<bool>,
 ) -> Result<Value, String> {
+    let purl = plugin_url.unwrap_or_default();
     let path_str = path.unwrap_or_default();
+    let resolved_js = resolve_novel_js_path(
+        &state.db,
+        js_path.as_deref(),
+        Some(&purl),
+        pkg_name.as_deref(),
+        Some(&url),
+    );
     let cache_key = GlobalCacheManager::hash_key(
         "novel_details",
-        &format!("{plugin_url}\n{url}\n{path_str}"),
+        &format!("{resolved_js}\n{purl}\n{url}\n{path_str}"),
     );
     call_with_metadata_cache(
         &state,
@@ -2974,7 +3156,7 @@ async fn novel_details(
             state.bridge.call_rpc(
                 "__novel_rhino__",
                 "novel_details",
-                json!({ "pluginUrl": plugin_url, "url": url, "path": path_str }),
+                json!({ "jsPath": resolved_js, "pluginUrl": purl, "url": url, "path": path_str }),
             )
         },
     )
@@ -2984,16 +3166,26 @@ async fn novel_details(
 #[tauri::command]
 async fn novel_chapter_content(
     state: State<'_, AppState>,
-    plugin_url: String,
+    plugin_url: Option<String>,
+    js_path: Option<String>,
+    pkg_name: Option<String>,
     url: String,
     path: Option<String>,
 ) -> Result<Value, String> {
+    let purl = plugin_url.unwrap_or_default();
+    let resolved_js = resolve_novel_js_path(
+        &state.db,
+        js_path.as_deref(),
+        Some(&purl),
+        pkg_name.as_deref(),
+        Some(&url),
+    );
     let mut res = state
         .bridge
         .call_rpc(
             "__novel_rhino__",
             "novel_chapter_content",
-            json!({ "pluginUrl": plugin_url, "url": url, "path": path.unwrap_or_default() }),
+            json!({ "jsPath": resolved_js, "pluginUrl": purl, "url": url, "path": path.unwrap_or_default() }),
         )
         .await?;
     // AD6-02 / Desktop parity: handle <div data-nox-document="epub|pdf" ...> markers from LNReader plugins.
@@ -7373,6 +7565,7 @@ pub fn run() {
     let bridge_only_cover_sources = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let meta_in_flight = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
     let update_cancel = Arc::new(AtomicBool::new(false));
+    let ext_batch_cancel = Arc::new(AtomicBool::new(false));
     let pending_open_files_vec: Vec<String> = std::env::args()
         .skip(1)
         .filter(|arg| {
@@ -7410,6 +7603,7 @@ pub fn run() {
                 match webview_rpc::WebViewRpcServer::start(app_handle_wv, dr_wv).await {
                     Ok(srv) => {
                         b_wv.set_webview_rpc_config(srv.config());
+                        b_wv.set_webview_rpc_server(srv.clone());
                         *slot_wv.lock().await = Some(srv);
                     }
                     Err(e) => eprintln!("[NOX] WebView RPC server disabled: {e}"),
@@ -7545,6 +7739,7 @@ pub fn run() {
             bridge_only_cover_sources,
             meta_in_flight,
             update_cancel,
+            ext_batch_cancel,
             pending_open_files,
             data_root,
             _instance_guard: instance_guard,
@@ -7563,6 +7758,7 @@ pub fn run() {
             check_extension_updates,
             update_extension,
             update_all_extensions,
+            cancel_extension_batch,
             update_selected_extensions,
             list_tracker_accounts,
             save_tracker_account,

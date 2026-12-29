@@ -50,7 +50,9 @@ class Phase5UiContractsTest {
 
         val prefs = mockk<SourcePreferences>(relaxed = true)
         every { prefs.enabledLanguages } returns pref(setOf("pt-BR", "en"))
+        every { prefs.installedSourceLanguages(any()) } returns pref(setOf("pt-BR", "en"))
         every { prefs.disabledSources } returns pref(setOf("3003"))
+        every { prefs.disabledSourcesFor(any()) } returns pref(setOf("3003"))
         every { prefs.pinnedSources } returns pref(setOf("2002"))
         every { prefs.globalSearchFilterState } returns pref(false)
 

@@ -264,6 +264,7 @@ fun novelsTab(
                                             onUninstallExtension = viewModel::uninstallExtension,
                                             onUpdateExtension = viewModel::updateExtension,
                                             onUpdateAll = { viewModel.updateAllExtensions(batchInstallConcurrencyLimit(context)) },
+                                            batchInProgress = batchProgress != null,
                                             onSelectRepo = viewModel::selectRepo,
                                             onToggleGroupByRepo = viewModel::toggleGroupByRepo,
                                             onOpenWebView = { plugin ->

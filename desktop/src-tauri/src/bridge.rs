@@ -180,13 +180,22 @@ fn fail_all_pending(pending: &PendingRpcMap, alive: &AtomicBool, reason: &str) {
     }
 }
 
-fn spawn_stdout_reader<R>(
+type WvRpcHandler = Arc<
+    dyn Fn(Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>>
+        + Send
+        + Sync,
+>;
+
+fn spawn_stdout_reader<R, W>(
     stdout: R,
     pending: PendingRpcMap,
     alive: Arc<AtomicBool>,
+    stdin_writer: Option<Arc<Mutex<W>>>,
+    wv_handler: Option<WvRpcHandler>,
 ) -> tokio::task::JoinHandle<()>
 where
     R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWriteExt + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
@@ -195,6 +204,37 @@ where
                 Ok(Some(line)) => {
                     if line.trim().is_empty() {
                         continue;
+                    }
+                    // R10-03/04: Bidirectional WebView reverse-RPC over multiplexed stdio pipes
+                    // (eliminates Windows AppContainer loopback WFP block without extra sockets).
+                    if line.contains("\"wvReqId\"") {
+                        if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                            if let (Some(req_id), Some(wv_rpc)) = (
+                                val.get("wvReqId").and_then(|v| v.as_str()).map(str::to_string),
+                                val.get("wvRpc").cloned().filter(|v| v.is_object()),
+                            ) {
+                                let w_opt = stdin_writer.clone();
+                                let h_opt = wv_handler.clone();
+                                tokio::spawn(async move {
+                                    let resp = match h_opt {
+                                        Some(h) => h(wv_rpc).await,
+                                        None => json!({ "ok": false, "error": "webview_rpc_unavailable" }),
+                                    };
+                                    if let Some(w_arc) = w_opt {
+                                        if let Ok(serialized) = serde_json::to_string(&json!({
+                                            "wvRespId": req_id,
+                                            "wvResp": resp
+                                        })) {
+                                            let frame = format!("{serialized}\n");
+                                            let mut guard = w_arc.lock().await;
+                                            let _ = guard.write_all(frame.as_bytes()).await;
+                                            let _ = guard.flush().await;
+                                        }
+                                    }
+                                });
+                                continue;
+                            }
+                        }
                     }
                     // Ignore stray non-JSON output or late responses for timed-out IDs
                     // so a single noisy line cannot tear down healthy multiplexed waiters.
@@ -327,6 +367,7 @@ pub struct BridgeManager {
     max_warm_workers: usize,
     workers: Mutex<HashMap<String, Arc<WorkerHandle>>>,
     wv_rpc: std::sync::Mutex<Option<crate::webview_rpc::WebViewRpcConfig>>,
+    wv_rpc_srv: std::sync::Mutex<Option<Arc<crate::webview_rpc::WebViewRpcServer>>>,
 }
 
 fn sha256_file_hex(path: &Path) -> String {
@@ -367,6 +408,7 @@ impl BridgeManager {
             max_warm_workers,
             workers: Mutex::new(HashMap::new()),
             wv_rpc: std::sync::Mutex::new(None),
+            wv_rpc_srv: std::sync::Mutex::new(None),
         }
     }
 
@@ -376,8 +418,18 @@ impl BridgeManager {
         }
     }
 
+    pub fn set_webview_rpc_server(&self, srv: Arc<crate::webview_rpc::WebViewRpcServer>) {
+        if let Ok(mut g) = self.wv_rpc_srv.lock() {
+            *g = Some(srv);
+        }
+    }
+
     fn get_webview_rpc_config(&self) -> Option<crate::webview_rpc::WebViewRpcConfig> {
         self.wv_rpc.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn get_webview_rpc_server(&self) -> Option<Arc<crate::webview_rpc::WebViewRpcServer>> {
+        self.wv_rpc_srv.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn origin_hash(trust_origin: &str) -> String {
@@ -481,6 +533,8 @@ impl BridgeManager {
 
         let wv_cfg = self.get_webview_rpc_config();
         let wv_pair = wv_cfg.as_ref().map(|c| (c.url.as_str(), c.token.as_str()));
+        let wv_srv = self.get_webview_rpc_server();
+        let wv_stdio = wv_srv.is_some();
 
         #[cfg(not(target_os = "windows"))]
         let (child, stdin, stdout) = {
@@ -491,6 +545,7 @@ impl BridgeManager {
                 &ext_dir,
                 self.idle_sec,
                 wv_pair,
+                wv_stdio,
             )?;
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -540,6 +595,9 @@ impl BridgeManager {
             if let Some((url, token)) = wv_pair {
                 args.push(format!("-Dnox.wv.rpc.url={url}"));
                 args.push(format!("-Dnox.wv.rpc.token={token}"));
+            }
+            if wv_stdio {
+                args.push("-Dnox.wv.rpc.stdio=true".into());
             }
             args.extend([
                 "-jar".into(),
@@ -602,11 +660,25 @@ impl BridgeManager {
 
         let alive = Arc::new(AtomicBool::new(true));
         let pending: PendingRpcMap = Arc::new(StdMutex::new(HashMap::new()));
-        let reader_handle = spawn_stdout_reader(stdout, pending.clone(), alive.clone());
+        let stdin_arc = Arc::new(Mutex::new(stdin));
+        let wv_handler: Option<WvRpcHandler> = wv_srv.map(|srv| {
+            let h: WvRpcHandler = Arc::new(move |payload| {
+                let s = srv.clone();
+                Box::pin(async move { s.dispatch(payload).await })
+            });
+            h
+        });
+        let reader_handle = spawn_stdout_reader(
+            stdout,
+            pending.clone(),
+            alive.clone(),
+            Some(stdin_arc.clone()),
+            wv_handler,
+        );
 
         let handle = Arc::new(WorkerHandle {
             child: Mutex::new(child),
-            stdin: Arc::new(Mutex::new(stdin)),
+            stdin: stdin_arc,
             next_id: AtomicU64::new(1),
             alive,
             pending,
@@ -1009,7 +1081,13 @@ mod tests {
             map.insert(3, PendingRpc { method: "c".into(), tx: tx3 });
         }
 
-        let reader = spawn_stdout_reader(read_half, pending.clone(), alive.clone());
+        let reader = spawn_stdout_reader(
+            read_half,
+            pending.clone(),
+            alive.clone(),
+            None::<Arc<Mutex<tokio::io::DuplexStream>>>,
+            None,
+        );
 
         write_half
             .write_all(b"stray-noise-line\n{\"id\":2,\"ok\":true,\"result\":\"second\"}\n{\"id\":1,\"ok\":true,\"result\":\"first\"}\n")
@@ -1062,5 +1140,64 @@ mod tests {
         assert!(matches!(rx_page.try_recv().unwrap(), RpcOutcome::Cancelled(m) if m == "cancelled-all"));
         assert!(rx_ping.try_recv().is_err());
         assert_eq!(pending.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stdout_reader_routes_bidirectional_wv_rpc_over_stdio_without_blocking_normal_rpcs() {
+        let (out_read, mut out_write) = tokio::io::duplex(4096);
+        let (mut in_read, in_write) = tokio::io::duplex(4096);
+        let stdin_arc = Arc::new(Mutex::new(in_write));
+        let pending: PendingRpcMap = Arc::new(StdMutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+
+        let (tx1, rx1) = oneshot::channel();
+        pending.lock().unwrap().insert(
+            7,
+            PendingRpc {
+                method: "get_manga_details".into(),
+                tx: tx1,
+            },
+        );
+
+        let handler: WvRpcHandler = Arc::new(|payload| {
+            Box::pin(async move {
+                let op = payload.get("op").and_then(|v| v.as_str()).unwrap_or("");
+                json!({ "ok": true, "echoOp": op })
+            })
+        });
+        let reader = spawn_stdout_reader(
+            out_read,
+            pending.clone(),
+            alive.clone(),
+            Some(stdin_arc),
+            Some(handler),
+        );
+
+        out_write
+            .write_all(b"{\"wvReqId\":\"wv-1\",\"wvRpc\":{\"op\":\"load_url\",\"url\":\"https://example.org\"}}\n{\"id\":7,\"ok\":true,\"result\":{\"done\":true}}\n")
+            .await
+            .unwrap();
+        out_write.flush().await.unwrap();
+
+        // Normal RPC resolves immediately without being blocked or swallowed
+        match rx1.await.unwrap() {
+            RpcOutcome::Response(Ok(v)) => assert_eq!(v, json!({ "done": true })),
+            _ => panic!("expected normal RPC result"),
+        }
+
+        // Reverse-RPC response written back to stdin pipe
+        let mut lines = BufReader::new(&mut in_read).lines();
+        let reply_line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reply: Value = serde_json::from_str(&reply_line).unwrap();
+        assert_eq!(reply["wvRespId"], "wv-1");
+        assert_eq!(reply["wvResp"]["ok"], true);
+        assert_eq!(reply["wvResp"]["echoOp"], "load_url");
+
+        drop(out_write);
+        reader.await.unwrap();
     }
 }

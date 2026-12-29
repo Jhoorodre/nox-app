@@ -705,12 +705,14 @@
         hasQuery
           ? invoke('novel_search', {
               pluginUrl: row.repoUrl || '',
+              pkgName: row.pkgName || '',
               site: row.baseUrl || '',
               query: row.query.trim(),
               page: 1,
             })
           : invoke('novel_popular', {
               pluginUrl: row.repoUrl || '',
+              pkgName: row.pkgName || '',
               site: row.baseUrl || '',
               page: 1,
             }),

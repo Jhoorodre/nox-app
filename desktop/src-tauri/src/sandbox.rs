@@ -504,6 +504,7 @@ pub fn build_worker_command(
     _ext_jars_dir: &Path,
     idle_sec: u64,
     wv_rpc: Option<(&str, &str)>,
+    wv_stdio: bool,
 ) -> Result<Command, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -523,8 +524,11 @@ pub fn build_worker_command(
     }
     cmd.arg("-Dfile.encoding=UTF-8")
         .arg("-Xmx512m")
-        .arg(format!("-Duser.home={}", origin_data_dir.display()))
-        .arg("-jar")
+        .arg(format!("-Duser.home={}", origin_data_dir.display()));
+    if wv_stdio {
+        cmd.arg("-Dnox.wv.rpc.stdio=true");
+    }
+    cmd.arg("-jar")
         .arg(&res.bridge_jar)
         .arg("--serve")
         .arg("--data-dir")
@@ -609,6 +613,7 @@ pub fn build_worker_command(
     ext_jars_dir: &Path,
     idle_sec: u64,
     wv_rpc: Option<(&str, &str)>,
+    wv_stdio: bool,
 ) -> Result<Command, String> {
     let bwrap = sandbox
         .bwrap_path
@@ -659,12 +664,20 @@ pub fn build_worker_command(
         cmd.args(["--setenv", "NOX_WEBVIEW_RPC_URL", url]);
         cmd.args(["--setenv", "NOX_WEBVIEW_RPC_TOKEN", token]);
     }
+    if wv_stdio {
+        cmd.args(["--setenv", "NOX_WEBVIEW_RPC_STDIO", "true"]);
+    }
     cmd.args([
         "--",
         "/opt/nox-jre/bin/java",
         "-Dfile.encoding=UTF-8",
         "-Xmx256m",
         "-Xss8m",
+    ]);
+    if wv_stdio {
+        cmd.arg("-Dnox.wv.rpc.stdio=true");
+    }
+    cmd.args([
         "-jar",
         "/opt/nox-bridge/nox-ext-bridge.jar",
         "--serve",
@@ -696,6 +709,7 @@ pub fn build_worker_command(
     _ext_jars_dir: &Path,
     _idle_sec: u64,
     _wv_rpc: Option<(&str, &str)>,
+    _wv_stdio: bool,
 ) -> Result<Command, String> {
     Err(format!("Sandbox indisponível: {}", sandbox.detail))
 }

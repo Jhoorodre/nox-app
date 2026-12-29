@@ -223,7 +223,13 @@ pub async fn open_isolated_webview_async(
         }
     }
 
-    let safe_dir = sanitize_profile_key(source_id);
+    // Unify WebView profile key with WebViewRpcServer (host-derived) so interactive CF/login
+    // sessions immediately share cookies with headless WebView RPC requests.
+    let safe_dir = parsed
+        .host_str()
+        .filter(|h| !h.trim().is_empty())
+        .map(sanitize_profile_key)
+        .unwrap_or_else(|| sanitize_profile_key(source_id));
     let data_dir = data_root.join("webview-profiles").join(&safe_dir);
     let _ = std::fs::create_dir_all(&data_dir);
 

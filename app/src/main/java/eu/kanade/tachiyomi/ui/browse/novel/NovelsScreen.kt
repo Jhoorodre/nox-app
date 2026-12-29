@@ -90,6 +90,7 @@ fun NovelsScreen(
     onUninstallExtension: (String) -> Unit,
     onUpdateExtension: (NovelExtension.Installed) -> Unit,
     onUpdateAll: () -> Unit = {},
+    batchInProgress: Boolean = false,
     onOpenWebView: (NovelPlugin) -> Unit,
     onSelectRepo: (String?) -> Unit = {},
     onToggleGroupByRepo: () -> Unit = {},
@@ -156,7 +157,7 @@ fun NovelsScreen(
                         style = MaterialTheme.typography.header,
                         modifier = Modifier.weight(1f),
                     )
-                    Button(onClick = onUpdateAll) {
+                    Button(onClick = onUpdateAll, enabled = !batchInProgress) {
                         Text(text = "Atualizar todas (${state.updates.size})")
                     }
                 }

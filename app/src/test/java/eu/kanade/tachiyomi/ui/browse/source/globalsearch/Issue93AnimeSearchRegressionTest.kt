@@ -221,7 +221,9 @@ class Issue93AnimeSearchRegressionTest {
 
         val sourcePreferences = mockk<SourcePreferences> {
             every { enabledLanguages } returns enabledLangsPref
+            every { installedSourceLanguages(any()) } returns enabledLangsPref
             every { disabledSources } returns emptySetPref
+            every { disabledSourcesFor(any()) } returns emptySetPref
             every { pinnedSources } returns emptySetPref
             every { globalSearchFilterState } returns filterStatePref
         }

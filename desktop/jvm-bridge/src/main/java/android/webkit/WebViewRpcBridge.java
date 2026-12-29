@@ -23,6 +23,44 @@ public final class WebViewRpcBridge {
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean> ACTIVE_POLLERS =
         new java.util.concurrent.ConcurrentHashMap<>();
 
+    // R10-03/04: Multiplexed stdio reverse-RPC transport (bypasses Windows AppContainer loopback WFP block).
+    private static volatile java.util.function.Consumer<String> STDIO_SENDER = null;
+    private static final java.util.concurrent.atomic.AtomicLong STDIO_SEQ = new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<org.json.JSONObject>> PENDING_STDIO =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void registerStdioSender(java.util.function.Consumer<String> sender) {
+        STDIO_SENDER = sender;
+    }
+
+    public static void deliverStdioResponse(String reqId, String respJson) {
+        if (reqId == null) return;
+        java.util.concurrent.CompletableFuture<org.json.JSONObject> cf = PENDING_STDIO.remove(reqId);
+        if (cf == null) return;
+        try {
+            String safe = (respJson == null || respJson.trim().isEmpty()) ? "{}" : respJson;
+            cf.complete(new org.json.JSONObject(safe));
+        } catch (Throwable t) {
+            cf.completeExceptionally(t);
+        }
+    }
+
+    public static void failAllStdio(String reason) {
+        java.util.Iterator<java.util.Map.Entry<String, java.util.concurrent.CompletableFuture<org.json.JSONObject>>> it =
+            PENDING_STDIO.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<String, java.util.concurrent.CompletableFuture<org.json.JSONObject>> e = it.next();
+            it.remove();
+            e.getValue().completeExceptionally(new java.io.IOException(reason != null ? reason : "WebView stdio closed"));
+        }
+    }
+
+    private static boolean isStdioActive() {
+        if (STDIO_SENDER == null) return false;
+        String flag = firstNonEmpty(System.getProperty("nox.wv.rpc.stdio"), System.getenv("NOX_WEBVIEW_RPC_STDIO"));
+        return "true".equalsIgnoreCase(flag);
+    }
+
     private static String firstNonEmpty(String a, String b) {
         if (a != null && !a.trim().isEmpty()) return a.trim();
         if (b != null && !b.trim().isEmpty()) return b.trim();
@@ -32,6 +70,7 @@ public final class WebViewRpcBridge {
     private WebViewRpcBridge() {}
 
     public static boolean isAvailable() {
+        if (isStdioActive()) return true;
         String u = rpcUrl();
         return u != null && !u.trim().isEmpty();
     }
@@ -131,6 +170,26 @@ public final class WebViewRpcBridge {
     }
 
     private static org.json.JSONObject post(org.json.JSONObject payload) {
+        if (isStdioActive()) {
+            java.util.function.Consumer<String> sender = STDIO_SENDER;
+            if (sender != null) {
+                String reqId = "wv-" + STDIO_SEQ.incrementAndGet();
+                java.util.concurrent.CompletableFuture<org.json.JSONObject> cf = new java.util.concurrent.CompletableFuture<>();
+                PENDING_STDIO.put(reqId, cf);
+                try {
+                    org.json.JSONObject env = new org.json.JSONObject();
+                    env.put("wvReqId", reqId);
+                    env.put("wvRpc", payload);
+                    sender.accept(env.toString());
+                    return cf.get(35, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Throwable t) {
+                    System.err.println("[WV-RPC-STDIO] error: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+                    return null;
+                } finally {
+                    PENDING_STDIO.remove(reqId);
+                }
+            }
+        }
         String url = rpcUrl();
         if (url == null || url.isEmpty()) return null;
         String token = rpcToken();
@@ -235,9 +294,11 @@ public final class WebViewRpcBridge {
             req.put("initScripts", new org.json.JSONArray(initScripts));
         }
         org.json.JSONObject resp = post(req);
-        if (resp == null) {
+        if (resp == null || (resp.has("error") && !resp.optBoolean("ok", true))) {
+            String errMsg = resp == null ? "WebView RPC timeout or unavailable" : resp.optString("error", "WebView RPC error");
             if (client != null) {
-                try { client.onReceivedError(view, -1, "WebView RPC timeout or unavailable", url); } catch (Throwable ignored) {}
+                try { client.onReceivedError(view, -1, errMsg, url); } catch (Throwable ignored) {}
+                try { client.onPageFinished(view, url); } catch (Throwable ignored) {}
             }
             return;
         }
@@ -312,7 +373,16 @@ public final class WebViewRpcBridge {
             if (ifaces.length() > 0) req.put("jsInterfaces", ifaces);
         }
         org.json.JSONObject resp = post(req);
-        if (resp != null && view != null) {
+        String safeBase = baseUrl != null ? baseUrl : "about:blank";
+        if (resp == null || (resp.has("error") && !resp.optBoolean("ok", true))) {
+            String errMsg = resp == null ? "WebView RPC timeout or unavailable" : resp.optString("error", "WebView RPC error");
+            if (client != null) {
+                try { client.onReceivedError(view, -1, errMsg, safeBase); } catch (Throwable ignored) {}
+                try { client.onPageFinished(view, safeBase); } catch (Throwable ignored) {}
+            }
+            return;
+        }
+        if (view != null) {
             dispatchJsCalls(view, resp.optJSONArray("jsCalls"));
             replayInterceptedRequests(view, client, resp.optJSONArray("requests"));
             org.json.JSONArray consoleArr = resp.optJSONArray("console");

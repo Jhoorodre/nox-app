@@ -275,13 +275,15 @@ class SearchViewModelTest {
 
         val sourcePreferences = mockk<SourcePreferences> {
             every { enabledLanguages } returns enabledLangsPref
+            every { installedSourceLanguages(any()) } returns enabledLangsPref
             every { disabledSources } returns emptySetPref
+            every { disabledSourcesFor(any()) } returns emptySetPref
             every { pinnedSources } returns emptySetPref
             every { globalSearchFilterState } returns filterStatePref
         }
-        val sourceManager = mockk<SourceManager> {
-            every { getAll() } returns sources
-        }
+        val sourceManager = mockk<SourceManager>()
+        every { sourceManager.getAll() } returns sources
+        every { sourceManager.sources } returns flowOf(sources)
         val extensionManager = mockk<ExtensionManager> {
             every { installedExtensionsFlow } returns MutableStateFlow(emptyList())
         }

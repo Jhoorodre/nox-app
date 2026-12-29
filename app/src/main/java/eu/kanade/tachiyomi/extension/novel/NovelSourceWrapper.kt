@@ -334,7 +334,14 @@ class NovelSourceWrapper(
         // module-level state that a reused runtime would leak between calls. Bound
         // the number of live runtimes so a burst of source calls cannot spawn an
         // unbounded number of OS threads/native contexts at once.
-        val acquired = runtimeSemaphore.tryAcquire(RUNTIME_ACQUIRE_TIMEOUT_SEC, TimeUnit.SECONDS)
+        val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(RUNTIME_ACQUIRE_TIMEOUT_SEC)
+        var acquired = false
+        while (!acquired && System.nanoTime() < deadlineNs) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Novel JS runtime acquisition interrupted")
+            }
+            acquired = runtimeSemaphore.tryAcquire(250, TimeUnit.MILLISECONDS)
+        }
         if (!acquired) {
             throw IllegalStateException("Timed out waiting for a free novel JS runtime slot")
         }

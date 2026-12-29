@@ -1240,7 +1240,7 @@ impl WebViewRpcServer {
         }
     }
 
-    async fn dispatch(&self, req: Value) -> Value {
+    pub(crate) async fn dispatch(&self, req: Value) -> Value {
         let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
         let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("default");
         let label = window_label_for(id);
@@ -1514,7 +1514,17 @@ impl WebViewRpcServer {
                     Some(ref b) => !is_origin_stub_html(data, Some(b)),
                     None => true,
                 };
-                let target_url = if use_doc_store {
+                // R10-AD2-09 (Toon Livre Turnstile code 110200): On Linux WebKitGTK, load HTML directly
+                // via `load_html(data, Some(base_url))` so `window.location.origin`/hostname equals the
+                // real extension domain instead of `http://127.0.0.1:<port>/wv-doc/...`.
+                #[cfg(target_os = "linux")]
+                let use_native_base_html = use_doc_store && base_url_opt.is_some();
+                #[cfg(not(target_os = "linux"))]
+                let use_native_base_html = false;
+
+                let target_url = if use_native_base_html {
+                    Url::parse("about:blank").unwrap()
+                } else if use_doc_store {
                     let doc_id = random_hex(16);
                     let ct = format!("{mime}; charset={enc}");
                     if let Ok(mut pm) = self.pending.lock() {
@@ -1534,7 +1544,7 @@ impl WebViewRpcServer {
                 };
                 let profile_key = profile_key_for_request(&req, base_url_opt.as_ref());
                 let (ltx, lrx) = oneshot::channel::<String>();
-                match self
+                let ensure_res = self
                     .ensure_and_navigate(
                         id,
                         &profile_key,
@@ -1545,12 +1555,51 @@ impl WebViewRpcServer {
                         Vec::new(),
                         None,
                         Vec::new(),
-                        Some((true, ltx)),
+                        if use_native_base_html { None } else { Some((true, ltx)) },
                     )
-                    .await
-                {
-                    Ok(_) => {
+                    .await;
+                let native_load_res = if use_native_base_html && ensure_res.is_ok() {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let (nltx, nlrx) = oneshot::channel::<String>();
+                        if let Ok(mut pm) = self.pending.lock() {
+                            pm.load_waiters.insert(label.clone(), (true, nltx));
+                        }
+                        let lbl_html = label.clone();
+                        let html_owned = data.to_string();
+                        let base_owned = base_url_opt.as_ref().unwrap().to_string();
+                        let applied = run_on_main(&self.app, move |app| {
+                            let Some(win) = app.get_webview_window(&lbl_html) else {
+                                return Err("WebView não encontrada".into());
+                            };
+                            win.with_webview(move |webview| {
+                                use webkit2gtk::WebViewExt;
+                                let wv = webview.inner();
+                                wv.load_html(&html_owned, Some(&base_owned));
+                            })
+                            .map_err(|e| format!("Falha ao aplicar load_html com origem real: {e}"))
+                        })
+                        .await;
+                        if applied.is_ok() {
+                            let _ = tokio::time::timeout(Duration::from_secs(8), nlrx).await;
+                        } else if let Ok(mut pm) = self.pending.lock() {
+                            pm.load_waiters.remove(&label);
+                        }
+                        applied.map(|_| 0usize)
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
                         let _ = tokio::time::timeout(Duration::from_secs(8), lrx).await;
+                        ensure_res
+                    }
+                } else {
+                    if ensure_res.is_ok() && !use_native_base_html {
+                        let _ = tokio::time::timeout(Duration::from_secs(8), lrx).await;
+                    }
+                    ensure_res
+                };
+                match native_load_res {
+                    Ok(_) => {
                         if has_module {
                             tokio::time::sleep(Duration::from_millis(250)).await;
                         }

@@ -425,6 +425,8 @@ abstract class SearchViewModel(
                         withContext(ioDispatcher) {
                             if (source is eu.kanade.tachiyomi.animesource.AnimeCatalogueSource) {
                                 source.getSearchAnime(1, query, source.getFilterList())
+                            } else if (source is eu.kanade.tachiyomi.extension.novel.NovelSourceWrapper) {
+                                source.getSearchManga(1, query, eu.kanade.tachiyomi.source.model.FilterList())
                             } else {
                                 source.getSearchManga(1, query, source.getFilterList())
                             }
