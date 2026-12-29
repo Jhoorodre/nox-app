@@ -49,11 +49,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.cash.sqldelight.async.coroutines.awaitAsOne
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.feed.FeedPreferences
 import eu.kanade.domain.feed.SavedSearchPreferences
 import eu.kanade.domain.gamification.NoxGamificationManager
+import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.domain.ui.model.AppBackgroundStyle
 import eu.kanade.presentation.components.AppBar
@@ -93,6 +95,9 @@ import eu.kanade.tachiyomi.data.sync.parseNoxPairingInput
 import eu.kanade.tachiyomi.data.sync.prefMatchesSelection
 import eu.kanade.tachiyomi.data.sync.reconcileSyncPeerLists
 import eu.kanade.tachiyomi.data.sync.resolveLivePeerAddress
+import eu.kanade.tachiyomi.source.model.UpdateStrategy
+import tachiyomi.data.Database
+import tachiyomi.domain.manga.model.MangaUpdate
 import eu.kanade.tachiyomi.data.sync.sanitizeRepoUrl
 import eu.kanade.tachiyomi.data.sync.sanitizeSharedPrefs
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -206,6 +211,8 @@ class NoxSyncScreen : Screen() {
         val getFavorites = remember { Injekt.get<GetFavorites>() }
         val getManga = remember { Injekt.get<GetManga>() }
         val getMangaByUrlAndSourceId = remember { Injekt.get<GetMangaByUrlAndSourceId>() }
+        val database = remember { Injekt.get<Database>() }
+        val updateManga = remember { Injekt.get<UpdateManga>() }
         val mediaTypeResolver = remember { Injekt.get<MediaTypeResolver>() }
         val getCategories = remember { Injekt.get<GetCategories>() }
         val createCategoryWithName = remember { Injekt.get<CreateCategoryWithName>() }
@@ -767,6 +774,70 @@ class NoxSyncScreen : Screen() {
                                         }
                                         if (createCategoryWithName.await(cat.name.trim(), ctFlag) is CreateCategoryWithName.Result.Success) {
                                             existingCatKeys.add(key)
+                                            applied += 1L
+                                        }
+                                    }
+
+                                    // 1b. Works (upsert incoming favorite works from peer).
+                                    for (inc in incoming.works) {
+                                        if (inc.title.isBlank() || inc.key.normalizedUrl.isBlank()) continue
+                                        val existing = getMangaByUrlAndSourceId.await(
+                                            inc.key.normalizedUrl,
+                                            inc.key.sourceId,
+                                        )
+                                        val safeCover = inc.coverUrl?.takeIf {
+                                            it.startsWith("http://") || it.startsWith("https://")
+                                        }
+                                        if (existing == null) {
+                                            if (!inc.revision.deleted && inc.favorite) {
+                                                val inserted = runCatching {
+                                                    database.mangasQueries.insertReturningId(
+                                                        source = inc.key.sourceId,
+                                                        url = inc.key.normalizedUrl,
+                                                        artist = inc.artist,
+                                                        author = inc.author,
+                                                        description = inc.description,
+                                                        genre = inc.genres.ifEmpty { null },
+                                                        title = inc.title,
+                                                        status = inc.status.toLong(),
+                                                        thumbnailUrl = safeCover,
+                                                        favorite = true,
+                                                        lastUpdate = inc.revision.updatedAtMs.coerceAtLeast(0L),
+                                                        nextUpdate = 0L,
+                                                        calculateInterval = 0L,
+                                                        initialized = false,
+                                                        viewerFlags = 0L,
+                                                        chapterFlags = 0L,
+                                                        coverLastModified = 0L,
+                                                        dateAdded = inc.revision.updatedAtMs.coerceAtLeast(System.currentTimeMillis()),
+                                                        updateStrategy = UpdateStrategy.ALWAYS_UPDATE,
+                                                        version = 1L,
+                                                        notes = "",
+                                                        memo = kotlinx.serialization.json.JsonObject(emptyMap()),
+                                                    ).awaitAsOne()
+                                                }.isSuccess
+                                                if (inserted) {
+                                                    applied += 1L
+                                                }
+                                            }
+                                        } else if (!inc.revision.deleted && !existing.favorite && inc.favorite) {
+                                            updateManga.await(
+                                                MangaUpdate(
+                                                    id = existing.id,
+                                                    favorite = true,
+                                                    title = existing.title.ifBlank { inc.title },
+                                                    author = existing.author?.takeIf { it.isNotBlank() } ?: inc.author,
+                                                    thumbnailUrl = existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: safeCover,
+                                                ),
+                                            )
+                                            applied += 1L
+                                        } else if (inc.revision.deleted && existing.favorite && inc.revision.updatedAtMs > existing.lastModifiedAt) {
+                                            updateManga.await(
+                                                MangaUpdate(
+                                                    id = existing.id,
+                                                    favorite = false,
+                                                ),
+                                            )
                                             applied += 1L
                                         }
                                     }
@@ -1412,7 +1483,7 @@ class NoxSyncScreen : Screen() {
 
         if (showFirstSyncModal && pendingPeer != null) {
             val peer = pendingPeer!!
-            var selectedMode by remember { mutableStateOf("remote") }
+            var selectedMode by remember { mutableStateOf("local") }
             var showSummary by remember { mutableStateOf(false) }
             val catLabels = remember {
                 listOf(
@@ -1436,8 +1507,8 @@ class NoxSyncScreen : Screen() {
             }
             val activeCount = checkedCats.count { it }
             val modeOptions = listOf(
-                Triple("remote", "Priorizar o celular — Recomendado", "Mantém os dados do celular como referência principal."),
-                Triple("local", "Priorizar este dispositivo", "Mantém os dados deste aparelho como referência principal."),
+                Triple("local", "Priorizar o celular — Recomendado", "Mantém os dados deste aparelho como referência principal."),
+                Triple("remote", "Priorizar o computador", "Mantém os dados do outro dispositivo conectado como referência principal."),
                 Triple("merge", "Mesclar tudo", "Combina obras e progresso mais recente dos dois lados."),
             )
             AlertDialog(
@@ -1524,7 +1595,7 @@ class NoxSyncScreen : Screen() {
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        "Resumo: Origem=${if (selectedMode == "remote") "Celular" else if (selectedMode == "local") state.displayName else "Mesclar"} • " +
+                                        "Resumo: Origem=${if (selectedMode == "local") "Celular" else if (selectedMode == "remote") peer.displayName else "Mesclar"} • " +
                                             "$activeCount/16 categorias • Backup automático pré-sync ativo • Zero tokens transferidos.",
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.padding(10.dp),
