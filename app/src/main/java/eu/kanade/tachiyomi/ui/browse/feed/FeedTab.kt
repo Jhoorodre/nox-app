@@ -59,49 +59,49 @@ import eu.kanade.domain.feed.FeedSection
 import eu.kanade.domain.feed.FeedSectionKind
 import eu.kanade.domain.feed.SavedSearch
 import eu.kanade.domain.feed.SourceFilterSerializer
-import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.ui.browse.source.browse.SourceFilterDialog
 import eu.kanade.presentation.browse.FeedScreen
 import eu.kanade.presentation.browse.components.SourceIcon
 import eu.kanade.presentation.components.TabContent
+import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
+import eu.kanade.tachiyomi.ui.browse.source.browse.SourceFilterDialog
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import tachiyomi.domain.source.interactor.GetRemoteManga
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_add
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_close
+import tachiyomi.i18n.action_delete
 import tachiyomi.i18n.action_move_down
 import tachiyomi.i18n.action_move_up
 import tachiyomi.i18n.feed
 import tachiyomi.i18n.feed_add_advanced
 import tachiyomi.i18n.feed_add_section
+import tachiyomi.i18n.feed_configure_filters
+import tachiyomi.i18n.feed_custom_filter_active
 import tachiyomi.i18n.feed_customize_hint
 import tachiyomi.i18n.feed_empty_sources
+import tachiyomi.i18n.feed_kind_latest
+import tachiyomi.i18n.feed_kind_popular
+import tachiyomi.i18n.feed_kind_saved
+import tachiyomi.i18n.feed_kind_search
 import tachiyomi.i18n.feed_manage_title
 import tachiyomi.i18n.feed_media_hint
+import tachiyomi.i18n.feed_no_saved_searches_hint
+import tachiyomi.i18n.feed_save_filter_toggle
+import tachiyomi.i18n.feed_saved_custom_fallback
 import tachiyomi.i18n.feed_saved_search_hint
+import tachiyomi.i18n.feed_section_saved_prefix
 import tachiyomi.i18n.feed_sources_hint
 import tachiyomi.i18n.feed_sources_title
 import tachiyomi.i18n.feed_use_sources
 import tachiyomi.i18n.latest
 import tachiyomi.i18n.popular
+import tachiyomi.i18n.saved_search_name
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.icons.FlagEmoji
 import tachiyomi.presentation.core.util.collectAsState
-import tachiyomi.i18n.action_delete
-import tachiyomi.i18n.feed_configure_filters
-import tachiyomi.i18n.feed_custom_filter_active
-import tachiyomi.i18n.feed_kind_latest
-import tachiyomi.i18n.feed_kind_popular
-import tachiyomi.i18n.feed_kind_saved
-import tachiyomi.i18n.feed_kind_search
-import tachiyomi.i18n.feed_no_saved_searches_hint
-import tachiyomi.i18n.feed_save_filter_toggle
-import tachiyomi.i18n.feed_saved_custom_fallback
-import tachiyomi.i18n.feed_section_saved_prefix
-import tachiyomi.i18n.saved_search_name
 
 @Composable
 fun feedTab(
@@ -343,7 +343,9 @@ private fun FeedConfigSheet(
                     ListItem(
                         headlineContent = {
                             Text(
-                                text = "${FlagEmoji.getEmojiLangFlag(source?.source?.lang.orEmpty())} ${section.sourceName}",
+                                text = "${FlagEmoji.getEmojiLangFlag(
+                                    source?.source?.lang.orEmpty(),
+                                )} ${section.sourceName}",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -572,7 +574,10 @@ private fun AddFeedSectionDialog(
                                 )
                                 if (customFilterSummary.isNotBlank()) {
                                     Text(
-                                        text = stringResource(MR.strings.feed_custom_filter_active, customFilterSummary),
+                                        text = stringResource(
+                                            MR.strings.feed_custom_filter_active,
+                                            customFilterSummary,
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
@@ -649,8 +654,9 @@ private fun AddFeedSectionDialog(
                 (kind == FeedSectionKind.SEARCH && customFilterSummary.isNotBlank())
             val canConfirm = selected != null && when (kind) {
                 FeedSectionKind.SEARCH -> query.isNotBlank() || customFilterSummary.isNotBlank()
-                FeedSectionKind.SAVED_SEARCH -> selectedSaved != null ||
-                    (configureCustomFilter && (customFilterSummary.isNotBlank() || query.isNotBlank()))
+                FeedSectionKind.SAVED_SEARCH ->
+                    selectedSaved != null ||
+                        (configureCustomFilter && (customFilterSummary.isNotBlank() || query.isNotBlank()))
                 else -> true
             }
             Button(
@@ -690,7 +696,8 @@ private fun FeedSection.label(): String = when (kind) {
     FeedSectionKind.SEARCH -> "${stringResource(MR.strings.feed_kind_search)}: $query"
     FeedSectionKind.SAVED_SEARCH -> stringResource(
         MR.strings.feed_section_saved_prefix,
-        savedSearchName?.takeIf { it.isNotBlank() } ?: query.ifBlank { stringResource(MR.strings.feed_saved_custom_fallback) },
+        savedSearchName?.takeIf { it.isNotBlank() }
+            ?: query.ifBlank { stringResource(MR.strings.feed_saved_custom_fallback) },
     )
 }
 
