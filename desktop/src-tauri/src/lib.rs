@@ -8047,29 +8047,41 @@ pub fn run() {
             // Clamp initial window size/position safely within primary monitor work area (fixes Win11 1280x800 taskbar clip!)
             // R10-18: Center & clamp AFTER show() so Arch/Openbox/Wayland WMs honor the final geometry instead of Y=342px offset.
             if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
+                let mut expected_px: Option<(u32, u32)> = None;
                 if let Ok(Some(mon)) = win.current_monitor() {
                     let sf = mon.scale_factor();
                     let lw = (mon.size().width as f64 / sf).round();
                     let lh = (mon.size().height as f64 / sf).round();
                     let target_w = 1200.0_f64.min((lw - 24.0).max(860.0));
                     let target_h = 660.0_f64.min((lh - 72.0).max(520.0));
+                    expected_px = Some((
+                        (target_w * sf).round().max(1.0) as u32,
+                        (target_h * sf).round().max(1.0) as u32,
+                    ));
                     let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
                 }
-                let _ = win.show();
-                let _ = win.center();
-                if let Ok(Some(mon)) = win.current_monitor() {
-                    let work = mon.work_area();
-                    if let Ok(sz) = win.outer_size() {
-                        let max_x = work.position.x + (work.size.width as i32 - sz.width as i32).max(0);
-                        let max_y = work.position.y + (work.size.height as i32 - sz.height as i32).max(0);
-                        let cx = work.position.x + ((work.size.width as i32 - sz.width as i32) / 2).max(0);
-                        let cy = work.position.y + ((work.size.height as i32 - sz.height as i32) / 2).max(0);
-                        let _ = win.set_position(tauri::PhysicalPosition::new(
+                // R10-18: Compute centered physical coordinates from the known target size (not stale
+                // pre-map GTK/X11 outer_size() ~40x30 which pinned top-left to (620, 345) under Openbox).
+                let position_centered = |w: &tauri::WebviewWindow| {
+                    if let Ok(Some(mon)) = w.current_monitor() {
+                        let work = mon.work_area();
+                        let (exp_w, exp_h) = expected_px.unwrap_or((1200, 660));
+                        let sz = w.outer_size().ok();
+                        let w_px = sz.map(|s| s.width).unwrap_or(0).max(exp_w);
+                        let h_px = sz.map(|s| s.height).unwrap_or(0).max(exp_h);
+                        let max_x = work.position.x + (work.size.width as i32 - w_px as i32).max(0);
+                        let max_y = work.position.y + (work.size.height as i32 - h_px as i32).max(0);
+                        let cx = work.position.x + ((work.size.width as i32 - w_px as i32) / 2).max(0);
+                        let cy = work.position.y + ((work.size.height as i32 - h_px as i32) / 2).max(0);
+                        let _ = w.set_position(tauri::PhysicalPosition::new(
                             cx.clamp(work.position.x, max_x),
                             cy.clamp(work.position.y, max_y),
                         ));
                     }
-                }
+                };
+                position_centered(&win);
+                let _ = win.show();
+                position_centered(&win);
                 let _ = win.set_focus();
             }
             startup_guard::log_step(&data_root_for_setup, "window_ready", "ok");
