@@ -211,7 +211,9 @@ pub fn spawn_jvm_in_appcontainer(
 ) -> Result<AppContainerProcess, String> {
     let (pkg_sid, sid_str) = ensure_appcontainer_profile(profile_name, display_name)?;
     for d in ro_dirs {
-        grant_dir_acl(d, &sid_str, false)?;
+        if let Err(e) = grant_dir_acl(d, &sid_str, false) {
+            eprintln!("[NOX] aviso icacls RO em {}: {e}", d.display());
+        }
     }
     for d in rw_dirs {
         grant_dir_acl(d, &sid_str, true)?;

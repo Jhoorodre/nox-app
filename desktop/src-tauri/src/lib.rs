@@ -468,11 +468,8 @@ async fn perform_safe_extension_update(
             state.bridge.sandbox.detail
         ));
     }
-    let res = state
-        .bridge
-        .resources
-        .as_ref()
-        .ok_or("Recursos JRE/bridge não encontrados.")?;
+    let res = state.bridge.ensure_resources()?;
+    let res = &res;
 
     let trust_origin = trust_origin_for(&repo_url, &entry.pkg_name);
     let repo_signing_key = state
@@ -1141,11 +1138,8 @@ async fn install_extension(
             state.bridge.sandbox.detail
         ));
     }
-    let res = state
-        .bridge
-        .resources
-        .as_ref()
-        .ok_or("Recursos JRE/bridge não encontrados.")?;
+    let res = state.bridge.ensure_resources()?;
+    let res = &res;
 
     let trust_origin = trust_origin_for(&repo_url, &entry.pkg_name);
     let repo_signing_key = state
@@ -1553,11 +1547,8 @@ async fn import_local_extension(
             state.bridge.sandbox.detail
         ));
     }
-    let res = state
-        .bridge
-        .resources
-        .as_ref()
-        .ok_or("Recursos JRE/bridge não encontrados.")?;
+    let res = state.bridge.ensure_resources()?;
+    let res = &res;
     let stem = src
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1695,16 +1686,17 @@ fn remove_extension(state: State<'_, AppState>, pkg_name: String) -> Result<(), 
 }
 
 async fn maybe_auto_reconvert_extension(state: &AppState, mut ext: InstalledExtension) -> InstalledExtension {
-    let cur_sha = &state.bridge.bridge_sha256;
+    let cur_sha = state.bridge.current_bridge_sha256();
     if cur_sha.is_empty() {
         return ext;
     }
-    if ext.bridge_sha256 == *cur_sha && ext.converter_version >= 2 {
+    if ext.bridge_sha256 == cur_sha && ext.converter_version >= 2 {
         return ext;
     }
-    let Some(res) = state.bridge.resources.as_ref() else {
+    let Some(res) = state.bridge.current_resources() else {
         return ext;
     };
+    let res = &res;
     let jar_path = PathBuf::from(&ext.jar_path);
     let Some(ext_dir) = jar_path.parent() else {
         return ext;
@@ -2591,7 +2583,7 @@ async fn resolve_cover_url(
 #[tauri::command]
 async fn get_bridge_status(state: State<'_, AppState>) -> Result<BridgeStatusDto, String> {
     let workers = state.bridge.active_workers().await;
-    let (jre_path, bridge_jar_path) = match &state.bridge.resources {
+    let (jre_path, bridge_jar_path) = match state.bridge.current_resources() {
         Some(r) => (
             r.jre_java.to_string_lossy().to_string(),
             r.bridge_jar.to_string_lossy().to_string(),
@@ -4033,7 +4025,7 @@ async fn load_cs3_into_bridge(
     cs3_path: &std::path::Path,
     info: &nox_core_external::ValidatedCs3,
 ) -> Result<Value, String> {
-    let res = resolve_resources()?;
+    let res = state.bridge.ensure_resources()?;
     let sandbox = crate::sandbox::check_sandbox();
     if !sandbox.available {
         return Err(sandbox.detail);
@@ -4333,7 +4325,7 @@ async fn cs3_load_plugin(
     if info.has_native_libs {
         return Err("Plugin .cs3 contém bibliotecas nativas .so e foi bloqueado pela política de sandbox.".into());
     }
-    let res = resolve_resources()?;
+    let res = state.bridge.ensure_resources()?;
     let sandbox = crate::sandbox::check_sandbox();
     if !sandbox.available {
         return Err(sandbox.detail);
@@ -7619,6 +7611,9 @@ pub fn run() {
 
         let app = match tauri::Builder::default()
         .setup(move |app| {
+            if let Ok(rdir) = tauri::Manager::path(app).resource_dir() {
+                bridge_for_setup.set_resource_hint(rdir);
+            }
             sync_for_setup.start_background();
             let app_handle_wv = app.handle().clone();
             let dl_handle = app.handle().clone();

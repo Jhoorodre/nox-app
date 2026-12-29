@@ -83,7 +83,7 @@ private val INLINE_RPC_METHODS = setOf("ping", "keiyoushi_status", "cancel_reque
 internal const val DEFAULT_HOSTER_CONCURRENCY = 4
 internal const val DEFAULT_HOSTER_TIMEOUT_MS = 12_000L
 internal const val DEFAULT_VIDEO_RESOLVE_TIMEOUT_MS = 6_000L
-private const val ANIME_VIDEOS_CACHE_TTL_MS = 60_000L
+private const val ANIME_VIDEOS_CACHE_TTL_MS = 300_000L
 private const val VIDEO_PREFERRED_GRACE_MS = 250L
 
 private data class AnimeVideosCacheEntry(

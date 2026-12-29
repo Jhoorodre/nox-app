@@ -17,27 +17,140 @@ pub struct SandboxStatus {
     pub bwrap_path: Option<PathBuf>,
 }
 
-pub fn resolve_resources() -> Result<ResourcePaths, String> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(appdir) = std::env::var("APPDIR") {
-        candidates.push(PathBuf::from(appdir).join("usr/share/project-nox-desktop/resources"));
+#[cfg(target_os = "windows")]
+fn read_windows_install_dir_reg(is_hklm: bool) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+    let hkey = if is_hklm {
+        HKEY_LOCAL_MACHINE
+    } else {
+        HKEY_CURRENT_USER
+    };
+    let subkey: Vec<u16> = "Software\\ProjectNox\0".encode_utf16().collect();
+    let valname: Vec<u16> = "InstallDir\0".encode_utf16().collect();
+    let mut buf = vec![0u16; 1024];
+    let mut size_bytes: u32 = (buf.len() * std::mem::size_of::<u16>()) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            hkey,
+            subkey.as_ptr(),
+            valname.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut size_bytes,
+        )
+    };
+    if status != 0 {
+        return None;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("resources"));
-            candidates.push(dir.join("../share/project-nox-desktop/resources"));
-            candidates.push(dir.join("../../resources"));
+    let chars = (size_bytes as usize / 2).min(buf.len());
+    let len = buf[..chars].iter().position(|&c| c == 0).unwrap_or(chars);
+    let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
+}
+
+fn push_unique_candidate(candidates: &mut Vec<PathBuf>, p: PathBuf) {
+    if p.as_os_str().is_empty() {
+        return;
+    }
+    if !candidates.iter().any(|existing| existing == &p) {
+        candidates.push(p);
+    }
+}
+
+pub fn resolve_resources_with_hint(resource_dir_hint: Option<&Path>) -> Result<ResourcePaths, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    // 1. Explicit override env var
+    if let Ok(env_dir) = std::env::var("NOX_RESOURCES_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            push_unique_candidate(&mut candidates, p.clone());
+            push_unique_candidate(&mut candidates, p.join("resources"));
         }
     }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
+    // 2. Tauri app.path().resource_dir() hint
+    if let Some(hint) = resource_dir_hint {
+        push_unique_candidate(&mut candidates, hint.to_path_buf());
+        push_unique_candidate(&mut candidates, hint.join("resources"));
+    }
+    // 3. AppImage APPDIR
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        if !appdir.trim().is_empty() {
+            push_unique_candidate(
+                &mut candidates,
+                PathBuf::from(appdir).join("usr").join("share").join("project-nox-desktop").join("resources"),
+            );
+        }
+    }
+    // 4. Executable directory (and canonicalized target for symlinked launchers)
+    let mut exe_paths: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        exe_paths.push(exe.clone());
+        if let Ok(canon) = std::fs::canonicalize(&exe) {
+            if canon != exe {
+                exe_paths.push(canon);
+            }
+        }
+    }
+    for exe in &exe_paths {
+        if let Some(dir) = exe.parent() {
+            push_unique_candidate(&mut candidates, dir.join("resources"));
+            push_unique_candidate(&mut candidates, dir.join("..").join("resources"));
+            push_unique_candidate(
+                &mut candidates,
+                dir.join("..").join("share").join("project-nox-desktop").join("resources"),
+            );
+            push_unique_candidate(&mut candidates, dir.join("..").join("..").join("resources"));
+        }
+    }
+    // 5. Working directory
+    if let Ok(cwd) = std::env::current_dir() {
+        push_unique_candidate(&mut candidates, cwd.join("resources"));
+    }
+    // 6. Standard Windows install locations & Registry InstallDir
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local);
+            push_unique_candidate(&mut candidates, base.join("Programs").join("ProjectNox").join("resources"));
+            push_unique_candidate(&mut candidates, base.join("Project Nox").join("resources"));
+        }
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            push_unique_candidate(&mut candidates, PathBuf::from(pf).join("Project Nox").join("resources"));
+        }
+        if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+            push_unique_candidate(&mut candidates, PathBuf::from(pf86).join("Project Nox").join("resources"));
+        }
+        for is_hklm in [false, true] {
+            if let Some(install_dir) = read_windows_install_dir_reg(is_hklm) {
+                push_unique_candidate(&mut candidates, install_dir.join("resources"));
+                push_unique_candidate(&mut candidates, install_dir);
+            }
+        }
+    }
+    // 7. Dev build fallback
+    push_unique_candidate(&mut candidates, PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
 
     for root in &candidates {
         let jre_dir = root.join("jre");
+        let jre_bin = jre_dir.join("bin");
         let jre_java = if cfg!(target_os = "windows") {
-            let javaw = jre_dir.join("bin/javaw.exe");
-            if javaw.is_file() { javaw } else { jre_dir.join("bin/java.exe") }
+            // Prefer java.exe over javaw.exe for reliable stdio under CREATE_NO_WINDOW.
+            let java_exe = jre_bin.join("java.exe");
+            if java_exe.is_file() {
+                java_exe
+            } else {
+                jre_bin.join("javaw.exe")
+            }
         } else {
-            jre_dir.join("bin/java")
+            jre_bin.join("java")
         };
         let bridge_dir = root.join("bridge");
         let bridge_jar = bridge_dir.join("nox-ext-bridge.jar");
@@ -50,6 +163,18 @@ pub fn resolve_resources() -> Result<ResourcePaths, String> {
             });
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let exe_s = exe.to_string_lossy().to_ascii_lowercase();
+            if exe_s.contains("\\appdata\\local\\temp\\") || exe_s.contains(".zip\\") {
+                return Err(
+                    "Parece que o Project Nox foi aberto diretamente de dentro do arquivo ZIP. Extraia TODO o conteúdo da pasta ZIP antes de executar o aplicativo."
+                        .into(),
+                );
+            }
+        }
+    }
     Err(format!(
         "Recursos JRE/bridge não encontrados. Procurado em: {}",
         candidates
@@ -58,6 +183,10 @@ pub fn resolve_resources() -> Result<ResourcePaths, String> {
             .collect::<Vec<_>>()
             .join(", ")
     ))
+}
+
+pub fn resolve_resources() -> Result<ResourcePaths, String> {
+    resolve_resources_with_hint(None)
 }
 
 #[cfg(target_os = "linux")]
@@ -712,4 +841,61 @@ pub fn build_worker_command(
     _wv_stdio: bool,
 ) -> Result<Command, String> {
     Err(format!("Sandbox indisponível: {}", sandbox.detail))
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn resolve_resources_with_hint_finds_synthetic_layout() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev = std::env::var_os("NOX_RESOURCES_DIR");
+        std::env::remove_var("NOX_RESOURCES_DIR");
+        let tmp = std::env::temp_dir().join(format!("nox_res_hint_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let jre_bin = tmp.join("resources").join("jre").join("bin");
+        let bridge_dir = tmp.join("resources").join("bridge");
+        std::fs::create_dir_all(&jre_bin).unwrap();
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        let java_name = if cfg!(target_os = "windows") { "java.exe" } else { "java" };
+        std::fs::write(jre_bin.join(java_name), b"stub").unwrap();
+        std::fs::write(bridge_dir.join("nox-ext-bridge.jar"), b"stub").unwrap();
+
+        let found = resolve_resources_with_hint(Some(&tmp)).expect("hint should resolve");
+        if let Some(v) = prev {
+            std::env::set_var("NOX_RESOURCES_DIR", v);
+        }
+        assert!(found.jre_java.starts_with(&tmp));
+        assert!(found.bridge_jar.starts_with(&tmp));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_resources_with_hint_respects_env_override() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev = std::env::var_os("NOX_RESOURCES_DIR");
+        let tmp = std::env::temp_dir().join(format!("nox_res_env_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let jre_bin = tmp.join("jre").join("bin");
+        let bridge_dir = tmp.join("bridge");
+        std::fs::create_dir_all(&jre_bin).unwrap();
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        let java_name = if cfg!(target_os = "windows") { "java.exe" } else { "java" };
+        std::fs::write(jre_bin.join(java_name), b"stub").unwrap();
+        std::fs::write(bridge_dir.join("nox-ext-bridge.jar"), b"stub").unwrap();
+
+        std::env::set_var("NOX_RESOURCES_DIR", &tmp);
+        let found = resolve_resources_with_hint(None);
+        match prev {
+            Some(v) => std::env::set_var("NOX_RESOURCES_DIR", v),
+            None => std::env::remove_var("NOX_RESOURCES_DIR"),
+        }
+        let res = found.expect("NOX_RESOURCES_DIR should resolve");
+        assert_eq!(res.bridge_jar, bridge_dir.join("nox-ext-bridge.jar"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

@@ -301,9 +301,6 @@
           playerRoot?.requestFullscreen?.().catch(() => {});
         }
         prefsReady = true;
-        if (status.embeddedAvailable && status.playing) {
-          invoke('mpv_apply_prefs').catch(() => {});
-        }
       })
       .catch(() => { prefsReady = true; });
   });
@@ -318,8 +315,8 @@
       const rect = entries[0]?.contentRect;
       if (!rect) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      const w = Math.max(320, Math.min(3840, Math.round(rect.width * dpr)));
-      const h = Math.max(180, Math.min(2160, Math.round(rect.height * dpr)));
+      const w = Math.max(320, Math.min(1920, Math.round(rect.width * dpr)));
+      const h = Math.max(180, Math.min(1080, Math.round(rect.height * dpr)));
       invoke('mpv_set_render_size', { width: w, height: h }).catch(() => {});
     });
     ro.observe(playerRoot);
@@ -608,6 +605,7 @@
           }
           cachedImgData.data.set(new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 16, w * h * 4));
           ctx.putImageData(cachedImgData, 0, 0);
+          if (loading) loading = false;
         }
       }
     } catch {}

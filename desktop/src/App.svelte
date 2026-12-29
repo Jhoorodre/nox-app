@@ -3893,7 +3893,35 @@
             const nextChs = isAnime
               ? (Array.isArray(chs?.episodes) ? chs.episodes : null)
               : (Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : null);
-            if (nextChs) workChapters = nextChs;
+            if (nextChs) {
+              workChapters = nextChs;
+              // Speculative pre-resolve of at most 1 episode (first unwatched / Ep 1) on anime detail open.
+              if (isAnime && nextChs.length > 0) {
+                const desc = Number(nextChs[0]?.episodeNumber ?? 0) > Number(nextChs[nextChs.length - 1]?.episodeNumber ?? 0);
+                const ordered = desc ? [...nextChs].reverse() : nextChs;
+                const cand = ordered.find((ep: any) => !ep?.read && ep?.url) || ordered[0];
+                if (cand?.url) {
+                  const key = `${pkgSnap}::${sidSnap}::${cand.url}`;
+                  const existing = preResolvedAnimeVideos.get(key);
+                  if (!existing || Date.now() - existing.ts >= 60_000) {
+                    invoke<any>('anime_videos', {
+                      pkgName: pkgSnap,
+                      sourceId: sidSnap,
+                      url: cand.url,
+                      allHosters: false,
+                      forceRefresh: false,
+                    })
+                      .then((res) => {
+                        const vids = (res?.videos ?? []).filter((v: any) => v?.url);
+                        if (vids.length > 0) {
+                          preResolvedAnimeVideos.set(key, { videos: vids, ts: Date.now() });
+                        }
+                      })
+                      .catch(() => {});
+                  }
+                }
+              }
+            }
           })
           .catch((err) => {
             if (gen !== detailsGen) return;

@@ -358,10 +358,12 @@ async fn force_kill_worker(w: Arc<WorkerHandle>, reason: &str) {
 }
 
 pub struct BridgeManager {
-    pub resources: Option<ResourcePaths>,
+    resources: std::sync::RwLock<Option<ResourcePaths>>,
+    resource_hint: std::sync::RwLock<Option<PathBuf>>,
     pub sandbox: SandboxStatus,
     pub data_root: PathBuf,
     pub bridge_sha256: String,
+    bridge_sha256_lock: std::sync::RwLock<String>,
     timeout_sec: u64,
     idle_sec: u64,
     max_warm_workers: usize,
@@ -399,10 +401,12 @@ impl BridgeManager {
             .filter(|v| *v >= 1 && *v <= 16)
             .unwrap_or(4);
         Self {
-            resources,
+            resources: std::sync::RwLock::new(resources),
+            resource_hint: std::sync::RwLock::new(None),
             sandbox,
             data_root,
-            bridge_sha256,
+            bridge_sha256: bridge_sha256.clone(),
+            bridge_sha256_lock: std::sync::RwLock::new(bridge_sha256),
             timeout_sec,
             idle_sec,
             max_warm_workers,
@@ -410,6 +414,53 @@ impl BridgeManager {
             wv_rpc: std::sync::Mutex::new(None),
             wv_rpc_srv: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn set_resource_hint(&self, dir: PathBuf) {
+        if let Ok(mut g) = self.resource_hint.write() {
+            *g = Some(dir);
+        }
+        let _ = self.ensure_resources();
+    }
+
+    pub fn current_resources(&self) -> Option<ResourcePaths> {
+        if let Ok(g) = self.resources.read() {
+            if let Some(ref r) = *g {
+                if r.jre_java.is_file() && r.bridge_jar.is_file() {
+                    return Some(r.clone());
+                }
+            }
+        }
+        self.ensure_resources().ok()
+    }
+
+    pub fn current_bridge_sha256(&self) -> String {
+        if let Ok(g) = self.bridge_sha256_lock.read() {
+            if !g.is_empty() {
+                return g.clone();
+            }
+        }
+        self.bridge_sha256.clone()
+    }
+
+    pub fn ensure_resources(&self) -> Result<ResourcePaths, String> {
+        if let Ok(g) = self.resources.read() {
+            if let Some(ref r) = *g {
+                if r.jre_java.is_file() && r.bridge_jar.is_file() {
+                    return Ok(r.clone());
+                }
+            }
+        }
+        let hint = self.resource_hint.read().ok().and_then(|g| g.clone());
+        let resolved = crate::sandbox::resolve_resources_with_hint(hint.as_deref())?;
+        let sha = sha256_file_hex(&resolved.bridge_jar);
+        if let Ok(mut g) = self.resources.write() {
+            *g = Some(resolved.clone());
+        }
+        if let Ok(mut s) = self.bridge_sha256_lock.write() {
+            *s = sha;
+        }
+        Ok(resolved)
     }
 
     pub fn set_webview_rpc_config(&self, cfg: crate::webview_rpc::WebViewRpcConfig) {
@@ -479,10 +530,8 @@ impl BridgeManager {
     }
 
     async fn get_or_spawn(&self, origin_hash: &str) -> Result<Arc<WorkerHandle>, String> {
-        let res = self
-            .resources
-            .as_ref()
-            .ok_or("Recursos JRE/bridge não disponíveis.")?;
+        let res = self.ensure_resources()?;
+        let res = &res;
         let mut map = self.workers.lock().await;
         if let Some(existing) = map.get(origin_hash) {
             if existing.is_alive_fast() {
