@@ -143,6 +143,18 @@ jobs:
       - name: Configurar Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
+      - name: Configurar Rust (interop Kotlin-Rust NoxSyncInteropTest)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo (nox-core-sync)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          shared-key: nox-sync-cli
+
+      - name: Compilar binário de teste nox_sync_cli
+        run: cargo build --manifest-path desktop/Cargo.toml -p nox-core-sync --bin nox_sync_cli
+
       - name: Verificar ícones oficiais do Nox
         shell: bash
         run: |
