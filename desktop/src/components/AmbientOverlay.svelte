@@ -291,10 +291,11 @@
     width: 100%;
     height: 100%;
     pointer-events: none;
-    z-index: 2;
+    z-index: -1;
   }
   .ambient-overlay.preview {
     position: absolute;
     inset: 0;
+    z-index: 1;
   }
 </style>

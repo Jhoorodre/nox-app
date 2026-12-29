@@ -661,9 +661,9 @@
 {/if}
 
 <style>
-  .nox-custom-bg { position: fixed; inset: 0; background-size: cover; background-position: center; pointer-events: none; z-index: 0; contain: strict; transform: translateZ(0); }
-  .nox-custom-bg-img { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; pointer-events: none; z-index: 0; contain: strict; transform: translateZ(0); will-change: transform; }
-  .nox-custom-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.30); pointer-events: none; z-index: 0; contain: strict; transform: translateZ(0); }
+  .nox-custom-bg { position: fixed; inset: 0; background-size: cover; background-position: center; pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); }
+  .nox-custom-bg-img { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); will-change: transform; }
+  .nox-custom-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.30); pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); }
   .nox-custom-scrim.light { background: rgba(255, 255, 255, 0.45); }
-  .nox-cosmic-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; contain: strict; transform: translateZ(0); }
+  .nox-cosmic-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); }
 </style>

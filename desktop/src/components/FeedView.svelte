@@ -134,9 +134,11 @@
   const effectiveTimeoutSeconds = $derived(normalizeFeedTimeoutSeconds(localTimeoutSeconds));
   const effectiveTimeoutMs = $derived(effectiveTimeoutSeconds * 1000);
 
+  let lastIncomingTimeout: number | null = null;
   $effect(() => {
     const incoming = normalizeFeedTimeoutSeconds(feedTimeoutProp);
-    if (incoming !== localTimeoutSeconds) {
+    if (lastIncomingTimeout === null || incoming !== lastIncomingTimeout) {
+      lastIncomingTimeout = incoming;
       localTimeoutSeconds = incoming;
     }
   });

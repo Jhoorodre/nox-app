@@ -397,7 +397,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* === Main Content Column === */
 .main-col {
   position: relative;
-  z-index: 10;
   flex: 1;
   min-width: 0;
   display: flex;
