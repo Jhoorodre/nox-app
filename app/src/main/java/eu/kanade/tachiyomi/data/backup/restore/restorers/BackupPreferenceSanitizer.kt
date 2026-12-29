@@ -299,6 +299,14 @@ object BackupPreferenceSanitizer {
                     if (decoded != null) Decision.Accept(raw) else Decision.Reject("malformed pref_feed_sections")
                 }
             }
+            "pref_feed_timeout_seconds" -> {
+                val intVal = (value as? Number)?.toInt()
+                    ?: return Decision.Reject("non-numeric pref_feed_timeout_seconds")
+                if (intVal in 15..120) Decision.Accept(intVal) else Decision.Reject("out-of-range pref_feed_timeout_seconds=$intVal")
+            }
+            "pref_feed_show_saved_searches" -> {
+                if (value is Boolean) Decision.Accept(value) else Decision.Reject("non-boolean pref_feed_show_saved_searches")
+            }
             "pref_saved_searches" -> {
                 val raw = (value as? String)?.trim().orEmpty()
                 if (raw.isEmpty()) {

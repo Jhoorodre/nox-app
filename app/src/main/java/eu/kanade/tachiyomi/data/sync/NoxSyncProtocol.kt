@@ -378,7 +378,9 @@ fun prefMatchesSelection(key: String, selection: SyncCategorySelectionDto): Bool
         key.startsWith("player_") || key == "pref_preserve_watching_position" ||
             key == "pref_progress_preference" || key == "pref_enable_skip_intro" ||
             key == "pref_player_speed" -> selection.playerPrefs
-        key == "pref_hide_feed_tab" -> selection.feedSavedSearches
+        key == "pref_hide_feed_tab" || key == "pref_feed_sections" ||
+            key == "pref_feed_show_saved_searches" || key == "pref_feed_timeout_seconds" ||
+            key == "pref_saved_searches" -> selection.feedSavedSearches
         else -> selection.appearanceTheme
     }
 }

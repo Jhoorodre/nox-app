@@ -160,7 +160,13 @@ fn pref_matches_selection(key: &str, sel: &SyncCategorySelection) -> bool {
     {
         return sel.player_prefs;
     }
-    if k.starts_with("feed.") || k == "pref_hide_feed_tab" {
+    if k.starts_with("feed.")
+        || k == "pref_hide_feed_tab"
+        || k == "pref_feed_sections"
+        || k == "pref_feed_show_saved_searches"
+        || k == "pref_feed_timeout_seconds"
+        || k == "pref_saved_searches"
+    {
         return sel.feed_saved_searches;
     }
     sel.appearance_theme
@@ -187,6 +193,8 @@ fn map_incoming_pref_key(key: &str) -> String {
         "pref_hide_animes" => "ui.hideAnimes".to_string(),
         "pref_hide_novels" => "ui.hideNovels".to_string(),
         "pref_hide_streaming" => "ui.hideStreaming".to_string(),
+        "pref_feed_timeout_seconds" => "feed.timeoutSeconds".to_string(),
+        "pref_feed_show_saved_searches" => "feed.showSavedSearches".to_string(),
         "auto_translate_after_download" => "tr.autoTranslateAfterDownload".to_string(),
         "nox_live_translate_online" => "tr.liveTranslateOnline".to_string(),
         "auto_translate_novels" => "tr.autoTranslateNovels".to_string(),
@@ -2712,6 +2720,8 @@ mod tests {
         db_a.set_setting("ui.accentPrimaryHex", "\"#7c3aed\"").unwrap();
         db_a.set_setting("ui.accentSecondaryHex", "\"#f472b6\"").unwrap();
         db_a.set_setting("feed.enabledSources", "[\"src1\"]").unwrap();
+        db_a.set_setting("feed.timeoutSeconds", "60").unwrap();
+        db_a.set_setting("feed.sections", "[{\"id\":\"s1\",\"mediaType\":\"manga\",\"pkgName\":\"pkg\",\"sourceId\":\"1\",\"sourceName\":\"Test\",\"kind\":\"latest\"}]").unwrap();
         db_a.set_setting("tracker.anilist.token", "\"SUPER_SECRET_DO_NOT_SYNC\"").unwrap();
         db_a.upsert_tracker_account("anilist", "AniList", "awerkori", true).unwrap();
 
@@ -2731,6 +2741,8 @@ mod tests {
         assert!(prefs.contains_key("ui.accentPrimaryHex"));
         assert!(prefs.contains_key("ui.accentSecondaryHex"));
         assert!(prefs.contains_key("feed.enabledSources"));
+        assert!(prefs.contains_key("feed.timeoutSeconds"));
+        assert!(prefs.contains_key("feed.sections"));
         assert!(!prefs.contains_key("tracker.anilist.token"));
 
         let applied = apply_delta_to_app_db_with_context(&db_b, Some(&dr_b), None, &delta, &sel);

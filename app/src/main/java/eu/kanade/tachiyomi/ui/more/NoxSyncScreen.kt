@@ -51,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.domain.feed.FeedPreferences
+import eu.kanade.domain.feed.SavedSearchPreferences
 import eu.kanade.domain.gamification.NoxGamificationManager
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.domain.ui.model.AppBackgroundStyle
@@ -224,6 +226,8 @@ class NoxSyncScreen : Screen() {
         val translationPreferences = remember { Injekt.get<TranslationPreferences>() }
         val libraryPreferences = remember { Injekt.get<LibraryPreferences>() }
         val storagePreferences = remember { Injekt.get<StoragePreferences>() }
+        val feedPreferences = remember { Injekt.get<FeedPreferences>() }
+        val savedSearchPreferences = remember { runCatching { Injekt.get<SavedSearchPreferences>() }.getOrNull() }
         val gamificationManager = remember { Injekt.get<NoxGamificationManager>() }
         val identity = remember { store.getOrCreateIdentity() }
         val state by store.state.collectAsState()
@@ -516,6 +520,10 @@ class NoxSyncScreen : Screen() {
                         "pref_hide_novels" to JsonPrimitive(uiPreferences.hideNovels.get()),
                         "pref_hide_streaming" to JsonPrimitive(uiPreferences.hideStreaming.get()),
                         "pref_hide_feed_tab" to JsonPrimitive(uiPreferences.hideFeedTab.get()),
+                        "pref_feed_sections" to JsonPrimitive(feedPreferences.rawSections.get()),
+                        "pref_feed_show_saved_searches" to JsonPrimitive(feedPreferences.showSavedSearches.get()),
+                        "pref_feed_timeout_seconds" to JsonPrimitive(feedPreferences.effectiveTimeoutSeconds()),
+                        "pref_saved_searches" to JsonPrimitive(savedSearchPreferences?.raw?.get().orEmpty()),
                         "pref_move_history_to_more" to JsonPrimitive(uiPreferences.moveHistoryToMore.get()),
                         "show_translations" to JsonPrimitive(readerPreferences.showTranslations.get()),
                         "pref_enable_transitions_key" to JsonPrimitive(readerPreferences.pageTransitions.get()),
@@ -914,6 +922,22 @@ class NoxSyncScreen : Screen() {
                                             uiPreferences.hideMangas.set(false)
                                         }
                                         applyBool("pref_hide_feed_tab", uiPreferences.hideFeedTab::get, uiPreferences.hideFeedTab::set)
+                                        applyBool("pref_feed_show_saved_searches", feedPreferences.showSavedSearches::get, feedPreferences.showSavedSearches::set)
+                                        applyInt("pref_feed_timeout_seconds", feedPreferences::effectiveTimeoutSeconds) { next ->
+                                            if (next in 15..120) feedPreferences.feedTimeoutSeconds.set(next)
+                                        }
+                                        applyString("pref_feed_sections", feedPreferences.rawSections::get) { raw ->
+                                            if (raw.isBlank() || runCatching { noxSyncJson.decodeFromString<List<eu.kanade.domain.feed.FeedSection>>(raw) }.isSuccess) {
+                                                feedPreferences.rawSections.set(raw)
+                                            }
+                                        }
+                                        if (savedSearchPreferences != null) {
+                                            applyString("pref_saved_searches", savedSearchPreferences.raw::get) { raw ->
+                                                if (raw.isBlank() || runCatching { noxSyncJson.decodeFromString<List<eu.kanade.domain.feed.SavedSearch>>(raw) }.isSuccess) {
+                                                    savedSearchPreferences.raw.set(raw)
+                                                }
+                                            }
+                                        }
                                         applyBool("pref_move_history_to_more", uiPreferences.moveHistoryToMore::get, uiPreferences.moveHistoryToMore::set)
                                         applyBool("show_translations", readerPreferences.showTranslations::get, readerPreferences.showTranslations::set)
                                         applyBool("pref_enable_transitions_key", readerPreferences.pageTransitions::get, readerPreferences.pageTransitions::set)

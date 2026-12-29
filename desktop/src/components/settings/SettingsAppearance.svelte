@@ -35,6 +35,8 @@
     onHideFeedChange: (v: boolean) => void;
     showSavedSearches: boolean;
     onShowSavedSearchesChange: (v: boolean) => void;
+    feedTimeoutSeconds: number;
+    onFeedTimeoutChange: (v: number) => void;
     hideMangas: boolean;
     onHideMangasChange: (v: boolean) => void;
     hideAnimes: boolean;
@@ -66,6 +68,8 @@
     onHideFeedChange,
     showSavedSearches,
     onShowSavedSearchesChange,
+    feedTimeoutSeconds,
+    onFeedTimeoutChange,
     hideMangas,
     onHideMangasChange,
     hideAnimes,
@@ -1017,6 +1021,24 @@
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar aba Feed</span><span class="pref-sub">Remove a aba Feed da tela Explorar</span></div><button class="nox-switch" class:on={hideFeedTab} onclick={() => onHideFeedChange(!hideFeedTab)}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir pesquisas anteriores no Feed</span><span class="pref-sub">Mantém os dados salvos mesmo quando desativado</span></div><button class="nox-switch" class:on={showSavedSearches} onclick={() => onShowSavedSearchesChange(!showSavedSearches)}></button></div>
+    <div class="pref-row">
+      <div class="pref-copy">
+        <span class="pref-title">Tempo limite de carregamento do Feed</span>
+        <span class="pref-sub">Tempo máximo de espera por linha do Feed antes de expirar ({feedTimeoutSeconds}s)</span>
+      </div>
+      <NoxSelect
+        value={String(feedTimeoutSeconds)}
+        options={[
+          { value: '15', label: '15 segundos' },
+          { value: '30', label: '30 segundos' },
+          { value: '45', label: '45 segundos (padrão)' },
+          { value: '60', label: '60 segundos' },
+          { value: '90', label: '90 segundos' },
+          { value: '120', label: '120 segundos' },
+        ]}
+        onchange={(v) => onFeedTimeoutChange(Number(v) || 45)}
+      />
+    </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mover Histórico para Mais</span></div><button class="nox-switch" class:on={moveHistoryToMore} onclick={() => onMoveHistoryChange(!moveHistoryToMore)}></button></div>
   </div>
 

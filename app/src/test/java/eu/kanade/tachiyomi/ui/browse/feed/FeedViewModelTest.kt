@@ -110,7 +110,8 @@ class FeedViewModelTest {
             vm.state.first { it is FeedViewModel.State.Success && !it.isRefreshing } as FeedViewModel.State.Success
         }
         assertTrue(terminal.isConfigured)
-        assertTrue(terminal.rows.isEmpty())
+        assertEquals(2, terminal.rows.size)
+        assertTrue(terminal.rows.all { it.status == FeedViewModel.RowStatus.ERROR && it.missingSource })
         assertEquals(2, terminal.failedSources)
         assertFalse(terminal.isRefreshing)
     }
@@ -144,14 +145,23 @@ class FeedViewModelTest {
         vm.load("Manga")
 
         val fastVisible = withTimeout(2_000L) {
-            vm.state.first { it is FeedViewModel.State.Success && it.rows.isNotEmpty() } as FeedViewModel.State.Success
+            vm.state.first {
+                it is FeedViewModel.State.Success &&
+                    it.rows.any { r -> r.status == FeedViewModel.RowStatus.LOADED }
+            } as FeedViewModel.State.Success
         }
-        assertEquals("Fast Source", fastVisible.rows.single().sourceName)
+        assertEquals(
+            "Fast Source",
+            fastVisible.rows.single { it.status == FeedViewModel.RowStatus.LOADED }.sourceName,
+        )
 
         val finalState = withTimeout(3_000L) {
             vm.state.first { it is FeedViewModel.State.Success && it.failedSources == 1 && !it.isRefreshing } as FeedViewModel.State.Success
         }
-        assertEquals(1, finalState.rows.size)
+        assertEquals(2, finalState.rows.size)
+        assertEquals(FeedViewModel.RowStatus.ERROR, finalState.rows.first { it.rowKey == "slow" }.status)
+        assertTrue(finalState.rows.first { it.rowKey == "slow" }.isTimeout)
+        assertEquals(FeedViewModel.RowStatus.LOADED, finalState.rows.first { it.rowKey == "fast" }.status)
         assertEquals(1, finalState.failedSources)
         disposeVm(vm)
     }

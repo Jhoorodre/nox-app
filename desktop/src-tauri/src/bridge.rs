@@ -748,6 +748,17 @@ impl BridgeManager {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
+        self.send_rpc_with_timeout(origin_hash, method, params, None)
+            .await
+    }
+
+    async fn send_rpc_with_timeout(
+        &self,
+        origin_hash: &str,
+        method: &str,
+        params: Value,
+        custom_timeout_sec: Option<u64>,
+    ) -> Result<Value, String> {
         let handle = self.get_or_spawn(origin_hash).await?;
         let id = handle.next_id.fetch_add(1, Ordering::Relaxed);
         let line = serde_json::to_string(&json!({
@@ -798,7 +809,10 @@ impl BridgeManager {
             return Err("Processo JVM auxiliar já encerrou. Tente novamente para recuperar.".into());
         }
 
-        let timeout = rpc_timeout_for(method, self.timeout_sec);
+        let timeout = match custom_timeout_sec {
+            Some(sec) => Duration::from_secs(sec.clamp(5, 135)),
+            None => rpc_timeout_for(method, self.timeout_sec),
+        };
         let write_timeout = timeout.min(Duration::from_secs(5));
         let payload = format!("{line}\n");
 
@@ -874,6 +888,12 @@ impl BridgeManager {
                         timeout.as_secs()
                     ));
                 }
+                if custom_timeout_sec.is_some() && handle.is_alive_fast() {
+                    return Err(format!(
+                        "Timeout ({}s) aguardando resposta de '{method}'; worker JVM mantido ativo.",
+                        timeout.as_secs()
+                    ));
+                }
                 if is_control_method(method) {
                     let msg = format!(
                         "Timeout ({}s) no controle/ping '{method}' do worker JVM; worker reiniciado.",
@@ -914,6 +934,28 @@ impl BridgeManager {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
+        self.ensure_loaded_and_call_with_timeout(
+            trust_origin,
+            jar_file_name,
+            pkg_name,
+            ext_class,
+            method,
+            params,
+            None,
+        )
+        .await
+    }
+
+    pub async fn ensure_loaded_and_call_with_timeout(
+        &self,
+        trust_origin: &str,
+        jar_file_name: &str,
+        pkg_name: &str,
+        ext_class: &str,
+        method: &str,
+        params: Value,
+        custom_timeout_sec: Option<u64>,
+    ) -> Result<Value, String> {
         let origin_hash = Self::origin_hash(trust_origin);
         let handle = self.get_or_spawn(&origin_hash).await?;
         let already_loaded = handle.loaded_jars.lock().await.contains(jar_file_name);
@@ -929,7 +971,7 @@ impl BridgeManager {
                     .join(jar_file_name)
                     .to_string_lossy()
                     .to_string();
-                self.send_rpc(
+                self.send_rpc_with_timeout(
                     &origin_hash,
                     "load_extension",
                     json!({
@@ -937,6 +979,7 @@ impl BridgeManager {
                         "packageName": pkg_name,
                         "extensionClass": ext_class
                     }),
+                    custom_timeout_sec,
                 )
                 .await?;
                 handle
@@ -946,7 +989,8 @@ impl BridgeManager {
                     .insert(jar_file_name.to_string());
             }
         }
-        self.send_rpc(&origin_hash, method, params).await
+        self.send_rpc_with_timeout(&origin_hash, method, params, custom_timeout_sec)
+            .await
     }
 
     pub async fn call_rpc(
@@ -956,7 +1000,20 @@ impl BridgeManager {
         params: Value,
     ) -> Result<Value, String> {
         let origin_hash = Self::origin_hash(trust_origin);
-        self.send_rpc(&origin_hash, method, params).await
+        self.send_rpc_with_timeout(&origin_hash, method, params, None)
+            .await
+    }
+
+    pub async fn call_rpc_with_timeout(
+        &self,
+        trust_origin: &str,
+        method: &str,
+        params: Value,
+        custom_timeout_sec: Option<u64>,
+    ) -> Result<Value, String> {
+        let origin_hash = Self::origin_hash(trust_origin);
+        self.send_rpc_with_timeout(&origin_hash, method, params, custom_timeout_sec)
+            .await
     }
 
     pub async fn recent_diagnostics(&self) -> Vec<String> {

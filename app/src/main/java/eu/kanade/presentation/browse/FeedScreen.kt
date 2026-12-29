@@ -21,16 +21,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BookmarkAdded
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -63,7 +66,10 @@ import tachiyomi.i18n.feed_custom_fallback
 import tachiyomi.i18n.feed_kind_latest
 import tachiyomi.i18n.feed_kind_popular
 import tachiyomi.i18n.feed_kind_search
+import tachiyomi.i18n.feed_row_empty
+import tachiyomi.i18n.feed_row_loading
 import tachiyomi.i18n.feed_section_saved_prefix
+import tachiyomi.i18n.feed_section_saved_search_prefix
 
 @Composable
 fun FeedScreen(
@@ -76,6 +82,7 @@ fun FeedScreen(
     onOpenSection: (FeedSection) -> Unit,
     onConfigure: () -> Unit,
     onUseEnabledSources: () -> Unit,
+    onRetryRow: (String) -> Unit = {},
 ) {
     when (state) {
         FeedViewModel.State.Loading -> FeedSkeleton(contentPadding)
@@ -199,6 +206,19 @@ fun FeedScreen(
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
                                     )
+                                    if (!row.missingSource) {
+                                        IconButton(
+                                            onClick = { onRetryRow(row.rowKey) },
+                                            enabled = row.status != FeedViewModel.RowStatus.LOADING,
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = stringResource(MR.strings.action_retry),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                         contentDescription = null,
@@ -210,21 +230,106 @@ fun FeedScreen(
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = MaterialTheme.padding.medium),
-                                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
-                                ) {
-                                    items(
-                                        // Sources can repeat an entry; the url is the stable identity.
-                                        row.entries.distinctBy { it.url },
-                                        key = { "${row.rowKey}_${it.url}" },
-                                        contentType = { "feed_card" },
-                                    ) { manga ->
-                                        FeedCard(
-                                            manga = manga,
-                                            inLibrary = "${row.sourceId}|${manga.url}" in state.libraryKeys,
-                                            onClick = { onOpenManga(manga) },
-                                        )
+                                when (row.status) {
+                                    FeedViewModel.RowStatus.LOADING -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = MaterialTheme.padding.medium, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                            Text(
+                                                text = stringResource(MR.strings.feed_row_loading),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    FeedViewModel.RowStatus.ERROR -> {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = MaterialTheme.padding.medium, vertical = 4.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+                                            ),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.WarningAmber,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text(
+                                                    text = row.errorMessage ?: stringResource(MR.strings.feed_empty),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                if (row.missingSource) {
+                                                    TextButton(onClick = onConfigure) {
+                                                        Text(stringResource(MR.strings.feed_configure))
+                                                    }
+                                                } else {
+                                                    FilledTonalButton(onClick = { onRetryRow(row.rowKey) }) {
+                                                        Text(stringResource(MR.strings.action_retry))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    FeedViewModel.RowStatus.EMPTY -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = MaterialTheme.padding.medium, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(MR.strings.feed_row_empty),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(onClick = { onRetryRow(row.rowKey) }) {
+                                                Text(stringResource(MR.strings.action_retry))
+                                            }
+                                        }
+                                    }
+                                    FeedViewModel.RowStatus.LOADED -> {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = MaterialTheme.padding.medium),
+                                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                                        ) {
+                                            items(
+                                                // Sources can repeat an entry; the url is the stable identity.
+                                                row.entries.distinctBy { it.url },
+                                                key = { "${row.rowKey}_${it.url}" },
+                                                contentType = { "feed_card" },
+                                            ) { manga ->
+                                                FeedCard(
+                                                    manga = manga,
+                                                    inLibrary = "${row.sourceId}|${manga.url}" in state.libraryKeys,
+                                                    onClick = { onOpenManga(manga) },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -362,7 +467,11 @@ private fun FeedSection.label(): String = when (kind) {
     FeedSectionKind.SAVED_SEARCH -> {
         val targetName = savedSearchName?.takeIf { it.isNotBlank() }
             ?: query.ifBlank { stringResource(MR.strings.feed_custom_fallback) }
-        stringResource(MR.strings.feed_section_saved_prefix, targetName)
+        if (filtersJson.isNotBlank() && filtersJson != "[]") {
+            stringResource(MR.strings.feed_section_saved_prefix, targetName)
+        } else {
+            stringResource(MR.strings.feed_section_saved_search_prefix, targetName)
+        }
     }
 }
 

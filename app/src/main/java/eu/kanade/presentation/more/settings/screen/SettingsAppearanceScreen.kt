@@ -57,6 +57,7 @@ import eu.kanade.presentation.more.settings.widget.AppThemePreferenceWidget
 import eu.kanade.presentation.theme.EffectPicker
 import eu.kanade.presentation.util.rememberIs24HourSystem
 import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -123,6 +124,10 @@ import eu.kanade.domain.feed.FeedPreferences
 import tachiyomi.i18n.pref_category_navigation_visibility
 import tachiyomi.i18n.pref_feed_show_saved_searches
 import tachiyomi.i18n.pref_feed_show_saved_searches_summary
+import tachiyomi.i18n.pref_feed_timeout
+import tachiyomi.i18n.pref_feed_timeout_summary
+import tachiyomi.i18n.feed_timeout_seconds
+import tachiyomi.i18n.feed_timeout_seconds_default
 import tachiyomi.i18n.pref_hide_feed_tab
 import tachiyomi.i18n.pref_hide_feed_tab_summary
 import tachiyomi.i18n.pref_hide_novels
@@ -156,6 +161,7 @@ object SettingsAppearanceScreen : SearchableSettings {
         val hideAnimes by uiPreferences.hideAnimes.collectAsState()
         val hideNovels by uiPreferences.hideNovels.collectAsState()
         val hideStreaming by uiPreferences.hideStreaming.collectAsState()
+        val feedTimeoutSeconds by feedPreferences.feedTimeoutSeconds.collectAsState()
         val visibleCount = listOf(!hideMangas, !hideAnimes, !hideNovels, !hideStreaming).count { it }
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_navigation_visibility),
@@ -213,6 +219,21 @@ object SettingsAppearanceScreen : SearchableSettings {
                     preference = feedPreferences.showSavedSearches,
                     title = stringResource(MR.strings.pref_feed_show_saved_searches),
                     subtitle = stringResource(MR.strings.pref_feed_show_saved_searches_summary),
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = feedPreferences.feedTimeoutSeconds,
+                    entries = persistentMapOf(
+                        15 to stringResource(MR.strings.feed_timeout_seconds, 15),
+                        30 to stringResource(MR.strings.feed_timeout_seconds, 30),
+                        45 to stringResource(MR.strings.feed_timeout_seconds_default, 45),
+                        60 to stringResource(MR.strings.feed_timeout_seconds, 60),
+                        90 to stringResource(MR.strings.feed_timeout_seconds, 90),
+                        120 to stringResource(MR.strings.feed_timeout_seconds, 120),
+                    ),
+                    title = stringResource(MR.strings.pref_feed_timeout),
+                    subtitle = stringResource(
+                        MR.strings.pref_feed_timeout_summary,
+                    ) + " (${feedTimeoutSeconds.coerceIn(15, 120)}s)",
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.moveHistoryToMore,

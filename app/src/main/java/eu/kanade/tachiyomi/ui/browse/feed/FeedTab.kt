@@ -15,16 +15,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,7 +51,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.domain.feed.FeedPreferences
 import eu.kanade.domain.feed.FeedSection
 import eu.kanade.domain.feed.FeedSectionKind
 import eu.kanade.domain.feed.SavedSearch
@@ -92,17 +96,26 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.icons.FlagEmoji
 import tachiyomi.presentation.core.util.collectAsState
 import tachiyomi.i18n.action_delete
+import tachiyomi.i18n.action_edit
+import tachiyomi.i18n.action_save
+import tachiyomi.i18n.feed_add_row
 import tachiyomi.i18n.feed_configure_filters
 import tachiyomi.i18n.feed_custom_filter_active
 import tachiyomi.i18n.feed_custom_sections_header
+import tachiyomi.i18n.feed_edit_row
 import tachiyomi.i18n.feed_kind_latest
 import tachiyomi.i18n.feed_kind_popular
 import tachiyomi.i18n.feed_kind_saved
 import tachiyomi.i18n.feed_kind_search
 import tachiyomi.i18n.feed_no_saved_searches_hint
+import tachiyomi.i18n.feed_quick_sources_title
+import tachiyomi.i18n.feed_rows_order_hint
+import tachiyomi.i18n.feed_rows_order_title
 import tachiyomi.i18n.feed_save_filter_toggle
 import tachiyomi.i18n.feed_saved_custom_fallback
 import tachiyomi.i18n.feed_section_saved_prefix
+import tachiyomi.i18n.feed_section_saved_search_prefix
+import tachiyomi.i18n.pref_feed_timeout
 import tachiyomi.i18n.saved_search_name
 
 @Composable
@@ -126,6 +139,7 @@ fun feedTab(
     // though the feed itself is only reloaded when the sheet closes.
     val rawSections by viewModel.rawSections.collectAsState()
     val showSavedSearches by viewModel.showSavedSearches.collectAsState()
+    val timeoutSeconds by viewModel.feedTimeoutSeconds.collectAsState()
     val sections = remember(rawSections, media, showSavedSearches) { viewModel.sectionsFor(media) }
 
     LaunchedEffect(media, popular, isActive) {
@@ -224,6 +238,7 @@ fun feedTab(
                         viewModel.refreshSources(media)
                     },
                     onUseEnabledSources = { viewModel.useEnabledSources(media) },
+                    onRetryRow = { rowKey -> viewModel.retryRow(rowKey, media, popular) },
                 )
             }
         },
@@ -234,8 +249,14 @@ fun feedTab(
             media = media,
             sources = availableSources,
             sections = sections,
+            timeoutSeconds = timeoutSeconds.coerceIn(
+                FeedPreferences.ALLOWED_TIMEOUT_SECONDS.first(),
+                FeedPreferences.ALLOWED_TIMEOUT_SECONDS.last(),
+            ),
+            onTimeoutChange = { viewModel.setFeedTimeoutSeconds(it) },
             onDismiss = { viewModel.setConfigVisible(false) },
-            onToggle = { source, enabled -> viewModel.toggleSource(media, source, enabled) },
+            onAddQuickSource = { source, kind -> viewModel.addSection(source, kind) },
+            onUpdateSection = { updated -> viewModel.updateSection(updated) },
             onRemoveSection = { sectionId -> viewModel.removeSection(sectionId, media) },
             onAddAdvanced = { viewModel.setAddVisible(true) },
             onMove = { sectionId, delta ->
@@ -253,7 +274,6 @@ fun feedTab(
             onConfirmCustomFilter = { source, name, query, filters, saveReusable ->
                 viewModel.addCustomFilteredSection(source, name, query, filters, saveReusable)
                 viewModel.setAddVisible(false)
-                viewModel.setConfigVisible(false)
             },
             onConfirm = { source, kind, query, savedSearch ->
                 if (kind == FeedSectionKind.SAVED_SEARCH && savedSearch != null) {
@@ -262,7 +282,6 @@ fun feedTab(
                     viewModel.addSection(source, kind, query)
                 }
                 viewModel.setAddVisible(false)
-                viewModel.setConfigVisible(false)
             },
         )
     }
@@ -305,26 +324,27 @@ private fun FeedConfigSheet(
     media: String,
     sources: List<FeedViewModel.AvailableSource>,
     sections: List<FeedSection>,
+    timeoutSeconds: Int,
+    onTimeoutChange: (Int) -> Unit,
     onDismiss: () -> Unit,
-    onToggle: (FeedViewModel.AvailableSource, Boolean) -> Unit,
+    onAddQuickSource: (FeedViewModel.AvailableSource, FeedSectionKind) -> Unit,
+    onUpdateSection: (FeedSection) -> Unit,
     onRemoveSection: (String) -> Unit,
     onMove: (String, Int) -> Unit,
     onAddAdvanced: () -> Unit,
 ) {
-    val enabledBySource = remember(sections) { sections.associateBy { it.sourceId } }
-    val customSearchSections = remember(sections) {
-        sections.filter { it.kind == FeedSectionKind.SAVED_SEARCH || it.kind == FeedSectionKind.SEARCH }
-    }
-    // Captured once per loaded source list. Re-sorting on every toggle made the row jump to the
-    // end of the list, because the lazy list keeps its pixel offset while the item changes index.
-    val orderedSources = remember(sources) {
-        val enabledIds = sections.mapTo(HashSet()) { it.sourceId }
-        // distinctBy is required: one source can own several sections (latest + a saved search),
-        // and listing it twice crashed the sheet with a repeated lazy key.
-        (
-            sections.mapNotNull { section -> sources.firstOrNull { it.id == section.sourceId } } +
-                sources.filterNot { it.id in enabledIds }
-            ).distinctBy { it.id }.toMutableStateList()
+    val sourcesById = remember(sources) { sources.associateBy { it.id } }
+    var editingSection by remember { mutableStateOf<FeedSection?>(null) }
+
+    editingSection?.let { target ->
+        EditFeedSectionDialog(
+            section = target,
+            onDismiss = { editingSection = null },
+            onSave = { updated ->
+                onUpdateSection(updated)
+                editingSection = null
+            },
+        )
     }
 
     ModalBottomSheet(
@@ -333,68 +353,84 @@ private fun FeedConfigSheet(
     ) {
         Column(modifier = Modifier.padding(bottom = 24.dp)) {
             Text(
-                text = stringResource(MR.strings.feed_sources_title),
+                text = stringResource(MR.strings.feed_rows_order_title),
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(horizontal = MaterialTheme.padding.medium, vertical = 12.dp),
             )
             Text(
-                text = stringResource(MR.strings.feed_sources_hint),
+                text = stringResource(MR.strings.feed_rows_order_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = MaterialTheme.padding.medium),
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            if (sources.isEmpty()) {
+            // Timeout selector (Issue #104 - 01.1)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MaterialTheme.padding.medium, vertical = 4.dp),
+            ) {
                 Text(
-                    text = stringResource(MR.strings.feed_empty_sources),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(MaterialTheme.padding.medium),
+                    text = "${stringResource(MR.strings.pref_feed_timeout)}: ${timeoutSeconds}s",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
                 )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    items(FeedPreferences.ALLOWED_TIMEOUT_SECONDS, key = { it }) { sec ->
+                        FilterChip(
+                            selected = timeoutSeconds == sec,
+                            onClick = { onTimeoutChange(sec) },
+                            label = { Text("${sec}s") },
+                        )
+                    }
+                }
             }
+            HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
 
             LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
-                items(orderedSources, key = { it.id }) { source ->
-                    val section = enabledBySource[source.id]
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                text = "${FlagEmoji.getEmojiLangFlag(source.source?.lang.orEmpty())} ${source.name}",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        supportingContent = {
-                            Text(section?.label() ?: source.media)
-                        },
-                        leadingContent = {
-                            val liveSource = source.source
-                            if (liveSource != null) {
-                                SourceIcon(source = liveSource, modifier = Modifier.size(32.dp))
-                            } else {
+                // Every FeedSection is keyed by its own unique persistent `section.id` so
+                // multiple rows from the same extension (Latest, Popular, Saved search, Filter)
+                // stay visible and independently reorderable/editable/deletable.
+                if (sections.isNotEmpty()) {
+                    itemsIndexed(sections, key = { _, section -> "row_${section.id}" }) { index, section ->
+                        val available = sourcesById[section.sourceId]
+                        val flag = FlagEmoji.getEmojiLangFlag(available?.source?.lang.orEmpty())
+                        ListItem(
+                            headlineContent = {
                                 Text(
-                                    text = FlagEmoji.getEmojiLangFlag(""),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = if (flag.isNotBlank()) "$flag ${section.sourceName}" else section.sourceName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            }
-                        },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(
-                                    checked = section != null,
-                                    onCheckedChange = { onToggle(source, it) },
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = section.label(),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                if (section != null) {
+                            },
+                            leadingContent = {
+                                val liveSource = available?.source
+                                if (liveSource != null) {
+                                    SourceIcon(source = liveSource, modifier = Modifier.size(32.dp))
+                                } else {
+                                    Text(
+                                        text = FlagEmoji.getEmojiLangFlag(""),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                }
+                            },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
-                                        onClick = {
-                                            val index = orderedSources.indexOfFirst { it.id == source.id }
-                                            val target = (index + -1).coerceIn(0, orderedSources.lastIndex)
-                                            if (index >= 0 && target != index) {
-                                                orderedSources.add(target, orderedSources.removeAt(index))
-                                            }
-                                            onMove(section.id, -1)
-                                        },
+                                        onClick = { onMove(section.id, -1) },
+                                        enabled = index > 0,
+                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.KeyboardArrowUp,
@@ -402,49 +438,97 @@ private fun FeedConfigSheet(
                                         )
                                     }
                                     IconButton(
-                                        onClick = {
-                                            val index = orderedSources.indexOfFirst { it.id == source.id }
-                                            val target = (index + 1).coerceIn(0, orderedSources.lastIndex)
-                                            if (index >= 0 && target != index) {
-                                                orderedSources.add(target, orderedSources.removeAt(index))
-                                            }
-                                            onMove(section.id, 1)
-                                        },
+                                        onClick = { onMove(section.id, 1) },
+                                        enabled = index < sections.lastIndex,
+                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.KeyboardArrowDown,
                                             contentDescription = stringResource(MR.strings.action_move_down),
                                         )
                                     }
+                                    IconButton(
+                                        onClick = { editingSection = section },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = stringResource(MR.strings.action_edit),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveSection(section.id) },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = stringResource(MR.strings.action_delete),
+                                        )
+                                    }
                                 }
-                            }
-                        },
-                    )
-                    HorizontalDivider()
+                            },
+                        )
+                        HorizontalDivider()
+                    }
                 }
-                if (customSearchSections.isNotEmpty()) {
-                    item(key = "custom_sections_header") {
+
+                item(key = "quick_sources_header") {
+                    Text(
+                        text = stringResource(MR.strings.feed_quick_sources_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = MaterialTheme.padding.medium, vertical = 10.dp),
+                    )
+                }
+
+                if (sources.isEmpty()) {
+                    item(key = "no_sources_hint") {
                         Text(
-                            text = stringResource(MR.strings.feed_custom_sections_header),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = MaterialTheme.padding.medium, vertical = 8.dp),
+                            text = stringResource(MR.strings.feed_empty_sources),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(MaterialTheme.padding.medium),
                         )
                     }
-                    items(customSearchSections, key = { "custom_${it.id}" }) { customSection ->
+                } else {
+                    items(sources, key = { "src_${it.id}" }) { source ->
                         ListItem(
                             headlineContent = {
-                                Text(customSection.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "${FlagEmoji.getEmojiLangFlag(source.source?.lang.orEmpty())} ${source.name}",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             },
                             supportingContent = {
-                                Text(customSection.label(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                val count = sections.count { it.sourceId == source.id }
+                                Text(if (count > 0) "${source.media} · $count linha(s) no Feed" else source.media)
+                            },
+                            leadingContent = {
+                                val liveSource = source.source
+                                if (liveSource != null) {
+                                    SourceIcon(source = liveSource, modifier = Modifier.size(28.dp))
+                                } else {
+                                    Text(
+                                        text = FlagEmoji.getEmojiLangFlag(""),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                }
                             },
                             trailingContent = {
-                                IconButton(onClick = { onRemoveSection(customSection.id) }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = stringResource(MR.strings.action_delete),
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (source.supportsLatest) {
+                                        TextButton(
+                                            onClick = { onAddQuickSource(source, FeedSectionKind.LATEST) },
+                                        ) {
+                                            Text("+ ${stringResource(MR.strings.feed_kind_latest)}")
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = { onAddQuickSource(source, FeedSectionKind.POPULAR) },
+                                    ) {
+                                        Text("+ ${stringResource(MR.strings.feed_kind_popular)}")
+                                    }
                                 }
                             },
                         )
@@ -460,8 +544,8 @@ private fun FeedConfigSheet(
                 horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
             ) {
                 TextButton(onClick = onAddAdvanced) {
-                    Icon(imageVector = Icons.Outlined.Search, contentDescription = null)
-                    Text(text = stringResource(MR.strings.feed_add_advanced))
+                    Icon(imageVector = Icons.Outlined.Add, contentDescription = null)
+                    Text(text = stringResource(MR.strings.feed_add_row))
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 TextButton(onClick = onDismiss) {
@@ -476,6 +560,86 @@ private fun FeedConfigSheet(
             )
         }
     }
+}
+
+@Composable
+private fun EditFeedSectionDialog(
+    section: FeedSection,
+    onDismiss: () -> Unit,
+    onSave: (FeedSection) -> Unit,
+) {
+    var kind by remember(section.id) { mutableStateOf(section.kind) }
+    var displayName by remember(section.id) { mutableStateOf(section.savedSearchName.orEmpty()) }
+    var query by remember(section.id) { mutableStateOf(section.query) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(MR.strings.feed_edit_row)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small)) {
+                Text(text = section.sourceName, style = MaterialTheme.typography.titleMedium)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    FeedSectionKind.entries.forEachIndexed { index, option ->
+                        SegmentedButton(
+                            selected = kind == option,
+                            onClick = { kind = option },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = FeedSectionKind.entries.size,
+                            ),
+                        ) {
+                            Text(
+                                text = option.label(),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (kind == FeedSectionKind.SAVED_SEARCH || kind == FeedSectionKind.SEARCH) {
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { displayName = it },
+                        label = { Text(stringResource(MR.strings.saved_search_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text(stringResource(MR.strings.feed_saved_search_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            val canSave = when (kind) {
+                FeedSectionKind.SEARCH -> query.isNotBlank() || section.filtersJson.isNotBlank()
+                else -> true
+            }
+            Button(
+                onClick = {
+                    onSave(
+                        section.copy(
+                            kind = kind,
+                            query = if (kind == FeedSectionKind.SEARCH || kind == FeedSectionKind.SAVED_SEARCH) query.trim() else "",
+                            savedSearchName = if (kind == FeedSectionKind.SAVED_SEARCH) displayName.trim().ifBlank { null } else section.savedSearchName,
+                        ),
+                    )
+                },
+                enabled = canSave,
+            ) {
+                Text(text = stringResource(MR.strings.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
 }
 
 @Composable
@@ -735,10 +899,15 @@ private fun FeedSection.label(): String = when (kind) {
     FeedSectionKind.LATEST -> stringResource(MR.strings.feed_kind_latest)
     FeedSectionKind.POPULAR -> stringResource(MR.strings.feed_kind_popular)
     FeedSectionKind.SEARCH -> "${stringResource(MR.strings.feed_kind_search)}: $query"
-    FeedSectionKind.SAVED_SEARCH -> stringResource(
-        MR.strings.feed_section_saved_prefix,
-        savedSearchName?.takeIf { it.isNotBlank() } ?: query.ifBlank { stringResource(MR.strings.feed_saved_custom_fallback) },
-    )
+    FeedSectionKind.SAVED_SEARCH -> {
+        val targetName = savedSearchName?.takeIf { it.isNotBlank() }
+            ?: query.ifBlank { stringResource(MR.strings.feed_saved_custom_fallback) }
+        if (filtersJson.isNotBlank() && filtersJson != "[]") {
+            stringResource(MR.strings.feed_section_saved_prefix, targetName)
+        } else {
+            stringResource(MR.strings.feed_section_saved_search_prefix, targetName)
+        }
+    }
 }
 
 private fun FeedSection.listingQuery(): String? = when (kind) {

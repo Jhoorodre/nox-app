@@ -100,6 +100,7 @@
   let moveHistoryToMore = $state(false);
   let hideFeedTab = $state(false);
   let showSavedSearches = $state(true);
+  let feedTimeoutSeconds = $state(45);
   let hideMangas = $state(false);
   let hideAnimes = $state(false);
   let hideNovels = $state(false);
@@ -1868,6 +1869,10 @@
       if (typeof vHideFeed === 'boolean') { hideFeedTab = vHideFeed; if (vHideFeed && browseTab === 'feed') browseTab = 'sources'; }
       const vShowSS = get('feed.showSavedSearches');
       if (typeof vShowSS === 'boolean') showSavedSearches = vShowSS;
+      const vFeedTimeout = Number(get('feed.timeoutSeconds'));
+      if (Number.isFinite(vFeedTimeout) && vFeedTimeout >= 15 && vFeedTimeout <= 120) {
+        feedTimeoutSeconds = Math.round(vFeedTimeout);
+      }
       const vSaved = get('feed.savedSearches');
       if (Array.isArray(vSaved)) savedSearches = vSaved;
       const vHideMangas = get('ui.hideMangas');
@@ -5825,6 +5830,8 @@
             activeMedia={mediaTab}
             installedExtensions={installedForMedia}
             libraryUrls={libraryUrlsSet}
+            {feedTimeoutSeconds}
+            onFeedTimeoutChange={(v) => { feedTimeoutSeconds = v; saveSetting('feed.timeoutSeconds', v); }}
             onOpenWork={(item) => {
               pushNavHistory();
               workOriginTab = 'browse';
@@ -6409,6 +6416,8 @@
               onHideFeedChange={(v) => { hideFeedTab = v; if (v && browseTab === 'feed') browseTab = 'sources'; saveSetting('ui.hideFeedTab', v); }}
               {showSavedSearches}
               onShowSavedSearchesChange={(v) => { showSavedSearches = v; saveSetting('feed.showSavedSearches', v); }}
+              {feedTimeoutSeconds}
+              onFeedTimeoutChange={(v) => { feedTimeoutSeconds = v; saveSetting('feed.timeoutSeconds', v); }}
               {hideMangas}
               onHideMangasChange={(v) => {
                 if (v && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1) return;

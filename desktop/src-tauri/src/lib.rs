@@ -1892,20 +1892,35 @@ async fn call_ext(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    call_ext_with_timeout(state, pkg_name, method, params, None).await
+}
+
+async fn call_ext_with_timeout(
+    state: &AppState,
+    pkg_name: &str,
+    method: &str,
+    params: Value,
+    custom_timeout_sec: Option<u64>,
+) -> Result<Value, String> {
     let ext = state.db.get_extension(pkg_name)?;
     let ext = maybe_auto_reconvert_extension(state, ext).await;
     let jar_name = BridgeManager::jar_filename(std::path::Path::new(&ext.jar_path))?;
     state
         .bridge
-        .ensure_loaded_and_call(
+        .ensure_loaded_and_call_with_timeout(
             &ext.trust_origin,
             &jar_name,
             &ext.pkg_name,
             &ext.ext_class,
             method,
             params,
+            custom_timeout_sec,
         )
         .await
+}
+
+fn feed_timeout_ms_to_bridge_sec(timeout_ms: Option<u64>) -> Option<u64> {
+    timeout_ms.map(|ms| ((ms.saturating_add(999)) / 1000).clamp(5, 130) + 2)
 }
 
 #[tauri::command]
@@ -1916,12 +1931,20 @@ async fn search_manga(
     query: String,
     page: i32,
     filters: Option<Value>,
+    timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
     let mut params = json!({ "sourceId": source_id, "query": query, "page": page });
     if let Some(f) = filters.filter(|v| v.is_array()) {
         params["filters"] = f;
     }
-    let res = call_ext(&state, &pkg_name, "search_manga", params).await?;
+    let res = call_ext_with_timeout(
+        &state,
+        &pkg_name,
+        "search_manga",
+        params,
+        feed_timeout_ms_to_bridge_sec(timeout_ms),
+    )
+    .await?;
     state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
     Ok(res)
 }
@@ -1934,13 +1957,14 @@ async fn manga_popular(
     source_id: String,
     page: i32,
     force_refresh: Option<bool>,
+    timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
     let cache_key = GlobalCacheManager::hash_key(
         "manga_popular",
         &format!("{pkg_name}\n{source_id}\n{page}"),
     );
     let params = json!({ "sourceId": source_id, "page": page });
-    call_with_metadata_cache_swr(
+    call_with_metadata_cache_swr_timeout(
         &app,
         &state,
         &cache_key,
@@ -1951,6 +1975,7 @@ async fn manga_popular(
         pkg_name,
         "manga_popular",
         params,
+        feed_timeout_ms_to_bridge_sec(timeout_ms),
     )
     .await
 }
@@ -1963,13 +1988,14 @@ async fn manga_latest(
     source_id: String,
     page: i32,
     force_refresh: Option<bool>,
+    timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
     let cache_key = GlobalCacheManager::hash_key(
         "manga_latest",
         &format!("{pkg_name}\n{source_id}\n{page}"),
     );
     let params = json!({ "sourceId": source_id, "page": page });
-    call_with_metadata_cache_swr(
+    call_with_metadata_cache_swr_timeout(
         &app,
         &state,
         &cache_key,
@@ -1980,6 +2006,7 @@ async fn manga_latest(
         pkg_name,
         "manga_latest",
         params,
+        feed_timeout_ms_to_bridge_sec(timeout_ms),
     )
     .await
 }
@@ -2009,6 +2036,36 @@ async fn call_with_metadata_cache_swr(
     pkg_name: String,
     method: &'static str,
     params: Value,
+) -> Result<Value, String> {
+    call_with_metadata_cache_swr_timeout(
+        app,
+        state,
+        cache_key,
+        kind,
+        metric_cat,
+        ttl_sec,
+        force_refresh,
+        pkg_name,
+        method,
+        params,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_with_metadata_cache_swr_timeout(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    cache_key: &str,
+    kind: &str,
+    metric_cat: &str,
+    ttl_sec: i64,
+    force_refresh: bool,
+    pkg_name: String,
+    method: &'static str,
+    params: Value,
+    custom_timeout_sec: Option<u64>,
 ) -> Result<Value, String> {
     let cached = state.db.get_metadata_cache(cache_key).ok().flatten();
     if !force_refresh {
@@ -2078,7 +2135,7 @@ async fn call_with_metadata_cache_swr(
         }
     }
 
-    let res = call_ext(state, &pkg_name, method, params).await;
+    let res = call_ext_with_timeout(state, &pkg_name, method, params, custom_timeout_sec).await;
     if is_leader {
         let mut flights = state.meta_in_flight.lock().await;
         if let Some(n) = flights.remove(cache_key) {
@@ -2964,12 +3021,13 @@ async fn anime_popular(
     source_id: String,
     page: i32,
     force_refresh: Option<bool>,
+    timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
     let cache_key = GlobalCacheManager::hash_key(
         "anime_popular",
         &format!("{pkg_name}\n{source_id}\n{page}"),
     );
-    call_with_metadata_cache_swr(
+    call_with_metadata_cache_swr_timeout(
         &app,
         &state,
         &cache_key,
@@ -2980,17 +3038,33 @@ async fn anime_popular(
         pkg_name,
         "anime_popular",
         json!({ "sourceId": source_id, "page": page }),
+        feed_timeout_ms_to_bridge_sec(timeout_ms),
     )
     .await
 }
 
 #[tauri::command]
-async fn anime_search(state: State<'_, AppState>, pkg_name: String, source_id: String, page: i32, query: String, filters: Option<Value>) -> Result<Value, String> {
+async fn anime_search(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    page: i32,
+    query: String,
+    filters: Option<Value>,
+    timeout_ms: Option<u64>,
+) -> Result<Value, String> {
     let mut params = json!({ "sourceId": source_id, "page": page, "query": query });
     if let Some(f) = filters.filter(|v| v.is_array()) {
         params["filters"] = f;
     }
-    let res = call_ext(&state, &pkg_name, "anime_search", params).await?;
+    let res = call_ext_with_timeout(
+        &state,
+        &pkg_name,
+        "anime_search",
+        params,
+        feed_timeout_ms_to_bridge_sec(timeout_ms),
+    )
+    .await?;
     state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
     Ok(res)
 }
@@ -3003,12 +3077,13 @@ async fn anime_latest(
     source_id: String,
     page: i32,
     force_refresh: Option<bool>,
+    timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
     let cache_key = GlobalCacheManager::hash_key(
         "anime_latest",
         &format!("{pkg_name}\n{source_id}\n{page}"),
     );
-    call_with_metadata_cache_swr(
+    call_with_metadata_cache_swr_timeout(
         &app,
         &state,
         &cache_key,
@@ -3019,6 +3094,7 @@ async fn anime_latest(
         pkg_name,
         "anime_latest",
         json!({ "sourceId": source_id, "page": page }),
+        feed_timeout_ms_to_bridge_sec(timeout_ms),
     )
     .await
 }
@@ -3165,6 +3241,7 @@ async fn novel_popular(
     pkg_name: Option<String>,
     site: Option<String>,
     page: Option<i32>,
+    timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
     let purl = plugin_url.unwrap_or_default();
     let site_str = site.unwrap_or_default();
@@ -3177,7 +3254,7 @@ async fn novel_popular(
     );
     let res = state
         .bridge
-        .call_rpc(
+        .call_rpc_with_timeout(
             "__novel_rhino__",
             "novel_popular",
             json!({
@@ -3186,6 +3263,7 @@ async fn novel_popular(
                 "site": site_str,
                 "page": page.unwrap_or(1)
             }),
+            feed_timeout_ms_to_bridge_sec(timeout_ms),
         )
         .await?;
     state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);
@@ -3201,6 +3279,7 @@ async fn novel_search(
     site: Option<String>,
     query: String,
     page: Option<i32>,
+    timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
     let purl = plugin_url.unwrap_or_default();
     let site_str = site.unwrap_or_default();
@@ -3213,7 +3292,7 @@ async fn novel_search(
     );
     let res = state
         .bridge
-        .call_rpc(
+        .call_rpc_with_timeout(
             "__novel_rhino__",
             "novel_search",
             json!({
@@ -3223,6 +3302,7 @@ async fn novel_search(
                 "query": query,
                 "page": page.unwrap_or(1)
             }),
+            feed_timeout_ms_to_bridge_sec(timeout_ms),
         )
         .await?;
     state.cache.record_category_event("catalog_lists", false, true, res.to_string().len() as u64);

@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
+import java.util.UUID
 
 @Serializable
 enum class FeedSectionKind {
@@ -47,16 +48,39 @@ class FeedPreferences(
      */
     val showSavedSearches: Preference<Boolean> = preferenceStore.getBoolean(KEY_SHOW_SAVED_SEARCHES, true)
 
+    /**
+     * Per-row Feed loading timeout in seconds (15..120, default 45s).
+     */
+    val feedTimeoutSeconds: Preference<Int> = preferenceStore.getInt(KEY_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS)
+
+    fun effectiveTimeoutSeconds(): Int =
+        feedTimeoutSeconds.get().coerceIn(ALLOWED_TIMEOUT_SECONDS.first(), ALLOWED_TIMEOUT_SECONDS.last())
+
     fun sections(): List<FeedSection> {
         val raw = rawSections.get()
         if (raw.isBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<FeedSection>>(raw) }
+        val decoded = runCatching { json.decodeFromString<List<FeedSection>>(raw) }
             .getOrDefault(emptyList())
-            .distinctBy { it.id }
+        var migrated = false
+        val normalized = decoded.map { section ->
+            if (section.id.isBlank()) {
+                migrated = true
+                section.copy(id = "migrated-${UUID.randomUUID()}")
+            } else {
+                section
+            }
+        }.distinctBy { it.id }
+        if (migrated) {
+            save(normalized)
+        }
+        return normalized
     }
 
     fun save(sections: List<FeedSection>) {
-        rawSections.set(json.encodeToString(sections.distinctBy { it.id }))
+        val normalized = sections.map { section ->
+            if (section.id.isBlank()) section.copy(id = UUID.randomUUID().toString()) else section
+        }.distinctBy { it.id }
+        rawSections.set(json.encodeToString(normalized))
     }
 
     fun add(section: FeedSection) {
@@ -67,14 +91,35 @@ class FeedPreferences(
         save(sections().filterNot { it.id == sectionId })
     }
 
-    fun move(sectionId: String, delta: Int) {
+    fun move(sectionId: String, delta: Int) = move(sectionId, delta, null)
+
+    /**
+     * Reorders a row by [delta] within [media] (when specified) so interleaved sections from
+     * other media types never swallow a visible ↑/↓ tap.
+     */
+    fun move(sectionId: String, delta: Int, media: String?) {
         val current = sections().toMutableList()
-        val index = current.indexOfFirst { it.id == sectionId }
-        if (index < 0) return
-        val target = (index + delta).coerceIn(0, current.lastIndex)
-        if (target == index) return
-        val item = current.removeAt(index)
-        current.add(target, item)
+        if (delta == 0 || current.isEmpty()) return
+        if (media == null) {
+            val index = current.indexOfFirst { it.id == sectionId }
+            if (index < 0) return
+            val target = (index + delta).coerceIn(0, current.lastIndex)
+            if (target == index) return
+            val item = current.removeAt(index)
+            current.add(target, item)
+            save(current)
+            return
+        }
+        val mediaIndices = current.indices.filter { current[it].media == media }
+        val subIndex = mediaIndices.indexOfFirst { current[it].id == sectionId }
+        if (subIndex < 0) return
+        val subTarget = (subIndex + delta).coerceIn(0, mediaIndices.lastIndex)
+        if (subTarget == subIndex) return
+        val sourceGlobalIdx = mediaIndices[subIndex]
+        val targetGlobalIdx = mediaIndices[subTarget]
+        val item = current[sourceGlobalIdx]
+        current[sourceGlobalIdx] = current[targetGlobalIdx]
+        current[targetGlobalIdx] = item
         save(current)
     }
 
@@ -83,8 +128,11 @@ class FeedPreferences(
     }
 
     companion object {
-        private const val KEY = "pref_feed_sections"
-        private const val KEY_SHOW_SAVED_SEARCHES = "pref_feed_show_saved_searches"
+        const val KEY = "pref_feed_sections"
+        const val KEY_SHOW_SAVED_SEARCHES = "pref_feed_show_saved_searches"
+        const val KEY_TIMEOUT_SECONDS = "pref_feed_timeout_seconds"
+        const val DEFAULT_TIMEOUT_SECONDS = 45
+        val ALLOWED_TIMEOUT_SECONDS = listOf(15, 30, 45, 60, 90, 120)
 
         private val json = Json {
             ignoreUnknownKeys = true
