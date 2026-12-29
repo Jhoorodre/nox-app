@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.backup.models.BackupMergeGroup
 import eu.kanade.tachiyomi.data.backup.models.BackupTracking
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.protobuf.ProtoBuf
 
 @Serializable
 data class SyncData(
@@ -60,7 +61,19 @@ abstract class SyncService(
     )
 
     /** Merges [remote] into [local] and returns the backup to keep on both sides. */
-    protected fun mergeSyncData(local: Backup, remote: Backup): Backup {
+    protected fun mergeSyncData(local: Backup, remote: Backup): Backup =
+        // Merging edits entries in place, and callers still compare the result with both inputs.
+        mergeInPlace(local.deepCopy(), remote.deepCopy())
+
+    /** Whether both backups hold the same data, regardless of instances and list order. */
+    fun hasSameContent(first: Backup, second: Backup): Boolean =
+        encode(normalize(first.deepCopy())).contentEquals(encode(normalize(second.deepCopy())))
+
+    private fun encode(backup: Backup): ByteArray = ProtoBuf.encodeToByteArray(Backup.serializer(), backup)
+
+    private fun Backup.deepCopy(): Backup = ProtoBuf.decodeFromByteArray(Backup.serializer(), encode(this))
+
+    private fun mergeInPlace(local: Backup, remote: Backup): Backup {
         val (categories, categoryRemap) = mergeCategoriesWithRemap(
             local.backupCategories,
             remote.backupCategories,
