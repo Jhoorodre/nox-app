@@ -11,6 +11,7 @@ mod mpv_ffi;
 mod ocr_service;
 mod player;
 mod profile;
+mod reader_http;
 mod repo;
 mod sandbox;
 mod single_instance;
@@ -78,6 +79,7 @@ struct AppState {
     db: AppDb,
     cache: Arc<GlobalCacheManager>,
     bridge: Arc<BridgeManager>,
+    reader_http: reader_http::ReaderHttpServer,
     sync: Arc<DesktopSyncService>,
     mpv: Arc<EmbeddedMpvController>,
     ocr: Arc<DesktopOcrService>,
@@ -2425,6 +2427,176 @@ async fn resolve_page_url(
         })
         .await?;
     Ok(media_proto_url("noxpage", &cache_key))
+}
+
+#[tauri::command]
+fn get_reader_http_base(state: State<'_, AppState>) -> String {
+    state.reader_http.base_url()
+}
+
+#[tauri::command]
+async fn resolve_page_http(
+    state: State<'_, AppState>,
+    pkg_name: String,
+    source_id: String,
+    page: PageInput,
+    max_slice_height: Option<u32>,
+) -> Result<reader_http::ReaderPageRefDto, String> {
+    use base64::Engine;
+    let cache_key = GlobalCacheManager::hash_key(
+        "page",
+        &format!("{source_id}\n{}\n{}", page.url, page.image_url),
+    );
+    let page_url = page.url.clone();
+    let img_url = page.image_url.clone();
+    let p_idx = page.index;
+    let _ = state
+        .cache
+        .get_or_fetch("pages", &cache_key, || {
+            let st = &state;
+            let pkg = pkg_name.clone();
+            let sid = source_id.clone();
+            async move {
+                let val = call_ext(
+                    st,
+                    &pkg,
+                    "fetch_image",
+                    json!({
+                        "sourceId": sid,
+                        "index": p_idx,
+                        "url": page_url,
+                        "imageUrl": img_url,
+                    }),
+                )
+                .await?;
+                let mime = val.get("mime").and_then(|v| v.as_str()).unwrap_or("image/jpeg").to_string();
+                let b64 = val.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("Imagem inválida: {e}"))?;
+                Ok(CachedBlob { mime, bytes })
+            }
+        })
+        .await?;
+    let srv = state.reader_http.clone();
+    let name = if page.url.is_empty() { format!("page_{p_idx}") } else { page.url };
+    tokio::task::spawn_blocking(move || srv.build_page_ref(p_idx.max(0) as usize, name, &cache_key, max_slice_height))
+        .await
+        .map_err(|e| format!("Falha ao preparar página do leitor: {e}"))
+}
+
+#[tauri::command]
+async fn open_offline_chapter_refs(
+    state: State<'_, AppState>,
+    path: String,
+    max_slice_height: Option<u32>,
+) -> Result<Vec<reader_http::ReaderPageRefDto>, String> {
+    let cache = state.cache.clone();
+    let srv = state.reader_http.clone();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let p = std::path::Path::new(&path);
+        if !p.exists() {
+            return Err(format!("Capítulo offline não encontrado: {}", p.display()));
+        }
+        let is_img = |ext: &str| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "bmp"
+            )
+        };
+        let mime_for = |ext: &str| match ext.to_ascii_lowercase().as_str() {
+            "png" => "image/png",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "avif" => "image/avif",
+            "bmp" => "image/bmp",
+            _ => "image/jpeg",
+        };
+        let mut refs = Vec::new();
+        if p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("cbz"))
+                .unwrap_or(false)
+        {
+            let mtime = std::fs::metadata(p)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+            let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("CBZ inválido: {e}"))?;
+            let mut names = Vec::new();
+            for i in 0..zip.len() {
+                if let Ok(e) = zip.by_index(i) {
+                    let n = e.name().to_string();
+                    let ext = std::path::Path::new(&n)
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .unwrap_or("");
+                    if !e.is_dir() && is_img(ext) && !n.contains("..") {
+                        names.push(n);
+                    }
+                }
+            }
+            names.sort();
+            for (idx, n) in names.into_iter().enumerate() {
+                let key = GlobalCacheManager::hash_key("offline_cbz", &format!("{path}\n{mtime}\n{n}"));
+                if !cache.has_key("pages", &key) {
+                    let mut e = zip.by_name(&n).map_err(|err| err.to_string())?;
+                    let mut buf = Vec::new();
+                    e.read_to_end(&mut buf).map_err(|err| err.to_string())?;
+                    let ext = std::path::Path::new(&n)
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .unwrap_or("jpg");
+                    let _ = cache.put_sync("pages", &key, mime_for(ext), &buf);
+                }
+                refs.push(srv.build_page_ref(idx, n, &key, max_slice_height));
+            }
+            return Ok(refs);
+        }
+        if p.is_dir() {
+            let mut files = Vec::new();
+            for ent in std::fs::read_dir(p).map_err(|e| e.to_string())?.flatten() {
+                let fp = ent.path();
+                let ext = fp
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                if fp.is_file() && is_img(&ext) {
+                    files.push(fp);
+                }
+            }
+            files.sort();
+            for (idx, fp) in files.into_iter().enumerate() {
+                let fname = fp.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let mtime = std::fs::metadata(&fp)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let key = GlobalCacheManager::hash_key(
+                    "offline_dir",
+                    &format!("{}\n{mtime}", fp.display()),
+                );
+                if !cache.has_key("pages", &key) {
+                    let buf = std::fs::read(&fp).map_err(|e| e.to_string())?;
+                    let ext = fp.extension().and_then(|x| x.to_str()).unwrap_or("jpg");
+                    let _ = cache.put_sync("pages", &key, mime_for(ext), &buf);
+                }
+                refs.push(srv.build_page_ref(idx, fname, &key, max_slice_height));
+            }
+            return Ok(refs);
+        }
+        Err("Formato offline não suportado para leitura de páginas.".into())
+    })
+    .await
+    .map_err(|e| format!("Falha ao abrir capítulo offline: {e}"))?
 }
 
 #[tauri::command]
@@ -5957,6 +6129,12 @@ fn resolve_ocr_image_bytes(cache: &GlobalCacheManager, raw: &str) -> Result<Vec<
         return Err("Imagem vazia para OCR/tradução.".into());
     }
     let lower = trimmed.to_ascii_lowercase();
+    if let Some(key) = reader_http::extract_reader_http_key(trimmed) {
+        return cache
+            .get_sync("pages", &key)
+            .map(|b| b.bytes)
+            .ok_or_else(|| format!("Página não encontrada no cache local ({key})."));
+    }
     if lower.starts_with("noxpage://")
         || lower.starts_with("http://noxpage.localhost/")
         || lower.starts_with("https://noxpage.localhost/")
@@ -7774,6 +7952,10 @@ pub fn run() {
     let cache_for_covers = cache.clone();
     let cache_for_thumbs = cache.clone();
     let cache_for_pages = cache.clone();
+    let (reader_http, reader_http_listener) =
+        reader_http::ReaderHttpServer::bind_sync(cache.clone()).expect("bind reader http");
+    let reader_http_for_setup = reader_http.clone();
+    let mut reader_http_listener_opt = Some(reader_http_listener);
 
         let app = match tauri::Builder::default()
         .setup(move |app| {
@@ -7781,6 +7963,9 @@ pub fn run() {
                 bridge_for_setup.set_resource_hint(rdir);
             }
             sync_for_setup.start_background();
+            if let Some(l) = reader_http_listener_opt.take() {
+                reader_http_for_setup.spawn_accept_loop(l);
+            }
             let app_handle_wv = app.handle().clone();
             let dl_handle = app.handle().clone();
             let dl_mgr = downloads_for_setup.clone();
@@ -7928,6 +8113,7 @@ pub fn run() {
             db,
             cache,
             bridge,
+            reader_http,
             sync,
             mpv,
             ocr,
@@ -7983,6 +8169,9 @@ pub fn run() {
             get_page_list,
             fetch_page_image,
             resolve_page_url,
+            get_reader_http_base,
+            resolve_page_http,
+            open_offline_chapter_refs,
             fetch_cover_image,
             resolve_cover_url,
             get_source_preferences,

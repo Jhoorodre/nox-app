@@ -2527,15 +2527,32 @@
     readerPageIdx = resumePage;
     readerPages = [];
     try {
-      const pages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>(
-        'read_offline_chapter',
-        { path: item.path }
-      );
-      readerPages = pages.map((p) => ({
-        index: p.index,
-        url: p.name,
-        dataUrl: `data:${p.mime};base64,${p.dataBase64}`,
-      }));
+      let mapped: any[] = [];
+      try {
+        const refs = await invoke<Array<{ index: number; name: string; url: string; width?: number; height?: number; slices?: Array<{ url: string; width: number; height: number }> }>>(
+          'open_offline_chapter_refs',
+          { path: item.path, maxSliceHeight: 8192 }
+        );
+        mapped = refs.map((r) => ({
+          index: r.index,
+          url: r.name,
+          dataUrl: r.url,
+          width: r.width,
+          height: r.height,
+          slices: r.slices,
+        }));
+      } catch {
+        const pages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>(
+          'read_offline_chapter',
+          { path: item.path }
+        );
+        mapped = pages.map((p) => ({
+          index: p.index,
+          url: p.name,
+          dataUrl: `data:${p.mime};base64,${p.dataBase64}`,
+        }));
+      }
+      readerPages = mapped;
       readerPageIdx = Math.max(0, Math.min(resumePage, Math.max(0, readerPages.length - 1)));
       syncDiscordPresence('manga', item.workTitle, item.chapterName || '', false);
     } catch (e) {
@@ -4393,16 +4410,34 @@
         itemUrl: ch.url || '',
       }).catch(() => null);
       if (offline?.path) {
-        const offPages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>(
-          'read_offline_chapter',
-          { path: offline.path }
-        );
-        if (myGen !== openSessionGen) return;
-        readerPages = offPages.map((p) => ({
-          index: p.index,
-          url: p.name,
-          dataUrl: `data:${p.mime};base64,${p.dataBase64}`,
-        }));
+        let mapped: any[] = [];
+        try {
+          const refs = await invoke<Array<{ index: number; name: string; url: string; width?: number; height?: number; slices?: Array<{ url: string; width: number; height: number }> }>>(
+            'open_offline_chapter_refs',
+            { path: offline.path, maxSliceHeight: 8192 }
+          );
+          if (myGen !== openSessionGen) return;
+          mapped = refs.map((r) => ({
+            index: r.index,
+            url: r.name,
+            dataUrl: r.url,
+            width: r.width,
+            height: r.height,
+            slices: r.slices,
+          }));
+        } catch {
+          const offPages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>(
+            'read_offline_chapter',
+            { path: offline.path }
+          );
+          if (myGen !== openSessionGen) return;
+          mapped = offPages.map((p) => ({
+            index: p.index,
+            url: p.name,
+            dataUrl: `data:${p.mime};base64,${p.dataBase64}`,
+          }));
+        }
+        readerPages = mapped;
         readerPageIdx = Math.max(0, Math.min(resumePageIdx, Math.max(0, readerPages.length - 1)));
         chapterOpening = false;
         busy = false;

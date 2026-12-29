@@ -8,11 +8,20 @@
   import StatusState from './StatusState.svelte';
   import NoxSelect from './ui/NoxSelect.svelte';
 
+  interface PageSlice {
+    url: string;
+    width: number;
+    height: number;
+  }
+
   interface PageItem {
     index: number;
     url: string;
     imageUrl?: string;
     dataUrl?: string;
+    width?: number;
+    height?: number;
+    slices?: PageSlice[];
   }
 
   interface Props {
@@ -323,17 +332,31 @@
   }
 
   // Chapters/pages kept behind the current page in memory to bound RAM & DOM usage.
-  const KEEP_BEHIND = 2;
+  const KEEP_BEHIND = 4;
 
   // Fine-grained reactive SvelteMap caches so loading 1 page never re-renders all sibling pages!
   let imgCache = new SvelteMap<number, string>();
+  let pageSlices = new SvelteMap<number, PageSlice[]>();
+  let pageDims = new SvelteMap<number, { width: number; height: number }>();
   let imgErrors = new SvelteMap<number, FriendlyError>();
   let loadingSet = new SvelteMap<number, boolean>();
   let naturalRatios = new SvelteMap<number, number>();
   let pageHeights = new Map<number, number>();
+  let slotHeights: number[] = [];
+  let slotOffsets: number[] = [];
+  let offsetsDirty = true;
+  let lastStackWidth = 0;
   let ownedBlobUrls = new Set<string>();
   let inFlight = new Set<number>();
+  let decodedUrls = new Set<string>();
   let scrollEl: HTMLElement | undefined = $state();
+  let scrollingActive = $state(false);
+  let scrollRafId = 0;
+  let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingScrollTop = 0;
+  let pageChangeTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingReportIdx: number | null = null;
+  let lastReportedIdx = -1;
   let dragging = false;
   let dragStartX = 0;
   let dragStartY = 0;
@@ -351,17 +374,146 @@
   let scrollDeltaAcc = 0;
   let navOverlayEvaluated = false;
 
+  function flushPageChange() {
+    if (pageChangeTimer) {
+      clearTimeout(pageChangeTimer);
+      pageChangeTimer = null;
+    }
+    if (pendingReportIdx !== null && pendingReportIdx !== lastReportedIdx) {
+      lastReportedIdx = pendingReportIdx;
+      const toSend = pendingReportIdx;
+      pendingReportIdx = null;
+      onPageChange?.(toSend);
+    } else {
+      pendingReportIdx = null;
+    }
+  }
+
+  function schedulePageChange(idx: number) {
+    if (idx === lastReportedIdx) return;
+    pendingReportIdx = idx;
+    if (pageChangeTimer) clearTimeout(pageChangeTimer);
+    pageChangeTimer = setTimeout(() => {
+      pageChangeTimer = null;
+      flushPageChange();
+    }, 1500);
+  }
+
+  function handleClose() {
+    flushPageChange();
+    onClose();
+  }
+
+  function preDecodeUrl(url: string) {
+    if (!url || decodedUrls.has(url) || url.startsWith('data:')) return;
+    if (decodedUrls.size > 64) decodedUrls.clear();
+    decodedUrls.add(url);
+    try {
+      const im = new Image();
+      im.decoding = 'async';
+      im.src = url;
+      if (typeof im.decode === 'function') {
+        im.decode().catch(() => {});
+      }
+    } catch {}
+  }
+
+  function estimateSlotHeight(idx: number): number {
+    const measured = pageHeights.get(idx);
+    if (measured && measured > 40) return measured;
+    const p = pages[idx];
+    const dims = pageDims.get(idx) ?? (p?.width && p?.height ? { width: p.width, height: p.height } : null);
+    const refW = lastStackWidth > 120 ? lastStackWidth : 800;
+    if (dims && dims.width > 0 && dims.height > 0) {
+      return Math.max(120, Math.round((dims.height / dims.width) * refW)) + (mode !== 'webtoon' ? 18 : 0);
+    }
+    return 960;
+  }
+
+  function rebuildOffsetsIfNeeded() {
+    if (!offsetsDirty && slotOffsets.length === pages.length) return;
+    const nextH = new Array<number>(pages.length);
+    const nextOff = new Array<number>(pages.length);
+    let acc = 0;
+    for (let i = 0; i < pages.length; i++) {
+      nextOff[i] = acc;
+      const h = estimateSlotHeight(i);
+      nextH[i] = h;
+      acc += h;
+    }
+    slotHeights = nextH;
+    slotOffsets = nextOff;
+    offsetsDirty = false;
+  }
+
+  function binarySearchPage(yPos: number): number {
+    const n = slotOffsets.length;
+    if (n <= 1) return 0;
+    let lo = 0;
+    let hi = n - 1;
+    let ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (slotOffsets[mid] <= yPos) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  }
+
+  function slotStyleFor(idx: number): string {
+    const p = pages[idx];
+    const dims = pageDims.get(idx) ?? (p?.width && p?.height ? { width: p.width, height: p.height } : null);
+    const estH = estimateSlotHeight(idx);
+    if (dims && dims.width > 0 && dims.height > 0) {
+      return `aspect-ratio:${dims.width} / ${dims.height};contain-intrinsic-size:auto ${estH}px;`;
+    }
+    return `contain-intrinsic-size:auto ${estH}px;`;
+  }
+
+  // Hydrate static dimensions/slices/URLs provided directly by open_offline_chapter_refs (zero IPC!)
+  $effect(() => {
+    const list = pages;
+    untrack(() => {
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (p.width && p.height && !pageDims.has(i)) {
+          pageDims.set(i, { width: p.width, height: p.height });
+          naturalRatios.set(i, p.height / p.width);
+        }
+        if (p.slices?.length && !pageSlices.has(i)) {
+          pageSlices.set(i, p.slices);
+        }
+        if (p.dataUrl && !imgCache.has(i)) {
+          imgCache.set(i, p.dataUrl);
+          if (!p.dataUrl.startsWith('data:')) preDecodeUrl(p.dataUrl);
+        }
+      }
+      offsetsDirty = true;
+    });
+  });
+
   $effect(() => {
     return () => {
+      flushPageChange();
       if (hideTimer) clearTimeout(hideTimer);
       if (clickToggleTimer) clearTimeout(clickToggleTimer);
       if (longTapTimer) clearTimeout(longTapTimer);
       if (navOverlayTimer) clearTimeout(navOverlayTimer);
+      if (scrollIdleTimer) clearTimeout(scrollIdleTimer);
+      if (pageChangeTimer) clearTimeout(pageChangeTimer);
+      if (scrollRafId) cancelAnimationFrame(scrollRafId);
       if (autoScrollRaf) cancelAnimationFrame(autoScrollRaf);
       for (const k of Array.from(imgCache.keys())) {
         releaseCachedPage(k);
       }
       pageHeights.clear();
+      pageSlices.clear();
+      pageDims.clear();
+      decodedUrls.clear();
       ownedBlobUrls.clear();
     };
   });
@@ -473,20 +625,24 @@
   }
 
   function trimImageCache() {
-    const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 4 : 3)));
-    const keepAhead = reducedImageCache ? Math.min(baseAhead, 4) : Math.max(baseAhead, 8);
+    const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 6 : 3)));
+    const keepAhead = reducedImageCache ? Math.min(baseAhead, 5) : Math.max(baseAhead, 10);
     const minKeep = Math.max(0, currentIndex - KEEP_BEHIND);
     const maxKeep = currentIndex + keepAhead;
     for (const k of Array.from(imgCache.keys())) {
+      // Keep zero-IPC HTTP URLs for pages provided directly by open_offline_chapter_refs (tiny strings!)
+      if (pages[k]?.dataUrl && !pages[k].dataUrl!.startsWith('data:')) continue;
       if (k < minKeep || k > maxKeep) {
         releaseCachedPage(k);
       }
     }
-    const maxSize = reducedImageCache ? 12 : 42;
-    const keepSize = reducedImageCache ? 8 : 36;
+    const maxSize = reducedImageCache ? 16 : 48;
+    const keepSize = reducedImageCache ? 10 : 40;
     if (imgCache.size > maxSize) {
-      const keys = Array.from(imgCache.keys()).sort((a, b) => Math.abs(b - currentIndex) - Math.abs(a - currentIndex));
-      for (const k of keys.slice(0, keys.length - keepSize)) {
+      const keys = Array.from(imgCache.keys())
+        .filter((k) => !(pages[k]?.dataUrl && !pages[k].dataUrl!.startsWith('data:')))
+        .sort((a, b) => Math.abs(b - currentIndex) - Math.abs(a - currentIndex));
+      for (const k of keys.slice(0, Math.max(0, keys.length - keepSize))) {
         releaseCachedPage(k);
       }
     }
@@ -721,7 +877,13 @@
 
   async function loadPage(idx: number) {
     if (idx < 0 || idx >= pages.length) return;
-    if (imgCache.has(idx) || inFlight.has(idx)) return;
+    if (imgCache.has(idx) || inFlight.has(idx)) {
+      const existing = imgCache.get(idx);
+      if (existing) preDecodeUrl(existing);
+      const sl = pageSlices.get(idx);
+      if (sl) for (const s of sl) preDecodeUrl(s.url);
+      return;
+    }
     if (lowConcurrency && inFlight.size >= 1 && idx !== currentIndex) return;
     inFlight.add(idx);
     loadingSet.set(idx, true);
@@ -730,16 +892,36 @@
       const p = pages[idx];
       let src = p.dataUrl || '';
       if (!src) {
-        src = await invoke<string>('resolve_page_url', {
-          pkgName,
-          sourceId,
-          page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
-        });
+        try {
+          const pref = await invoke<{ url: string; width?: number; height?: number; slices?: PageSlice[] }>('resolve_page_http', {
+            pkgName,
+            sourceId,
+            page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
+            maxSliceHeight: Math.min(8192, hardwareBitmapThreshold || 8192),
+          });
+          src = pref.url;
+          if (pref.width && pref.height) {
+            pageDims.set(idx, { width: pref.width, height: pref.height });
+            naturalRatios.set(idx, pref.height / pref.width);
+            offsetsDirty = true;
+          }
+          if (pref.slices?.length) {
+            pageSlices.set(idx, pref.slices);
+            for (const s of pref.slices) preDecodeUrl(s.url);
+          }
+        } catch {
+          src = await invoke<string>('resolve_page_url', {
+            pkgName,
+            sourceId,
+            page: { index: idx, url: p.url, imageUrl: p.imageUrl || '' },
+          });
+        }
       }
       if (src && !p.dataUrl && src.startsWith('blob:')) {
         ownedBlobUrls.add(src);
       }
       imgCache.set(idx, src);
+      if (src && !pageSlices.has(idx)) preDecodeUrl(src);
       trimImageCache();
     } catch (e) {
       imgErrors.set(idx, toFriendlyError(e));
@@ -754,7 +936,7 @@
     const idx = currentIndex;
     const isDouble = mode === 'double_page';
     const lowConc = lowConcurrency;
-    const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 4 : 3)));
+    const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 5 : 3)));
     const ahead = lowConc ? 1 : baseAhead;
     untrack(() => {
       trimImageCache();
@@ -762,8 +944,8 @@
       for (let i = 1; i <= ahead; i++) loadPage(idx + i);
       if (isDouble) loadPage(idx + 1);
       if (idx > 0 && !lowConc) loadPage(idx - 1);
+      schedulePageChange(idx);
     });
-    onPageChange?.(idx);
   });
 
   // Notify mode/fit changes so parent persists per work/category
@@ -981,9 +1163,10 @@
     }
   }
 
-  function onWebtoonScroll() {
+  function flushScrollFrame() {
+    scrollRafId = 0;
     if (!scrollEl || !isContinuous) return;
-    const curTop = scrollEl.scrollTop;
+    const curTop = pendingScrollTop;
     const dy = curTop - lastScrollTop;
     lastScrollTop = curTop;
     if (!settingsOpen && !ocrOpen && dy !== 0) {
@@ -998,35 +1181,55 @@
         scrollDeltaAcc = 0;
       }
     }
-    const rect = scrollEl.getBoundingClientRect();
-    const mid = rect.top + rect.height * 0.35;
-    const nodes = scrollEl.querySelectorAll('[data-page-idx]');
+    const clientW = scrollEl.clientWidth || 1000;
+    const approxStackW = Math.min(mode === 'webtoon' ? 1120 : clientW, Math.round(clientW * (widthPct / 100)));
+    if (Math.abs(approxStackW - lastStackWidth) > 16) {
+      lastStackWidth = approxStackW;
+      offsetsDirty = true;
+    }
+    rebuildOffsetsIfNeeded();
     let best = currentIndex;
-    const atBottom = scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 24;
+    const atBottom = curTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 24;
     if (atBottom && pages.length > 0) {
       best = pages.length - 1;
     } else {
-      for (const el of nodes) {
-        const r = el.getBoundingClientRect();
-        if (r.top <= mid && r.bottom >= mid) {
-          best = Number((el as HTMLElement).dataset.pageIdx || 0);
-          break;
-        }
-      }
+      const probeY = Math.max(0, curTop - 62 + scrollEl.clientHeight * 0.35);
+      best = binarySearchPage(probeY);
     }
     if (best !== currentIndex) currentIndex = best;
   }
 
+  function onWebtoonScroll() {
+    if (!scrollEl || !isContinuous) return;
+    pendingScrollTop = scrollEl.scrollTop;
+    if (!scrollingActive) scrollingActive = true;
+    if (scrollIdleTimer) clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = setTimeout(() => {
+      scrollingActive = false;
+      scrollIdleTimer = null;
+    }, 140);
+    if (!scrollRafId) {
+      scrollRafId = requestAnimationFrame(flushScrollFrame);
+    }
+  }
+
   function recordImgLoad(idx: number, e: Event) {
     const img = e.currentTarget as HTMLImageElement;
-    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+    if (img.naturalWidth > 0 && img.naturalHeight > 0 && !pageSlices.has(idx)) {
       const ratio = img.naturalHeight / img.naturalWidth;
       if (naturalRatios.get(idx) !== ratio) {
         naturalRatios.set(idx, ratio);
       }
-    }
-    if (img.offsetHeight > 0) {
-      pageHeights.set(idx, Math.round(img.offsetHeight));
+      if (!pageDims.has(idx)) {
+        pageDims.set(idx, { width: img.naturalWidth, height: img.naturalHeight });
+        offsetsDirty = true;
+      }
+      const refW = lastStackWidth > 120 ? lastStackWidth : Math.min(1120, Math.round((scrollEl?.clientWidth || 1000) * (widthPct / 100)));
+      const est = Math.round(ratio * refW) + (mode !== 'webtoon' ? 18 : 0);
+      if (est > 40 && Math.abs((pageHeights.get(idx) ?? 0) - est) > 4) {
+        pageHeights.set(idx, est);
+        offsetsDirty = true;
+      }
     }
   }
 
@@ -1042,7 +1245,7 @@
       + (activeFilter ? ` filter: ${activeFilter};` : '')
   );
   const winStart = $derived(Math.max(0, currentIndex - KEEP_BEHIND));
-  const winEnd = $derived(Math.min(pages.length - 1, currentIndex + 8));
+  const winEnd = $derived(Math.min(pages.length - 1, currentIndex + 10));
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -1050,6 +1253,7 @@
 <div
   class="reader-root"
   class:hud-hidden={!hudVisible && !settingsOpen && !ocrOpen}
+  class:is-scrolling={scrollingActive}
   style={`background:${readerStageBg}`}
   onwheel={onWheel}
   role="region"
@@ -1082,7 +1286,7 @@
   <!-- Top HUD -->
   <header class="reader-hud top">
     <div class="hud-left">
-      <button type="button" class="icon-btn" onclick={onClose} aria-label="Fechar leitor">
+      <button type="button" class="icon-btn" onclick={handleClose} aria-label="Fechar leitor">
         <Icon name="back" size={22} />
       </button>
       <div class="hud-titles">
@@ -1331,16 +1535,27 @@
     {#if isContinuous}
       <div class="webtoon-stack" style={stackStyle}>
         {#each pages as p, idx (idx)}
+          {@const slices = pageSlices.get(idx)}
           {@const pageSrc = showTranslationsPref ? (translatedPages[idx] || imgCache.get(idx)) : imgCache.get(idx)}
-          <div class="webtoon-slot" data-page-idx={idx}>
+          <div class="webtoon-slot" class:gapless={mode === 'webtoon'} data-page-idx={idx} style={slotStyleFor(idx)}>
             {#if idx < winStart || idx > winEnd}
-              <div
-                style={`min-height:${pageHeights.get(idx) ?? 900}px;width:100%${mode !== 'webtoon' ? ';margin-bottom:18px' : ''}`}
-                aria-hidden="true"
-              ></div>
+              <div class="webtoon-spacer" aria-hidden="true"></div>
+            {:else if slices && slices.length > 0 && !(showTranslationsPref && translatedPages[idx])}
+              {#each slices as sl, si (si)}
+                <img
+                  src={sl.url}
+                  width={sl.width}
+                  height={sl.height}
+                  alt={`Página ${idx + 1} (${si + 1}/${slices.length})`}
+                  class="webtoon-img gapless"
+                  decoding="async"
+                />
+              {/each}
             {:else if pageSrc}
               <img
                 src={pageSrc}
+                width={pageDims.get(idx)?.width ?? p.width}
+                height={pageDims.get(idx)?.height ?? p.height}
                 alt={`Página ${idx + 1}`}
                 class="webtoon-img"
                 class:gapless={mode === 'webtoon'}
@@ -1495,6 +1710,9 @@
   .reader-hud.bottom { bottom: 0; border-top: 1px solid rgba(139, 116, 184, 0.25); }
   .reader-root.hud-hidden .reader-hud.top { transform: translateY(-100%); opacity: 0; pointer-events: none; }
   .reader-root.hud-hidden .reader-hud.bottom { transform: translateY(100%); opacity: 0; pointer-events: none; }
+  .reader-root.is-scrolling .reader-hud { transition: none; }
+  .reader-root.is-scrolling .reader-hud,
+  .reader-root.is-scrolling .vertical-nav-rail { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 
   .hud-left, .hud-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .hud-titles { min-width: 0; }
@@ -1552,6 +1770,15 @@
     margin: 0;
     padding: 0;
     line-height: 0;
+    content-visibility: auto;
+    contain: layout paint style;
+  }
+  .webtoon-slot:not(.gapless) {
+    margin-bottom: 18px;
+  }
+  .webtoon-spacer {
+    width: 100%;
+    height: 100%;
   }
   .webtoon-img {
     width: 100%;
@@ -1560,9 +1787,6 @@
     display: block;
     user-select: none;
     margin: 0 auto;
-  }
-  .webtoon-img:not(.gapless) {
-    margin-bottom: 18px;
   }
   .page-placeholder {
     min-height: 360px;
