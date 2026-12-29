@@ -495,7 +495,6 @@ fn build_discord_activity_value(safe: &SanitizedDiscordActivity) -> serde_json::
     }
 }
 
-#[cfg(unix)]
 /// Official Project Nox public RPC Application ID (matches Android DiscordOAuthClient fallback)
 /// so Discord Rich Presence works plug-and-play without requiring users to create a developer app.
 pub const DEFAULT_DISCORD_APP_ID: &str = "962990036020756480";
@@ -509,6 +508,7 @@ pub fn resolve_discord_app_id(raw: &str) -> &str {
     }
 }
 
+#[cfg(unix)]
 pub fn send_discord_ipc_in_dir(
     runtime_dir: &Path,
     app_id: &str,
