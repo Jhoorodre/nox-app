@@ -731,20 +731,20 @@
   {#if !activeProvider}
     <!-- ABA FONTES: Grade de cartões idêntica à aba Mangá -> Fontes (AD1-05) -->
     {#if !animeOnly}
-      <div class="toolbar-row">
-        <div class="search-box">
+      <div class="toolbar-row" style="flex-wrap:nowrap">
+        <div class="search-box" style="flex:1;min-width:180px">
           <Icon name="search" size={18} />
-          <input type="text" placeholder="Buscar fontes..." bind:value={sourceSearch} />
+          <input type="text" placeholder="Pesquisar fontes" bind:value={sourceSearch} />
         </div>
         {#if onOpenGlobalSearch}
-          <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={onOpenGlobalSearch} title="Busca global">
+          <button type="button" class="btn btn-tonal toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={onOpenGlobalSearch} title="Busca global">
             <Icon name="globe" size={16} />
             <span class="toolbar-label">Busca global</span>
           </button>
         {/if}
       </div>
 
-      <div class="ext-grid" style="margin-bottom:12px" data-testid="streaming-permanent-sources">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:12px;margin-bottom:12px" data-testid="streaming-permanent-sources">
         <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => onOpenLocal?.()}>
           <div class="empty-icon-ring" style="width:46px;height:46px;margin:0;flex-shrink:0">
             <Icon name="folder" size={22} />
@@ -770,7 +770,7 @@
 
     {#if emptyStateKind !== 'ready'}
       {#if !animeOnly}
-        <div class="empty-state" style="min-height:240px" data-state={emptyStateKind}>
+        <div class="empty-state" style="min-height:170px;padding:18px 20px" data-state={emptyStateKind}>
           <div class="empty-icon-ring"><Icon name="streaming" size={32} /></div>
           {#if emptyStateKind === 'filtered_out'}
             <h3>Nenhuma fonte corresponde aos filtros ativos</h3>
@@ -794,7 +794,7 @@
           {/if}
           <button type="button" class="btn btn-primary" onclick={onOpenAddonsStore}>
             <Icon name="ext" size={16} />
-            <span>Abrir Extensões</span>
+            <span>Extensões</span>
           </button>
         </div>
       {/if}

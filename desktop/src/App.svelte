@@ -1843,6 +1843,13 @@
     }
   });
 
+  // Close transient repo modal if user switches tab/route or opens a reader.
+  $effect(() => {
+    if (activeTab !== 'browse' || browseTab !== 'extensions' || Boolean(activeChapter) || novelReaderOpen || playerModalOpen) {
+      if (showRepoModal) showRepoModal = false;
+    }
+  });
+
   // Minimal lazy startup (ONE batched bootstrap_app_state IPC with fallback; onMount avoids re-run when autoCheckExtUpdates resolves!)
   onMount(() => {
     void downloadStore.init();
@@ -5506,7 +5513,7 @@
             </div>
           </div>
 
-          <div class="ext-grid" style="margin-bottom:12px" data-testid={`permanent-sources-${mediaTab}`}>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:12px;margin-bottom:12px" data-testid={`permanent-sources-${mediaTab}`}>
             <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
               <div class="empty-icon-ring" style="width:46px;height:46px;margin:0;flex-shrink:0">
                 <Icon name="folder" size={22} />
@@ -5639,8 +5646,8 @@
           {/if}
 
         {:else if browseTab === 'extensions'}
-          <div class="toolbar-row">
-            <div class="search-box">
+          <div class="toolbar-row" style="flex-wrap:nowrap">
+            <div class="search-box" style="flex:1;min-width:180px">
               <Icon name="search" size={18} />
               <input type="text" placeholder={t.searchExtensions} bind:value={extSearch} />
               {#if extSearch}
@@ -5649,17 +5656,17 @@
                 </button>
               {/if}
             </div>
-            <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => (showRepoModal = true)} data-testid="extensions-repos-btn">
-              <Icon name="folder" size={16} />
+            <button type="button" class="btn btn-tonal btn-sm toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={() => (showRepoModal = true)} data-testid="extensions-repos-btn">
+              <Icon name="folder" size={15} />
               <span class="toolbar-label">Repositórios ({savedRepos.length})</span>
             </button>
             {#if allExtensionsForMedia.length > 0 || installed.length > 0}
-              <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => (extSelectMode ? clearExtSelection() : (extSelectMode = true))}>
+              <button type="button" class="btn btn-tonal btn-sm toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={() => (extSelectMode ? clearExtSelection() : (extSelectMode = true))}>
                 <span>{extSelectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
               </button>
             {/if}
-            <button class="btn btn-primary" onclick={() => (showRepoModal = true)} data-testid="extensions-add-repo-btn">
-              <Icon name="plus" size={16} /> <span>{t.addRepo}</span>
+            <button class="btn btn-primary btn-sm" style="flex-shrink:0;white-space:nowrap" onclick={() => (showRepoModal = true)} data-testid="extensions-add-repo-btn">
+              <Icon name="plus" size={15} /> <span>{t.addRepo}</span>
             </button>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
@@ -6963,11 +6970,11 @@
 
   <!-- Modal: Manage Repositories -->
   {#if showRepoModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) showRepoModal = false; }}>
       <div class="modal-card">
         <div class="modal-head">
           <h2>{t.manageRepos}</h2>
-          <button class="icon-btn" onclick={() => (showRepoModal = false)}><Icon name="close" /></button>
+          <button class="icon-btn" aria-label="Fechar" onclick={() => (showRepoModal = false)}><Icon name="close" /></button>
         </div>
         <div style="display:flex;gap:8px">
           <input
@@ -7441,7 +7448,7 @@
 <style>
   /* R8: Dock clearance in Explorar (04_explorar) & safe layout at 1120x760@175% (~640x434 logical px) */
   :global(.app.navpos-bottom_floating .content-scroll) {
-    padding-bottom: clamp(164px, 18vh, 212px);
+    padding-bottom: clamp(176px, 20vh, 224px);
   }
   .source-health-bar {
     display: flex;

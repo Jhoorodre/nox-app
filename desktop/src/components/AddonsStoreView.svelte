@@ -377,9 +377,9 @@
 </script>
 
 <div class="addons-store" data-testid="addons-plugins-store">
-  <!-- Barra superior simplificada (AD1-04) -->
-  <div class="toolbar-row">
-    <div class="search-box">
+  <!-- Barra superior enxuta em 2 linhas (AD1-04 / R10P2-04) -->
+  <div class="toolbar-row" style="flex-wrap:nowrap">
+    <div class="search-box" style="flex:1;min-width:180px">
       <Icon name="search" size={18} />
       <input type="text" placeholder="Pesquisar extensões..." bind:value={searchQuery} />
       {#if searchQuery}
@@ -388,17 +388,17 @@
         </button>
       {/if}
     </div>
-    <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => (showReposModal = true)}>
-      <Icon name="folder" size={16} />
+    <button type="button" class="btn btn-tonal btn-sm toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={() => (showReposModal = true)}>
+      <Icon name="folder" size={15} />
       <span class="toolbar-label">Repositórios ({externalRepos.length})</span>
     </button>
     {#if filteredAvailablePlugins.length > 0 || filteredUpdates.length > 0}
-      <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => { selectMode = !selectMode; selectedIds = {}; }}>
+      <button type="button" class="btn btn-tonal btn-sm toolbar-compact-btn" style="flex-shrink:0;white-space:nowrap" onclick={() => { selectMode = !selectMode; selectedIds = {}; }}>
         <span>{selectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
       </button>
     {/if}
-    <button type="button" class="btn btn-primary" onclick={() => (showAddRepoModal = true)} data-testid="streaming-add-repo-btn">
-      <Icon name="plus" size={16} />
+    <button type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;white-space:nowrap" onclick={() => (showAddRepoModal = true)} data-testid="streaming-add-repo-btn">
+      <Icon name="plus" size={15} />
       <span>Adicionar repositório</span>
     </button>
   </div>
@@ -432,6 +432,17 @@
             <option value={lc}>{langLabel(lc)}</option>
           {/each}
         </select>
+      {/if}
+      {#if storeTab === 'available' && filteredAvailablePlugins.some((p) => !isPluginInstalled(p.id))}
+        <button
+          type="button"
+          class="btn btn-tonal btn-sm"
+          style="flex-shrink:0;white-space:nowrap;padding:4px 10px;font-size:0.76rem"
+          disabled={batchRunning}
+          onclick={() => void runBatchPlugins(filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id)), 'Instalando')}
+        >
+          Instalar todas ({filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id)).length})
+        </button>
       {/if}
     </div>
   </div>
@@ -480,27 +491,12 @@
     {#if loadingPlugins}
       <div style="padding:36px;text-align:center;color:var(--text-dim);font-size:0.9rem">Carregando extensões disponíveis...</div>
     {:else if filteredAvailablePlugins.length === 0}
-      <div class="empty-state" style="min-height:240px">
+      <div class="empty-state" style="min-height:175px;padding:18px 20px">
         <div class="empty-icon-ring"><Icon name="ext" size={32} /></div>
         <h3>Nenhuma extensão disponível</h3>
-        <p style="max-width:460px">Clique em <strong>Adicionar repositório</strong> para ver e instalar extensões de Streaming.</p>
-        <button type="button" class="btn btn-primary" onclick={() => (showAddRepoModal = true)}>
-          <Icon name="plus" size={16} /> <span>Adicionar repositório</span>
-        </button>
+        <p style="max-width:460px">Clique em <strong>Adicionar repositório</strong> acima para ver e instalar extensões de Streaming.</p>
       </div>
     {:else}
-      <div style="display:flex;justify-content:flex-end;gap:8px;align-items:center">
-        {#if filteredAvailablePlugins.some((p) => !isPluginInstalled(p.id))}
-          <button
-            type="button"
-            class="btn btn-tonal btn-sm"
-            disabled={batchRunning}
-            onclick={() => void runBatchPlugins(filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id)), 'Instalando')}
-          >
-            Instalar todas ({filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id)).length})
-          </button>
-        {/if}
-      </div>
       <div class="ext-grid" data-testid="streaming-extensions-available-grid">
         {#each filteredAvailablePlugins as p (p.id)}
           {@const inst = isPluginInstalled(p.id)}
