@@ -146,14 +146,37 @@
   };
   if (typeof g.URL === 'undefined') g.URL = URLPoly;
 
-  // AbortController / timers (bounded no-op timers so plugins cannot stall sandbox)
+  // AbortController / microtask-backed timers (prevents Boa sync recursion overflow on loops
+  // such as allanime while bounding ticks so plugins cannot spin indefinitely).
   g.AbortController = function () {
     this.signal = { aborted: false, addEventListener: noop, removeEventListener: noop };
     var self = this;
     this.abort = function () { self.signal.aborted = true; };
   };
-  g.setTimeout = function (fn) { if (typeof fn === 'function') { try { fn(); } catch (_) {} } return 0; };
-  g.clearTimeout = noop;
+  var __nextTimerId = 1;
+  var __cancelledTimers = Object.create(null);
+  var __timerTicks = 0;
+  var MAX_TIMER_TICKS = 4096;
+  g.setTimeout = function (fn) {
+    if (typeof fn !== 'function') return 0;
+    var id = __nextTimerId++;
+    var args = Array.prototype.slice.call(arguments, 2);
+    if (__timerTicks >= MAX_TIMER_TICKS) return id;
+    __timerTicks++;
+    if (typeof Promise !== 'undefined' && Promise.resolve) {
+      Promise.resolve().then(function () {
+        if (__cancelledTimers[id]) {
+          delete __cancelledTimers[id];
+          return;
+        }
+        try { fn.apply(undefined, args); } catch (_) {}
+      });
+    }
+    return id;
+  };
+  g.clearTimeout = function (id) {
+    if (id) __cancelledTimers[id] = true;
+  };
   g.setInterval = function () { return 0; };
   g.clearInterval = noop;
 
@@ -532,19 +555,243 @@
     return $;
   }
   var cheerioShim = { load: function (html) { return makeCheerio(parseHtmlNodes(html)); } };
+  function bytesToHex(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) out += ('0' + (bytes[i] & 0xff).toString(16)).slice(-2);
+    return out;
+  }
+  function hexToBytes(hexStr) {
+    var hs = String(hexStr || '').replace(/[^0-9a-fA-F]/g, '');
+    var out = [];
+    for (var i = 0; i + 1 < hs.length; i += 2) out.push(parseInt(hs.slice(i, i + 2), 16));
+    return out;
+  }
+  function utf8ToHex(str) {
+    var s = String(str == null ? '' : str);
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      if (code < 0x80) {
+        out += ('0' + code.toString(16)).slice(-2);
+      } else if (code < 0x800) {
+        out += ('0' + (0xc0 | (code >> 6)).toString(16)).slice(-2);
+        out += ('0' + (0x80 | (code & 0x3f)).toString(16)).slice(-2);
+      } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+        var lo = s.charCodeAt(++i);
+        var cp = 0x10000 + (((code & 0x3ff) << 10) | (lo & 0x3ff));
+        out += ('0' + (0xf0 | (cp >> 18)).toString(16)).slice(-2);
+        out += ('0' + (0x80 | ((cp >> 12) & 0x3f)).toString(16)).slice(-2);
+        out += ('0' + (0x80 | ((cp >> 6) & 0x3f)).toString(16)).slice(-2);
+        out += ('0' + (0x80 | (cp & 0x3f)).toString(16)).slice(-2);
+      } else {
+        out += ('0' + (0xe0 | (code >> 12)).toString(16)).slice(-2);
+        out += ('0' + (0x80 | ((code >> 6) & 0x3f)).toString(16)).slice(-2);
+        out += ('0' + (0x80 | (code & 0x3f)).toString(16)).slice(-2);
+      }
+    }
+    return out;
+  }
+  function hexToUtf8(hexStr) {
+    var b = hexToBytes(hexStr);
+    var out = '';
+    for (var i = 0; i < b.length; ) {
+      var c = b[i++];
+      if (c < 0x80) {
+        out += String.fromCharCode(c);
+      } else if (c >= 0xc0 && c < 0xe0 && i < b.length) {
+        out += String.fromCharCode(((c & 0x1f) << 6) | (b[i++] & 0x3f));
+      } else if (c >= 0xe0 && c < 0xf0 && i + 1 < b.length) {
+        var c2 = b[i++], c3 = b[i++];
+        out += String.fromCharCode(((c & 0x0f) << 12) | ((c2 & 0x3f) << 6) | (c3 & 0x3f));
+      } else if (c >= 0xf0 && i + 2 < b.length) {
+        var b2 = b[i++], b3 = b[i++], b4 = b[i++];
+        var cp = ((c & 0x07) << 18) | ((b2 & 0x3f) << 12) | ((b3 & 0x3f) << 6) | (b4 & 0x3f);
+        cp -= 0x10000;
+        out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+      }
+    }
+    return out;
+  }
+  function hexToBinaryStr(hexStr) {
+    var b = hexToBytes(hexStr);
+    var out = '';
+    for (var i = 0; i < b.length; i++) out += String.fromCharCode(b[i]);
+    return out;
+  }
+  function binaryStrToHex(bin) {
+    var s = String(bin || ''), out = '';
+    for (var i = 0; i < s.length; i++) out += ('0' + (s.charCodeAt(i) & 0xff).toString(16)).slice(-2);
+    return out;
+  }
+  function makeWordArray(hexStr) {
+    var h = String(hexStr || '').toLowerCase();
+    return {
+      _hex: h,
+      sigBytes: Math.floor(h.length / 2),
+      toString: function (enc) {
+        if (!enc || enc === cryptoJsShim.enc.Hex) return h;
+        if (enc === cryptoJsShim.enc.Utf8) return hexToUtf8(h);
+        if (enc === cryptoJsShim.enc.Base64) return g.btoa(hexToBinaryStr(h));
+        if (typeof enc.stringify === 'function') return enc.stringify(this);
+        return h;
+      },
+    };
+  }
+  function wordOrStrToHex(v) {
+    if (v && typeof v === 'object' && typeof v._hex === 'string') return v._hex;
+    return utf8ToHex(v);
+  }
+  function md5Bytes(inputBytes) {
+    function rl(x, n) { return (x << n) | (x >>> (32 - n)); }
+    function add(x, y) { return (x + y) | 0; }
+    var k = [
+      -680876936,-389564586,606105819,-1044525330,-176418897,1200080426,-1473231341,-45705983,
+      1770035416,-1958414417,-42063,-1990404162,1804603682,-40341101,-1502002290,1236535329,
+      -165796510,-1069501632,643717713,-373897302,-701558691,38016083,-660478335,-405537848,
+      568446438,-1019803690,-187363961,1163531501,-1444681467,-51403784,1735328473,-1926607734,
+      -378558,-2022574463,1839030562,-35309556,-1530992060,1272893353,-155497632,-1094730640,
+      681279174,-358537222,-722521979,76029189,-640364487,-421815835,530742520,-995338651,
+      -198630844,1126891415,-1416354905,-57434055,1700485571,-1894986606,-1051523,-2054922799,
+      1873313359,-30611744,-1560198380,1309151649,-145523070,-1120210379,718787259,-343485551
+    ];
+    var s = [
+      7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+      5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+      4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+      6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+    ];
+    var msg = inputBytes.slice();
+    var origLen = msg.length;
+    msg.push(0x80);
+    while ((msg.length % 64) !== 56) msg.push(0);
+    var bitLenLo = (origLen * 8) >>> 0;
+    var bitLenHi = Math.floor((origLen * 8) / 0x100000000) >>> 0;
+    for (var p = 0; p < 4; p++) msg.push((bitLenLo >>> (p * 8)) & 0xff);
+    for (var q = 0; q < 4; q++) msg.push((bitLenHi >>> (q * 8)) & 0xff);
+    var a0 = 0x67452301 | 0, b0 = 0xefcdab89 | 0, c0 = 0x98badcfe | 0, d0 = 0x10325476 | 0;
+    for (var off = 0; off < msg.length; off += 64) {
+      var M = new Array(16);
+      for (var j = 0; j < 16; j++) {
+        var o = off + j * 4;
+        M[j] = msg[o] | (msg[o + 1] << 8) | (msg[o + 2] << 16) | (msg[o + 3] << 24);
+      }
+      var A = a0, B = b0, C = c0, D = d0;
+      for (var i = 0; i < 64; i++) {
+        var F, gIdx;
+        if (i < 16) { F = (B & C) | ((~B) & D); gIdx = i; }
+        else if (i < 32) { F = (D & B) | ((~D) & C); gIdx = (5 * i + 1) % 16; }
+        else if (i < 48) { F = B ^ C ^ D; gIdx = (3 * i + 5) % 16; }
+        else { F = C ^ (B | (~D)); gIdx = (7 * i) % 16; }
+        F = add(add(add(F, A), k[i]), M[gIdx]);
+        A = D; D = C; C = B; B = add(B, rl(F, s[i]));
+      }
+      a0 = add(a0, A); b0 = add(b0, B); c0 = add(c0, C); d0 = add(d0, D);
+    }
+    var out = [];
+    var ws = [a0, b0, c0, d0];
+    for (var wi = 0; wi < 4; wi++) {
+      for (var bi = 0; bi < 4; bi++) out.push((ws[wi] >>> (bi * 8)) & 0xff);
+    }
+    return out;
+  }
+  function md5ToWordArray(msg) {
+    var b = (msg && typeof msg === 'object' && typeof msg._hex === 'string') ? hexToBytes(msg._hex) : hexToBytes(utf8ToHex(msg));
+    return makeWordArray(bytesToHex(md5Bytes(b)));
+  }
+  function hmacMd5ToWordArray(msg, key) {
+    var kb = (key && typeof key === 'object' && typeof key._hex === 'string') ? hexToBytes(key._hex) : hexToBytes(utf8ToHex(key));
+    if (kb.length > 64) kb = md5Bytes(kb);
+    while (kb.length < 64) kb.push(0);
+    var ipad = [], opad = [];
+    for (var i = 0; i < 64; i++) { ipad.push(kb[i] ^ 0x36); opad.push(kb[i] ^ 0x5c); }
+    var mb = (msg && typeof msg === 'object' && typeof msg._hex === 'string') ? hexToBytes(msg._hex) : hexToBytes(utf8ToHex(msg));
+    var inner = md5Bytes(ipad.concat(mb));
+    return makeWordArray(bytesToHex(md5Bytes(opad.concat(inner))));
+  }
+  var __hostSha256Hex = typeof g.__noxHostSha256Hex === 'function' ? g.__noxHostSha256Hex : null;
+  var __hostAesDecryptHex = typeof g.__noxHostAesDecryptHex === 'function' ? g.__noxHostAesDecryptHex : null;
   var cryptoJsShim = {
+    MD5: md5ToWordArray,
+    HmacMD5: hmacMd5ToWordArray,
     enc: {
-      Utf8: { parse: function (s) { return String(s); }, stringify: function (w) { return String(w); } },
-      Base64: { parse: function (s) { return g.atob(s); }, stringify: function (w) { return g.btoa(String(w)); } },
+      Utf8: {
+        parse: function (s) { return makeWordArray(utf8ToHex(s)); },
+        stringify: function (w) {
+          if (w && typeof w === 'object' && typeof w._hex === 'string') return hexToUtf8(w._hex);
+          return String(w);
+        },
+      },
+      Base64: {
+        parse: function (s) { return makeWordArray(binaryStrToHex(g.atob(String(s || '')))); },
+        stringify: function (w) {
+          if (w && typeof w === 'object' && typeof w._hex === 'string') return g.btoa(hexToBinaryStr(w._hex));
+          return g.btoa(String(w));
+        },
+      },
       Hex: {
-        stringify: function (s) {
-          var str = String(s), out = '';
+        parse: function (s) { return makeWordArray(String(s || '').replace(/[^0-9a-fA-F]/g, '')); },
+        stringify: function (w) {
+          if (w && typeof w === 'object' && typeof w._hex === 'string') return w._hex;
+          var str = String(w), out = '';
           for (var i = 0; i < str.length; i++) out += ('0' + str.charCodeAt(i).toString(16)).slice(-2);
           return out;
         },
       },
     },
+    lib: {
+      CipherParams: {
+        create: function (cfg) {
+          return Object.assign({}, cfg || {}, {
+            toString: function (fmt) {
+              if (fmt && typeof fmt.stringify === 'function') return fmt.stringify(this);
+              return this.ciphertext ? this.ciphertext.toString(cryptoJsShim.enc.Base64) : '';
+            },
+          });
+        },
+      },
+      WordArray: {
+        create: function (words, sigBytes) {
+          if (typeof words === 'string') return makeWordArray(words);
+          var arr = Array.isArray(words) ? words : [];
+          var h = '';
+          for (var i = 0; i < arr.length; i++) {
+            var u = arr[i] >>> 0;
+            h += ('00000000' + u.toString(16)).slice(-8);
+          }
+          if (typeof sigBytes === 'number') h = h.slice(0, sigBytes * 2);
+          return makeWordArray(h);
+        },
+      },
+    },
+    mode: { CTR: 'CTR', CBC: 'CBC' },
+    pad: { NoPadding: 'NoPadding', Pkcs7: 'Pkcs7' },
+    SHA256: function (msg) {
+      if (!__hostSha256Hex) throw new Error('SHA256 host binding unavailable');
+      if (msg && typeof msg === 'object' && typeof msg._hex === 'string') {
+        return makeWordArray(__hostSha256Hex(msg._hex, true));
+      }
+      return makeWordArray(__hostSha256Hex(String(msg == null ? '' : msg), false));
+    },
+    AES: {
+      decrypt: function (cipher, key, cfg) {
+        if (!__hostAesDecryptHex) throw new Error('AES host binding unavailable');
+        var ctHex = '';
+        if (typeof cipher === 'string') {
+          ctHex = binaryStrToHex(g.atob(cipher));
+        } else if (cipher && cipher.ciphertext && typeof cipher.ciphertext._hex === 'string') {
+          ctHex = cipher.ciphertext._hex;
+        } else if (cipher && typeof cipher._hex === 'string') {
+          ctHex = cipher._hex;
+        }
+        var keyHex = wordOrStrToHex(key);
+        var ivHex = cfg && cfg.iv ? wordOrStrToHex(cfg.iv) : '00000000000000000000000000000000';
+        var mode = cfg && cfg.mode ? String(cfg.mode) : 'CBC';
+        var pad = cfg && cfg.padding ? String(cfg.padding) : 'Pkcs7';
+        return makeWordArray(__hostAesDecryptHex(ctHex, keyHex, ivHex, mode, pad));
+      },
+    },
   };
+  cryptoJsShim.default = cryptoJsShim;
   g.cheerio = cheerioShim;
   g.CryptoJS = cryptoJsShim;
   if (typeof g.Buffer === 'undefined') {

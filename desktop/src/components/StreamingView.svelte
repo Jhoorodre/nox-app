@@ -120,14 +120,15 @@
   };
 
   function langLabel(raw: string): string {
-    const c = normLang(raw);
-    if (c === 'pt-BR') return 'Português (Brasil)';
-    if (c === 'pt') return 'Português';
-    if (c === 'en') return 'English';
-    if (c === 'es') return 'Español';
-    if (c === 'ja') return '日本語';
-    if (c === 'all' || c === 'multi') return 'Multilíngue';
-    return raw || 'Multilíngue';
+    const c = normLang(raw).toLowerCase();
+    const map: Record<string, string> = {
+      'pt-br': 'Português (Brasil)', pt: 'Português', en: 'English', es: 'Español',
+      ja: '日本語', ko: 'Coreano', zh: 'Chinês', hi: 'Hindi', fr: 'Francês',
+      de: 'Alemão', it: 'Italiano', ru: 'Russo', pl: 'Polonês', tr: 'Turco',
+      id: 'Indonésio', ar: 'Árabe', vi: 'Vietnamita', th: 'Tailandês',
+      ta: 'Tâmil', te: 'Telugu', all: 'Multilíngue', multi: 'Multilíngue',
+    };
+    return map[c] || raw || 'Multilíngue';
   }
 
   function friendlyError(err: unknown, fallback = 'Não foi possível iniciar esta fonte.'): { friendly: string; technical: string } {
@@ -799,7 +800,7 @@
         </div>
       {/if}
     {:else}
-      <div class="ext-grid" data-testid="streaming-sources-grid">
+      <div class="ext-grid" data-testid="streaming-sources-grid" style="grid-template-columns:repeat(auto-fill,minmax(380px,1fr))">
         {#each activeProviders as prov (prov.id)}
           {@const pinned = pinnedIds.includes(prov.id)}
           <div class="surface-card" style="display:flex;align-items:center;gap:14px;padding:14px 16px" data-testid={`streaming-source-card-${prov.name}`}>
@@ -949,7 +950,7 @@
                     selectedMeta.year ? String(selectedMeta.year) : null,
                     selectedMeta.duration ? `${selectedMeta.duration} min` : null,
                     selectedMeta.score ? `★ ${Number(selectedMeta.score).toFixed(1)}` : null,
-                    selectedMeta.showStatus || null,
+                    selectedMeta.showStatus === 'Ongoing' ? 'Em andamento' : selectedMeta.showStatus === 'Completed' ? 'Concluído' : (selectedMeta.showStatus || null),
                   ].filter(Boolean).join(' · ')}
                 </div>
               </div>

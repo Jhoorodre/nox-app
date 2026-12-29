@@ -4120,8 +4120,12 @@ fn validate_nuvio_script(source: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn run_nuvio_js(source: String, call_expr: String) -> Result<Value, String> {
-    execute_nuvio_js_sandboxed(&source, &call_expr).map_err(|e| e.to_string())
+async fn run_nuvio_js(source: String, call_expr: String) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || {
+        execute_nuvio_js_sandboxed(&source, &call_expr).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Falha interna ao executar plugin Nuvio JS: {e}"))?
 }
 
 fn plugin_entry_to_dto(e: ExternalRepoPluginEntry) -> ExternalRepoPluginDto {

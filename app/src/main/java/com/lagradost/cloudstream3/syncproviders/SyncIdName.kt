@@ -7,5 +7,11 @@ enum class SyncIdName {
     Trakt,
     Imdb,
     Tmdb,
+    Kitsu,
     LocalList,
+    ;
+    companion object {
+        @JvmField
+        val Anilist: SyncIdName = AniList
+    }
 }

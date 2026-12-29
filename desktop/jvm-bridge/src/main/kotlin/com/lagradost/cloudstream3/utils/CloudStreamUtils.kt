@@ -62,6 +62,22 @@ object StringUtils {
     fun encodeUri(str: String): String = URLEncoder.encode(str, "UTF-8").replace("+", "%20")
 }
 
+fun getQualityFromString(quality: String?): Int {
+    val q = quality?.trim()?.lowercase().orEmpty()
+    if (q.isEmpty()) return Qualities.Unknown.value
+    return when {
+        "2160" in q || "4k" in q || "uhd" in q -> Qualities.P2160.value
+        "1440" in q || "2k" in q -> Qualities.P1440.value
+        "1080" in q || "fhd" in q || "fullhd" in q || "full hd" in q -> Qualities.P1080.value
+        "720" in q || q == "hd" -> Qualities.P720.value
+        "480" in q || q == "sd" -> Qualities.P480.value
+        "360" in q -> Qualities.P360.value
+        "240" in q -> Qualities.P240.value
+        "144" in q -> Qualities.P144.value
+        else -> Qualities.Unknown.value
+    }
+}
+
 /**
  * Clean-room HLS playlist helper matching the binary signature invoked by CloudStream plugins.
  */

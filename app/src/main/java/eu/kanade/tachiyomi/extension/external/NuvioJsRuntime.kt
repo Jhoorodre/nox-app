@@ -49,6 +49,14 @@ class NuvioJsRuntime(
             body: String,
             followRedirects: Boolean,
         ): String
+        fun sha256Hex(input: String, isHex: Boolean): String
+        fun aesDecryptHex(
+            ctHex: String,
+            keyHex: String,
+            ivHex: String,
+            mode: String,
+            padding: String,
+        ): String
     }
 
     @Volatile
@@ -183,6 +191,39 @@ class NuvioJsRuntime(
                     }
                     throw IllegalStateException("Too many redirects (>5)")
                 }
+
+                override fun sha256Hex(input: String, isHex: Boolean): String {
+                    val bytes = if (isHex) hexToBytes(input) else input.toByteArray(StandardCharsets.UTF_8)
+                    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                    return bytesToHex(digest)
+                }
+
+                override fun aesDecryptHex(
+                    ctHex: String,
+                    keyHex: String,
+                    ivHex: String,
+                    mode: String,
+                    padding: String,
+                ): String {
+                    val ct = hexToBytes(ctHex)
+                    if (ct.isEmpty()) return ""
+                    val key = hexToBytes(keyHex)
+                    val iv = hexToBytes(ivHex)
+                    val normMode = mode.trim().uppercase()
+                    val normPad = padding.trim().uppercase()
+                    val xform = when (normMode) {
+                        "CTR" -> "AES/CTR/NoPadding"
+                        "CBC" -> if (normPad == "NOPADDING") "AES/CBC/NoPadding" else "AES/CBC/PKCS5Padding"
+                        else -> throw IllegalArgumentException("Unsupported AES mode: $normMode")
+                    }
+                    val cipher = javax.crypto.Cipher.getInstance(xform)
+                    cipher.init(
+                        javax.crypto.Cipher.DECRYPT_MODE,
+                        javax.crypto.spec.SecretKeySpec(key, "AES"),
+                        javax.crypto.spec.IvParameterSpec(iv),
+                    )
+                    return bytesToHex(cipher.doFinal(ct))
+                }
             }
             qjs.set(HOST_BRIDGE_NAME, SandboxHostBridge::class.java, bridge)
             qjs.evaluate(
@@ -198,6 +239,18 @@ class NuvioJsRuntime(
                 };
                 globalThis.__noxHostFetchText = function(url, headersJson) {
                     return $HOST_BRIDGE_NAME.fetchText(String(url), headersJson ? String(headersJson) : '{}');
+                };
+                globalThis.__noxHostSha256Hex = function(input, isHex) {
+                    return $HOST_BRIDGE_NAME.sha256Hex(String(input || ''), Boolean(isHex));
+                };
+                globalThis.__noxHostAesDecryptHex = function(ctHex, keyHex, ivHex, mode, padding) {
+                    return $HOST_BRIDGE_NAME.aesDecryptHex(
+                        String(ctHex || ''),
+                        String(keyHex || ''),
+                        String(ivHex || ''),
+                        String(mode || 'CBC'),
+                        String(padding || 'Pkcs7')
+                    );
                 };
                 globalThis.SCRAPER_ID = ${kotlinx.serialization.json.JsonPrimitive(pluginId)};
                 globalThis.SCRAPER_SETTINGS = globalThis.SCRAPER_SETTINGS || {};
@@ -305,6 +358,24 @@ class NuvioJsRuntime(
         private const val HOST_BRIDGE_NAME = "__noxNuvioHost"
         private const val MAX_FETCH_BYTES = 4 * 1024 * 1024
         const val DEFAULT_TIMEOUT_MS = 15_000L
+
+        private fun hexToBytes(hexStr: String): ByteArray {
+            val clean = hexStr.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+            val len = clean.length / 2
+            val out = ByteArray(len)
+            for (i in 0 until len) {
+                out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+            return out
+        }
+
+        private fun bytesToHex(bytes: ByteArray): String = buildString(bytes.size * 2) {
+            for (b in bytes) {
+                val v = b.toInt() and 0xff
+                append("0123456789abcdef"[v ushr 4])
+                append("0123456789abcdef"[v and 0x0f])
+            }
+        }
 
         private val executePendingJobMethod = runCatching {
             QuickJs::class.java.methods.firstOrNull {

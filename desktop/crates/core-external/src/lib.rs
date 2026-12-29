@@ -1151,7 +1151,8 @@ pub fn ssrf_guarded_fetch_full(
     let body_owned = body.map(|s| s.to_string());
     let res = std::thread::spawn(move || -> Result<serde_json::Value, String> {
         let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(12))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -1244,11 +1245,26 @@ pub fn ssrf_guarded_fetch_text(
     Ok(val.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string())
 }
 
+thread_local! {
+    static BOA_FETCH_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn check_boa_fetch_budget() -> Result<(), ExternalError> {
+    let expired = BOA_FETCH_DEADLINE.with(|c| c.get().is_some_and(|dl| std::time::Instant::now() >= dl));
+    if expired {
+        return Err(ExternalError::Policy("Nuvio plugin exceeded 30s network budget".into()));
+    }
+    Ok(())
+}
+
 fn boa_fetch_text(
     _this: &boa_engine::JsValue,
     args: &[boa_engine::JsValue],
     _ctx: &mut boa_engine::Context,
 ) -> boa_engine::JsResult<boa_engine::JsValue> {
+    if let Err(e) = check_boa_fetch_budget() {
+        return Err(boa_engine::JsNativeError::error().with_message(e.to_string()).into());
+    }
     let url = args
         .first()
         .and_then(|v| v.as_string())
@@ -1274,6 +1290,9 @@ fn boa_fetch_full(
     args: &[boa_engine::JsValue],
     _ctx: &mut boa_engine::Context,
 ) -> boa_engine::JsResult<boa_engine::JsValue> {
+    if let Err(e) = check_boa_fetch_budget() {
+        return Err(boa_engine::JsNativeError::error().with_message(e.to_string()).into());
+    }
     let arg_str = |idx: usize| -> String {
         args.get(idx)
             .and_then(|v| v.as_string())
@@ -1305,6 +1324,152 @@ fn boa_fetch_full(
         }
         Err(e) => Err(boa_engine::JsNativeError::error()
             .with_message(format!("fetchFull blocked: {e}"))
+            .into()),
+    }
+}
+
+fn sha256_hex_impl(input: &str, is_hex: bool) -> Result<String, ExternalError> {
+    use sha2::Digest as _;
+    let bytes = if is_hex {
+        hex::decode(input.trim())
+            .map_err(|e| ExternalError::Policy(format!("sha256 invalid hex input: {e}")))?
+    } else {
+        input.as_bytes().to_vec()
+    };
+    let digest = sha2::Sha256::digest(&bytes);
+    Ok(hex::encode(digest))
+}
+
+fn aes_decrypt_hex_impl(
+    ct_hex: &str,
+    key_hex: &str,
+    iv_hex: &str,
+    mode: &str,
+    padding: &str,
+) -> Result<String, ExternalError> {
+    use aes::cipher::{generic_array::GenericArray, BlockDecrypt as _, KeyInit as _, KeyIvInit as _, StreamCipher as _};
+    let mut data = hex::decode(ct_hex.trim())
+        .map_err(|e| ExternalError::Policy(format!("AES invalid ciphertext hex: {e}")))?;
+    let key = hex::decode(key_hex.trim())
+        .map_err(|e| ExternalError::Policy(format!("AES invalid key hex: {e}")))?;
+    let iv = hex::decode(iv_hex.trim())
+        .map_err(|e| ExternalError::Policy(format!("AES invalid iv hex: {e}")))?;
+    if !matches!(key.len(), 16 | 24 | 32) {
+        return Err(ExternalError::Policy(format!("AES invalid key length: {} bytes", key.len())));
+    }
+    if iv.len() != 16 {
+        return Err(ExternalError::Policy(format!("AES invalid IV length: {} bytes (expected 16)", iv.len())));
+    }
+    let norm_mode = mode.trim().to_ascii_uppercase();
+    let norm_pad = padding.trim().to_ascii_uppercase();
+    match norm_mode.as_str() {
+        "CTR" => {
+            if data.is_empty() {
+                return Ok(String::new());
+            }
+            match key.len() {
+                16 => {
+                    let mut c = ctr::Ctr128BE::<aes::Aes128>::new_from_slices(&key, &iv)
+                        .map_err(|e| ExternalError::Policy(format!("AES-128-CTR init error: {e}")))?;
+                    c.apply_keystream(&mut data);
+                }
+                24 => {
+                    let mut c = ctr::Ctr128BE::<aes::Aes192>::new_from_slices(&key, &iv)
+                        .map_err(|e| ExternalError::Policy(format!("AES-192-CTR init error: {e}")))?;
+                    c.apply_keystream(&mut data);
+                }
+                32 => {
+                    let mut c = ctr::Ctr128BE::<aes::Aes256>::new_from_slices(&key, &iv)
+                        .map_err(|e| ExternalError::Policy(format!("AES-256-CTR init error: {e}")))?;
+                    c.apply_keystream(&mut data);
+                }
+                _ => unreachable!(),
+            }
+            Ok(hex::encode(data))
+        }
+        "CBC" => {
+            if data.is_empty() {
+                return Ok(String::new());
+            }
+            if data.len() % 16 != 0 {
+                return Err(ExternalError::Policy("AES-CBC ciphertext must be multiple of 16 bytes".into()));
+            }
+            let mut prev = [0u8; 16];
+            prev.copy_from_slice(&iv);
+            let mut out = vec![0u8; data.len()];
+            macro_rules! decrypt_cbc {
+                ($cipher:expr) => {
+                    for (chunk, dst) in data.chunks_exact(16).zip(out.chunks_exact_mut(16)) {
+                        let mut blk = GenericArray::clone_from_slice(chunk);
+                        $cipher.decrypt_block(&mut blk);
+                        for i in 0..16 {
+                            dst[i] = blk[i] ^ prev[i];
+                        }
+                        prev.copy_from_slice(chunk);
+                    }
+                };
+            }
+            match key.len() {
+                16 => decrypt_cbc!(aes::Aes128::new_from_slice(&key).map_err(|e| ExternalError::Policy(format!("AES-128 init: {e}")))?),
+                24 => decrypt_cbc!(aes::Aes192::new_from_slice(&key).map_err(|e| ExternalError::Policy(format!("AES-192 init: {e}")))?),
+                32 => decrypt_cbc!(aes::Aes256::new_from_slice(&key).map_err(|e| ExternalError::Policy(format!("AES-256 init: {e}")))?),
+                _ => unreachable!(),
+            }
+            if norm_pad == "PKCS7" || norm_pad == "PKCS5" || norm_pad == "PKCS5PADDING" || norm_pad == "PKCS7PADDING" {
+                let pad = *out.last().unwrap_or(&0) as usize;
+                if pad == 0 || pad > 16 || pad > out.len() || !out[out.len() - pad..].iter().all(|&b| b as usize == pad) {
+                    return Err(ExternalError::Policy("AES-CBC invalid PKCS7 padding".into()));
+                }
+                out.truncate(out.len() - pad);
+            }
+            Ok(hex::encode(out))
+        }
+        other => Err(ExternalError::Policy(format!("Unsupported AES mode: {other}"))),
+    }
+}
+
+fn boa_sha256_hex(
+    _this: &boa_engine::JsValue,
+    args: &[boa_engine::JsValue],
+    ctx: &mut boa_engine::Context,
+) -> boa_engine::JsResult<boa_engine::JsValue> {
+    let input = args
+        .first()
+        .map(|v| v.to_string(ctx))
+        .transpose()?
+        .map(|s| s.to_std_string_escaped())
+        .unwrap_or_default();
+    let is_hex = args.get(1).map(|v| v.to_boolean()).unwrap_or(false);
+    match sha256_hex_impl(&input, is_hex) {
+        Ok(h) => Ok(boa_engine::JsValue::new(boa_engine::js_string!(h))),
+        Err(e) => Err(boa_engine::JsNativeError::error()
+            .with_message(e.to_string())
+            .into()),
+    }
+}
+
+fn boa_aes_decrypt_hex(
+    _this: &boa_engine::JsValue,
+    args: &[boa_engine::JsValue],
+    ctx: &mut boa_engine::Context,
+) -> boa_engine::JsResult<boa_engine::JsValue> {
+    let get_s = |idx: usize, ctx: &mut boa_engine::Context| -> boa_engine::JsResult<String> {
+        Ok(args
+            .get(idx)
+            .map(|v| v.to_string(ctx))
+            .transpose()?
+            .map(|s| s.to_std_string_escaped())
+            .unwrap_or_default())
+    };
+    let ct_hex = get_s(0, ctx)?;
+    let key_hex = get_s(1, ctx)?;
+    let iv_hex = get_s(2, ctx)?;
+    let mode = get_s(3, ctx)?;
+    let padding = get_s(4, ctx)?;
+    match aes_decrypt_hex_impl(&ct_hex, &key_hex, &iv_hex, &mode, &padding) {
+        Ok(h) => Ok(boa_engine::JsValue::new(boa_engine::js_string!(h))),
+        Err(e) => Err(boa_engine::JsNativeError::error()
+            .with_message(e.to_string())
             .into()),
     }
 }
@@ -1348,13 +1513,81 @@ pub fn execute_nuvio_plugin(
 
 /// Runs a Nuvio JS plugin inside an isolated embedded pure-Rust Boa JS engine
 /// (ZERO Node.js, ZERO filesystem/env/process globals, strict loop iteration cap,
-/// SSRF-guarded `__noxHostFetchFull` + `__noxHostFetchText` + polyfill).
+/// SSRF-guarded `__noxHostFetchFull` + `__noxHostFetchText` + crypto bindings + polyfill).
 pub fn execute_nuvio_js_sandboxed(source: &str, call_expr: &str) -> Result<serde_json::Value, ExternalError> {
     validate_nuvio_js_source(source)?;
+    let src_owned = source.to_string();
+    let call_owned = call_expr.to_string();
+    let handle = std::thread::Builder::new()
+        .name("nox-boa".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || execute_nuvio_js_sandboxed_inner(&src_owned, &call_owned))
+        .map_err(|e| ExternalError::Policy(format!("JS worker spawn error: {e}")))?;
+    handle
+        .join()
+        .map_err(|_| ExternalError::Policy("JS worker thread panicked inside sandbox".into()))?
+}
+
+/// Workaround for Boa 0.19.x FunctionDeclaration self-rebind bug triggered by
+/// obfuscator.io string-table helpers such as:
+/// `function _0x210b(){const _0x296a20=[...];_0x210b=function(){return _0x296a20;};return _0x210b();}`
+/// Rewrites `<ID>=function(){return <ARR>;};return <ID>();` into direct `return <ARR>;`
+/// so calling the helper never recurses infinitely on the original FunctionDeclaration binding.
+fn normalize_boa_compat_source(source: &str) -> String {
+    let needle = "=function(){return ";
+    if !source.contains(needle) {
+        return source.to_string();
+    }
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut cursor = 0usize;
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    while let Some(rel) = source[cursor..].find(needle) {
+        let eq_pos = cursor + rel;
+        let mut id_start = eq_pos;
+        while id_start > cursor && is_ident(bytes[id_start - 1]) {
+            id_start -= 1;
+        }
+        let fn_id = &source[id_start..eq_pos];
+        if fn_id.is_empty() {
+            out.push_str(&source[cursor..eq_pos + needle.len()]);
+            cursor = eq_pos + needle.len();
+            continue;
+        }
+        let arr_start = eq_pos + needle.len();
+        let after_arr = match source[arr_start..].find(";};return ") {
+            Some(r) => arr_start + r,
+            None => {
+                out.push_str(&source[cursor..eq_pos + needle.len()]);
+                cursor = eq_pos + needle.len();
+                continue;
+            }
+        };
+        let arr_id = source[arr_start..after_arr].trim();
+        let ret_call_start = after_arr + ";};return ".len();
+        let expected_tail = format!("{fn_id}();");
+        let arr_ok = !arr_id.is_empty() && arr_id.bytes().all(is_ident);
+        if arr_ok && source[ret_call_start..].starts_with(&expected_tail) {
+            let tail_end = ret_call_start + expected_tail.len();
+            out.push_str(&source[cursor..ret_call_start]);
+            out.push_str(arr_id);
+            out.push(';');
+            cursor = tail_end;
+        } else {
+            out.push_str(&source[cursor..eq_pos + needle.len()]);
+            cursor = eq_pos + needle.len();
+        }
+    }
+    out.push_str(&source[cursor..]);
+    out
+}
+
+fn execute_nuvio_js_sandboxed_inner(source: &str, call_expr: &str) -> Result<serde_json::Value, ExternalError> {
     use boa_engine::{Context, NativeFunction, Source};
+    BOA_FETCH_DEADLINE.with(|c| c.set(Some(std::time::Instant::now() + std::time::Duration::from_secs(30))));
     let mut ctx = Context::default();
-    ctx.runtime_limits_mut().set_loop_iteration_limit(2_000_000);
-    ctx.runtime_limits_mut().set_recursion_limit(256);
+    ctx.runtime_limits_mut().set_loop_iteration_limit(5_000_000);
+    ctx.runtime_limits_mut().set_recursion_limit(512);
     ctx.register_global_builtin_callable(
         boa_engine::js_string!("__noxHostFetchFull"),
         5,
@@ -1367,9 +1600,22 @@ pub fn execute_nuvio_js_sandboxed(source: &str, call_expr: &str) -> Result<serde
         NativeFunction::from_fn_ptr(boa_fetch_text),
     )
     .map_err(|e| ExternalError::Policy(format!("JS register __noxHostFetchText error: {e}")))?;
+    ctx.register_global_builtin_callable(
+        boa_engine::js_string!("__noxHostSha256Hex"),
+        2,
+        NativeFunction::from_fn_ptr(boa_sha256_hex),
+    )
+    .map_err(|e| ExternalError::Policy(format!("JS register __noxHostSha256Hex error: {e}")))?;
+    ctx.register_global_builtin_callable(
+        boa_engine::js_string!("__noxHostAesDecryptHex"),
+        5,
+        NativeFunction::from_fn_ptr(boa_aes_decrypt_hex),
+    )
+    .map_err(|e| ExternalError::Policy(format!("JS register __noxHostAesDecryptHex error: {e}")))?;
     ctx.eval(Source::from_bytes(NUVIO_POLYFILL_JS.as_bytes()))
         .map_err(|e| ExternalError::Policy(format!("JS polyfill error: {e}")))?;
-    ctx.eval(Source::from_bytes(source.as_bytes()))
+    let compat_source = normalize_boa_compat_source(source);
+    ctx.eval(Source::from_bytes(compat_source.as_bytes()))
         .map_err(|e| ExternalError::Policy(format!("JS eval error: {e}")))?;
     let wrapped = format!(
         r#"(function() {{
@@ -1666,5 +1912,71 @@ mod tests {
         assert_eq!(out.as_array().unwrap().len(), 1);
         assert_eq!(out[0]["title"], "ticks=320:cancelled=false");
         assert_eq!(out[0]["url"], "https://cdn.example/ok.m3u8");
+    }
+
+    #[test]
+    fn nuvio_safe_recursion_and_self_redefining_fn() {
+        let mut expr = String::from("1");
+        for _ in 0..120 {
+            expr = format!("(function(x){{return x;}})({expr})");
+        }
+        let plugin = format!(
+            "var __init = {expr};\nfunction _0x210b(){{const _0x296a20=['a','b'];_0x210b=function(){{return _0x296a20;}};return _0x210b();}}\nfunction getStreams() {{ return [{{ title: 'depth=' + __init + ':' + _0x210b().join(',') + ':' + _0x210b().length, url: 'https://cdn.example/d.m3u8' }}]; }}\nmodule.exports = {{ getStreams }};"
+        );
+        let out = execute_nuvio_plugin(&plugin, "depth-test", "1", "movie", None, None, None, None).unwrap();
+        assert_eq!(out[0]["title"], "depth=1:a,b:2");
+        assert_eq!(out[0]["url"], "https://cdn.example/d.m3u8");
+    }
+
+    #[test]
+    fn nuvio_cryptojs_sha256_and_aes256_ctr_decrypt_match_vectors() {
+        use aes::cipher::{KeyIvInit as _, StreamCipher as _};
+        use sha2::Digest as _;
+        let key_bytes = sha2::Sha256::digest(b"nox-secret");
+        let iv_bytes = hex::decode("00112233445566778899aabb00000002").unwrap();
+        let plain = br#"{"links":[{"url":"https://cdn.example/stream.m3u8"}]}"#;
+        let mut ct = plain.to_vec();
+        let mut cipher = ctr::Ctr128BE::<aes::Aes256>::new_from_slices(&key_bytes, &iv_bytes).unwrap();
+        cipher.apply_keystream(&mut ct);
+        let ct_hex = hex::encode(&ct);
+        let plugin = format!(
+            r#"
+            const CryptoJS = require('crypto-js');
+            function testCrypto() {{
+                const h = CryptoJS.SHA256('test').toString(CryptoJS.enc.Hex);
+                const key = CryptoJS.SHA256('nox-secret');
+                const iv = CryptoJS.enc.Hex.parse('00112233445566778899aabb00000002');
+                const ct = CryptoJS.enc.Hex.parse('{ct_hex}');
+                const params = CryptoJS.lib.CipherParams.create({{ ciphertext: ct }});
+                const dec = CryptoJS.AES.decrypt(params, key, {{
+                    iv: iv,
+                    mode: CryptoJS.mode.CTR,
+                    padding: CryptoJS.pad.NoPadding,
+                }}).toString(CryptoJS.enc.Utf8);
+                return {{ hash: h, dec: dec, hexAb: CryptoJS.enc.Hex.stringify('AB') }};
+            }}
+            module.exports = {{ testCrypto }};
+            "#
+        );
+        let out = execute_nuvio_js_sandboxed(&plugin, "module.exports.testCrypto()").unwrap();
+        assert_eq!(out["hash"], "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08");
+        assert_eq!(out["dec"], std::str::from_utf8(plain).unwrap());
+        assert_eq!(out["hexAb"], "4142");
+    }
+
+    #[test]
+    fn nuvio_cryptojs_md5_hmac_md5_and_default_export_match_rfc_vectors() {
+        let plugin = r#"
+            const cjs = require('crypto-js');
+            function testMd5() {
+                const m = cjs.default.MD5('abc').toString(cjs.enc.Hex);
+                const h = cjs.default.HmacMD5('Hi There', cjs.enc.Hex.parse('0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b')).toString(cjs.enc.Hex);
+                return { md5: m, hmac: h };
+            }
+            module.exports = { testMd5 };
+        "#;
+        let out = execute_nuvio_js_sandboxed(plugin, "module.exports.testMd5()").unwrap();
+        assert_eq!(out["md5"], "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(out["hmac"], "9294727a3638bb1c13f48ef8158bfc9d");
     }
 }

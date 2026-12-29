@@ -434,7 +434,7 @@
                 >
                   <div style="width:128px;height:180px;border-radius:10px;overflow:hidden;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
                     {#if item.thumbnailUrl || item.poster || item.posterUrl || item.cover}
-                      <img src={coverDisplaySrc(item.thumbnailUrl || item.poster || item.posterUrl || item.cover, false)} alt={item.title || item.name} style="width:100%;height:100%;object-fit:cover" loading="lazy" />
+                      <img src={coverDisplaySrc(item.thumbnailUrl || item.poster || item.posterUrl || item.cover, false)} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
                     {:else}
                       <span>{(item.title || item.name || '?').slice(0, 1).toUpperCase()}</span>
                     {/if}

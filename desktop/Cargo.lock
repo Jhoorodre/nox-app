@@ -3835,7 +3835,9 @@ dependencies = [
 name = "nox-core-external"
 version = "0.4.1"
 dependencies = [
+ "aes",
  "boa_engine",
+ "ctr",
  "hex",
  "reqwest 0.12.28",
  "serde",

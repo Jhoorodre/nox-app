@@ -616,7 +616,7 @@ pub fn build_convert_command(
             cmd.env(k, v);
         }
     }
-    cmd.args(["-Dfile.encoding=UTF-8", "-Xmx512m", "-jar"])
+    cmd.args(["-Dfile.encoding=UTF-8", "-Xmx1536m", "-jar"])
         .arg(&res.bridge_jar)
         .arg("--convert")
         .arg(apk_path)
@@ -722,7 +722,7 @@ pub fn build_convert_command(
         "/opt/nox-jre/bin/java",
         "-Dfile.encoding=UTF-8",
         "-Djava.io.tmpdir=/out",
-        "-Xmx512m",
+        "-Xmx1536m",
         "-Xss8m",
         "-jar",
         "/opt/nox-bridge/nox-ext-bridge.jar",

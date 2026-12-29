@@ -108,14 +108,15 @@
   };
 
   function langLabel(raw: string): string {
-    const c = normLang(raw);
-    if (c === 'pt-BR') return 'Português (Brasil)';
-    if (c === 'pt') return 'Português';
-    if (c === 'en') return 'English';
-    if (c === 'es') return 'Español';
-    if (c === 'ja') return '日本語';
-    if (c === 'all' || c === 'multi') return 'Multilíngue';
-    return raw || 'Multilíngue';
+    const c = normLang(raw).toLowerCase();
+    const map: Record<string, string> = {
+      'pt-br': 'Português (Brasil)', pt: 'Português', en: 'English', es: 'Español',
+      ja: '日本語', ko: 'Coreano', zh: 'Chinês', hi: 'Hindi', fr: 'Francês',
+      de: 'Alemão', it: 'Italiano', ru: 'Russo', pl: 'Polonês', tr: 'Turco',
+      id: 'Indonésio', ar: 'Árabe', vi: 'Vietnamita', th: 'Tailandês',
+      ta: 'Tâmil', te: 'Telugu', all: 'Multilíngue', multi: 'Multilíngue',
+    };
+    return map[c] || raw || 'Multilíngue';
   }
 
   function friendlyErr(e: unknown, fallback = 'Operação não pôde ser concluída.'): string {
@@ -497,7 +498,7 @@
         <p style="max-width:460px">Clique em <strong>Adicionar repositório</strong> acima para ver e instalar extensões de Streaming.</p>
       </div>
     {:else}
-      <div class="ext-grid" data-testid="streaming-extensions-available-grid">
+      <div class="ext-grid" data-testid="streaming-extensions-available-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
         {#each filteredAvailablePlugins as p (p.id)}
           {@const inst = isPluginInstalled(p.id)}
           {@const upd = hasUpdateFor(p.id)}
@@ -544,7 +545,7 @@
         <p style="max-width:460px">Adicione um repositório ou instale extensões na aba <strong>Disponíveis</strong>.</p>
       </div>
     {:else}
-      <div class="ext-grid">
+      <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
         {#each stremioInstalled as repo (repo.id)}
           <div class="surface-card ext-compact-card">
             <div class="ext-icon-box"><Icon name="streaming" size={22} /></div>
@@ -605,7 +606,7 @@
         <p>Todas as extensões instaladas estão na versão mais recente.</p>
       </div>
     {:else}
-      <div class="ext-grid">
+      <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
         {#each filteredUpdates as u (u.id)}
           <div class="surface-card ext-compact-card">
             {#if selectMode}
@@ -728,6 +729,9 @@
     margin: 0 auto;
     width: 100%;
     padding-bottom: 120px;
+  }
+  .addons-store :global(.ext-grid) {
+    grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
   }
   .ext-compact-card {
     display: flex;
