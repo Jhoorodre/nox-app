@@ -57,6 +57,8 @@
     onHideFeedChange: (v: boolean) => void;
     showSavedSearches: boolean;
     onShowSavedSearchesChange: (v: boolean) => void;
+    feedTimeoutSeconds?: number;
+    onFeedTimeoutChange?: (v: number) => void;
     hideMangas: boolean;
     onHideMangasChange: (v: boolean) => void;
     hideAnimes: boolean;
@@ -122,6 +124,8 @@
     onHideFeedChange,
     showSavedSearches,
     onShowSavedSearchesChange,
+    feedTimeoutSeconds = 45,
+    onFeedTimeoutChange = () => {},
     hideMangas,
     onHideMangasChange,
     hideAnimes,
@@ -379,6 +383,7 @@
         {moveHistoryToMore} {onMoveHistoryChange}
         {hideFeedTab} {onHideFeedChange}
         {showSavedSearches} {onShowSavedSearchesChange}
+        {feedTimeoutSeconds} {onFeedTimeoutChange}
         {hideMangas} {onHideMangasChange}
         {hideAnimes} {onHideAnimesChange}
         {hideNovels} {onHideNovelsChange}

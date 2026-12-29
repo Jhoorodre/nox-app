@@ -68,7 +68,7 @@
     onHideFeedChange,
     showSavedSearches,
     onShowSavedSearchesChange,
-    feedTimeoutSeconds,
+    feedTimeoutSeconds = 45,
     onFeedTimeoutChange,
     hideMangas,
     onHideMangasChange,
@@ -1036,7 +1036,7 @@
           { value: '90', label: '90 segundos' },
           { value: '120', label: '120 segundos' },
         ]}
-        onchange={(v) => onFeedTimeoutChange(Number(v) || 45)}
+        onchange={(v) => onFeedTimeoutChange?.(Number(v) || 45)}
       />
     </div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mover Histórico para Mais</span></div><button class="nox-switch" class:on={moveHistoryToMore} onclick={() => onMoveHistoryChange(!moveHistoryToMore)}></button></div>
