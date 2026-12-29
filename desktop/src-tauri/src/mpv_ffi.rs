@@ -969,12 +969,153 @@ fn build_screenshot_path() -> Result<PathBuf, String> {
     Ok(base.join(format!("nox-capture-{ts}.png")))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedGpuInfo {
+    pub card: String,
+    pub vendor: String,
+    pub driver: String,
+    pub boot_vga: bool,
+    pub render_node: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuHwdecProfile {
     pub hwdec_list: String,
     pub driver_hint: String,
     pub is_software_fallback: bool,
+    pub is_nixos: bool,
+    pub detected_gpus: Vec<DetectedGpuInfo>,
     pub reason: String,
+}
+
+pub fn sanitize_diag_path(raw: &str) -> String {
+    let mut out = raw.to_string();
+    if let Ok(home) = std::env::var("HOME") {
+        let h = home.trim_end_matches('/');
+        if !h.is_empty() && out.starts_with(h) {
+            out = format!("~{}", &out[h.len()..]);
+        }
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let h = up.trim_end_matches('\\');
+        if !h.is_empty() && out.to_ascii_lowercase().starts_with(&h.to_ascii_lowercase()) {
+            out = format!("~{}", &out[h.len()..]);
+        }
+    }
+    out
+}
+
+pub fn select_gpu_hwdec_profile(
+    gpus: &[DetectedGpuInfo],
+    libva_driver: &str,
+    dri_prime: &str,
+    has_dri: bool,
+    is_sw_gl: bool,
+    is_nixos: bool,
+    has_ihd_drv: bool,
+    has_radeonsi_drv: bool,
+    has_nvidia_dev: bool,
+    force_hwdec: bool,
+) -> GpuHwdecProfile {
+    let libva = libva_driver.to_ascii_lowercase();
+    if !has_dri || is_sw_gl {
+        return GpuHwdecProfile {
+            hwdec_list: "no".into(),
+            driver_hint: if is_sw_gl { "software-gl".into() } else { "no-render-node".into() },
+            is_software_fallback: true,
+            is_nixos,
+            detected_gpus: gpus.to_vec(),
+            reason: "Sem /dev/dri/renderD* ou renderização em software — usando decode SW seguro.".into(),
+        };
+    }
+    let prime_idx = dri_prime.trim().parse::<usize>().ok();
+    let chosen: Option<&DetectedGpuInfo> = if let Some(idx) = prime_idx {
+        gpus.get(idx)
+    } else if !libva.is_empty() {
+        gpus.iter().find(|g| {
+            (libva.contains("ihd") && (g.vendor == "0x8086" || g.driver == "xe" || g.driver == "i915"))
+                || (libva.contains("radeonsi") && (g.vendor == "0x1002" || g.driver == "amdgpu"))
+                || (libva.contains("nvidia") && (g.vendor == "0x10de" || g.driver == "nvidia"))
+        })
+    } else {
+        gpus.iter()
+            .find(|g| g.boot_vga)
+            .or_else(|| gpus.iter().find(|g| g.driver == "xe"))
+            .or_else(|| gpus.iter().find(|g| g.driver == "nvidia"))
+            .or_else(|| gpus.first())
+    };
+    let vendor = chosen.map(|g| g.vendor.as_str()).unwrap_or("");
+    let driver = chosen.map(|g| g.driver.as_str()).unwrap_or("");
+    let is_intel = libva.contains("ihd")
+        || vendor == "0x8086"
+        || driver == "xe"
+        || driver == "i915"
+        || (chosen.is_none() && libva.is_empty() && has_ihd_drv && !has_radeonsi_drv);
+    if is_intel {
+        let is_arc_xe = driver == "xe";
+        let tag = if is_arc_xe {
+            if is_nixos { "nixos-intel-arc-xe" } else { "intel-arc-xe" }
+        } else if is_nixos {
+            "nixos-intel-iHD"
+        } else {
+            "intel-iHD"
+        };
+        if is_nixos && !force_hwdec {
+            return GpuHwdecProfile {
+                hwdec_list: "no".into(),
+                driver_hint: tag.into(),
+                is_software_fallback: true,
+                is_nixos,
+                detected_gpus: gpus.to_vec(),
+                reason: format!("Intel GPU ({tag}) em NixOS: decode SW seguro para evitar stall vaGetImage/libva (defina NOX_MPV_FORCE_HWDEC=1 para testar vaapi-copy)."),
+            };
+        }
+        return GpuHwdecProfile {
+            hwdec_list: "vaapi-copy,auto-copy,no".into(),
+            driver_hint: tag.into(),
+            is_software_fallback: false,
+            is_nixos,
+            detected_gpus: gpus.to_vec(),
+            reason: format!("Intel GPU ({tag}) detectado; vaapi-copy com watchdog de fallback SW."),
+        };
+    }
+    let is_nvidia = libva.contains("nvidia")
+        || vendor == "0x10de"
+        || driver == "nvidia"
+        || (chosen.is_none() && has_nvidia_dev);
+    if is_nvidia {
+        return GpuHwdecProfile {
+            hwdec_list: "nvdec-copy,auto-copy,no".into(),
+            driver_hint: if is_nixos { "nixos-nvidia-nvdec" } else { "nvidia-nvdec" }.into(),
+            is_software_fallback: false,
+            is_nixos,
+            detected_gpus: gpus.to_vec(),
+            reason: "NVIDIA NVDEC detectado; fallback automático para software.".into(),
+        };
+    }
+    let is_amd = libva.contains("radeonsi")
+        || vendor == "0x1002"
+        || driver == "amdgpu"
+        || (chosen.is_none() && has_radeonsi_drv);
+    if is_amd {
+        return GpuHwdecProfile {
+            hwdec_list: "vaapi-copy,vulkan-copy,auto-copy,no".into(),
+            driver_hint: if is_nixos { "nixos-amd-radeonsi" } else { "amd-radeonsi" }.into(),
+            is_software_fallback: false,
+            is_nixos,
+            detected_gpus: gpus.to_vec(),
+            reason: "AMD VA-API (radeonsi) detectado; fallback automático para software.".into(),
+        };
+    }
+    GpuHwdecProfile {
+        hwdec_list: "vaapi-copy,nvdec-copy,auto-copy,no".into(),
+        driver_hint: if is_nixos { "nixos-generic-dri" } else { "generic-dri" }.into(),
+        is_software_fallback: false,
+        is_nixos,
+        detected_gpus: gpus.to_vec(),
+        reason: "DRI genérico detectado; cadeia segura com fallback SW.".into(),
+    }
 }
 
 /// Probes runtime GPU/DRI environment (Intel Arc/iHD, AMD/radeonsi, NVIDIA, NixOS)
@@ -986,6 +1127,8 @@ pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
             hwdec_list: "d3d11va-copy,dxva2-copy,auto-copy,no".into(),
             driver_hint: "windows-d3d11va".into(),
             is_software_fallback: false,
+            is_nixos: false,
+            detected_gpus: Vec::new(),
             reason: "Windows hardware decode chain (d3d11va/dxva2 -> auto -> sw)".into(),
         };
     }
@@ -994,15 +1137,15 @@ pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
         if Path::new("/run/opengl-driver/lib/dri").is_dir() && std::env::var_os("LIBVA_DRIVERS_PATH").is_none() {
             std::env::set_var("LIBVA_DRIVERS_PATH", "/run/opengl-driver/lib/dri");
         }
-        let libva = std::env::var("LIBVA_DRIVER_NAME").unwrap_or_default().to_lowercase();
+        let libva = std::env::var("LIBVA_DRIVER_NAME").unwrap_or_default();
+        let dri_prime = std::env::var("DRI_PRIME").unwrap_or_default();
+        let force_hwdec = std::env::var("NOX_MPV_FORCE_HWDEC")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         let has_dri = Path::new("/dev/dri")
             .read_dir()
             .ok()
-            .map(|it| {
-                it.flatten().any(|e| {
-                    e.file_name().to_string_lossy().starts_with("renderD")
-                })
-            })
+            .map(|it| it.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
             .unwrap_or(false);
         let is_sw_gl = std::env::var("LIBGL_ALWAYS_SOFTWARE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -1020,76 +1163,51 @@ pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
                     || Path::new(d).join(format!("{needle}_drv_video.so")).exists()
             })
         };
-        let is_nixos = Path::new("/run/opengl-driver/lib/dri").is_dir();
-        // Inspect /sys/class/drm/card*/device/{vendor,driver} directly so Intel Arc (xe/i915),
-        // AMD (amdgpu), and NVIDIA are distinguished reliably even when multiple DRI drivers exist.
-        let mut drm_vendor = String::new();
-        let mut drm_driver = String::new();
+        let is_nixos = Path::new("/run/opengl-driver/lib/dri").is_dir()
+            || Path::new("/etc/NIXOS").exists();
+        let mut gpus: Vec<DetectedGpuInfo> = Vec::new();
         if let Ok(entries) = Path::new("/sys/class/drm").read_dir() {
-            for ent in entries.flatten() {
-                let name = ent.file_name().to_string_lossy().into_owned();
-                if !name.starts_with("card") || name.contains('-') {
-                    continue;
-                }
-                let dev = ent.path().join("device");
-                if let Ok(v) = std::fs::read_to_string(dev.join("vendor")) {
-                    drm_vendor = v.trim().to_ascii_lowercase();
-                }
-                if let Ok(drv) = std::fs::read_link(dev.join("driver")) {
-                    if let Some(fname) = drv.file_name() {
-                        drm_driver = fname.to_string_lossy().to_ascii_lowercase();
+            let mut card_names: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|ent| {
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("card") && !name.contains('-') {
+                        Some((name, ent.path()))
+                    } else {
+                        None
                     }
-                }
-                if !drm_vendor.is_empty() {
-                    break;
+                })
+                .collect();
+            card_names.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, cpath) in card_names {
+                let dev = cpath.join("device");
+                let vendor = std::fs::read_to_string(dev.join("vendor"))
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let driver = std::fs::read_link(dev.join("driver"))
+                    .ok()
+                    .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_ascii_lowercase()))
+                    .unwrap_or_default();
+                let boot_vga = std::fs::read_to_string(dev.join("boot_vga"))
+                    .map(|s| s.trim() == "1")
+                    .unwrap_or(false);
+                let render_node = std::fs::read_dir(dev.join("drm"))
+                    .ok()
+                    .and_then(|it| {
+                        it.flatten()
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .find(|n| n.starts_with("renderD"))
+                    });
+                if !vendor.is_empty() || !driver.is_empty() {
+                    gpus.push(DetectedGpuInfo { card: name, vendor, driver, boot_vga, render_node });
                 }
             }
         }
-        if !has_dri || is_sw_gl {
-            return GpuHwdecProfile {
-                hwdec_list: "no".into(),
-                driver_hint: if is_sw_gl { "software-gl".into() } else { "no-render-node".into() },
-                is_software_fallback: true,
-                reason: "Sem /dev/dri/renderD* ou renderização em software — usando decode SW seguro.".into(),
-            };
-        }
-        if libva.contains("ihd") || drm_vendor == "0x8086" || drm_driver == "xe" || drm_driver == "i915" || (libva.is_empty() && has_driver("iHD") && !has_driver("radeonsi")) {
-            let tag = if drm_driver == "xe" {
-                if is_nixos { "nixos-intel-arc-xe" } else { "intel-arc-xe" }
-            } else if is_nixos {
-                "nixos-intel-iHD"
-            } else {
-                "intel-iHD"
-            };
-            return GpuHwdecProfile {
-                hwdec_list: "vaapi-copy,auto-copy,no".into(),
-                driver_hint: tag.into(),
-                is_software_fallback: false,
-                reason: format!("Intel GPU ({tag}) detectado; vaapi-copy com watchdog de fallback SW."),
-            };
-        }
-        if libva.contains("radeonsi") || drm_vendor == "0x1002" || drm_driver == "amdgpu" || has_driver("radeonsi") {
-            return GpuHwdecProfile {
-                hwdec_list: "vaapi-copy,vulkan-copy,auto-copy,no".into(),
-                driver_hint: if is_nixos { "nixos-amd-radeonsi".into() } else { "amd-radeonsi".into() },
-                is_software_fallback: false,
-                reason: "AMD VA-API (radeonsi) detectado; fallback automático para software.".into(),
-            };
-        }
-        if libva.contains("nvidia") || drm_vendor == "0x10de" || drm_driver == "nvidia" || Path::new("/dev/nvidiactl").exists() {
-            return GpuHwdecProfile {
-                hwdec_list: "nvdec-copy,auto-copy,no".into(),
-                driver_hint: if is_nixos { "nixos-nvidia-nvdec".into() } else { "nvidia-nvdec".into() },
-                is_software_fallback: false,
-                reason: "NVIDIA NVDEC detectado; fallback automático para software.".into(),
-            };
-        }
-        return GpuHwdecProfile {
-            hwdec_list: "vaapi-copy,nvdec-copy,auto-copy,no".into(),
-            driver_hint: if is_nixos { "nixos-generic-dri".into() } else { "generic-dri".into() },
-            is_software_fallback: false,
-            reason: "DRI genérico detectado; cadeia segura com fallback SW.".into(),
-        };
+        return select_gpu_hwdec_profile(
+            &gpus, &libva, &dri_prime, has_dri, is_sw_gl, is_nixos,
+            has_driver("iHD"), has_driver("radeonsi"),
+            Path::new("/dev/nvidiactl").exists(), force_hwdec,
+        );
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
@@ -1097,6 +1215,8 @@ pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
             hwdec_list: "auto-copy,no".into(),
             driver_hint: "generic".into(),
             is_software_fallback: false,
+            is_nixos: false,
+            detected_gpus: Vec::new(),
             reason: "Perfil padrão com fallback SW.".into(),
         }
     }
@@ -1255,6 +1375,7 @@ pub struct EmbeddedMpvController {
     open_base_seq: Arc<AtomicU64>,
     t_loadfile_ms: Arc<AtomicU64>,
     t_first_frame_ms: Arc<AtomicU64>,
+    hwdec_downgrade_count: Arc<AtomicUsize>,
     last_prefs_hash: Arc<Mutex<u64>>,
     pub backend_path: Option<String>,
 }
@@ -1291,6 +1412,7 @@ impl EmbeddedMpvController {
             open_base_seq: Arc::new(AtomicU64::new(0)),
             t_loadfile_ms: Arc::new(AtomicU64::new(0)),
             t_first_frame_ms: Arc::new(AtomicU64::new(0)),
+            hwdec_downgrade_count: Arc::new(AtomicUsize::new(0)),
             last_prefs_hash: Arc::new(Mutex::new(0)),
             backend_path: found,
         }
@@ -1349,9 +1471,9 @@ impl EmbeddedMpvController {
                     cached_errs.get(&key).cloned().flatten()
                 };
                 serde_json::json!({
-                    "path": key,
+                    "path": sanitize_diag_path(&key),
                     "exists": cand.is_file(),
-                    "dlopenError": dlopen_err,
+                    "dlopenError": dlopen_err.as_deref().map(sanitize_diag_path),
                 })
             })
             .collect();
@@ -1374,18 +1496,43 @@ impl EmbeddedMpvController {
             .map(|g| g.clone())
             .unwrap_or_default();
         let active_shaders = self.active_shaders_count.load(Ordering::Relaxed);
+        let gpu_prof = probe_gpu_hwdec_profile();
+        let hwdec_downgrades = self.hwdec_downgrade_count.load(Ordering::Relaxed);
+        let safe_threads = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(1, 4))
+            .unwrap_or(2);
+        let default_ao = if cfg!(target_os = "linux") {
+            "pipewire,pulse,alsa,null"
+        } else if cfg!(target_os = "windows") {
+            "wasapi,null"
+        } else {
+            "auto"
+        };
 
         serde_json::json!({
             "available": available,
             "initialized": initialized,
-            "backendPath": backend_path,
+            "backendPath": backend_path.as_deref().map(sanitize_diag_path),
             "renderApi": render_api_now,
             "gpuRenderer": gpu_renderer_now,
             "activeShadersCount": active_shaders,
-            "appdir": appdir_path.map(|p| p.to_string_lossy().to_string()),
-            "exeDir": exe_dir_path.map(|p| p.to_string_lossy().to_string()),
+            "osHint": std::env::consts::OS,
+            "isNixos": gpu_prof.is_nixos,
+            "driverHint": gpu_prof.driver_hint,
+            "hwdecOrder": gpu_prof.hwdec_list,
+            "hwdecSoftwareFallback": gpu_prof.is_software_fallback,
+            "hwdecDowngradeCount": hwdec_downgrades,
+            "hwdecReason": gpu_prof.reason,
+            "detectedGpus": gpu_prof.detected_gpus,
+            "ao": default_ao,
+            "vdLavcThreads": safe_threads,
+            "tLoadfileMs": self.t_loadfile_ms.load(Ordering::Relaxed),
+            "tFirstFrameMs": self.t_first_frame_ms.load(Ordering::Relaxed),
+            "anime4kGuard": should_guard_anime4k(&render_api_now, &gpu_prof),
+            "appdir": appdir_path.map(|p| sanitize_diag_path(&p.to_string_lossy())),
+            "exeDir": exe_dir_path.map(|p| sanitize_diag_path(&p.to_string_lossy())),
             "candidates": cand_entries,
-            "lastError": last_err,
+            "lastError": last_err.as_deref().map(sanitize_diag_path),
             "notes": notes,
         })
     }
@@ -1535,6 +1682,8 @@ impl EmbeddedMpvController {
             };
             set_opt("vo", "libmpv");
             set_opt("hwdec", default_hwdec);
+            set_opt("hwdec-codecs", "h264,hevc,vp9,av1");
+            set_opt("vd-lavc-dr", "no");
             set_opt("ao", default_ao);
             set_opt("audio-display", "no");
             set_opt("keep-open", "yes");
@@ -1598,6 +1747,7 @@ impl EmbeddedMpvController {
             let hwdec_list_c = gpu_profile.hwdec_list.clone();
             let is_sw_fb_c = gpu_profile.is_software_fallback;
             let notes_c = self.notes.clone();
+            let hwdec_downgrade_cnt_c = self.hwdec_downgrade_count.clone();
             let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(String, String), String>>(1);
 
             let render_handle = std::thread::Builder::new()
@@ -1829,8 +1979,9 @@ impl EmbeddedMpvController {
                             let render_ms = frame_t0.elapsed().as_millis();
                             if !is_paused && !hwdec_downgraded && render_ms > 120 {
                                 slow_frame_streak = slow_frame_streak.saturating_add(1);
-                                if slow_frame_streak >= 5 {
+                                if render_ms > 1500 || slow_frame_streak >= 3 {
                                     hwdec_downgraded = true;
+                                    hwdec_downgrade_cnt_c.fetch_add(1, Ordering::Relaxed);
                                     let ck_hw = CString::new("hwdec").unwrap();
                                     let cv_no = CString::new("no").unwrap();
                                     fn_set_prop_str(ctx_ptr, ck_hw.as_ptr(), cv_no.as_ptr());
@@ -1838,9 +1989,11 @@ impl EmbeddedMpvController {
                                     let cv_empty = CString::new("").unwrap();
                                     fn_set_prop_str(ctx_ptr, ck_gl.as_ptr(), cv_empty.as_ptr());
                                     if let Ok(mut ng) = notes_c.lock() {
-                                        ng.push("Fallback automático para decodificação por software após lentidão de hardware.".into());
+                                        ng.push(format!(
+                                            "Fallback automático para decodificação por software após lentidão de hardware ({render_ms}ms, streak={slow_frame_streak})."
+                                        ));
                                     }
-                                    eprintln!("[NOX-MPV] Watchdog triggered SW fallback after 5 slow frames ({render_ms}ms)");
+                                    eprintln!("[NOX-MPV] Watchdog triggered SW fallback (render_ms={render_ms}, streak={slow_frame_streak})");
                                 }
                             } else {
                                 slow_frame_streak = 0;
@@ -2413,19 +2566,25 @@ impl EmbeddedMpvController {
                     }
                 };
                 match action {
-                    "toggle_pause" => {
-                        let c = CString::new("cycle").unwrap();
-                        let p = CString::new("pause").unwrap();
-                        let mut argv = [c.as_ptr(), p.as_ptr(), std::ptr::null()];
-                        (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
-                        let mut pv: c_int = 0;
-                        let cn = CString::new("pause").unwrap();
-                        if (rt.fn_get_prop)(rt.ctx, cn.as_ptr(), MPV_FORMAT_FLAG, (&mut pv as *mut c_int) as *mut c_void) == 0 {
-                            let is_paused = pv != 0;
-                            self.paused.store(is_paused, Ordering::Release);
-                            should_wake = !is_paused;
-                        }
+                "toggle_pause" => {
+                    let c = CString::new("cycle").unwrap();
+                    let p = CString::new("pause").unwrap();
+                    let mut argv = [c.as_ptr(), p.as_ptr(), std::ptr::null()];
+                    (rt.fn_command)(rt.ctx, argv.as_mut_ptr());
+                    let mut pv: c_int = 0;
+                    let cn = CString::new("pause").unwrap();
+                    if (rt.fn_get_prop)(rt.ctx, cn.as_ptr(), MPV_FORMAT_FLAG, (&mut pv as *mut c_int) as *mut c_void) == 0 {
+                        let is_paused = pv != 0;
+                        self.paused.store(is_paused, Ordering::Release);
+                        should_wake = !is_paused;
                     }
+                }
+                "pause" => {
+                    let want = matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+                    set_str("pause", if want { "yes" } else { "no" });
+                    self.paused.store(want, Ordering::Release);
+                    should_wake = !want;
+                }
                 "toggle_mute" => {
                     let c = CString::new("cycle").unwrap();
                     let p = CString::new("mute").unwrap();
@@ -2807,6 +2966,8 @@ mod tests {
             hwdec_list: "no".into(),
             driver_hint: "software-gl".into(),
             is_software_fallback: true,
+            is_nixos: false,
+            detected_gpus: Vec::new(),
             reason: "sw".into(),
         };
         assert!(should_guard_anime4k("opengl", &sw_prof).is_some());
@@ -2814,14 +2975,47 @@ mod tests {
             hwdec_list: "vaapi-copy,no".into(),
             driver_hint: "intel-iHD".into(),
             is_software_fallback: false,
+            is_nixos: false,
+            detected_gpus: Vec::new(),
             reason: "hw".into(),
         }).is_some());
         assert!(should_guard_anime4k("opengl", &GpuHwdecProfile {
             hwdec_list: "vaapi-copy,no".into(),
             driver_hint: "intel-iHD".into(),
             is_software_fallback: false,
+            is_nixos: false,
+            detected_gpus: Vec::new(),
             reason: "hw".into(),
         }).is_none());
+    }
+
+    #[test]
+    fn multi_gpu_and_nixos_intel_arc_profile_selection() {
+        let hybrid_amd_arc = vec![
+            DetectedGpuInfo { card: "card0".into(), vendor: "0x1002".into(), driver: "amdgpu".into(), boot_vga: false, render_node: Some("renderD128".into()) },
+            DetectedGpuInfo { card: "card1".into(), vendor: "0x8086".into(), driver: "xe".into(), boot_vga: true, render_node: Some("renderD129".into()) },
+        ];
+        let nix_arc = select_gpu_hwdec_profile(&hybrid_amd_arc, "", "", true, false, true, true, true, false, false);
+        assert_eq!(nix_arc.driver_hint, "nixos-intel-arc-xe");
+        assert_eq!(nix_arc.hwdec_list, "no");
+        assert!(nix_arc.is_software_fallback);
+        assert_eq!(nix_arc.detected_gpus.len(), 2);
+        let nix_arc_forced = select_gpu_hwdec_profile(&hybrid_amd_arc, "", "", true, false, true, true, true, false, true);
+        assert_eq!(nix_arc_forced.hwdec_list, "vaapi-copy,auto-copy,no");
+        assert!(!nix_arc_forced.is_software_fallback);
+        let arch_arc = select_gpu_hwdec_profile(&hybrid_amd_arc, "", "", true, false, false, true, true, false, false);
+        assert_eq!(arch_arc.driver_hint, "intel-arc-xe");
+        assert_eq!(arch_arc.hwdec_list, "vaapi-copy,auto-copy,no");
+        let hybrid_nv = vec![
+            DetectedGpuInfo { card: "card0".into(), vendor: "0x8086".into(), driver: "i915".into(), boot_vga: true, render_node: Some("renderD128".into()) },
+            DetectedGpuInfo { card: "card1".into(), vendor: "0x10de".into(), driver: "nvidia".into(), boot_vga: false, render_node: Some("renderD129".into()) },
+        ];
+        let nv_prof = select_gpu_hwdec_profile(&hybrid_nv, "", "1", true, false, false, true, false, true, false);
+        assert_eq!(nv_prof.driver_hint, "nvidia-nvdec");
+        assert_eq!(nv_prof.hwdec_list, "nvdec-copy,auto-copy,no");
+        let sw_prof = select_gpu_hwdec_profile(&hybrid_nv, "", "", false, false, false, true, false, false, true);
+        assert_eq!(sw_prof.hwdec_list, "no");
+        assert!(sw_prof.is_software_fallback);
     }
 
     #[test]
@@ -2856,10 +3050,22 @@ mod tests {
     fn diagnostics_contains_expected_fields() {
         let ctrl = EmbeddedMpvController::new();
         let d = ctrl.diagnostics();
-        for k in ["available", "backendPath", "renderApi", "gpuRenderer", "activeShadersCount", "appdir", "exeDir", "candidates", "lastError"] {
+        for k in [
+            "available", "backendPath", "renderApi", "gpuRenderer", "activeShadersCount",
+            "osHint", "isNixos", "driverHint", "hwdecOrder", "hwdecSoftwareFallback",
+            "hwdecDowngradeCount", "detectedGpus", "ao", "vdLavcThreads", "tLoadfileMs",
+            "tFirstFrameMs", "appdir", "exeDir", "candidates", "lastError",
+        ] {
             assert!(d.get(k).is_some(), "missing diagnostics key {k}");
         }
         assert!(d["candidates"].is_array());
+        assert!(d["detectedGpus"].is_array());
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim_end_matches('/');
+            if !trimmed.is_empty() {
+                assert!(!d.to_string().contains(trimmed), "diagnostics leaked raw HOME path");
+            }
+        }
     }
 
     #[test]

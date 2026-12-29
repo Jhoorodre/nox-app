@@ -1451,7 +1451,7 @@ input[type="radio"]:checked::before {
 /* Toast banner */
 .toast {
   position: fixed;
-  bottom: 24px;
+  bottom: 72px;
   inset-inline-end: 22px;
   z-index: 140;
   display: flex;
@@ -1468,7 +1468,7 @@ input[type="radio"]:checked::before {
 }
 .app.navpos-bottom_floating .toast,
 .app.navpos-bottom .toast {
-  bottom: 104px;
+  bottom: 116px;
 }
 .toast.ok {
   border-color: rgba(52, 211, 153, 0.45);

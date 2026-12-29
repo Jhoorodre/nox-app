@@ -137,8 +137,12 @@ private fun classifyBridgeError(t: Throwable): Pair<String, String> {
             }
             cur is eu.kanade.tachiyomi.network.CloudflareChallengeException ->
                 return "SOURCE_CLOUDFLARE_INTERACTIVE" to msg.take(280)
-            low.contains("source_cloudflare_interactive") || (low.contains("cloudflare") && low.contains("challenge")) ->
-                return "SOURCE_CLOUDFLARE_INTERACTIVE" to msg.take(280)
+            low.contains("source_cloudflare_interactive") ||
+                (low.contains("cloudflare") && low.contains("challenge")) ||
+                low.contains("captcha needs interaction") ||
+                low.contains("app isn't in the foreground") ||
+                low.contains("verification required") ->
+                return "SOURCE_CLOUDFLARE_INTERACTIVE" to "Verificação interativa solicitada pela fonte. Abra a WebView integrada, conclua a verificação e recarregue. (${msg.take(180)})"
             low.contains("login") && (low.contains("required") || low.contains("obrigatório") || low.contains("autentic")) ->
                 return "SOURCE_AUTH_REQUIRED" to msg.take(280)
             low.contains("geo") && low.contains("block") ->

@@ -579,7 +579,7 @@
       <div class="empty-state" style="min-height:175px;padding:18px 20px">
         <div class="empty-icon-ring"><Icon name="ext" size={32} /></div>
         <h3>Nenhuma extensão disponível</h3>
-        <p style="max-width:460px">Clique em <strong>Adicionar repositório</strong> acima para ver e instalar extensões de Streaming.</p>
+        <p style="max-width:460px">Abra o menu <strong>⋮</strong> no canto superior direito e selecione <strong>Loja de extensões</strong> para adicionar repositórios e instalar extensões de Streaming.</p>
       </div>
     {:else}
       <div class="ext-grid" data-testid="streaming-extensions-available-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
@@ -626,7 +626,7 @@
       <div class="empty-state" style="min-height:240px">
         <div class="empty-icon-ring"><Icon name="ext" size={32} /></div>
         <h3>Nenhuma extensão instalada</h3>
-        <p style="max-width:460px">Adicione um repositório ou instale extensões na aba <strong>Disponíveis</strong>.</p>
+        <p style="max-width:460px">Abra o menu <strong>⋮</strong> no canto superior direito e selecione <strong>Loja de extensões</strong> para instalar extensões de Streaming.</p>
       </div>
     {:else}
       <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
@@ -821,7 +821,7 @@
     {@const selSIds = stremioAllRepos.filter((r) => selectedIds[r.id]).map((r) => r.id)}
     {@const count = uninstallConfirmMode === 'all' ? totalRemovableStreaming : selPIds.length + selSIds.length}
     <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="batch-uninstall-modal">
-      <div class="modal-card" style="max-width:520px;gap:14px">
+      <div class="modal-card" style="max-width:580px;gap:14px">
         <div class="modal-head">
           <h2 style="margin:0;font-size:1.08rem">
             {uninstallConfirmMode === 'all' ? 'Desinstalar todas as extensões de Streaming?' : 'Desinstalar extensões selecionadas?'}

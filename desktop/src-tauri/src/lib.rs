@@ -8082,6 +8082,39 @@ pub fn run() {
                 position_centered(&win);
                 let _ = win.show();
                 position_centered(&win);
+                #[cfg(target_os = "linux")]
+                if std::env::var("WAYLAND_DISPLAY").map(|v| v.is_empty()).unwrap_or(true) {
+                    let app_recenter = app.handle().clone();
+                    let win_recenter = win.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(160));
+                        let _ = app_recenter.run_on_main_thread(move || {
+                            if let (Ok(Some(mon)), Ok(outer), Ok(inner)) = (
+                                win_recenter.current_monitor(),
+                                win_recenter.outer_size(),
+                                win_recenter.inner_size(),
+                            ) {
+                                // Only adjust once WM has reparented the window with frame/titlebar extents.
+                                let work = mon.work_area();
+                                let w_px = outer.width.max(inner.width);
+                                let h_px = outer.height.max(inner.height);
+                                let max_x = work.position.x + (work.size.width as i32 - w_px as i32).max(0);
+                                let max_y = work.position.y + (work.size.height as i32 - h_px as i32).max(0);
+                                let cx = (work.position.x + ((work.size.width as i32 - w_px as i32) / 2).max(0))
+                                    .clamp(work.position.x, max_x);
+                                let cy = (work.position.y + ((work.size.height as i32 - h_px as i32) / 2).max(0))
+                                    .clamp(work.position.y, max_y);
+                                let cur = win_recenter.outer_position().ok();
+                                let moved = cur
+                                    .map(|p| (p.x - cx).abs() > 2 || (p.y - cy).abs() > 2)
+                                    .unwrap_or(true);
+                                if moved && (outer.height > inner.height || outer.width > inner.width) {
+                                    let _ = win_recenter.set_position(tauri::PhysicalPosition::new(cx, cy));
+                                }
+                            }
+                        });
+                    });
+                }
                 let _ = win.set_focus();
             }
             startup_guard::log_step(&data_root_for_setup, "window_ready", "ok");

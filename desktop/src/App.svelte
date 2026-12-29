@@ -7410,7 +7410,7 @@
     {@const targets = batchUninstallMode === 'all' ? installedCategoryUninstallTargets : selTargets}
     {@const count = targets.length}
     <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="batch-uninstall-modal">
-      <div class="modal-card" style="max-width:520px;gap:14px">
+      <div class="modal-card" style="max-width:580px;gap:14px">
         <div class="modal-head">
           <h2>{batchUninstallMode === 'all' ? `Desinstalar todas as extensões de ${mediaCategoryLabel(mediaTab)}?` : 'Desinstalar extensões selecionadas?'}</h2>
           <button class="icon-btn" onclick={() => (showBatchUninstallModal = false)}>

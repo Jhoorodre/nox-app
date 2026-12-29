@@ -96,6 +96,9 @@ export function toFriendlyError(err: unknown): FriendlyError {
   if (
     low.includes('cloudflare') ||
     low.includes('challenge') ||
+    low.includes('captcha') ||
+    low.includes('app isn\'t in the foreground') ||
+    low.includes('verification required') ||
     low.includes('http 403') ||
     low.includes('http error 403') ||
     low.includes('http 503') ||
@@ -104,7 +107,7 @@ export function toFriendlyError(err: unknown): FriendlyError {
     return {
       kind: 'challenge',
       title: 'Verificação interativa necessária',
-      message: 'A fonte bloqueou a requisição direta. Abra a WebView integrada, conclua a verificação manualmente e recarregue.',
+      message: 'Este site pediu uma verificação de segurança. Clique em "Abrir WebView", conclua a verificação manualmente e recarregue.',
       technical: raw,
     };
   }
