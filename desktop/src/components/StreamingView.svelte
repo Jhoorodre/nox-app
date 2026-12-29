@@ -15,6 +15,12 @@
     extra_supported?: string[];
   }
 
+  interface MainPageSection {
+    name: string;
+    data: string;
+    horizontalImages?: boolean;
+  }
+
   interface InstalledPluginItem {
     id: string;
     repoId: string;
@@ -25,18 +31,29 @@
     pluginClass: string;
     providerNames: string[];
     language: string;
+    iconUrl?: string;
     description: string;
     enabled: boolean;
     sourceId: number;
+    hasMainPage?: boolean;
+    supportsSearch?: boolean;
+    isResolverOnly?: boolean;
+    supportedTypes?: string[];
+    mainPages?: MainPageSection[];
   }
 
   interface UnifiedProvider {
     id: string;
     name: string;
     format: 'Stremio' | 'CloudStream' | 'Nuvio JS';
+    language: string;
+    iconUrl?: string;
     url?: string;
     plugin?: InstalledPluginItem;
     repo?: ExternalRepo;
+    isResolverOnly: boolean;
+    supportsSearch: boolean;
+    mainPages: MainPageSection[];
   }
 
   let {
@@ -47,6 +64,9 @@
     hiddenIds = [],
     sortMode = 'name_asc',
     filterFormats = ['Stremio', 'CloudStream', 'Nuvio JS'],
+    pinnedIds = [],
+    onTogglePin,
+    onOpenGlobalSearch,
     onOpenAddonsStore,
     onOpenFilter,
     onResetFilter,
@@ -61,6 +81,9 @@
     hiddenIds?: string[];
     sortMode?: string;
     filterFormats?: string[];
+    pinnedIds?: string[];
+    onTogglePin?: (id: string) => void;
+    onOpenGlobalSearch?: () => void;
     onOpenAddonsStore: () => void;
     onOpenFilter?: () => void;
     onResetFilter?: () => void;
@@ -78,30 +101,84 @@
 
   let installedPlugins = $state<InstalledPluginItem[]>([]);
   let torrentPolicy = $state<{ p2pEnabled?: boolean; privacyAcknowledged?: boolean } | null>(null);
+  let sourceSearch = $state('');
+  let healthBusy = $state(false);
+  let healthSummary = $state<{ ok: boolean; text: string; details: string } | null>(null);
 
-  const allInstalledRepos = $derived(externalRepos);
-  const allActiveBeforeFilter = $derived.by<UnifiedProvider[]>(() => {
+  const normLang = (s: string) => {
+    const c = (s || 'all').trim().toLowerCase().replace('_', '-');
+    if (c === 'pt-br') return 'pt-BR';
+    if (c === 'pt-pt' || c === 'pt') return 'pt';
+    return c || 'all';
+  };
+
+  function langLabel(raw: string): string {
+    const c = normLang(raw);
+    if (c === 'pt-BR') return 'Português (Brasil)';
+    if (c === 'pt') return 'Português';
+    if (c === 'en') return 'English';
+    if (c === 'es') return 'Español';
+    if (c === 'ja') return '日本語';
+    if (c === 'all' || c === 'multi') return 'Multilíngue';
+    return raw || 'Multilíngue';
+  }
+
+  function friendlyError(err: unknown, fallback = 'Não foi possível iniciar esta fonte.'): { friendly: string; technical: string } {
+    const raw = typeof err === 'string' ? err : (err instanceof Error ? err.message : String(err || ''));
+    if (/CS3_PROVIDER_NOT_LOADED|No CloudStream provider loaded/i.test(raw)) {
+      return { friendly: 'Não foi possível iniciar esta fonte. Tente novamente ou reinstale-a em Extensões.', technical: raw };
+    }
+    if (/Timeout|timed out/i.test(raw)) {
+      return { friendly: 'A fonte demorou demais para responder.', technical: raw };
+    }
+    if (/SSLHandshake|CertPath|certificate/i.test(raw)) {
+      return { friendly: 'Não foi possível validar a conexão segura com esta fonte.', technical: raw };
+    }
+    if (/NoSuchMethodError|ClassNotFoundException|Exception|SOURCE_EXTRACTOR_FAILED/i.test(raw)) {
+      return { friendly: fallback, technical: raw };
+    }
+    return { friendly: raw || fallback, technical: raw };
+  }
+
+  const allInstalledBeforeFilter = $derived.by<UnifiedProvider[]>(() => {
     const out: UnifiedProvider[] = [];
     for (const r of externalRepos) {
       if (r.enabled && r.format === 'Stremio') {
-        out.push({ id: r.id, name: r.name, format: 'Stremio', url: r.url, repo: r });
+        out.push({
+          id: r.id,
+          name: r.name,
+          format: 'Stremio',
+          language: 'all',
+          url: r.url,
+          repo: r,
+          isResolverOnly: false,
+          supportsSearch: true,
+          mainPages: [],
+        });
       }
     }
     for (const p of installedPlugins) {
       if (p.enabled && (p.format === 'CloudStream' || p.format === 'Nuvio JS')) {
-        out.push({ id: p.id, name: p.name, format: p.format as 'CloudStream' | 'Nuvio JS', plugin: p });
+        out.push({
+          id: p.id,
+          name: p.name,
+          format: p.format as 'CloudStream' | 'Nuvio JS',
+          language: p.language || 'all',
+          iconUrl: p.iconUrl || '',
+          plugin: p,
+          isResolverOnly: Boolean(p.isResolverOnly),
+          supportsSearch: p.supportsSearch !== false,
+          mainPages: Array.isArray(p.mainPages) ? p.mainPages : [],
+        });
       }
     }
     return out;
   });
 
+  const navigableProviders = $derived(allInstalledBeforeFilter.filter((p) => !p.isResolverOnly));
+  const resolverOnlyProviders = $derived(allInstalledBeforeFilter.filter((p) => p.isResolverOnly));
+
   const activeProviders = $derived.by<UnifiedProvider[]>(() => {
-    const normLang = (s: string) => {
-      const c = (s || 'all').trim().toLowerCase().replace('_', '-');
-      if (c === 'pt-br') return 'pt-BR';
-      if (c === 'pt-pt' || c === 'pt') return 'pt';
-      return c || 'all';
-    };
     const matchLang = (raw: string) => {
       if (!filterLangs || filterLangs.includes('*')) return true;
       const eff = filterLangs.filter((x) => x !== '__multi_off__');
@@ -114,87 +191,96 @@
       }
       return false;
     };
-    const out = allActiveBeforeFilter.filter((p) => {
+    const q = sourceSearch.trim().toLowerCase();
+    const out = navigableProviders.filter((p) => {
       if (hiddenIds.includes(p.id)) return false;
       if (filterFormats.length > 0 && !filterFormats.includes(p.format)) return false;
-      if (!matchLang(p.plugin?.language || 'all')) return false;
+      if (!matchLang(p.language)) return false;
+      if (q && !p.name.toLowerCase().includes(q) && !p.format.toLowerCase().includes(q) && !langLabel(p.language).toLowerCase().includes(q)) return false;
       return true;
     });
-    if (sortMode === 'name_desc') return [...out].sort((a, b) => b.name.localeCompare(a.name));
-    if (sortMode === 'lang_asc') return [...out].sort((a, b) => (a.plugin?.language || 'all').localeCompare(b.plugin?.language || 'all') || a.name.localeCompare(b.name));
-    return [...out].sort((a, b) => a.name.localeCompare(b.name));
+    const isPinned = (id: string) => pinnedIds.includes(id);
+    if (sortMode === 'name_desc') out.sort((a, b) => Number(isPinned(b.id)) - Number(isPinned(a.id)) || b.name.localeCompare(a.name));
+    else if (sortMode === 'lang_asc') out.sort((a, b) => Number(isPinned(b.id)) - Number(isPinned(a.id)) || normLang(a.language).localeCompare(normLang(b.language)) || a.name.localeCompare(b.name));
+    else out.sort((a, b) => Number(isPinned(b.id)) - Number(isPinned(a.id)) || a.name.localeCompare(b.name));
+    return out;
   });
 
-  // Distinguish all states including filtered_out (Adendo 05 AD5-01)
-  const emptyStateKind = $derived.by<'none_added' | 'repos_only' | 'all_disabled' | 'filtered_out' | 'ready'>(() => {
-    if (activeProviders.length > 0) return 'ready';
-    if (allActiveBeforeFilter.length > 0) return 'filtered_out';
-    const hasAnyInstalledPlugin = installedPlugins.length > 0;
-    const hasAnyStremio = externalRepos.some((r) => r.format === 'Stremio');
-    const hasAnyRepo = externalRepos.some((r) => r.format === 'CloudStream' || r.format === 'Nuvio JS');
-    if (hasAnyStremio || hasAnyInstalledPlugin) return 'all_disabled';
-    if (hasAnyRepo) return 'repos_only';
-    if (allInstalledRepos.length === 0) return 'none_added';
-    return 'none_added';
+  const emptyStateKind = $derived.by<'ready' | 'no_addons' | 'repos_only' | 'all_disabled' | 'resolvers_only' | 'filtered_out'>(() => {
+    if (navigableProviders.length > 0 && activeProviders.length > 0) return 'ready';
+    if (navigableProviders.length > 0 && activeProviders.length === 0) return 'filtered_out';
+    if (resolverOnlyProviders.length > 0 && navigableProviders.length === 0) return 'resolvers_only';
+    if (externalRepos.length === 0 && installedPlugins.length === 0) return 'no_addons';
+    const hasDisabled = externalRepos.some((r) => r.format === 'Stremio' && !r.enabled) || installedPlugins.some((p) => !p.enabled);
+    if (hasDisabled) return 'all_disabled';
+    return 'repos_only';
   });
 
   let selectedProviderId = $state('');
   let catalogs = $state<StremioCatalog[]>([]);
   let selectedCatKey = $state('');
+  let cs3MainPages = $state<MainPageSection[]>([]);
+  let selectedCs3SectionKey = $state('');
   let searchQuery = $state('');
-  let nuvioTmdbId = $state('550');
-  let nuvioMediaType = $state<'movie' | 'tv'>('movie');
-  let nuvioSeason = $state(1);
-  let nuvioEpisode = $state(1);
+  let items = $state<any[]>([]);
   let catalogSkip = $state(0);
+  let cs3Page = $state(1);
   let catalogHasMore = $state(false);
   let loading = $state(false);
-  let loadError = $state('');
-  let items = $state<any[]>([]);
+  let loadingMore = $state(false);
+  let loadError = $state<{ friendly: string; technical: string } | null>(null);
+  let showErrorDetails = $state(false);
+
   let selectedMeta = $state<any | null>(null);
   let selectedVideo = $state<any | null>(null);
   let streams = $state<any[]>([]);
   let loadingStreams = $state(false);
-  let debridProviders = $state<Array<{ id: string; displayName: string; configured: boolean }>>([]);
+  let debridProviders = $state<any[]>([]);
 
-  const activeProvider = $derived(activeProviders.find((p) => p.id === selectedProviderId) ?? null);
+  const activeProvider = $derived(navigableProviders.find((a) => a.id === selectedProviderId) || null);
   const catalogOptions = $derived(catalogs.map((c) => ({ value: `${c.type}::${c.id}`, label: `${c.name || c.id} (${c.type})` })));
 
-  async function refreshPlugins() {
-    const [pl, tp] = await Promise.all([
-      invoke<InstalledPluginItem[]>('list_installed_external_plugins').catch(() => []),
-      invoke<{ p2pEnabled?: boolean; privacyAcknowledged?: boolean }>('torrent_get_policy').catch(() => null),
-    ]);
-    installedPlugins = Array.isArray(pl) ? pl : [];
-    torrentPolicy = tp;
+  let configTarget = $state<UnifiedProvider | null>(null);
+
+  async function refreshInstalledPlugins() {
+    const list = await invoke<InstalledPluginItem[]>('list_installed_external_plugins').catch(() => []);
+    installedPlugins = Array.isArray(list) ? list : [];
+    if (initialAddonId && navigableProviders.some((p) => p.id === initialAddonId)) {
+      await openProvider(initialAddonId);
+    }
   }
 
   onMount(() => {
-    void refreshPlugins();
+    void refreshInstalledPlugins();
+    invoke<{ p2pEnabled?: boolean; privacyAcknowledged?: boolean }>('torrent_get_policy')
+      .then((p) => (torrentPolicy = p))
+      .catch(() => {});
   });
 
   $effect(() => {
-    if (initialAddonId && activeProviders.some((a) => a.id === initialAddonId)) {
-      if (selectedProviderId !== initialAddonId) {
-        void selectProvider(initialAddonId);
-      }
-    } else if (!selectedProviderId && activeProviders.length > 0) {
-      void selectProvider(activeProviders[0].id);
+    if (initialAddonId && navigableProviders.some((p) => p.id === initialAddonId) && selectedProviderId !== initialAddonId) {
+      void openProvider(initialAddonId);
     }
   });
 
-  async function selectProvider(pid: string) {
-    const prov = activeProviders.find((a) => a.id === pid);
+  async function openProvider(pid: string) {
+    const prov = navigableProviders.find((a) => a.id === pid);
     if (!prov) return;
     selectedProviderId = pid;
     items = [];
     selectedMeta = null;
     selectedVideo = null;
     streams = [];
-    loadError = '';
+    loadError = null;
+    showErrorDetails = false;
     catalogSkip = 0;
+    cs3Page = 1;
     catalogHasMore = false;
     catalogs = [];
+    cs3MainPages = prov.mainPages || [];
+    selectedCs3SectionKey = cs3MainPages[0]?.data || '';
+    searchQuery = '';
+
     if (prov.format === 'Stremio' && prov.url) {
       loading = true;
       try {
@@ -211,19 +297,32 @@
           selectedCatKey = '';
         }
       } catch (e) {
-        loadError = typeof e === 'string' ? e : 'Erro carregando manifesto do addon.';
-        onNotify(loadError, 'err');
+        loadError = friendlyError(e, 'Não foi possível carregar os catálogos desta fonte.');
       } finally {
         loading = false;
       }
     } else if (prov.format === 'CloudStream' && prov.plugin) {
-      await loadCloudStreamHome(prov.plugin, 1);
+      await loadCloudStreamHome(prov.plugin, 1, '', '', false);
     }
   }
 
+  function backToSources() {
+    if (selectedMeta) {
+      selectedMeta = null;
+      selectedVideo = null;
+      streams = [];
+      return;
+    }
+    selectedProviderId = '';
+    items = [];
+    loadError = null;
+    showErrorDetails = false;
+  }
+
   async function fetchStremioCatalog(url: string, type: string, catalogId: string, q: string, skip: number, append: boolean) {
-    loading = true;
-    loadError = '';
+    if (append) loadingMore = true; else loading = true;
+    loadError = null;
+    showErrorDetails = false;
     if (!append) {
       selectedMeta = null;
       selectedVideo = null;
@@ -245,26 +344,41 @@
       catalogHasMore = supportsSkip && list.length >= 20;
     } catch (e) {
       if (!append) items = [];
-      loadError = typeof e === 'string' ? e : 'Erro ao consultar catálogo.';
-      onNotify(loadError, 'err');
+      loadError = friendlyError(e, 'Não foi possível carregar o catálogo desta fonte.');
     } finally {
       loading = false;
+      loadingMore = false;
     }
   }
 
-  async function loadCloudStreamHome(plugin: InstalledPluginItem, page: number) {
-    loading = true;
-    loadError = '';
+  async function loadCloudStreamHome(plugin: InstalledPluginItem, page: number, secName: string, secData: string, append: boolean) {
+    if (append) loadingMore = true; else loading = true;
+    loadError = null;
+    showErrorDetails = false;
     try {
       const origin = `cs3:${plugin.pluginClass}`;
       const providerName = plugin.providerNames?.[0] || plugin.name;
-      const res = await invoke<any>('cs3_home', { origin, provider: providerName, page });
-      items = Array.isArray(res?.items) ? res.items : [];
+      const res = await invoke<any>('cs3_home', {
+        origin,
+        provider: providerName,
+        page,
+        name: secName || null,
+        data: secData || null,
+      });
+      if (Array.isArray(res?.mainPages) && res.mainPages.length > 0) {
+        cs3MainPages = res.mainPages;
+        if (!selectedCs3SectionKey) selectedCs3SectionKey = res.mainPages[0].data;
+      }
+      const list = Array.isArray(res?.items) ? res.items : [];
+      items = append ? [...items, ...list.filter((n: any) => !items.some((e) => e.url === n.url))] : list;
+      cs3Page = page;
       catalogHasMore = Boolean(res?.hasNextPage);
     } catch (e) {
-      loadError = typeof e === 'string' ? e : 'Erro ao carregar catálogo do plugin CloudStream.';
+      if (!append) items = [];
+      loadError = friendlyError(e, 'Não foi possível iniciar esta fonte.');
     } finally {
       loading = false;
+      loadingMore = false;
     }
   }
 
@@ -276,59 +390,29 @@
       if (tp && cid) await fetchStremioCatalog(prov.url, tp, cid, searchQuery, 0, false);
     } else if (prov.format === 'CloudStream' && prov.plugin) {
       loading = true;
-      loadError = '';
+      loadError = null;
+      showErrorDetails = false;
       selectedMeta = null;
       streams = [];
       try {
         const origin = `cs3:${prov.plugin.pluginClass}`;
         const providerName = prov.plugin.providerNames?.[0] || prov.plugin.name;
-        const res = searchQuery.trim()
-          ? await invoke<any>('cs3_search', { origin, provider: providerName, query: searchQuery.trim() })
-          : await invoke<any>('cs3_home', { origin, provider: providerName, page: 1 });
-        items = Array.isArray(res?.items) ? res.items : [];
+        const q = searchQuery.trim();
+        if (q) {
+          const res = await invoke<any>('cs3_search', { origin, provider: providerName, query: q });
+          items = Array.isArray(res?.items) ? res.items : [];
+          catalogHasMore = false;
+        } else {
+          const sec = cs3MainPages.find((m) => m.data === selectedCs3SectionKey) || cs3MainPages[0];
+          await loadCloudStreamHome(prov.plugin, 1, sec?.name || '', sec?.data || '', false);
+          return;
+        }
       } catch (e) {
-        loadError = typeof e === 'string' ? e : 'Erro pesquisando no plugin CloudStream.';
+        items = [];
+        loadError = friendlyError(e, 'Não foi possível pesquisar nesta fonte.');
       } finally {
         loading = false;
       }
-    } else if (prov.format === 'Nuvio JS' && prov.plugin) {
-      await runNuvioStreams(prov.plugin);
-    }
-  }
-
-  async function runNuvioStreams(plugin: InstalledPluginItem) {
-    loadingStreams = true;
-    loadError = '';
-    streams = [];
-    selectedMeta = {
-      id: `tmdb:${nuvioTmdbId}`,
-      type: nuvioMediaType,
-      name: `TMDB ${nuvioTmdbId}${nuvioMediaType === 'tv' ? ` (T${nuvioSeason}E${nuvioEpisode})` : ''}`,
-      description: `Executado via ${plugin.name} (Nuvio JS isolado)`,
-      videos: [],
-    };
-    try {
-      const out = await invoke<any>('nuvio_execute_plugin', {
-        pluginId: plugin.id,
-        tmdbId: nuvioTmdbId.trim(),
-        mediaType: nuvioMediaType,
-        season: nuvioMediaType === 'tv' ? Number(nuvioSeason) : null,
-        episode: nuvioMediaType === 'tv' ? Number(nuvioEpisode) : null,
-      });
-      const arr = Array.isArray(out) ? out : Array.isArray(out?.streams) ? out.streams : [];
-      streams = arr.map((s: any) => ({
-        name: s.name || plugin.name,
-        title: s.title || s.quality || s.description || 'Stream',
-        url: s.url || '',
-        headers: s.headers || {},
-        subtitles: Array.isArray(s.subtitles) ? s.subtitles : [],
-        info_hash: s.infoHash || s.info_hash || null,
-      }));
-    } catch (e) {
-      loadError = typeof e === 'string' ? e : 'Erro executando plugin Nuvio JS.';
-      onNotify(loadError, 'err');
-    } finally {
-      loadingStreams = false;
     }
   }
 
@@ -336,7 +420,8 @@
     const prov = activeProvider;
     if (!prov) return;
     loading = true;
-    loadError = '';
+    loadError = null;
+    showErrorDetails = false;
     selectedVideo = null;
     streams = [];
     try {
@@ -361,10 +446,15 @@
         const det = await invoke<any>('cs3_load_details', { origin, provider: providerName, url: it.url });
         selectedMeta = {
           id: det.url,
-          type: det.type || 'Anime',
+          type: det.type || it.type || 'Streaming',
           name: det.name || it.name,
           poster: det.posterUrl || it.posterUrl || '',
           description: det.plot || '',
+          year: det.year || null,
+          duration: det.duration || null,
+          score: det.score || null,
+          tags: Array.isArray(det.tags) ? det.tags : [],
+          showStatus: det.showStatus || '',
           videos: (det.episodes || []).map((ep: any) => ({
             id: ep.data,
             title: ep.name || `Episódio ${ep.episode}`,
@@ -374,8 +464,7 @@
         };
       }
     } catch (e) {
-      loadError = typeof e === 'string' ? e : 'Erro ao carregar detalhes.';
-      onNotify(loadError, 'err');
+      loadError = friendlyError(e, 'Não foi possível carregar os detalhes desta obra.');
     } finally {
       loading = false;
     }
@@ -414,12 +503,13 @@
           name: l.source || providerName,
           title: l.name || (l.quality ? `${l.quality}p` : 'Stream'),
           url: l.url,
-          headers: l.referer ? { Referer: l.referer } : {},
+          headers: l.headers && Object.keys(l.headers).length ? l.headers : (l.referer ? { Referer: l.referer } : {}),
           subtitles: subs,
         }));
       }
     } catch (e) {
-      onNotify(typeof e === 'string' ? e : 'Erro ao buscar fontes de reprodução.', 'err');
+      const f = friendlyError(e, 'Não foi possível buscar fontes de reprodução.');
+      onNotify(f.friendly, 'err');
     } finally {
       loadingStreams = false;
     }
@@ -450,7 +540,7 @@
       });
       onNotify(`Download iniciado: ${itemName}`);
     } catch (e) {
-      onNotify(typeof e === 'string' ? e : 'Erro ao iniciar download de streaming.', 'err');
+      onNotify(friendlyError(e, 'Erro ao iniciar download.').friendly, 'err');
     }
   }
 
@@ -485,7 +575,7 @@
             return;
           }
         } catch (e) {
-          onNotify(typeof e === 'string' ? e : 'Falha ao resolver via Debrid.', 'err');
+          onNotify(friendlyError(e, 'Falha ao resolver mídia via Debrid.').friendly, 'err');
           return;
         }
       }
@@ -504,25 +594,26 @@
             return;
           }
         } catch (e) {
-          onNotify(typeof e === 'string' ? e : 'Falha iniciando reprodução P2P.', 'err');
+          onNotify(friendlyError(e, 'Falha iniciando reprodução P2P.').friendly, 'err');
           return;
         }
       }
-      onNotify('Fonte P2P/torrent requer Debrid configurado ou ativação explícita de P2P nas configurações.', 'err');
+      onNotify('Esta fonte requer um serviço Debrid configurado ou P2P ativado nas configurações.', 'err');
     }
   }
 
   async function saveToLibrary() {
     if (!selectedMeta) return;
-    const isAnimeType = animeOnly || /anime/i.test(String(selectedMeta.type || '')) || String(selectedMeta.id || '').startsWith('kitsu:');
-    const targetType: 'anime' | 'streaming' = isAnimeType ? 'anime' : 'streaming';
+    // AD1-07: obras adicionadas através do Streaming permanecem EXCLUSIVAMENTE em Streaming.
+    const targetType: 'anime' | 'streaming' = animeOnly ? 'anime' : 'streaming';
     const prov = activeProvider;
-    const idKey = `${targetType}:${prov?.id || 'addon'}:${selectedMeta.id}`;
+    const idKey = `${targetType}:${prov?.id || 'source'}:${selectedMeta.id}`;
+    const scheme = prov?.format === 'Stremio' ? 'stremio' : 'streaming';
     await onAddToLibrary({
       stableId: idKey,
       contentType: targetType,
       sourceId: 0,
-      url: `stremio://${prov?.id || 'addon'}/${selectedMeta.type || 'movie'}/${selectedMeta.id}`,
+      url: `${scheme}://${prov?.id || 'source'}/${selectedMeta.type || 'series'}/${encodeURIComponent(String(selectedMeta.id))}`,
       title: selectedMeta.name || selectedMeta.id,
       author: prov?.name || null,
       coverUrl: selectedMeta.poster || null,
@@ -533,154 +624,274 @@
       updatedAt: new Date().toISOString(),
     });
   }
+
+  async function checkSourcesHealth() {
+    if (healthBusy || activeProviders.length === 0) return;
+    healthBusy = true;
+    healthSummary = null;
+    let ok = 0;
+    const bad: string[] = [];
+    for (const p of activeProviders) {
+      try {
+        if (p.format === 'CloudStream' && p.plugin) {
+          await invoke('cs3_provider_info', {
+            origin: `cs3:${p.plugin.pluginClass}`,
+            provider: p.plugin.providerNames?.[0] || p.plugin.name,
+          });
+          ok++;
+        } else if (p.format === 'Stremio' && p.url) {
+          await invoke('stremio_manifest', { manifestUrl: p.url });
+          ok++;
+        }
+      } catch {
+        bad.push(p.name);
+      }
+    }
+    healthBusy = false;
+    healthSummary = {
+      ok: bad.length === 0,
+      text: `${ok}/${activeProviders.length} fonte(s) disponível(is)`,
+      details: bad.length > 0 ? `Indisponíveis: ${bad.join(', ')}` : '',
+    };
+  }
 </script>
 
 <div class="streaming-view" data-testid={animeOnly ? 'anime-addons-strip' : 'streaming-view'}>
-  {#if emptyStateKind !== 'ready'}
+  {#if !activeProvider}
+    <!-- ABA FONTES: Grade de cartões idêntica à aba Mangá -> Fontes (AD1-05) -->
     {#if !animeOnly}
-      <div class="empty-state" style="padding:40px 16px" data-state={emptyStateKind}>
-        <div class="empty-icon-ring"><Icon name="streaming" size={32} /></div>
-        {#if emptyStateKind === 'filtered_out'}
-          <h3>Nenhuma fonte corresponde aos filtros ativos</h3>
-          <p style="max-width:480px">
-            Seus addons e plugins continuam instalados. Ajuste os filtros de idioma/formato/visibilidade ou restaure os padrões.
-          </p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
-            {#if onOpenFilter}
-              <button type="button" class="btn btn-primary" onclick={onOpenFilter}>Abrir filtros</button>
-            {/if}
-            {#if onResetFilter}
-              <button type="button" class="btn btn-tonal" onclick={onResetFilter}>Restaurar padrões</button>
+      <div class="toolbar-row">
+        <div class="search-box">
+          <Icon name="search" size={18} />
+          <input type="text" placeholder="Buscar fontes..." bind:value={sourceSearch} />
+        </div>
+        {#if onOpenGlobalSearch}
+          <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={onOpenGlobalSearch} title="Busca global">
+            <Icon name="globe" size={16} />
+            <span class="toolbar-label">Busca global</span>
+          </button>
+        {/if}
+        {#if activeProviders.length > 0}
+          <button type="button" class="btn btn-tonal toolbar-compact-btn" disabled={healthBusy} onclick={checkSourcesHealth} title="Verificar saúde das fontes">
+            <Icon name={healthBusy ? 'refresh' : 'shield'} size={16} />
+            <span class="toolbar-label">{healthBusy ? 'Verificando...' : 'Verificar saúde'}</span>
+          </button>
+        {/if}
+      </div>
+      {#if healthSummary}
+        <div class="surface-card source-health-bar" class:ok={healthSummary.ok} class:warn={!healthSummary.ok}>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:0.86rem;font-weight:650">{healthSummary.text}</div>
+            {#if healthSummary.details}
+              <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px">{healthSummary.details}</div>
             {/if}
           </div>
-        {:else if emptyStateKind === 'repos_only'}
-          <h3>Repositório adicionado, mas nenhum plugin instalado</h3>
-          <p style="max-width:480px">
-            Você já adicionou um repositório CloudStream ou Nuvio JS. Abra-o na aba <strong>Addons e Plugins</strong> e instale os plugins desejados.
-          </p>
-        {:else if emptyStateKind === 'all_disabled'}
-          <h3>Addons instalados estão desativados</h3>
-          <p style="max-width:480px">
-            Reative seus addons ou plugins na loja <strong>Addons e Plugins</strong> para exibir catálogos e streams aqui.
-          </p>
-        {:else}
-          <h3>Nenhum addon de Streaming instalado</h3>
-          <p style="max-width:480px">
-            Adicione manifestos Stremio, plugins Nuvio JS ou CloudStream na loja independente <strong>Addons e Plugins</strong>.
-          </p>
-        {/if}
-        <button type="button" class="btn btn-primary" onclick={onOpenAddonsStore}>
-          <Icon name="addon" size={16} />
-          <span>Abrir Addons e Plugins</span>
-        </button>
-      </div>
-    {/if}
-  {:else}
-    <div class="surface-card" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <span style="font-weight:700;font-size:0.88rem">Fontes de Streaming</span>
-        {#each activeProviders as prov (prov.id)}
-          <button
-            type="button"
-            class="chip"
-            class:active={selectedProviderId === prov.id}
-            onclick={() => selectProvider(prov.id)}
-          >
-            {prov.name} <span style="opacity:0.65;font-size:0.7rem">({prov.format})</span>
-          </button>
-        {/each}
-        <button type="button" class="btn btn-ghost btn-sm" style="margin-inline-start:auto" onclick={onOpenAddonsStore}>
-          Gerenciar addons
-        </button>
-      </div>
-
-      {#if activeProvider?.format === 'Stremio' && catalogs.length > 0}
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <NoxSelect
-            value={selectedCatKey}
-            options={catalogOptions}
-            ariaLabel="Catálogo Stremio"
-            minWidth="190px"
-            onchange={(v) => {
-              selectedCatKey = v;
-              const [tp, cid] = String(v).split('::');
-              if (activeProvider?.url && tp && cid) void fetchStremioCatalog(activeProvider.url, tp, cid, searchQuery, 0, false);
-            }}
-          />
-          <input
-            type="text"
-            class="nox-input"
-            style="flex:1;min-width:180px"
-            placeholder="Buscar no catálogo..."
-            bind:value={searchQuery}
-            onkeydown={(e) => e.key === 'Enter' && runSearch()}
-          />
-          <button type="button" class="btn btn-tonal btn-sm" disabled={loading} onclick={runSearch}>Buscar</button>
-        </div>
-      {:else if activeProvider?.format === 'CloudStream'}
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <input
-            type="text"
-            class="nox-input"
-            style="flex:1;min-width:180px"
-            placeholder="Buscar no plugin CloudStream..."
-            bind:value={searchQuery}
-            onkeydown={(e) => e.key === 'Enter' && runSearch()}
-          />
-          <button type="button" class="btn btn-tonal btn-sm" disabled={loading} onclick={runSearch}>Buscar</button>
-        </div>
-      {:else if activeProvider?.format === 'Nuvio JS'}
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <input type="text" class="nox-input" style="width:120px" placeholder="TMDB ID" bind:value={nuvioTmdbId} />
-          <NoxSelect
-            value={nuvioMediaType}
-            options={[{ value: 'movie', label: 'Filme' }, { value: 'tv', label: 'Série/Anime' }]}
-            minWidth="120px"
-            onchange={(v) => (nuvioMediaType = v)}
-          />
-          {#if nuvioMediaType === 'tv'}
-            <input type="number" min="1" class="nox-input" style="width:74px" bind:value={nuvioSeason} aria-label="Temporada" />
-            <input type="number" min="1" class="nox-input" style="width:74px" bind:value={nuvioEpisode} aria-label="Episódio" />
-          {/if}
-          <button type="button" class="btn btn-primary btn-sm" disabled={loadingStreams} onclick={runSearch}>
-            {loadingStreams ? 'Extraindo...' : 'Buscar streams'}
+          <button type="button" class="icon-btn" aria-label="Fechar resumo" onclick={() => (healthSummary = null)}>
+            <Icon name="close" size={15} />
           </button>
         </div>
       {/if}
+    {/if}
+
+    {#if emptyStateKind !== 'ready'}
+      {#if !animeOnly}
+        <div class="empty-state" style="min-height:240px" data-state={emptyStateKind}>
+          <div class="empty-icon-ring"><Icon name="streaming" size={32} /></div>
+          {#if emptyStateKind === 'filtered_out'}
+            <h3>Nenhuma fonte corresponde aos filtros ativos</h3>
+            <p style="max-width:460px">Suas fontes continuam instaladas. Ajuste os idiomas ou formatos no painel de filtros.</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+              {#if onOpenFilter}<button type="button" class="btn btn-primary" onclick={onOpenFilter}>Abrir filtros</button>{/if}
+              {#if onResetFilter}<button type="button" class="btn btn-tonal" onclick={onResetFilter}>Restaurar padrões</button>{/if}
+            </div>
+          {:else if emptyStateKind === 'resolvers_only'}
+            <h3>Apenas resolvedores de reprodução instalados</h3>
+            <p style="max-width:460px">As extensões instaladas atuam automaticamente ao reproduzir vídeos. Instale uma fonte com catálogo em <strong>Extensões</strong> para navegar aqui.</p>
+          {:else if emptyStateKind === 'repos_only'}
+            <h3>Nenhuma fonte instalada ainda</h3>
+            <p style="max-width:460px">Você já adicionou um repositório. Abra a aba <strong>Extensões</strong> para instalar as fontes desejadas.</p>
+          {:else if emptyStateKind === 'all_disabled'}
+            <h3>Fontes instaladas estão desativadas</h3>
+            <p style="max-width:460px">Reative suas fontes na aba <strong>Extensões</strong> para exibi-las aqui.</p>
+          {:else}
+            <h3>Nenhuma fonte de Streaming instalada</h3>
+            <p style="max-width:460px">Adicione um repositório ou fonte na aba <strong>Extensões</strong> para começar a assistir.</p>
+          {/if}
+          <button type="button" class="btn btn-primary" onclick={onOpenAddonsStore}>
+            <Icon name="ext" size={16} />
+            <span>Abrir Extensões</span>
+          </button>
+        </div>
+      {/if}
+    {:else}
+      <div class="ext-grid" data-testid="streaming-sources-grid">
+        {#each activeProviders as prov (prov.id)}
+          {@const pinned = pinnedIds.includes(prov.id)}
+          <div class="surface-card" style="display:flex;align-items:center;gap:14px;padding:14px 16px" data-testid={`streaming-source-card-${prov.name}`}>
+            <button
+              type="button"
+              style="display:flex;align-items:center;gap:14px;flex:1;min-width:0;border:none;background:transparent;padding:0;text-align:start;color:inherit;cursor:pointer"
+              onclick={() => void openProvider(prov.id)}
+            >
+              <div class="ext-icon-box" style="width:52px;height:52px;border-radius:13px;overflow:hidden;flex-shrink:0;background:linear-gradient(145deg, rgba(147,51,234,0.35), rgba(46,16,101,0.7));display:flex;align-items:center;justify-content:center">
+                {#if prov.iconUrl}
+                  <img src={prov.iconUrl} alt={prov.name} style="width:100%;height:100%;object-fit:cover" loading="lazy" />
+                {:else}
+                  <Icon name="streaming" size={24} />
+                {/if}
+              </div>
+              <div style="flex:1;min-width:0">
+                <div style="font-weight:650;font-size:1.02rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{prov.name}</div>
+                <div style="font-size:0.84rem;color:var(--text-dim);display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                  <span>{langLabel(prov.language)}</span>
+                  <span style="opacity:0.5">·</span>
+                  <span style="font-size:0.76rem;opacity:0.78">{prov.format}</span>
+                </div>
+              </div>
+            </button>
+            {#if onTogglePin}
+              <button
+                type="button"
+                class="icon-btn"
+                title={pinned ? 'Desafixar fonte' : 'Fixar fonte'}
+                style={pinned ? 'color:var(--accent)' : ''}
+                onclick={() => onTogglePin(prov.id)}
+              >
+                <Icon name="bookmark" size={18} />
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="icon-btn"
+              title="Informações da fonte"
+              onclick={() => (configTarget = prov)}
+            >
+              <Icon name="settings" size={20} />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+  {:else}
+    <!-- TELA DEDICADA DA FONTE (AD1-06) -->
+    <div class="toolbar-row">
+      <button type="button" class="btn btn-ghost btn-sm" onclick={backToSources} data-testid="streaming-source-back">
+        <Icon name="back" size={18} />
+        <span>{selectedMeta ? activeProvider.name : 'Fontes'}</span>
+      </button>
+      {#if !selectedMeta}
+        <div class="search-box">
+          <Icon name="search" size={18} />
+          <input
+            type="text"
+            placeholder={`Pesquisar em ${activeProvider.name}...`}
+            bind:value={searchQuery}
+            onkeydown={(e) => e.key === 'Enter' && runSearch()}
+          />
+        </div>
+        <button type="button" class="btn btn-primary" disabled={loading} onclick={runSearch}>
+          <Icon name="search" size={16} /> <span>Buscar</span>
+        </button>
+      {/if}
     </div>
 
+    {#if !selectedMeta && activeProvider.format === 'Stremio' && catalogs.length > 0}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+        <NoxSelect
+          value={selectedCatKey}
+          options={catalogOptions}
+          ariaLabel="Categoria"
+          minWidth="200px"
+          onchange={(v) => {
+            selectedCatKey = v;
+            const [tp, cid] = String(v).split('::');
+            if (activeProvider?.url && tp && cid) void fetchStremioCatalog(activeProvider.url, tp, cid, searchQuery, 0, false);
+          }}
+        />
+      </div>
+    {:else if !selectedMeta && activeProvider.format === 'CloudStream' && cs3MainPages.length > 1 && activeProvider.plugin}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center;margin-bottom:4px">
+        {#each cs3MainPages as mp (mp.data + mp.name)}
+          <button
+            type="button"
+            class="chip"
+            class:active={selectedCs3SectionKey === mp.data}
+            onclick={() => {
+              selectedCs3SectionKey = mp.data;
+              searchQuery = '';
+              void loadCloudStreamHome(activeProvider!.plugin!, 1, mp.name, mp.data, false);
+            }}
+          >
+            {mp.name}
+          </button>
+        {/each}
+      </div>
+    {/if}
+
     {#if loadError}
-      <div class="surface-card" style="padding:14px 16px;border-color:rgba(239,68,68,0.45);display:flex;justify-content:space-between;align-items:center;gap:12px">
-        <div style="font-size:0.86rem;color:#fca5a5">{loadError}</div>
-        <button type="button" class="btn btn-tonal btn-sm" onclick={runSearch}>Tentar novamente</button>
+      <div class="surface-card" style="padding:14px 16px;border-color:rgba(239,68,68,0.45);display:flex;flex-direction:column;gap:8px" data-testid="streaming-friendly-error">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="font-size:0.9rem;color:#fca5a5;font-weight:500">{loadError.friendly}</div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => (showErrorDetails = !showErrorDetails)}>
+              {showErrorDetails ? 'Ocultar detalhes' : 'Abrir detalhes'}
+            </button>
+            <button type="button" class="btn btn-tonal btn-sm" onclick={() => (selectedMeta ? void runSearch() : void openProvider(activeProvider.id))}>
+              Tentar novamente
+            </button>
+          </div>
+        </div>
+        {#if showErrorDetails && loadError.technical}
+          <pre style="margin:0;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,0.35);font-size:0.74rem;color:var(--text-dim);white-space:pre-wrap;word-break:break-word;max-height:140px;overflow:auto">{loadError.technical}</pre>
+        {/if}
       </div>
     {/if}
 
     {#if loading}
-      <div style="padding:24px;text-align:center;color:var(--text-dim);font-size:0.88rem">Carregando catálogo...</div>
+      <div style="padding:36px;text-align:center;color:var(--text-dim);font-size:0.9rem">Carregando...</div>
     {:else if selectedMeta}
-      <div class="surface-card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
-        <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
+      <!-- DETALHES DA OBRA (AD1-07) -->
+      <div class="surface-card" style="padding:18px;display:flex;flex-direction:column;gap:14px">
+        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
           {#if selectedMeta.poster}
-            <img src={selectedMeta.poster} alt={selectedMeta.name} style="width:120px;border-radius:10px;object-fit:cover" />
+            <img src={selectedMeta.poster} alt={selectedMeta.name} style="width:136px;aspect-ratio:2/3;border-radius:12px;object-fit:cover;flex-shrink:0" />
           {/if}
           <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-              <h3 style="margin:0;font-size:1.15rem">{selectedMeta.name}</h3>
-              <div style="display:flex;gap:6px">
-                <button type="button" class="btn btn-tonal btn-sm" onclick={saveToLibrary}>Adicionar à Biblioteca</button>
-                <button type="button" class="btn btn-ghost btn-sm" onclick={() => { selectedMeta = null; streams = []; }}>Voltar</button>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+              <div>
+                <h2 style="margin:0;font-size:1.25rem;line-height:1.25">{selectedMeta.name}</h2>
+                <div style="font-size:0.8rem;color:var(--text-dim);margin-top:3px">
+                  {[
+                    activeProvider.name,
+                    selectedMeta.year ? String(selectedMeta.year) : null,
+                    selectedMeta.duration ? `${selectedMeta.duration} min` : null,
+                    selectedMeta.score ? `★ ${Number(selectedMeta.score).toFixed(1)}` : null,
+                    selectedMeta.showStatus || null,
+                  ].filter(Boolean).join(' · ')}
+                </div>
               </div>
+              <button type="button" class="btn btn-primary btn-sm" onclick={saveToLibrary}>
+                <Icon name="bookmark" size={15} />
+                <span>Adicionar à Biblioteca</span>
+              </button>
             </div>
+            {#if selectedMeta.tags?.length}
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                {#each selectedMeta.tags.slice(0, 8) as tag}
+                  <span class="chip" style="pointer-events:none;font-size:0.74rem;padding:2px 9px">{tag}</span>
+                {/each}
+              </div>
+            {/if}
             {#if selectedMeta.description}
-              <p style="margin:0;font-size:0.86rem;color:var(--text-muted);line-height:1.45">{selectedMeta.description}</p>
+              <p style="margin:0;font-size:0.87rem;color:var(--text-muted);line-height:1.5">{selectedMeta.description}</p>
             {/if}
           </div>
         </div>
 
         {#if selectedMeta.videos?.length}
-          <div style="font-weight:650;font-size:0.88rem">Episódios ({selectedMeta.videos.length})</div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;max-height:240px;overflow-y:auto">
+          <div style="font-weight:650;font-size:0.9rem">Episódios ({selectedMeta.videos.length})</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;max-height:280px;overflow-y:auto">
             {#each selectedMeta.videos as v (v.id)}
               <button
                 type="button"
@@ -695,16 +906,16 @@
           </div>
         {/if}
 
-        <div style="font-weight:650;font-size:0.88rem">Seletor de fontes</div>
+        <div style="font-weight:650;font-size:0.9rem">Opções de reprodução</div>
         {#if loadingStreams}
-          <div style="font-size:0.84rem;color:var(--text-dim)">Buscando streams...</div>
+          <div style="font-size:0.85rem;color:var(--text-dim)">Buscando opções de reprodução...</div>
         {:else if streams.length === 0}
-          <div style="font-size:0.84rem;color:var(--text-dim)">Nenhum stream retornado para este título.</div>
+          <div style="font-size:0.85rem;color:var(--text-dim)">Selecione um episódio acima ou tente outro título.</div>
         {:else}
           <div style="display:flex;flex-direction:column;gap:6px">
             {#each streams as s, i (i)}
               {@const downloadable = isStreamDownloadable(s)}
-              {@const dlItem = downloadable ? downloadStore.getForItem('streaming', activeProvider?.id || 'streaming', selectedMeta?.name || 'Streaming', selectedVideo?.title || s.name || s.title || 'Vídeo', s.url) : null}
+              {@const dlItem = downloadable ? downloadStore.getForItem('streaming', activeProvider.id, selectedMeta?.name || 'Streaming', selectedVideo?.title || s.name || s.title || 'Vídeo', s.url) : null}
               <div class="surface-card" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
                 <button
                   type="button"
@@ -715,13 +926,12 @@
                   {#if s.title}
                     <div style="font-size:0.78rem;color:var(--text-muted);white-space:pre-wrap;word-break:break-word">{s.title}</div>
                   {/if}
-                  {#if s.filename || s.video_size || s.info_hash || s.subtitles?.length}
+                  {#if s.filename || s.video_size || s.subtitles?.length}
                     <div style="font-size:0.72rem;color:var(--text-dim);margin-top:2px">
                       {[
                         s.filename || null,
                         s.video_size ? `${(s.video_size / (1024 * 1024 * 1024)).toFixed(2)} GB` : null,
-                        s.subtitles?.length ? `${s.subtitles.length} legenda(s)` : null,
-                        s.info_hash ? 'Magnet/P2P' : null,
+                        s.subtitles?.length ? `${s.subtitles.length} legenda${s.subtitles.length === 1 ? '' : 's'}` : null,
                       ].filter(Boolean).join(' · ')}
                     </div>
                   {/if}
@@ -729,7 +939,7 @@
                 {#if downloadable}
                   <ChapterDownloadButton
                     state={dlItem}
-                    label="Baixar stream"
+                    label="Baixar vídeo"
                     onStart={() => void enqueueStreamDownload(s)}
                     onPause={() => dlItem && void downloadStore.pause(dlItem.id)}
                     onResume={() => dlItem && void downloadStore.resume(dlItem.id)}
@@ -737,7 +947,7 @@
                     onRetry={() => dlItem && void downloadStore.retry(dlItem.id)}
                   />
                 {/if}
-                <button type="button" class="icon-btn" aria-label="Reproduzir" onclick={() => playStreamEntry(s)}>
+                <button type="button" class="icon-btn" aria-label="Assistir" onclick={() => playStreamEntry(s)}>
                   <Icon name="play" size={18} />
                 </button>
               </div>
@@ -765,22 +975,54 @@
           </button>
         {/each}
       </div>
-      {#if catalogHasMore && activeProvider?.format === 'Stremio' && activeProvider.url}
+      {#if catalogHasMore}
         <div style="text-align:center;margin-top:8px">
-          <button type="button" class="btn btn-tonal btn-sm" onclick={() => {
-            const [tp, cid] = selectedCatKey.split('::');
-            if (activeProvider?.url && tp && cid) void fetchStremioCatalog(activeProvider.url, tp, cid, searchQuery, catalogSkip + 20, true);
-          }}>
-            Carregar mais
+          <button
+            type="button"
+            class="btn btn-tonal btn-sm"
+            disabled={loadingMore}
+            onclick={() => {
+              if (activeProvider.format === 'Stremio' && activeProvider.url) {
+                const [tp, cid] = selectedCatKey.split('::');
+                if (tp && cid) void fetchStremioCatalog(activeProvider.url, tp, cid, searchQuery, catalogSkip + 20, true);
+              } else if (activeProvider.format === 'CloudStream' && activeProvider.plugin) {
+                const sec = cs3MainPages.find((m) => m.data === selectedCs3SectionKey) || cs3MainPages[0];
+                void loadCloudStreamHome(activeProvider.plugin, cs3Page + 1, sec?.name || '', sec?.data || '', true);
+              }
+            }}
+          >
+            {loadingMore ? 'Carregando...' : 'Carregar mais'}
           </button>
         </div>
       {/if}
     {:else if !loadError}
       <div class="empty-state" style="padding:28px 16px">
         <h3>Nenhum resultado</h3>
-        <p>Tente outro termo de pesquisa ou selecione outro catálogo.</p>
+        <p>Tente outro termo de pesquisa ou selecione outra categoria.</p>
       </div>
     {/if}
+  {/if}
+
+  {#if configTarget}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) configTarget = null; }}>
+      <div class="modal-card" style="max-width:440px;gap:12px">
+        <div class="modal-head">
+          <h2 style="margin:0;font-size:1.05rem">{configTarget.name}</h2>
+          <button type="button" class="icon-btn" onclick={() => (configTarget = null)}><Icon name="close" size={18} /></button>
+        </div>
+        <div style="font-size:0.85rem;color:var(--text-muted);display:flex;flex-direction:column;gap:6px">
+          <div><strong>Idioma:</strong> {langLabel(configTarget.language)}</div>
+          <div><strong>Tecnologia:</strong> {configTarget.format}</div>
+          {#if configTarget.plugin?.version}
+            <div><strong>Versão:</strong> v{configTarget.plugin.version}</div>
+          {/if}
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button type="button" class="btn btn-tonal btn-sm" onclick={() => { configTarget = null; onOpenAddonsStore(); }}>Gerenciar em Extensões</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick={() => (configTarget = null)}>Fechar</button>
+        </div>
+      </div>
+    </div>
   {/if}
 </div>
 
@@ -792,6 +1034,6 @@
     max-width: 1120px;
     margin: 0 auto;
     width: 100%;
-    padding-bottom: 120px;
+    padding-bottom: 128px;
   }
 </style>

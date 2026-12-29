@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.browse.external
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -327,7 +328,7 @@ fun addonsStoreTab(): TabContent {
 
     return TabContent(
         titleRes = MR.strings.label_extensions,
-        titleOverride = "Addons",
+        titleOverride = "Extensões",
         content = { contentPadding, _ ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -397,8 +398,9 @@ fun addonsStoreTab(): TabContent {
                                                         runCatching {
                                                             val file = CloudStreamRuntimeShim.downloadCs3Archive(context, p.url, httpClient = httpClient)
                                                             val loaded = CloudStreamRuntimeShim.inspectAndGate(file, allowNativeLibs = false, context = context)
-                                                            require(loaded.status != eu.kanade.tachiyomi.extension.external.CloudStreamLoadResult.CompatibilityStatus.BLOCKED_NATIVE_LIBS) {
-                                                                loaded.message
+                                                            require(loaded.status == eu.kanade.tachiyomi.extension.external.CloudStreamLoadResult.CompatibilityStatus.LOADED) {
+                                                                file.delete()
+                                                                "Não foi possível iniciar esta fonte."
                                                             }
                                                             ExternalAddonsStore.installPlugin(
                                                                 context,
@@ -511,12 +513,12 @@ fun addonsStoreTab(): TabContent {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Addons e Plugins",
+                                text = "Extensões",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Loja independente para Stremio, Nuvio JS e CloudStream (.cs3). P2P/BitTorrent: Desativado por padrão.",
+                                text = "Adicione um repositório ou extensão de Streaming. O formato é detectado automaticamente.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -525,20 +527,8 @@ fun addonsStoreTab(): TabContent {
                                 onValueChange = { urlInput = it },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
-                                label = { Text("URL HTTPS do manifesto ou repositório") },
+                                label = { Text("https://... ou stremio://...") },
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                listOf("" to "Auto", "stremio" to "Stremio", "nuvio_js" to "Nuvio", "cloudstream" to "CS3").forEach { (key, label) ->
-                                    FilterChip(
-                                        selected = formatHint == key,
-                                        onClick = { formatHint = key },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
                             Button(
                                 enabled = !busy && urlInput.isNotBlank(),
                                 onClick = {
@@ -550,18 +540,43 @@ fun addonsStoreTab(): TabContent {
                                         val res = withContext(Dispatchers.IO) {
                                             ExternalAddonsStore.add(context, target, hint)
                                         }
-                                        busy = false
                                         res.onSuccess { added ->
                                             urlInput = ""
-                                            subTab = if (added.format == "Stremio") "Instalados" else "Repositórios"
-                                            message = "Adicionado: ${added.name} (${added.format} · ${formatItemCount(added.itemCount)})."
+                                            if (added.format == "CloudStream" || added.format == "Nuvio JS") {
+                                                openRepo = added
+                                                repoLoading = true
+                                                cs3Plugins = emptyList()
+                                                nuvioPlugins = emptyList()
+                                                val listRes = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        if (added.format == "CloudStream") {
+                                                            CloudStreamRepoParser().fetchRepository(added.url).plugins to emptyList<NuvioPluginEntry>()
+                                                        } else {
+                                                            emptyList<CloudStreamPluginEntry>() to NuvioRepoParser().fetchRepository(added.url).plugins
+                                                        }
+                                                    }
+                                                }
+                                                repoLoading = false
+                                                listRes.onSuccess { (cs3, nuv) ->
+                                                    cs3Plugins = cs3
+                                                    nuvioPlugins = nuv
+                                                    message = "${added.name}: ${formatItemCount(added.itemCount)}."
+                                                }.onFailure { t ->
+                                                    message = t.message ?: "Não foi possível carregar as extensões do repositório."
+                                                }
+                                            } else {
+                                                subTab = "Instalados"
+                                                message = "Extensão adicionada: ${added.name}."
+                                            }
+                                            busy = false
                                         }.onFailure { t ->
-                                            message = t.message ?: "Manifesto inválido."
+                                            busy = false
+                                            message = t.message ?: "Endereço inválido ou incompatível."
                                         }
                                     }
                                 },
                             ) {
-                                Text(if (busy) "Validando..." else "Adicionar")
+                                Text(if (busy) "Validando..." else "Adicionar repositório")
                             }
                             message?.let { msg ->
                                 Text(
@@ -1077,85 +1092,152 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Nenhum addon ou plugin de Streaming ativo", fontWeight = FontWeight.SemiBold)
+                                Text("Nenhuma fonte de Streaming ativa", fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "Adicione um addon Stremio ou instale um plugin Nuvio JS / CloudStream em Addons e Plugins.",
+                                    "Adicione um repositório ou instale extensões na aba Extensões.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Button(onClick = onOpenAddonsStore) {
-                                    Text("Abrir Addons e Plugins")
+                                    Text("Abrir Extensões")
                                 }
                             }
                         }
                     }
                 } else {
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            activeStremioAddons.forEach { entry ->
-                                FilterChip(
-                                    selected = selectedSourceKey == entry.id,
-                                    onClick = {
-                                        selectedSourceKey = entry.id
-                                        selectedPlugin = null
-                                        cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
-                                        stremioMeta = null; stremioStreams = emptyList()
-                                        loading = true; statusMsg = null
-                                        scope.launch {
-                                            val res = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val m = stremioClient.fetchManifest(entry.url)
-                                                    val cat = m.catalogs.firstOrNull()
-                                                    val list = if (cat != null) stremioClient.fetchCatalog(m, cat.type, cat.id) else emptyList()
-                                                    m to list
-                                                }
+                    if (selectedManifest == null && selectedPlugin == null) {
+                        items(activeStremioAddons, key = { "card-st-${it.id}" }) { entry ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    selectedSourceKey = entry.id
+                                    selectedPlugin = null
+                                    cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
+                                    stremioMeta = null; stremioStreams = emptyList()
+                                    loading = true; statusMsg = null
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val m = stremioClient.fetchManifest(entry.url)
+                                                val cat = m.catalogs.firstOrNull()
+                                                val list = if (cat != null) stremioClient.fetchCatalog(m, cat.type, cat.id) else emptyList()
+                                                m to list
                                             }
-                                            loading = false
-                                            res.onSuccess { (m, list) -> selectedManifest = m; stremioItems = list }
-                                                .onFailure { statusMsg = it.message ?: "Erro ao carregar addon." }
                                         }
-                                    },
-                                    label = { Text(entry.name) },
-                                )
+                                        loading = false
+                                        res.onSuccess { (m, list) -> selectedManifest = m; stremioItems = list }
+                                            .onFailure { statusMsg = "Não foi possível iniciar esta fonte." }
+                                    }
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(44.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(entry.name.take(1).uppercase(), fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("Multilíngue · ${entry.format}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
                             }
-                            activePlugins.forEach { plugin ->
-                                FilterChip(
-                                    selected = selectedSourceKey == plugin.id,
-                                    onClick = {
-                                        selectedSourceKey = plugin.id
-                                        selectedManifest = null
-                                        selectedPlugin = plugin
-                                        stremioItems = emptyList(); stremioMeta = null; stremioStreams = emptyList()
-                                        cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
-                                        loading = true; statusMsg = null
-                                        scope.launch {
-                                            val res = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    if (plugin.format == "CloudStream") {
-                                                        val file = File(plugin.localPath)
-                                                        val loaded = CloudStreamRuntimeShim.inspectAndGate(file, allowNativeLibs = false, context = context)
-                                                        val pName = loaded.registeredProviders.firstOrNull()
-                                                            ?: plugin.providerNames.firstOrNull()
-                                                            ?: plugin.name
-                                                        val provider = CloudStreamRuntimeShim.findProvider(pName)
-                                                            ?: error("Provedor CloudStream indisponível (${loaded.message})")
-                                                        CloudStreamRuntimeShim.fetchMainPageOrSearch(provider, query = null, page = 1)
-                                                    } else {
-                                                        val script = File(plugin.localPath).readText(Charsets.UTF_8)
-                                                        NuvioJsRuntime(plugin.id, context = context).use { rt ->
-                                                            rt.loadPlugin(script)
-                                                            val raw = rt.evaluateAsync("(typeof getCatalog === 'function' ? getCatalog() : (typeof getHome === 'function' ? getHome() : Promise.resolve([])))")
-                                                            parseNuvioCatalog(raw)
-                                                        }
+                        }
+                        items(activePlugins, key = { "card-pl-${it.id}" }) { plugin ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    selectedSourceKey = plugin.id
+                                    selectedManifest = null
+                                    selectedPlugin = plugin
+                                    stremioItems = emptyList(); stremioMeta = null; stremioStreams = emptyList()
+                                    cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
+                                    loading = true; statusMsg = null
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                if (plugin.format == "CloudStream") {
+                                                    val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
+                                                        context = context,
+                                                        localPath = plugin.localPath,
+                                                        providerNames = plugin.providerNames,
+                                                        fallbackName = plugin.name,
+                                                    ) ?: error("Não foi possível iniciar esta fonte.")
+                                                    CloudStreamRuntimeShim.fetchMainPageOrSearch(provider, query = null, page = 1)
+                                                } else {
+                                                    val script = File(plugin.localPath).readText(Charsets.UTF_8)
+                                                    NuvioJsRuntime(plugin.id, context = context).use { rt ->
+                                                        rt.loadPlugin(script)
+                                                        val raw = rt.evaluateAsync("(typeof getCatalog === 'function' ? getCatalog() : (typeof getHome === 'function' ? getHome() : Promise.resolve([])))")
+                                                        parseNuvioCatalog(raw)
                                                     }
                                                 }
                                             }
-                                            loading = false
-                                            res.onSuccess { cs3Items = it }
-                                                .onFailure { statusMsg = it.message ?: "Erro ao carregar plugin." }
                                         }
-                                    },
-                                    label = { Text("${plugin.name} (${if (plugin.format == "CloudStream") "CS3" else "JS"})") },
+                                        loading = false
+                                        res.onSuccess { cs3Items = it }
+                                            .onFailure { statusMsg = "Não foi possível iniciar esta fonte." }
+                                    }
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(44.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(plugin.name.take(1).uppercase(), fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(plugin.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${LocaleHelper.getSourceDisplayName(plugin.language.ifBlank { "all" }, context)} · ${plugin.format}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(onClick = {
+                                    selectedSourceKey = null
+                                    selectedManifest = null
+                                    selectedPlugin = null
+                                    stremioItems = emptyList(); stremioMeta = null; stremioStreams = emptyList()
+                                    cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
+                                    statusMsg = null
+                                }) { Text("← Fontes") }
+                                Text(
+                                    selectedManifest?.name ?: selectedPlugin?.name.orEmpty(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -1191,9 +1273,12 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                         stremioMeta = null; stremioStreams = emptyList()
                                                         stremioItems = stremioClient.fetchCatalog(manifest, firstCat.type, firstCat.id, q.ifBlank { null })
                                                     } else if (plugin != null && plugin.format == "CloudStream") {
-                                                        val pName = plugin.providerNames.firstOrNull() ?: plugin.name
-                                                        val provider = CloudStreamRuntimeShim.findProvider(pName)
-                                                            ?: error("Provedor CloudStream não carregado.")
+                                                        val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
+                                                            context = context,
+                                                            localPath = plugin.localPath,
+                                                            providerNames = plugin.providerNames,
+                                                            fallbackName = plugin.name,
+                                                        ) ?: error("Não foi possível iniciar esta fonte.")
                                                         cs3Details = null; cs3Links = emptyList()
                                                         cs3Items = CloudStreamRuntimeShim.fetchMainPageOrSearch(provider, q.ifBlank { null }, 1)
                                                     } else if (plugin != null) {
@@ -1371,9 +1456,12 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                             val res = withContext(Dispatchers.IO) {
                                                 runCatching {
                                                     if (plugin.format == "CloudStream") {
-                                                        val pName = plugin.providerNames.firstOrNull() ?: plugin.name
-                                                        val provider = CloudStreamRuntimeShim.findProvider(pName)
-                                                            ?: error("Provedor CloudStream indisponível.")
+                                                        val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
+                                                            context = context,
+                                                            localPath = plugin.localPath,
+                                                            providerNames = plugin.providerNames,
+                                                            fallbackName = plugin.name,
+                                                        ) ?: error("Não foi possível iniciar esta fonte.")
                                                         CloudStreamRuntimeShim.loadLinks(provider, ep.data)
                                                     } else {
                                                         val script = File(plugin.localPath).readText(Charsets.UTF_8)
@@ -1408,9 +1496,12 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                             scope.launch {
                                                 val res = withContext(Dispatchers.IO) {
                                                     runCatching {
-                                                        val pName = plugin.providerNames.firstOrNull() ?: plugin.name
-                                                        val provider = CloudStreamRuntimeShim.findProvider(pName)
-                                                            ?: error("Provedor CloudStream indisponível.")
+                                                        val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
+                                                            context = context,
+                                                            localPath = plugin.localPath,
+                                                            providerNames = plugin.providerNames,
+                                                            fallbackName = plugin.name,
+                                                        ) ?: error("Não foi possível iniciar esta fonte.")
                                                         CloudStreamRuntimeShim.loadDetails(provider, item.url)
                                                     }
                                                 }

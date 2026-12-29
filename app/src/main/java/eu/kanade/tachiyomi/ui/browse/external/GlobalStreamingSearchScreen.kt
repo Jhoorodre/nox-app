@@ -446,10 +446,8 @@ class GlobalStreamingSearchViewModel(
                         }
                         "CloudStream" -> {
                             val pl = provider.plugin ?: error("Plugin CloudStream indisponível")
-                            val file = File(pl.localPath)
-                            val loaded = CloudStreamRuntimeShim.inspectAndGate(file, allowNativeLibs = false, context = app)
-                            val pName = loaded.registeredProviders.firstOrNull() ?: pl.providerNames.firstOrNull() ?: pl.name
-                            val prov = CloudStreamRuntimeShim.findProvider(pName) ?: error("Provedor CloudStream indisponível")
+                            val prov = CloudStreamRuntimeShim.ensureCs3PluginLoaded(app, pl.localPath, pl.providerNames, pl.name)
+                                ?: error("Não foi possível iniciar esta fonte.")
                             CloudStreamRuntimeShim.fetchMainPageOrSearch(prov, query = q, page = 1).map { item ->
                                 StreamingSearchHit(
                                     providerId = provider.id,
@@ -531,8 +529,8 @@ class GlobalStreamingSearchViewModel(
                     }
                     "CloudStream" -> {
                         val pl = hit.plugin ?: error("Plugin ausente")
-                        val pName = pl.providerNames.firstOrNull() ?: pl.name
-                        val prov = CloudStreamRuntimeShim.findProvider(pName) ?: error("Provedor CloudStream indisponível")
+                        val prov = CloudStreamRuntimeShim.ensureCs3PluginLoaded(app, pl.localPath, pl.providerNames, pl.name)
+                            ?: error("Não foi possível iniciar esta fonte.")
                         val det = CloudStreamRuntimeShim.loadDetails(prov, hit.id)
                         _state.update { it.copy(cs3Details = det, isLoadingDetails = false) }
                     }
@@ -621,8 +619,8 @@ class GlobalStreamingSearchViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val res = runCatching {
                 val links: List<Cs3StreamLink> = if (plugin.format == "CloudStream") {
-                    val pName = plugin.providerNames.firstOrNull() ?: plugin.name
-                    val prov = CloudStreamRuntimeShim.findProvider(pName) ?: error("Provedor CloudStream indisponível")
+                    val prov = CloudStreamRuntimeShim.ensureCs3PluginLoaded(app, plugin.localPath, plugin.providerNames, plugin.name)
+                        ?: error("Não foi possível iniciar esta fonte.")
                     CloudStreamRuntimeShim.loadLinks(prov, data)
                 } else {
                     val script = File(plugin.localPath).readText(Charsets.UTF_8)
@@ -808,7 +806,7 @@ class GlobalStreamingSearchScreen(
                     icon = Icons.Outlined.Extension,
                     title = "Nenhum addon ou plugin instalado.",
                     message = "Adicione addons Stremio ou plugins Nuvio JS / CloudStream para pesquisar em Streaming.",
-                    primaryLabel = "Abrir Addons e Plugins",
+                    primaryLabel = "Abrir Extensões",
                     onPrimary = {
                         navigator.pop()
                         onOpenAddonsStore?.invoke()

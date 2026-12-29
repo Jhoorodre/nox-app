@@ -189,9 +189,36 @@ object CloudStreamRuntimeShim {
         }
     }
 
-    fun findProvider(providerName: String): MainAPI? =
-        APIHolder.allProviders.firstOrNull { it.name.equals(providerName, ignoreCase = true) }
-            ?: APIHolder.allProviders.firstOrNull { it.javaClass.name.contains(providerName, ignoreCase = true) }
+    fun findProvider(providerName: String): MainAPI? {
+        val clean = providerName.trim()
+        if (clean.isEmpty()) return APIHolder.allProviders.firstOrNull()
+        return APIHolder.allProviders.firstOrNull { it.name.trim().equals(clean, ignoreCase = true) }
+            ?: APIHolder.allProviders.firstOrNull { it.javaClass.name.contains(clean, ignoreCase = true) }
+    }
+
+    /**
+     * Ensures a persisted `.cs3` plugin is loaded into the in-process read-only DexClassLoader
+     * (recovering transparently after app restart) and returns the matching MainAPI provider.
+     */
+    fun ensureCs3PluginLoaded(
+        context: Context,
+        localPath: String,
+        providerNames: List<String>,
+        fallbackName: String = "",
+    ): MainAPI? {
+        val candidates = (providerNames + listOf(fallbackName)).map { it.trim() }.filter { it.isNotEmpty() }
+        for (c in candidates) {
+            findProvider(c)?.let { return it }
+        }
+        val file = File(localPath)
+        if (!file.isFile) return null
+        val loaded = inspectAndGate(file, allowNativeLibs = false, context = context)
+        if (loaded.status != CloudStreamLoadResult.CompatibilityStatus.LOADED) return null
+        for (c in (loaded.registeredProviders + candidates).map { it.trim() }.filter { it.isNotEmpty() }) {
+            findProvider(c)?.let { return it }
+        }
+        return null
+    }
 
     suspend fun fetchMainPageOrSearch(
         provider: MainAPI,

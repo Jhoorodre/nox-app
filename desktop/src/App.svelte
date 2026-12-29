@@ -5033,7 +5033,7 @@
             </button>
             {#if mediaTab === 'streaming'}
               <button class="subtab" class:active={browseTab === 'addons'} onclick={() => setBrowseTabForCurrent('addons')}>
-                <Icon name="addon" size={16} /> <span>{t.addons || 'Addons e Plugins'}</span>
+                <Icon name="ext" size={16} /> <span>{t.addons || 'Extensões'}</span>
               </button>
             {:else}
               <button class="subtab" class:active={browseTab === 'extensions'} onclick={() => setBrowseTabForCurrent('extensions')}>
@@ -5210,6 +5210,9 @@
             hiddenIds={srcHiddenByMedia.streaming || []}
             sortMode={srcSortByMedia.streaming || 'name_asc'}
             filterFormats={srcStreamingFormats}
+            pinnedIds={pinnedSourcesByMedia.streaming || []}
+            onTogglePin={(id) => togglePinSource(id)}
+            onOpenGlobalSearch={() => { srcGlobalSearchQuery = srcSearch; showGlobalSearchModal = true; }}
             onOpenAddonsStore={() => (browseTab = 'addons')}
             onOpenFilter={() => (showInstalledSourcesFilterModal = true)}
             onResetFilter={() => resetSrcFilterForMedia('streaming')}

@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+pub(crate) const DB_SCHEMA_VERSION: i64 = 5;
+
 pub const PATH_SETTING_KEYS: &[&str] = &[
     "storage.rootDir",
     "storage.downloadsDir",
@@ -435,7 +437,12 @@ impl AppDb {
                 description TEXT NOT NULL DEFAULT '',
                 enabled INTEGER NOT NULL DEFAULT 1,
                 source_id INTEGER NOT NULL DEFAULT 0,
-                installed_at TEXT NOT NULL
+                installed_at TEXT NOT NULL,
+                has_main_page INTEGER NOT NULL DEFAULT 1,
+                supports_search INTEGER NOT NULL DEFAULT 1,
+                is_resolver_only INTEGER NOT NULL DEFAULT 0,
+                supported_types_json TEXT NOT NULL DEFAULT '[]',
+                main_pages_json TEXT NOT NULL DEFAULT '[]'
             );
             CREATE TABLE IF NOT EXISTS download_queue (
                 id TEXT PRIMARY KEY,
@@ -533,11 +540,15 @@ impl AppDb {
         )
         .map_err(|e| format!("Erro criando schema SQLite: {e}"))?;
         // Gate legacy ALTER TABLE / full-table UPDATE migrations behind PRAGMA user_version.
-        const DB_SCHEMA_VERSION: i64 = 3;
         let user_version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap_or(0);
         if user_version < DB_SCHEMA_VERSION {
+            let _ = conn.execute("ALTER TABLE installed_external_plugins ADD COLUMN has_main_page INTEGER NOT NULL DEFAULT 1", []);
+            let _ = conn.execute("ALTER TABLE installed_external_plugins ADD COLUMN supports_search INTEGER NOT NULL DEFAULT 1", []);
+            let _ = conn.execute("ALTER TABLE installed_external_plugins ADD COLUMN is_resolver_only INTEGER NOT NULL DEFAULT 0", []);
+            let _ = conn.execute("ALTER TABLE installed_external_plugins ADD COLUMN supported_types_json TEXT NOT NULL DEFAULT '[]'", []);
+            let _ = conn.execute("ALTER TABLE installed_external_plugins ADD COLUMN main_pages_json TEXT NOT NULL DEFAULT '[]'", []);
             let _ = conn.execute("ALTER TABLE library_items ADD COLUMN original_cover_url TEXT", []);
             let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN media_type TEXT NOT NULL DEFAULT 'manga'", []);
             let _ = conn.execute("ALTER TABLE extension_repos ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0", []);
@@ -1840,14 +1851,18 @@ impl AppDb {
         let now = chrono::Utc::now().to_rfc3339();
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         let prov_json = serde_json::to_string(&p.provider_names).unwrap_or_else(|_| "[]".into());
+        let types_json = serde_json::to_string(&p.supported_types).unwrap_or_else(|_| "[]".into());
+        let pages_json = serde_json::to_string(&p.main_pages).unwrap_or_else(|_| "[]".into());
         conn.execute(
-            "INSERT INTO installed_external_plugins (id, repo_id, format, internal_name, name, version, source_url, local_path, plugin_class, provider_names_json, sha256, language, icon_url, description, enabled, source_id, installed_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
-             ON CONFLICT(id) DO UPDATE SET repo_id=?2, format=?3, internal_name=?4, name=?5, version=?6, source_url=?7, local_path=?8, plugin_class=?9, provider_names_json=?10, sha256=?11, language=?12, icon_url=?13, description=?14, enabled=?15, source_id=?16",
+            "INSERT INTO installed_external_plugins (id, repo_id, format, internal_name, name, version, source_url, local_path, plugin_class, provider_names_json, sha256, language, icon_url, description, enabled, source_id, installed_at, has_main_page, supports_search, is_resolver_only, supported_types_json, main_pages_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
+             ON CONFLICT(id) DO UPDATE SET repo_id=?2, format=?3, internal_name=?4, name=?5, version=?6, source_url=?7, local_path=?8, plugin_class=?9, provider_names_json=?10, sha256=?11, language=?12, icon_url=?13, description=?14, enabled=?15, source_id=?16, has_main_page=?18, supports_search=?19, is_resolver_only=?20, supported_types_json=?21, main_pages_json=?22",
             params![
                 p.id, p.repo_id, p.format, p.internal_name, p.name, p.version, p.source_url,
                 p.local_path, p.plugin_class, prov_json, p.sha256, p.language, p.icon_url,
-                p.description, p.enabled as i64, p.source_id, now
+                p.description, p.enabled as i64, p.source_id, now,
+                p.has_main_page as i64, p.supports_search as i64, p.is_resolver_only as i64,
+                types_json, pages_json
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1857,11 +1872,13 @@ impl AppDb {
     pub fn list_installed_external_plugins(&self) -> Result<Vec<InstalledExternalPluginDto>, String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         let mut stmt = conn
-            .prepare("SELECT id, repo_id, format, internal_name, name, version, source_url, local_path, plugin_class, provider_names_json, sha256, language, icon_url, description, enabled, source_id, installed_at FROM installed_external_plugins ORDER BY name ASC")
+            .prepare("SELECT id, repo_id, format, internal_name, name, version, source_url, local_path, plugin_class, provider_names_json, sha256, language, icon_url, description, enabled, source_id, installed_at, has_main_page, supports_search, is_resolver_only, supported_types_json, main_pages_json FROM installed_external_plugins ORDER BY name ASC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
                 let prov_s: String = r.get(9)?;
+                let types_s: String = r.get(20).unwrap_or_else(|_| "[]".into());
+                let pages_s: String = r.get(21).unwrap_or_else(|_| "[]".into());
                 Ok(InstalledExternalPluginDto {
                     id: r.get(0)?,
                     repo_id: r.get(1)?,
@@ -1880,6 +1897,11 @@ impl AppDb {
                     enabled: r.get::<_, i64>(14)? != 0,
                     source_id: r.get(15)?,
                     installed_at: r.get(16)?,
+                    has_main_page: r.get::<_, i64>(17).unwrap_or(1) != 0,
+                    supports_search: r.get::<_, i64>(18).unwrap_or(1) != 0,
+                    is_resolver_only: r.get::<_, i64>(19).unwrap_or(0) != 0,
+                    supported_types: serde_json::from_str(&types_s).unwrap_or_default(),
+                    main_pages: serde_json::from_str(&pages_s).unwrap_or_default(),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -3212,6 +3234,20 @@ pub struct InstalledExternalPluginDto {
     pub enabled: bool,
     pub source_id: i64,
     pub installed_at: String,
+    #[serde(default = "default_true_bool")]
+    pub has_main_page: bool,
+    #[serde(default = "default_true_bool")]
+    pub supports_search: bool,
+    #[serde(default)]
+    pub is_resolver_only: bool,
+    #[serde(default)]
+    pub supported_types: Vec<String>,
+    #[serde(default)]
+    pub main_pages: Vec<serde_json::Value>,
+}
+
+fn default_true_bool() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4228,7 +4264,7 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(uv, 3);
+        assert_eq!(uv, DB_SCHEMA_VERSION);
     }
 
     #[test]
@@ -4323,5 +4359,83 @@ mod tests {
             )
             .unwrap();
         assert_eq!(idx_count, 3);
+    }
+
+    #[test]
+    fn open_migrates_legacy_external_plugins_and_roundtrips_capabilities() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("legacy_ext.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE installed_external_plugins (
+                    id TEXT PRIMARY KEY,
+                    repo_id TEXT NOT NULL DEFAULT '',
+                    format TEXT NOT NULL,
+                    internal_name TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
+                    local_path TEXT NOT NULL DEFAULT '',
+                    plugin_class TEXT NOT NULL DEFAULT '',
+                    provider_names_json TEXT NOT NULL DEFAULT '[]',
+                    sha256 TEXT NOT NULL DEFAULT '',
+                    language TEXT NOT NULL DEFAULT 'en',
+                    icon_url TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    source_id INTEGER NOT NULL DEFAULT 0,
+                    installed_at TEXT NOT NULL
+                );
+                INSERT INTO installed_external_plugins VALUES (
+                    'cs3:legacy', 'repo1', 'CloudStream', 'LegacyPlug', 'Legacy Plug', '1.0',
+                    'https://example.org/legacy.cs3', '/tmp/legacy.jar', 'com.example.Legacy',
+                    '[\"Legacy Plug\"]', 'abc', 'pt-BR', '', 'desc', 1, 42, '2026-01-01T00:00:00Z'
+                );
+                PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+        let db = AppDb::open(&db_path).unwrap();
+        let list = db.list_installed_external_plugins().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].has_main_page);
+        assert!(list[0].supports_search);
+        assert!(!list[0].is_resolver_only);
+        assert!(list[0].supported_types.is_empty());
+        assert!(list[0].main_pages.is_empty());
+
+        let updated = InstalledExternalPluginDto {
+            id: "cs3:demo".into(),
+            repo_id: "repo1".into(),
+            format: "CloudStream".into(),
+            internal_name: "Demo".into(),
+            name: "Demo".into(),
+            version: "2.0".into(),
+            source_url: "https://example.org/demo.cs3".into(),
+            local_path: "/tmp/demo.jar".into(),
+            plugin_class: "com.example.Demo".into(),
+            provider_names: vec!["Demo".into()],
+            sha256: "deadbeef".into(),
+            language: "pt-BR".into(),
+            icon_url: String::new(),
+            description: "demo".into(),
+            enabled: true,
+            source_id: 99,
+            installed_at: "2026-12-28T00:00:00Z".into(),
+            has_main_page: false,
+            supports_search: true,
+            is_resolver_only: true,
+            supported_types: vec!["Anime".into(), "Live".into()],
+            main_pages: vec![serde_json::json!({"name": "Home", "data": "https://example.org"})],
+        };
+        db.upsert_installed_external_plugin(&updated).unwrap();
+        let list2 = db.list_installed_external_plugins().unwrap();
+        let found = list2.iter().find(|p| p.id == "cs3:demo").unwrap();
+        assert!(!found.has_main_page);
+        assert!(found.supports_search);
+        assert!(found.is_resolver_only);
+        assert_eq!(found.supported_types, vec!["Anime", "Live"]);
+        assert_eq!(found.main_pages.len(), 1);
     }
 }

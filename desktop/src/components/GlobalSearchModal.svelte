@@ -351,7 +351,7 @@
           <div class="empty-icon-ring"><Icon name="ext" size={30} /></div>
           <h3>Nenhuma fonte instalada nesta categoria.</h3>
           <p>{mediaTab === 'streaming' ? 'Instale addons ou plugins em Streaming para realizar buscas globais.' : `Instale extensões ou addons em ${catLabel} para realizar buscas globais.`}</p>
-          <button type="button" class="btn btn-primary" onclick={() => { onClose(); onOpenExtensions(); }}>{mediaTab === 'streaming' ? 'Abrir Addons e Plugins' : 'Abrir Extensões'}</button>
+          <button type="button" class="btn btn-primary" onclick={() => { onClose(); onOpenExtensions(); }}>Abrir Extensões</button>
         </div>
       {:else if totalEnabledCount === 0}
         <div class="empty-state" data-testid="gs-state-no-enabled">
@@ -371,7 +371,7 @@
         <div class="surface-card" data-testid="gs-state-all-failed" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px">
           <div>
             <strong>Não foi possível consultar as fontes.</strong>
-            <div style="font-size:0.82rem;color:var(--text-dim)">Todas as {total} fonte(s) falharam ao responder.</div>
+            <div style="font-size:0.82rem;color:var(--text-dim)">Todas as {total} {total === 1 ? 'fonte falhou' : 'fontes falharam'} ao responder.</div>
           </div>
           <button type="button" class="btn btn-primary btn-sm" onclick={() => void executeSearch(failedList)}>Tentar novamente</button>
         </div>
@@ -379,12 +379,12 @@
         <div class="empty-state" data-testid="gs-state-no-results">
           <div class="empty-icon-ring"><Icon name="search" size={30} /></div>
           <h3>Nenhum resultado encontrado.</h3>
-          <p>Pesquisado em {total} fonte(s) para "{normalizeQuery(query)}".</p>
+          <p>Pesquisado em {total} {total === 1 ? 'fonte' : 'fontes'} para "{normalizeQuery(query)}".</p>
           <button type="button" class="btn btn-tonal" onclick={() => void executeSearch()}>Tentar novamente</button>
         </div>
       {:else if hasSearched && !isSearching && failedList.length > 0 && successWithResultsCount > 0}
         <div class="surface-card" data-testid="gs-state-partial-failed" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px">
-          <span style="font-size:0.85rem">{failedList.length} de {total} fonte(s) falharam — exibindo resultados disponíveis.</span>
+          <span style="font-size:0.85rem">{failedList.length} de {total} {total === 1 ? 'fonte falhou' : 'fontes falharam'} — exibindo resultados disponíveis.</span>
           <button type="button" class="btn btn-tonal btn-sm" onclick={() => void executeSearch(failedList)}>Repetir falhas</button>
         </div>
       {/if}

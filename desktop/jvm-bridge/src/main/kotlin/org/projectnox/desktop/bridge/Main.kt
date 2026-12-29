@@ -453,6 +453,7 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     "set_cookies" -> setCookiesRpc(params)
     "clear_cookies" -> clearCookiesRpc(params)
     "cs3_load" -> cs3Load(params, Application(File(System.getProperty("java.io.tmpdir"), "nox-cs3-data")))
+    "cs3_provider_info" -> cs3ProviderInfo(params)
     "cs3_home" -> cs3Home(params)
     "cs3_search" -> cs3Search(params)
     "cs3_load_details" -> cs3LoadDetails(params)
@@ -2249,26 +2250,52 @@ private fun cs3Load(params: JsonObject, appCtx: Application): JsonObject {
     return buildJsonObject {
         put("loaded", true)
         put("addedProviders", buildJsonArray {
-            for (p in addedProviders) {
-                add(buildJsonObject {
-                    put("name", p.name)
-                    put("lang", p.lang)
-                    put("mainUrl", p.mainUrl)
-                    put("hasMainPage", p.hasMainPage || p.mainPage.isNotEmpty())
-                })
-            }
+            for (p in addedProviders) add(serializeCs3Provider(p))
         })
         put("addedExtractors", addedExtractors.size)
         put("providers", buildJsonArray {
-            for (p in com.lagradost.cloudstream3.APIHolder.allProviders) {
-                add(buildJsonObject {
-                    put("name", p.name)
-                    put("lang", p.lang)
-                    put("mainUrl", p.mainUrl)
-                    put("hasMainPage", p.hasMainPage || p.mainPage.isNotEmpty())
-                })
-            }
+            for (p in com.lagradost.cloudstream3.APIHolder.allProviders) add(serializeCs3Provider(p))
         })
+    }
+}
+
+private fun serializeCs3Provider(p: com.lagradost.cloudstream3.MainAPI): JsonObject = buildJsonObject {
+    put("name", p.name)
+    put("lang", p.lang)
+    put("mainUrl", p.mainUrl)
+    val hasMain = p.hasMainPage || p.mainPage.isNotEmpty()
+    put("hasMainPage", hasMain)
+    put("supportsSearch", true)
+    put("isResolverOnly", !hasMain && p.supportedTypes.isEmpty())
+    put("supportedTypes", buildJsonArray {
+        for (t in p.supportedTypes) add(kotlinx.serialization.json.JsonPrimitive(t.name))
+    })
+    put("mainPages", buildJsonArray {
+        for (mp in p.mainPage) {
+            add(buildJsonObject {
+                put("name", mp.name)
+                put("data", mp.data)
+                put("horizontalImages", mp.horizontalImages)
+            })
+        }
+    })
+}
+
+private fun cs3ProviderInfo(params: JsonObject): JsonObject {
+    val reqName = params["provider"]?.jsonPrimitive?.content?.trim().orEmpty()
+    val all = com.lagradost.cloudstream3.APIHolder.allProviders
+    val matched = if (reqName.isNotEmpty()) {
+        all.firstOrNull { it.name.trim().equals(reqName, ignoreCase = true) }
+    } else {
+        all.firstOrNull()
+    }
+    return buildJsonObject {
+        put("loaded", matched != null)
+        put("providerCount", all.size)
+        put("providers", buildJsonArray {
+            for (p in all) add(serializeCs3Provider(p))
+        })
+        if (matched != null) put("provider", serializeCs3Provider(matched))
     }
 }
 
@@ -2292,7 +2319,17 @@ private fun cs3Home(params: JsonObject): JsonObject {
         section.list.map { item -> section.name to item }
     }.orEmpty()
     return buildJsonObject {
+        put("providerName", api.name)
         put("hasNextPage", home?.hasNext ?: false)
+        put("mainPages", buildJsonArray {
+            for (mp in api.mainPage) {
+                add(buildJsonObject {
+                    put("name", mp.name)
+                    put("data", mp.data)
+                    put("horizontalImages", mp.horizontalImages)
+                })
+            }
+        })
         put("items", buildJsonArray {
             for ((sectionName, r) in flattened) {
                 add(buildJsonObject {
@@ -2309,10 +2346,15 @@ private fun cs3Home(params: JsonObject): JsonObject {
 }
 
 private fun requireCs3Provider(params: JsonObject): com.lagradost.cloudstream3.MainAPI {
-    val name = params["provider"]?.jsonPrimitive?.content ?: ""
-    return com.lagradost.cloudstream3.APIHolder.allProviders.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        ?: com.lagradost.cloudstream3.APIHolder.allProviders.firstOrNull()
-        ?: throw IllegalStateException("No CloudStream provider loaded")
+    val name = params["provider"]?.jsonPrimitive?.content?.trim().orEmpty()
+    val all = com.lagradost.cloudstream3.APIHolder.allProviders
+    if (all.isEmpty()) {
+        throw IllegalStateException("CS3_PROVIDER_NOT_LOADED: No CloudStream provider loaded")
+    }
+    if (name.isEmpty()) return all.first()
+    return all.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
+        ?: if (all.size == 1) all.first()
+        else throw IllegalStateException("CS3_PROVIDER_NOT_LOADED: Provider '$name' not registered (loaded=${all.map { it.name }})")
 }
 
 private fun cs3Search(params: JsonObject): JsonObject {
@@ -2347,6 +2389,16 @@ private fun cs3LoadDetails(params: JsonObject): JsonObject {
         put("posterUrl", detail.posterUrl ?: "")
         put("plot", detail.plot ?: "")
         put("type", detail.type.name)
+        detail.year?.let { put("year", it) }
+        detail.duration?.let { put("duration", it) }
+        detail.score?.value?.let { put("score", it) }
+        detail.tags?.let { tags ->
+            put("tags", buildJsonArray { tags.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+        }
+        if (detail is com.lagradost.cloudstream3.AnimeLoadResponse) {
+            detail.backgroundPosterUrl?.let { put("backgroundPosterUrl", it) }
+            detail.showStatus?.let { put("showStatus", it.name) }
+        }
         put("episodes", buildJsonArray {
             if (detail is com.lagradost.cloudstream3.AnimeLoadResponse) {
                 for ((dub, eps) in detail.episodes) {
@@ -2378,6 +2430,13 @@ private fun cs3LoadDetails(params: JsonObject): JsonObject {
                     put("season", 1)
                     put("episode", 1)
                 })
+            } else if (detail is com.lagradost.cloudstream3.LiveStreamLoadResponse) {
+                add(buildJsonObject {
+                    put("data", detail.dataUrl)
+                    put("name", detail.name)
+                    put("season", 1)
+                    put("episode", 1)
+                })
             }
         })
     }
@@ -2401,6 +2460,11 @@ private fun cs3ExtractLinks(params: JsonObject): JsonObject {
                     put("referer", l.referer)
                     put("quality", l.quality)
                     put("isM3u8", l.isM3u8)
+                    if (l.headers.isNotEmpty()) {
+                        put("headers", buildJsonObject {
+                            l.headers.forEach { (k, v) -> put(k, v) }
+                        })
+                    }
                 })
             }
         })

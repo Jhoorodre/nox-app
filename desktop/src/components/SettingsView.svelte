@@ -221,6 +221,11 @@
   let backupPathInput = $state('');
   let lastBackupInfo = $state<any | null>(null);
 
+  // Developer tools (moved from Streaming -> Extensões, R10 AD1-08)
+  let cs3InspectPath = $state('');
+  let cs3InspectResult = $state<any | null>(null);
+  let cs3InspectBusy = $state(false);
+
   // Browse extra prefs
   let browsePrefs = $state<Record<string, any>>({
     'browse.searchPinnedOnly': false,
@@ -537,6 +542,29 @@
               }}>Exportar diagnóstico sanitizado</button>
             </div>
             <SettingsNetworkAdvanced {onNotify} />
+            <div style="display:flex;flex-direction:column;gap:8px;padding-top:4px;border-top:1px solid var(--outline-variant)">
+              <strong style="font-size:0.86rem">Ferramentas de desenvolvedor — Inspecionar plugin local CloudStream (.cs3)</strong>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input class="nox-input" style="flex:1;min-width:220px" placeholder="/caminho/para/plugin.cs3" bind:value={cs3InspectPath} />
+                <button type="button" class="btn btn-tonal btn-sm" disabled={cs3InspectBusy || !cs3InspectPath.trim()} onclick={async () => {
+                  cs3InspectBusy = true;
+                  cs3InspectResult = null;
+                  try {
+                    cs3InspectResult = await invoke<any>('inspect_cs3_file', { path: cs3InspectPath.trim() });
+                    onNotify('Arquivo .cs3 validado localmente.', 'ok');
+                  } catch (e) {
+                    onNotify(typeof e === 'string' ? e : 'Plugin .cs3 inválido ou bloqueado.', 'err');
+                  } finally { cs3InspectBusy = false; }
+                }}>{cs3InspectBusy ? 'Validando...' : 'Validar .cs3'}</button>
+              </div>
+              {#if cs3InspectResult}
+                <div class="setting-sub">
+                  Classe: <code>{cs3InspectResult.plugin_class_name || cs3InspectResult.pluginClassName || '—'}</code> •
+                  Versão: {cs3InspectResult.version ?? '—'} •
+                  Libs nativas (.so): {(cs3InspectResult.has_native_libs || cs3InspectResult.hasNativeLibs) ? 'Sim (BLOQUEADO)' : 'Não'}
+                </div>
+              {/if}
+            </div>
             <div style="display:flex;flex-direction:column;gap:8px">
               <strong style="font-size:0.86rem">Atualização via manifesto assinado (avançado)</strong>
               <div style="display:flex;gap:8px;flex-wrap:wrap">

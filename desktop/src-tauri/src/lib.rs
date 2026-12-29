@@ -3663,37 +3663,64 @@ async fn install_external_plugin(
     std::fs::create_dir_all(&plugins_dir).map_err(|e| e.to_string())?;
     let safe_name = crate::storage::sanitize_segment(&entry.internal_name);
 
-    let (local_path, plugin_class, provider_names) = if entry.format == "CloudStream" {
+    let (local_path, plugin_class, provider_names, has_main_page, supports_search, is_resolver_only, supported_types, main_pages) = if entry.format == "CloudStream" {
         let cs3_path = plugins_dir.join(format!("{safe_name}.cs3"));
         std::fs::write(&cs3_path, &bytes).map_err(|e| e.to_string())?;
-        let info = validate_cs3_archive(&cs3_path).map_err(|e| e.to_string())?;
+        let info = validate_cs3_archive(&cs3_path).map_err(|e| {
+            let _ = std::fs::remove_file(&cs3_path);
+            e.to_string()
+        })?;
         if info.has_native_libs {
             let _ = std::fs::remove_file(&cs3_path);
             return Err("Plugin .cs3 contém bibliotecas nativas (.so) e foi bloqueado pelo sandbox.".into());
         }
-        let mut pnames = vec![entry.name.clone()];
-        if let Ok(load_res) = load_cs3_into_bridge(&state, &cs3_path, &info).await {
-            let arr = load_res
-                .get("addedProviders")
-                .or_else(|| load_res.get("providers"))
-                .and_then(|x| x.as_array());
-            if let Some(pa) = arr {
-                let names: Vec<String> = pa
-                    .iter()
-                    .filter_map(|p| p.get("name").and_then(|x| x.as_str()).map(str::to_string))
-                    .collect();
-                if !names.is_empty() {
-                    pnames = names;
-                }
-            }
-        }
-        (cs3_path.to_string_lossy().into_owned(), info.plugin_class_name, pnames)
+        let load_res = load_cs3_into_bridge(&state, &cs3_path, &info).await.map_err(|e| {
+            let _ = std::fs::remove_file(&cs3_path);
+            e
+        })?;
+        let pa = load_res
+            .get("addedProviders")
+            .or_else(|| load_res.get("providers"))
+            .and_then(|x| x.as_array())
+            .filter(|a| !a.is_empty())
+            .or_else(|| load_res.get("providers").and_then(|x| x.as_array()));
+        let Some(arr) = pa.filter(|a| !a.is_empty()) else {
+            let _ = std::fs::remove_file(&cs3_path);
+            return Err(format!(
+                "O plugin {} foi baixado, mas não registrou nenhum provedor compatível.",
+                entry.name
+            ));
+        };
+        let names: Vec<String> = arr
+            .iter()
+            .filter_map(|p| p.get("name").and_then(|x| x.as_str()).map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect();
+        let first_p = &arr[0];
+        let has_mp = first_p.get("hasMainPage").and_then(|v| v.as_bool()).unwrap_or(true);
+        let sup_search = first_p.get("supportsSearch").and_then(|v| v.as_bool()).unwrap_or(true);
+        let resolver_only = first_p.get("isResolverOnly").and_then(|v| v.as_bool()).unwrap_or(false);
+        let sup_types: Vec<String> = first_p
+            .get("supportedTypes")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_else(|| entry.tv_types.clone());
+        let main_pgs: Vec<Value> = first_p
+            .get("mainPages")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let pnames = if names.is_empty() { vec![entry.name.clone()] } else { names };
+        (cs3_path.to_string_lossy().into_owned(), info.plugin_class_name, pnames, has_mp, sup_search, resolver_only, sup_types, main_pgs)
     } else if entry.format == "Nuvio JS" {
         let src = String::from_utf8_lossy(&bytes).into_owned();
         validate_nuvio_js_source(&src).map_err(|e| e.to_string())?;
         let js_path = plugins_dir.join(format!("{safe_name}.js"));
         std::fs::write(&js_path, src.as_bytes()).map_err(|e| e.to_string())?;
-        (js_path.to_string_lossy().into_owned(), String::new(), vec![entry.name.clone()])
+        let has_catalog = src.contains("getCatalog") || src.contains("getHome");
+        let has_search = src.contains("function search") || src.contains("search:") || src.contains("search =");
+        let resolver_only = !has_catalog && !has_search;
+        (js_path.to_string_lossy().into_owned(), String::new(), vec![entry.name.clone()], has_catalog, has_search, resolver_only, entry.tv_types.clone(), vec![])
     } else {
         return Err(format!("Formato de plugin não suportado para instalação direta: {}", entry.format));
     };
@@ -3716,6 +3743,11 @@ async fn install_external_plugin(
         enabled: true,
         source_id: entry.source_id,
         installed_at: chrono::Utc::now().to_rfc3339(),
+        has_main_page,
+        supports_search,
+        is_resolver_only,
+        supported_types,
+        main_pages,
     };
     state.db.upsert_installed_external_plugin(&dto)?;
     Ok(dto)
@@ -3732,7 +3764,21 @@ fn toggle_external_plugin(state: State<'_, AppState>, id: String, enabled: bool)
 }
 
 #[tauri::command]
-fn uninstall_external_plugin(state: State<'_, AppState>, id: String) -> Result<(), String> {
+async fn uninstall_external_plugin(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let existing = state
+        .db
+        .list_installed_external_plugins()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p.id == id);
+    if let Some(p) = existing {
+        if p.format == "CloudStream" && !p.plugin_class.is_empty() {
+            let origin = format!("cs3:{}", p.plugin_class);
+            let origin_hash = BridgeManager::origin_hash(&origin);
+            state.bridge.unload_worker(&origin).await;
+            let _ = std::fs::remove_dir_all(state.bridge.ext_jars_dir(&origin_hash));
+        }
+    }
     if let Some(path) = state.db.remove_installed_external_plugin(&id)? {
         if !path.is_empty() {
             let _ = std::fs::remove_file(&path);
@@ -3779,31 +3825,45 @@ async fn load_cs3_into_bridge(
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let jar_name = "plugin.jar";
     let meta_name = "meta.json";
-    #[cfg(target_os = "windows")]
-    {
-        let res_c = res.clone();
-        let p_c = cs3_path.to_path_buf();
-        let out_c = out_dir.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::win_appcontainer::run_convert_in_appcontainer(&res_c, &p_c, &out_c, jar_name, meta_name)
-        })
-        .await
-        .map_err(|e| format!("Falha thread conversão .cs3 AppContainer: {e}"))??;
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let mut cmd = build_convert_command(&res, &sandbox, cs3_path, &out_dir, jar_name, meta_name)?;
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let output = cmd.output().await.map_err(|e| format!("Falha convertendo .cs3: {e}"))?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Conversão .cs3 falhou: {}", err.chars().take(300).collect::<String>()));
+    let jar_file = out_dir.join(jar_name);
+    let meta_file = out_dir.join(meta_name);
+    let jar_cache_valid = jar_file.is_file()
+        && meta_file.is_file()
+        && std::fs::read_to_string(&meta_file)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .map(|m| {
+                m.get("apkSha256").and_then(|v| v.as_str()).unwrap_or("") == info.sha256
+                    && m.get("bridgeSha256").and_then(|v| v.as_str()).unwrap_or("") == state.bridge.bridge_sha256
+            })
+            .unwrap_or(false);
+    if !jar_cache_valid {
+        #[cfg(target_os = "windows")]
+        {
+            let res_c = res.clone();
+            let p_c = cs3_path.to_path_buf();
+            let out_c = out_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::win_appcontainer::run_convert_in_appcontainer(&res_c, &p_c, &out_c, jar_name, meta_name)
+            })
+            .await
+            .map_err(|e| format!("Falha thread conversão .cs3 AppContainer: {e}"))??;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut cmd = build_convert_command(&res, &sandbox, cs3_path, &out_dir, jar_name, meta_name)?;
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let output = cmd.output().await.map_err(|e| format!("Falha convertendo .cs3: {e}"))?;
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("Conversão .cs3 falhou: {}", err.chars().take(300).collect::<String>()));
+            }
         }
     }
     #[cfg(target_os = "linux")]
     let container_jar = format!("/ext/{jar_name}");
     #[cfg(not(target_os = "linux"))]
-    let container_jar = out_dir.join(jar_name).to_string_lossy().into_owned();
+    let container_jar = jar_file.to_string_lossy().into_owned();
     state
         .bridge
         .call_rpc(
@@ -3817,6 +3877,62 @@ async fn load_cs3_into_bridge(
         .await
 }
 
+fn is_cs3_not_loaded_error(err: &str) -> bool {
+    err.contains("CS3_PROVIDER_NOT_LOADED") || err.contains("No CloudStream provider loaded")
+}
+
+async fn ensure_cs3_loaded_for_origin(state: &AppState, origin: &str) -> Result<Value, String> {
+    let plugin_class = origin.strip_prefix("cs3:").unwrap_or(origin);
+    let installed = state.db.list_installed_external_plugins()?;
+    let plugin = installed
+        .into_iter()
+        .find(|p| p.format == "CloudStream" && p.plugin_class == plugin_class)
+        .ok_or_else(|| "Fonte CloudStream não instalada neste perfil.".to_string())?;
+    let cs3_path = PathBuf::from(&plugin.local_path);
+    if !cs3_path.is_file() {
+        return Err("Arquivo do plugin CloudStream não encontrado. Reinstale a fonte em Extensões.".into());
+    }
+    let info = validate_cs3_archive(&cs3_path).map_err(|e| e.to_string())?;
+    if info.has_native_libs {
+        return Err("Plugin .cs3 contém bibliotecas nativas (.so) e foi bloqueado pelo sandbox.".into());
+    }
+    let res = load_cs3_into_bridge(state, &cs3_path, &info).await?;
+    Ok(res)
+}
+
+async fn call_cs3_rpc(
+    state: &AppState,
+    origin: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    match state.bridge.call_rpc(origin, method, params.clone()).await {
+        Ok(val) => Ok(val),
+        Err(err) if is_cs3_not_loaded_error(&err) => {
+            ensure_cs3_loaded_for_origin(state, origin).await?;
+            state.bridge.call_rpc(origin, method, params).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[tauri::command]
+async fn cs3_provider_info(
+    state: State<'_, AppState>,
+    origin: String,
+    provider: Option<String>,
+) -> Result<Value, String> {
+    let params = json!({ "provider": provider.unwrap_or_default() });
+    let info = state.bridge.call_rpc(&origin, "cs3_provider_info", params.clone()).await;
+    match info {
+        Ok(v) if v.get("loaded").and_then(|x| x.as_bool()).unwrap_or(false) => Ok(v),
+        _ => {
+            ensure_cs3_loaded_for_origin(&state, &origin).await?;
+            state.bridge.call_rpc(&origin, "cs3_provider_info", params).await
+        }
+    }
+}
+
 #[tauri::command]
 async fn cs3_home(
     state: State<'_, AppState>,
@@ -3826,19 +3942,18 @@ async fn cs3_home(
     name: Option<String>,
     data: Option<String>,
 ) -> Result<Value, String> {
-    state
-        .bridge
-        .call_rpc(
-            &origin,
-            "cs3_home",
-            json!({
-                "provider": provider,
-                "page": page.unwrap_or(1),
-                "name": name.unwrap_or_default(),
-                "data": data.unwrap_or_default(),
-            }),
-        )
-        .await
+    call_cs3_rpc(
+        &state,
+        &origin,
+        "cs3_home",
+        json!({
+            "provider": provider,
+            "page": page.unwrap_or(1),
+            "name": name.unwrap_or_default(),
+            "data": data.unwrap_or_default(),
+        }),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -4055,10 +4170,13 @@ async fn cs3_search(
     provider: String,
     query: String,
 ) -> Result<Value, String> {
-    state
-        .bridge
-        .call_rpc(&origin, "cs3_search", json!({ "provider": provider, "query": query }))
-        .await
+    call_cs3_rpc(
+        &state,
+        &origin,
+        "cs3_search",
+        json!({ "provider": provider, "query": query }),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -4068,10 +4186,13 @@ async fn cs3_load_details(
     provider: String,
     url: String,
 ) -> Result<Value, String> {
-    state
-        .bridge
-        .call_rpc(&origin, "cs3_load_details", json!({ "provider": provider, "url": url }))
-        .await
+    call_cs3_rpc(
+        &state,
+        &origin,
+        "cs3_load_details",
+        json!({ "provider": provider, "url": url }),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -4081,10 +4202,13 @@ async fn cs3_extract_links(
     provider: String,
     data: String,
 ) -> Result<Value, String> {
-    state
-        .bridge
-        .call_rpc(&origin, "cs3_extract_links", json!({ "provider": provider, "data": data }))
-        .await
+    call_cs3_rpc(
+        &state,
+        &origin,
+        "cs3_extract_links",
+        json!({ "provider": provider, "data": data }),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -7511,6 +7635,7 @@ pub fn run() {
             stremio_aggregate_subtitles,
             inspect_cs3_file,
             cs3_load_plugin,
+            cs3_provider_info,
             cs3_home,
             cs3_search,
             cs3_load_details,

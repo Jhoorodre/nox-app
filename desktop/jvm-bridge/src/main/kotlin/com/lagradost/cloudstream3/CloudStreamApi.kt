@@ -36,6 +36,28 @@ enum class ShowStatus {
     Ongoing,
 }
 
+enum class SearchQuality {
+    Cam,
+    CamRip,
+    HdCam,
+    Telesync,
+    WorkPrint,
+    Telecine,
+    HQ,
+    HD,
+    HDR,
+    BlueRay,
+    BluRay,
+    DVD,
+    SD,
+    FourK,
+    UHD,
+    WebRip,
+    WebDl,
+    Rip,
+    Unknown,
+}
+
 data class Score(val value: Double) {
     companion object {
         fun from10(v: Double?): Score? = v?.let { Score(it) }
@@ -103,6 +125,29 @@ data class MovieSearchResponse(
     override var posterUrl: String? = null,
     var year: Int? = null,
     var score: Score? = null,
+    var quality: SearchQuality? = null,
+) : SearchResponse
+
+data class TvSeriesSearchResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override var type: TvType? = TvType.TvSeries,
+    override var posterUrl: String? = null,
+    var year: Int? = null,
+    var score: Score? = null,
+    var quality: SearchQuality? = null,
+    var episodes: Int? = null,
+) : SearchResponse
+
+data class LiveSearchResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override var type: TvType? = TvType.Live,
+    override var posterUrl: String? = null,
+    var lang: String? = null,
+    var quality: SearchQuality? = null,
 ) : SearchResponse
 
 data class AnimeSearchResponse(
@@ -113,6 +158,7 @@ data class AnimeSearchResponse(
     override var posterUrl: String? = null,
     var year: Int? = null,
     var score: Score? = null,
+    var quality: SearchQuality? = null,
     var dubStatus: EnumSet<DubStatus>? = null,
     var episodes: MutableMap<DubStatus, Int> = mutableMapOf(),
 ) : SearchResponse
@@ -163,6 +209,17 @@ interface LoadResponse {
             if (names.isNullOrEmpty()) return
             this.actors = names.map { ActorData(actor = Actor(it)) }
         }
+        fun LoadResponse.addActorsOnly(actors: List<Actor>?) {
+            if (actors.isNullOrEmpty()) return
+            this.actors = actors.map { ActorData(actor = it) }
+        }
+        suspend fun LoadResponse.addTrailer(
+            trailerUrl: String?,
+            referer: String? = null,
+            addRaw: Boolean = false,
+        ) {
+            // Tracked metadata hook; no-op in minimal bridge shim.
+        }
         fun LoadResponse.addMalId(id: Int?) {
             // Tracked metadata hook; no-op in minimal bridge shim.
         }
@@ -183,7 +240,9 @@ data class TvSeriesLoadResponse(
     override var duration: Int? = null,
     override var actors: List<ActorData>? = null,
     override var recommendations: List<SearchResponse>? = null,
-) : LoadResponse
+) : LoadResponse {
+    var backgroundPosterUrl: String? = null
+}
 
 data class MovieLoadResponse(
     override val name: String,
@@ -199,7 +258,27 @@ data class MovieLoadResponse(
     override var duration: Int? = null,
     override var actors: List<ActorData>? = null,
     override var recommendations: List<SearchResponse>? = null,
-) : LoadResponse
+) : LoadResponse {
+    var backgroundPosterUrl: String? = null
+}
+
+data class LiveStreamLoadResponse(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override val type: TvType = TvType.Live,
+    var dataUrl: String,
+    override var posterUrl: String? = null,
+    override var plot: String? = null,
+    override var year: Int? = null,
+    override var tags: List<String>? = null,
+    override var score: Score? = null,
+    override var duration: Int? = null,
+    override var actors: List<ActorData>? = null,
+    override var recommendations: List<SearchResponse>? = null,
+) : LoadResponse {
+    var backgroundPosterUrl: String? = null
+}
 
 data class AnimeLoadResponse(
     override val name: String,
@@ -335,6 +414,57 @@ fun MainAPI.newMovieSearchResponse(
         url = if (fix) fixUrl(url) else url,
         apiName = this.name,
         type = type,
+    )
+    res.initializer()
+    return res
+}
+
+fun MainAPI.newTvSeriesSearchResponse(
+    name: String,
+    url: String,
+    type: TvType = TvType.TvSeries,
+    fix: Boolean = true,
+    initializer: TvSeriesSearchResponse.() -> Unit = {},
+): TvSeriesSearchResponse {
+    val res = TvSeriesSearchResponse(
+        name = name,
+        url = if (fix) fixUrl(url) else url,
+        apiName = this.name,
+        type = type,
+    )
+    res.initializer()
+    return res
+}
+
+fun MainAPI.newLiveSearchResponse(
+    name: String,
+    url: String,
+    type: TvType = TvType.Live,
+    fix: Boolean = true,
+    initializer: LiveSearchResponse.() -> Unit = {},
+): LiveSearchResponse {
+    val res = LiveSearchResponse(
+        name = name,
+        url = if (fix) fixUrl(url) else url,
+        apiName = this.name,
+        type = type,
+    )
+    res.initializer()
+    return res
+}
+
+suspend fun MainAPI.newLiveStreamLoadResponse(
+    name: String,
+    url: String,
+    dataUrl: String,
+    initializer: suspend LiveStreamLoadResponse.() -> Unit = {},
+): LiveStreamLoadResponse {
+    val res = LiveStreamLoadResponse(
+        name = name,
+        url = fixUrl(url),
+        apiName = this.name,
+        type = TvType.Live,
+        dataUrl = dataUrl,
     )
     res.initializer()
     return res

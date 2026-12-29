@@ -61,3 +61,84 @@ object AppUtils {
 object StringUtils {
     fun encodeUri(str: String): String = URLEncoder.encode(str, "UTF-8").replace("+", "%20")
 }
+
+/**
+ * Clean-room HLS playlist helper matching the binary signature invoked by CloudStream plugins.
+ */
+class M3u8Helper {
+    companion object {
+        private val streamInfRes = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
+
+        suspend fun generateM3u8(
+            source: String,
+            streamUrl: String,
+            referer: String,
+            quality: Int? = null,
+            headers: Map<String, String> = emptyMap(),
+            name: String = source,
+        ): List<ExtractorLink> {
+            val cleanUrl = streamUrl.trim()
+            if (cleanUrl.isBlank()) return emptyList()
+            val mergedHeaders = buildMap {
+                putAll(headers)
+                if (referer.isNotBlank() && keys.none { it.equals("referer", ignoreCase = true) }) {
+                    put("Referer", referer)
+                }
+            }
+            val defaultLink = ExtractorLink(
+                source = source,
+                name = name,
+                url = cleanUrl,
+                referer = referer,
+                quality = quality ?: Qualities.Unknown.value,
+                type = ExtractorLinkType.M3U8,
+                headers = mergedHeaders,
+            )
+            return runCatching {
+                val resp = com.lagradost.cloudstream3.app.get(
+                    cleanUrl,
+                    headers = mergedHeaders,
+                    referer = referer.ifBlank { null },
+                    timeout = 12L,
+                )
+                if (!resp.isSuccessful || !resp.text.contains("#EXT-X-STREAM-INF")) {
+                    return@runCatching listOf(defaultLink)
+                }
+                val baseUri = java.net.URI(resp.url)
+                val out = mutableListOf<ExtractorLink>()
+                val lines = resp.text.lines()
+                var i = 0
+                while (i < lines.size) {
+                    val line = lines[i].trim()
+                    if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                        val h = streamInfRes.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        var j = i + 1
+                        while (j < lines.size && (lines[j].isBlank() || lines[j].trim().startsWith("#"))) {
+                            j++
+                        }
+                        if (j < lines.size) {
+                            val variantRaw = lines[j].trim()
+                            val variantUrl = runCatching { baseUri.resolve(variantRaw).toString() }.getOrDefault(variantRaw)
+                            val q = h ?: quality ?: Qualities.Unknown.value
+                            val label = if (h != null) "$name (${h}p)" else name
+                            out.add(
+                                ExtractorLink(
+                                    source = source,
+                                    name = label,
+                                    url = variantUrl,
+                                    referer = referer,
+                                    quality = q,
+                                    type = ExtractorLinkType.M3U8,
+                                    headers = mergedHeaders,
+                                ),
+                            )
+                        }
+                        i = j
+                    }
+                    i++
+                }
+                if (out.isNotEmpty()) out.sortedByDescending { it.quality } else listOf(defaultLink)
+            }.getOrDefault(listOf(defaultLink))
+        }
+    }
+}

@@ -23,14 +23,28 @@ interface ResponseParser {
     fun writeValueAsString(obj: Any): String
 }
 
+object DefaultResponseParser : ResponseParser {
+    override fun <T : Any> parse(text: String, kClass: KClass<T>): T =
+        com.lagradost.cloudstream3.mapper.readValue(text, kClass.java)
+
+    override fun <T : Any> parseSafe(text: String, kClass: KClass<T>): T? =
+        runCatching { parse(text, kClass) }.getOrNull()
+
+    override fun writeValueAsString(obj: Any): String =
+        com.lagradost.cloudstream3.mapper.writeValueAsString(obj)
+}
+
 class NiceResponse(
     val url: String,
     val code: Int,
     val text: String,
     val headers: Map<String, String> = emptyMap(),
 ) {
+    var parser: ResponseParser = DefaultResponseParser
     val document: Document by lazy { Jsoup.parse(text, url) }
     val isSuccessful: Boolean get() = code in 200..299
+    inline fun <reified T : Any> parsed(): T = parser.parse(text, T::class)
+    inline fun <reified T : Any> parsedSafe(): T? = parser.parseSafe(text, T::class)
 }
 
 open class Requests(
@@ -106,7 +120,9 @@ open class Requests(
                 code = r.code,
                 text = r.body.string(),
                 headers = hdrs,
-            )
+            ).apply {
+                if (responseParser != null) parser = responseParser
+            }
         }
     }
 
@@ -150,7 +166,9 @@ open class Requests(
                 code = r.code,
                 text = r.body.string(),
                 headers = hdrs,
-            )
+            ).apply {
+                if (responseParser != null) parser = responseParser
+            }
         }
     }
 }

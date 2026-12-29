@@ -119,7 +119,7 @@ const ptBR: Strings = {
   streaming: 'Streaming',
   sources: 'Fontes',
   extensions: 'Extensões',
-  addons: 'Addons e Plugins',
+  addons: 'Extensões',
   migrate: 'Migrar',
   feed: 'Feed',
   search: 'Pesquisar...',
