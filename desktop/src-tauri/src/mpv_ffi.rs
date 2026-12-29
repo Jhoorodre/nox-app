@@ -1594,6 +1594,9 @@ impl EmbeddedMpvController {
             let tw_c = self.target_w.clone();
             let th_c = self.target_h.clone();
             let prefer_gl_now = self.prefer_opengl.load(Ordering::Acquire) && !gpu_profile.is_software_fallback;
+            let driver_hint_c = gpu_profile.driver_hint.clone();
+            let hwdec_list_c = gpu_profile.hwdec_list.clone();
+            let is_sw_fb_c = gpu_profile.is_software_fallback;
             let notes_c = self.notes.clone();
             let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(String, String), String>>(1);
 
@@ -1681,11 +1684,31 @@ impl EmbeddedMpvController {
                     let gpu_rend = {
                         #[cfg(target_os = "linux")]
                         {
-                            egl_gl.as_ref().map(|g| g.renderer.clone()).unwrap_or_default()
+                            if let Some(g) = egl_gl.as_ref() {
+                                let pbo_tag = if g.pbo_ids[0] != 0 && g.pbo_ids[1] != 0 {
+                                    "egl+pbo"
+                                } else {
+                                    "egl"
+                                };
+                                let base = if g.renderer.trim().is_empty() {
+                                    driver_hint_c.as_str()
+                                } else {
+                                    g.renderer.trim()
+                                };
+                                format!("{base} ({pbo_tag})")
+                            } else if is_sw_fb_c {
+                                format!("sw-render (cpu, driver:{driver_hint_c})")
+                            } else {
+                                format!("sw-render (driver:{driver_hint_c}, hwdec:{hwdec_list_c})")
+                            }
                         }
                         #[cfg(not(target_os = "linux"))]
                         {
-                            String::new()
+                            if is_sw_fb_c {
+                                format!("sw-render (cpu, driver:{driver_hint_c})")
+                            } else {
+                                format!("sw-render (driver:{driver_hint_c}, hwdec:{hwdec_list_c})")
+                            }
                         }
                     };
                     let _ = init_tx.send(Ok((api_label.to_string(), gpu_rend)));

@@ -184,7 +184,47 @@ jobs:
       - name: Compilar fontes de androidTest e verificar migrações SQLDelight
         run: ./gradlew :app:compileDebugAndroidTestSources verifySqlDelightMigration --no-daemon
 
-      - name: Gerar assinatura efêmera exclusiva de desenvolvimento
+      - name: Preparar assinatura persistente exclusiva de desenvolvimento (push/manual)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          NOX_DEV_STORE_B64: ${{ secrets.NOX_DEV_STORE_B64 }}
+          NOX_DEV_KEY_ALIAS: ${{ secrets.NOX_DEV_KEY_ALIAS }}
+          NOX_DEV_STORE_PASSWORD: ${{ secrets.NOX_DEV_STORE_PASSWORD }}
+          NOX_DEV_KEY_PASSWORD: ${{ secrets.NOX_DEV_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/nox-dev.keystore"
+          if [[ -n "${NOX_DEV_STORE_B64}" && -n "${NOX_DEV_STORE_PASSWORD}" && -n "${NOX_DEV_KEY_ALIAS}" && -n "${NOX_DEV_KEY_PASSWORD}" ]]; then
+            printf '%s' "${NOX_DEV_STORE_B64}" | base64 --decode > "$RUNNER_TEMP/nox-dev.keystore"
+            chmod 600 "$RUNNER_TEMP/nox-dev.keystore"
+            echo "SIGN_MODE=persistent-dev" >> "$GITHUB_ENV"
+            echo "Chave persistente de desenvolvimento decodificada (permite atualização in-place entre builds Dev)."
+          else
+            keytool -genkeypair \
+              -keystore "$RUNNER_TEMP/nox-dev.keystore" \
+              -alias nox-dev \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -storepass noxdevpass \
+              -keypass noxdevpass \
+              -dname "CN=Project Nox Dev, OU=Development, O=Project Nox, C=BR" \
+              -noprompt
+            echo "SIGN_MODE=ephemeral-fallback" >> "$GITHUB_ENV"
+          fi
+
+      - name: Compilar APKs Project Nox Dev (push/manual — assinatura persistente de dev)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          NOX_DEV_STORE_FILE: ${{ runner.temp }}/nox-dev.keystore
+          NOX_DEV_STORE_PASSWORD: ${{ secrets.NOX_DEV_STORE_PASSWORD || 'noxdevpass' }}
+          NOX_DEV_KEY_ALIAS: ${{ secrets.NOX_DEV_KEY_ALIAS || 'nox-dev' }}
+          NOX_DEV_KEY_PASSWORD: ${{ secrets.NOX_DEV_KEY_PASSWORD || 'noxdevpass' }}
+        run: ./gradlew :app:assembleDev --no-daemon
+
+      - name: Gerar assinatura efêmera isolada para Pull Request (zero secrets expostos)
+        if: github.event_name == 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
@@ -199,8 +239,10 @@ jobs:
             -keypass noxdevpass \
             -dname "CN=Project Nox Dev, OU=Development, O=Project Nox, C=BR" \
             -noprompt
+          echo "SIGN_MODE=ephemeral-pr" >> "$GITHUB_ENV"
 
-      - name: Compilar APKs Project Nox Dev (sem updater e sem secrets oficiais)
+      - name: Compilar APKs Project Nox Dev (Pull Request — sem secrets)
+        if: github.event_name == 'pull_request'
         env:
           NOX_DEV_STORE_FILE: ${{ runner.temp }}/nox-dev.keystore
           NOX_DEV_STORE_PASSWORD: noxdevpass
@@ -242,6 +284,8 @@ jobs:
           "${BT_DIR}/aapt2" dump badging "$ARM_OUT" > "$RUNNER_TEMP/badging.txt"
           grep -Fq "package: name='org.projectnox.nox.dev'" "$RUNNER_TEMP/badging.txt"
           grep -Fq "application-label:'Project Nox Dev'" "$RUNNER_TEMP/badging.txt"
+          "${BT_DIR}/apksigner" verify --print-certs "$ARM_OUT" > "$RUNNER_TEMP/certs.txt"
+          CERT_SHA="$(grep -m1 'SHA-256 digest:' "$RUNNER_TEMP/certs.txt" | awk '{print $NF}')"
 
           (cd dev-apks && sha256sum *.apk > SHA256SUMS-android-dev.txt)
           cat dev-apks/SHA256SUMS-android-dev.txt
@@ -253,7 +297,7 @@ jobs:
             echo "- Nome do app: **Project Nox Dev**"
             echo "- Revisão: \`r${COMMIT_COUNT}\` (\`${SHORT_SHA}\`)"
             echo "- Atualizador oficial: **desativado**"
-            echo "- Assinatura: chave efêmera exclusiva de desenvolvimento (diferente da release oficial)"
+            echo "- Modo de assinatura: \`${SIGN_MODE:-unknown}\` (cert SHA-256: \`${CERT_SHA:-n/a}\`)"
             echo ""
             echo "\`\`\`"
             cat dev-apks/SHA256SUMS-android-dev.txt
