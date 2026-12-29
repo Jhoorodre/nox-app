@@ -11,8 +11,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import tachiyomi.core.common.util.lang.withIOContext
-import tachiyomi.core.common.util.system.logcat
-import logcat.LogPriority
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.IOException
@@ -84,11 +82,11 @@ class S3SyncService(
         client.newCall(request).execute().use { response ->
             return when {
                 response.code == 404 -> null
-                response.isSuccessful -> runCatching {
-                    protoBuf.decodeFromByteArray(Backup.serializer(), response.body.bytes())
-                }.onFailure {
-                    logcat(LogPriority.ERROR, it) { "Remote S3 sync object is not a valid backup" }
-                }.getOrNull()
+                // Abort on an unreadable object so it is never overwritten.
+                response.isSuccessful -> response.body.bytes().let { bytes ->
+                    runCatching { protoBuf.decodeFromByteArray(Backup.serializer(), bytes) }
+                        .getOrElse { throw IOException("Remote S3 sync object is not a valid backup", it) }
+                }
                 response.code == 401 || response.code == 403 ->
                     throw IOException("S3 access denied: HTTP ${response.code}")
                 else -> throw IOException("S3 download failed: HTTP ${response.code}")
