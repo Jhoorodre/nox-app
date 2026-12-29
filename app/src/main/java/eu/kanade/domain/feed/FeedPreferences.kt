@@ -65,7 +65,9 @@ class FeedPreferences(
         val current = sections().toMutableList()
         val index = current.indexOfFirst { it.id == sectionId }
         if (index < 0) return
-        val target = (index + delta).coerceIn(0, current.lastIndex)
+        // Each media tab only shows its own rows, so move among those and skip the others.
+        val sameMedia = current.indices.filter { current[it].media == current[index].media }
+        val target = sameMedia[(sameMedia.indexOf(index) + delta).coerceIn(0, sameMedia.lastIndex)]
         if (target == index) return
         val item = current.removeAt(index)
         current.add(target, item)

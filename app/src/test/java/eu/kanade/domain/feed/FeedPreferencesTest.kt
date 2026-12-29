@@ -50,4 +50,25 @@ class FeedPreferencesTest {
 
         assertEquals(1, preferences.sections().size)
     }
+
+    @Test
+    fun `rows of the same source move independently`() {
+        val preferences = FeedPreferences(InMemoryPreferenceStore())
+        preferences.save(listOf(section("latest", 1), section("popular", 1, FeedSectionKind.POPULAR)))
+
+        preferences.move("popular", -1)
+
+        assertEquals(listOf("popular", "latest"), preferences.sections().map { it.id })
+    }
+
+    @Test
+    fun `move skips rows that belong to another media tab`() {
+        val preferences = FeedPreferences(InMemoryPreferenceStore())
+        preferences.save(listOf(section("a", 1), section("x", 2).copy(media = "Anime"), section("b", 3)))
+
+        preferences.move("b", -1)
+
+        assertEquals(listOf("b", "a"), preferences.sections().filter { it.media == "Manga" }.map { it.id })
+        assertEquals(3, preferences.sections().size)
+    }
 }
