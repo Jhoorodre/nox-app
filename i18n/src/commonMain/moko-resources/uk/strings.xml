@@ -2621,4 +2621,19 @@
     <string name="settings_group_content">Контент</string>
     <string name="settings_group_services">Сервіси</string>
     <string name="settings_group_system">Система</string>
+    <string name="pref_feed_timeout">Тайм-аут завантаження стрічки</string>
+    <string name="pref_feed_timeout_summary">Максимальний час очікування рядка стрічки до тайм-ауту</string>
+    <string name="feed_timeout_seconds">%1$d с</string>
+    <string name="feed_timeout_seconds_default">%1$d с (рекомендовано)</string>
+    <string name="feed_rows_order_title">Рядки стрічки та порядок</string>
+    <string name="feed_rows_order_hint">Кожен рядок можна окремо переставляти, редагувати або видаляти — зокрема кілька рядків одного розширення.</string>
+    <string name="feed_quick_sources_title">Додати зі встановлених джерел</string>
+    <string name="feed_add_row">Додати рядок</string>
+    <string name="feed_edit_row">Редагувати рядок</string>
+    <string name="feed_row_loading">Завантаження рядка…</string>
+    <string name="feed_row_timeout_error">Перевищено час очікування (%1$ds) під час завантаження %2$s.</string>
+    <string name="feed_row_load_error">Не вдалося завантажити %1$s: %2$s</string>
+    <string name="feed_row_source_missing">Джерело \"%1$s\" не встановлено або вимкнено.</string>
+    <string name="feed_row_empty">Наразі немає доступних записів.</string>
+    <string name="feed_section_saved_search_prefix">Збережений пошук: %1$s</string>
 </resources>

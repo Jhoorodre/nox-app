@@ -2624,4 +2624,19 @@
     <string name="settings_group_content">內容</string>
     <string name="settings_group_services">服務</string>
     <string name="settings_group_system">系統</string>
+    <string name="pref_feed_timeout">動態載入逾時</string>
+    <string name="pref_feed_timeout_summary">動態每一列在逾時前的最長等待時間</string>
+    <string name="feed_timeout_seconds">%1$d 秒</string>
+    <string name="feed_timeout_seconds_default">%1$d 秒（建議）</string>
+    <string name="feed_rows_order_title">動態列與順序</string>
+    <string name="feed_rows_order_hint">每一列皆可獨立排序、編輯或移除——包含來自相同擴充功能的多列。</string>
+    <string name="feed_quick_sources_title">從已安裝來源新增</string>
+    <string name="feed_add_row">新增列</string>
+    <string name="feed_edit_row">編輯列</string>
+    <string name="feed_row_loading">正在載入列…</string>
+    <string name="feed_row_timeout_error">載入 %2$s 逾時（%1$d秒）。</string>
+    <string name="feed_row_load_error">無法載入 %1$s：%2$s</string>
+    <string name="feed_row_source_missing">來源「%1$s」未安裝或已停用。</string>
+    <string name="feed_row_empty">目前沒有傳回任何項目。</string>
+    <string name="feed_section_saved_search_prefix">已儲存的搜尋：%1$s</string>
 </resources>

@@ -2622,4 +2622,19 @@
     <string name="settings_group_content">Nội dung</string>
     <string name="settings_group_services">Dịch vụ</string>
     <string name="settings_group_system">Hệ thống</string>
+    <string name="pref_feed_timeout">Thời gian chờ tải Bảng tin</string>
+    <string name="pref_feed_timeout_summary">Thời gian chờ tối đa cho mỗi hàng Bảng tin trước khi hết hạn</string>
+    <string name="feed_timeout_seconds">%1$d giây</string>
+    <string name="feed_timeout_seconds_default">%1$d giây (khuyến nghị)</string>
+    <string name="feed_rows_order_title">Các hàng &amp; thứ tự Bảng tin</string>
+    <string name="feed_rows_order_hint">Mỗi hàng có thể được sắp xếp lại, chỉnh sửa hoặc xóa riêng lẻ — bao gồm nhiều hàng từ cùng một tiện ích.</string>
+    <string name="feed_quick_sources_title">Thêm từ nguồn đã cài đặt</string>
+    <string name="feed_add_row">Thêm hàng</string>
+    <string name="feed_edit_row">Chỉnh sửa hàng</string>
+    <string name="feed_row_loading">Đang tải hàng…</string>
+    <string name="feed_row_timeout_error">Hết thời gian chờ (%1$ds) khi tải %2$s.</string>
+    <string name="feed_row_load_error">Không thể tải %1$s: %2$s</string>
+    <string name="feed_row_source_missing">Nguồn \"%1$s\" chưa được cài đặt hoặc đã bị tắt.</string>
+    <string name="feed_row_empty">Hiện chưa có mục nào được trả về.</string>
+    <string name="feed_section_saved_search_prefix">Tìm kiếm đã lưu: %1$s</string>
 </resources>

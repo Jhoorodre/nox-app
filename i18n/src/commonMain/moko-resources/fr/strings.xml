@@ -2625,4 +2625,19 @@
     <string name="settings_group_content">Contenu</string>
     <string name="settings_group_services">Services</string>
     <string name="settings_group_system">Système</string>
+    <string name="pref_feed_timeout">Délai de chargement du fil</string>
+    <string name="pref_feed_timeout_summary">Temps d\'attente maximal par ligne du fil avant expiration</string>
+    <string name="feed_timeout_seconds">%1$d secondes</string>
+    <string name="feed_timeout_seconds_default">%1$d secondes (recommandé)</string>
+    <string name="feed_rows_order_title">Lignes du fil et ordre</string>
+    <string name="feed_rows_order_hint">Chaque ligne peut être réordonnée, modifiée ou supprimée séparément — y compris plusieurs lignes d\'une même extension.</string>
+    <string name="feed_quick_sources_title">Ajouter depuis les sources installées</string>
+    <string name="feed_add_row">Ajouter une ligne</string>
+    <string name="feed_edit_row">Modifier la ligne</string>
+    <string name="feed_row_loading">Chargement de la ligne…</string>
+    <string name="feed_row_timeout_error">Délai dépassé (%1$ds) lors du chargement de %2$s.</string>
+    <string name="feed_row_load_error">Impossible de charger %1$s : %2$s</string>
+    <string name="feed_row_source_missing">La source \"%1$s\" n\'est pas installée ou est désactivée.</string>
+    <string name="feed_row_empty">Aucune entrée retournée pour le moment.</string>
+    <string name="feed_section_saved_search_prefix">Recherche enregistrée : %1$s</string>
 </resources>

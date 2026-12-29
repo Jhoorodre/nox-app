@@ -2625,4 +2625,19 @@
     <string name="settings_group_content">Konten</string>
     <string name="settings_group_services">Layanan</string>
     <string name="settings_group_system">Sistem</string>
+    <string name="pref_feed_timeout">Batas waktu pemuatan Feed</string>
+    <string name="pref_feed_timeout_summary">Waktu tunggu maksimum per baris Feed sebelum habis waktu</string>
+    <string name="feed_timeout_seconds">%1$d detik</string>
+    <string name="feed_timeout_seconds_default">%1$d detik (disarankan)</string>
+    <string name="feed_rows_order_title">Baris &amp; urutan Feed</string>
+    <string name="feed_rows_order_hint">Setiap baris dapat diurutkan, diedit, atau dihapus secara terpisah — termasuk beberapa baris dari ekstensi yang sama.</string>
+    <string name="feed_quick_sources_title">Tambahkan dari sumber terpasang</string>
+    <string name="feed_add_row">Tambah baris</string>
+    <string name="feed_edit_row">Edit baris</string>
+    <string name="feed_row_loading">Memuat baris…</string>
+    <string name="feed_row_timeout_error">Batas waktu (%1$ds) habis saat memuat %2$s.</string>
+    <string name="feed_row_load_error">Tidak dapat memuat %1$s: %2$s</string>
+    <string name="feed_row_source_missing">Sumber \"%1$s\" tidak terpasang atau dinonaktifkan.</string>
+    <string name="feed_row_empty">Belum ada entri yang dikembalikan saat ini.</string>
+    <string name="feed_section_saved_search_prefix">Pencarian tersimpan: %1$s</string>
 </resources>

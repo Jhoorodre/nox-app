@@ -2625,4 +2625,19 @@
     <string name="settings_group_content">İçerik</string>
     <string name="settings_group_services">Hizmetler</string>
     <string name="settings_group_system">Sistem</string>
+    <string name="pref_feed_timeout">Akış yükleme zaman aşımı</string>
+    <string name="pref_feed_timeout_summary">Zaman aşımına uğramadan önce her Akış satırı için en fazla bekleme süresi</string>
+    <string name="feed_timeout_seconds">%1$d saniye</string>
+    <string name="feed_timeout_seconds_default">%1$d saniye (önerilen)</string>
+    <string name="feed_rows_order_title">Akış satırları ve sırası</string>
+    <string name="feed_rows_order_hint">Aynı uzantıdan birden fazla satır dahil her satır bağımsız olarak yeniden sıralanabilir, düzenlenebilir veya kaldırılabilir.</string>
+    <string name="feed_quick_sources_title">Yüklü kaynaklardan ekle</string>
+    <string name="feed_add_row">Satır ekle</string>
+    <string name="feed_edit_row">Satırı düzenle</string>
+    <string name="feed_row_loading">Satır yükleniyor…</string>
+    <string name="feed_row_timeout_error">%2$s yüklenirken zaman aşımı (%1$ds) oluştu.</string>
+    <string name="feed_row_load_error">%1$s yüklenemedi: %2$s</string>
+    <string name="feed_row_source_missing">\"%1$s\" kaynağı yüklü değil veya devre dışı.</string>
+    <string name="feed_row_empty">Şu anda hiçbir içerik döndürülmedi.</string>
+    <string name="feed_section_saved_search_prefix">Kayıtlı arama: %1$s</string>
 </resources>

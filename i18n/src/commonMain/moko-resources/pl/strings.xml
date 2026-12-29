@@ -2629,4 +2629,19 @@
     <string name="settings_group_content">Zawartość</string>
     <string name="settings_group_services">Usługi</string>
     <string name="settings_group_system">System</string>
+    <string name="pref_feed_timeout">Limit czasu ładowania kanału</string>
+    <string name="pref_feed_timeout_summary">Maksymalny czas oczekiwania na wiersz kanału przed przekroczeniem limitu</string>
+    <string name="feed_timeout_seconds">%1$d sekund</string>
+    <string name="feed_timeout_seconds_default">%1$d sekund (zalecane)</string>
+    <string name="feed_rows_order_title">Wiersze kanału i kolejność</string>
+    <string name="feed_rows_order_hint">Każdy wiersz można niezależnie przestawiać, edytować lub usuwać — w tym wiele wierszy z tego samego rozszerzenia.</string>
+    <string name="feed_quick_sources_title">Dodaj z zainstalowanych źródeł</string>
+    <string name="feed_add_row">Dodaj wiersz</string>
+    <string name="feed_edit_row">Edytuj wiersz</string>
+    <string name="feed_row_loading">Ładowanie wiersza…</string>
+    <string name="feed_row_timeout_error">Przekroczono limit czasu (%1$ds) podczas ładowania %2$s.</string>
+    <string name="feed_row_load_error">Nie można załadować %1$s: %2$s</string>
+    <string name="feed_row_source_missing">Źródło \"%1$s\" nie jest zainstalowane lub jest wyłączone.</string>
+    <string name="feed_row_empty">Obecnie nie zwrócono żadnych wpisów.</string>
+    <string name="feed_section_saved_search_prefix">Zapisane wyszukiwanie: %1$s</string>
 </resources>

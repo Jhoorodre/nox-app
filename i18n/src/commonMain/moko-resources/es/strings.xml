@@ -2627,4 +2627,19 @@
     <string name="settings_group_content">Contenido</string>
     <string name="settings_group_services">Servicios</string>
     <string name="settings_group_system">Sistema</string>
+    <string name="pref_feed_timeout">Tiempo límite de carga del Feed</string>
+    <string name="pref_feed_timeout_summary">Tiempo máximo de espera por fila del Feed antes de agotarse</string>
+    <string name="feed_timeout_seconds">%1$d segundos</string>
+    <string name="feed_timeout_seconds_default">%1$d segundos (recomendado)</string>
+    <string name="feed_rows_order_title">Filas del Feed y orden</string>
+    <string name="feed_rows_order_hint">Cada fila se puede reordenar, editar o eliminar individualmente — incluidas varias filas de la misma extensión.</string>
+    <string name="feed_quick_sources_title">Añadir desde fuentes instaladas</string>
+    <string name="feed_add_row">Añadir fila</string>
+    <string name="feed_edit_row">Editar fila</string>
+    <string name="feed_row_loading">Cargando fila…</string>
+    <string name="feed_row_timeout_error">Se agotó el tiempo (%1$ds) al cargar %2$s.</string>
+    <string name="feed_row_load_error">No se pudo cargar %1$s: %2$s</string>
+    <string name="feed_row_source_missing">La fuente \"%1$s\" no está instalada o está desactivada.</string>
+    <string name="feed_row_empty">No se encontraron resultados por ahora.</string>
+    <string name="feed_section_saved_search_prefix">Búsqueda guardada: %1$s</string>
 </resources>

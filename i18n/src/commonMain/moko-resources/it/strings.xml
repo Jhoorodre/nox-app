@@ -2625,4 +2625,19 @@
     <string name="settings_group_content">Contenuti</string>
     <string name="settings_group_services">Servizi</string>
     <string name="settings_group_system">Sistema</string>
+    <string name="pref_feed_timeout">Timeout caricamento Feed</string>
+    <string name="pref_feed_timeout_summary">Tempo massimo di attesa per riga del Feed prima del timeout</string>
+    <string name="feed_timeout_seconds">%1$d secondi</string>
+    <string name="feed_timeout_seconds_default">%1$d secondi (consigliato)</string>
+    <string name="feed_rows_order_title">Righe del Feed e ordine</string>
+    <string name="feed_rows_order_hint">Ogni riga può essere riordinata, modificata o rimossa singolarmente — incluse più righe della stessa estensione.</string>
+    <string name="feed_quick_sources_title">Aggiungi dalle fonti installate</string>
+    <string name="feed_add_row">Aggiungi riga</string>
+    <string name="feed_edit_row">Modifica riga</string>
+    <string name="feed_row_loading">Caricamento riga…</string>
+    <string name="feed_row_timeout_error">Timeout (%1$ds) durante il caricamento di %2$s.</string>
+    <string name="feed_row_load_error">Impossibile caricare %1$s: %2$s</string>
+    <string name="feed_row_source_missing">La fonte \"%1$s\" non è installata o è disattivata.</string>
+    <string name="feed_row_empty">Nessuna voce restituita al momento.</string>
+    <string name="feed_section_saved_search_prefix">Ricerca salvata: %1$s</string>
 </resources>

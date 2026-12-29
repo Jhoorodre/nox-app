@@ -2618,4 +2618,19 @@
     <string name="settings_group_content">コンテンツ</string>
     <string name="settings_group_services">サービス</string>
     <string name="settings_group_system">システム</string>
+    <string name="pref_feed_timeout">フィード読み込みタイムアウト</string>
+    <string name="pref_feed_timeout_summary">フィードの各行がタイムアウトするまでの最大待機時間</string>
+    <string name="feed_timeout_seconds">%1$d 秒</string>
+    <string name="feed_timeout_seconds_default">%1$d 秒（推奨）</string>
+    <string name="feed_rows_order_title">フィード行と並び順</string>
+    <string name="feed_rows_order_hint">同じ拡張機能の複数行を含め、各行を個別に並び替え・編集・削除できます。</string>
+    <string name="feed_quick_sources_title">インストール済みのソースから追加</string>
+    <string name="feed_add_row">行を追加</string>
+    <string name="feed_edit_row">行を編集</string>
+    <string name="feed_row_loading">行を読み込み中…</string>
+    <string name="feed_row_timeout_error">%2$s の読み込みがタイムアウトしました（%1$d秒）。</string>
+    <string name="feed_row_load_error">%1$s を読み込めませんでした: %2$s</string>
+    <string name="feed_row_source_missing">ソース「%1$s」がインストールされていないか無効です。</string>
+    <string name="feed_row_empty">現在表示できる項目はありません。</string>
+    <string name="feed_section_saved_search_prefix">保存済み検索: %1$s</string>
 </resources>

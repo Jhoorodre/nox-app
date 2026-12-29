@@ -2632,4 +2632,19 @@
     <string name="settings_group_content">内容</string>
     <string name="settings_group_services">服务</string>
     <string name="settings_group_system">系统</string>
+    <string name="pref_feed_timeout">动态加载超时</string>
+    <string name="pref_feed_timeout_summary">动态每一行在超时前的最长等待时间</string>
+    <string name="feed_timeout_seconds">%1$d 秒</string>
+    <string name="feed_timeout_seconds_default">%1$d 秒（推荐）</string>
+    <string name="feed_rows_order_title">动态行与顺序</string>
+    <string name="feed_rows_order_hint">每行都可以单独排序、编辑或移除——包括来自同一扩展的多行。</string>
+    <string name="feed_quick_sources_title">从已安装图源添加</string>
+    <string name="feed_add_row">添加行</string>
+    <string name="feed_edit_row">编辑行</string>
+    <string name="feed_row_loading">正在加载行…</string>
+    <string name="feed_row_timeout_error">加载 %2$s 超时（%1$d秒）。</string>
+    <string name="feed_row_load_error">无法加载 %1$s：%2$s</string>
+    <string name="feed_row_source_missing">图源“%1$s”未安装或已禁用。</string>
+    <string name="feed_row_empty">当前暂无返回内容。</string>
+    <string name="feed_section_saved_search_prefix">已保存的搜索：%1$s</string>
 </resources>
