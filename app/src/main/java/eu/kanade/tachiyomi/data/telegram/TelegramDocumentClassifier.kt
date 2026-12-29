@@ -138,6 +138,8 @@ object TelegramDocumentClassifier {
         RegexOption.IGNORE_CASE,
     )
     private val SUFFIX_TRAIL_NUM_REGEX = Regex("""^(.*?[A-Za-zÀ-ÿ])\s*(?:[-–—]\s*|#)(\d{1,4}(?:[.,]\d+)?)\s*$""")
+    // Titles that end in a number: "Mob Psycho 100 - 05".
+    private val TITLE_NUMBER_THEN_CHAPTER_REGEX = Regex("""^(.*?[A-Za-zÀ-ÿ].*\d)\s+[-–—]\s+(\d{1,4}(?:[.,]\d+)?)\s*$""")
     private val VOLUME_REGEX = Regex("""\b(?:vol(?:ume)?|v)\.?\s*(\d+(?:[.,]\d+)?)\b""", RegexOption.IGNORE_CASE)
     private val PURE_NUMBER_ONLY_REGEX = Regex("""^\d+(?:[.,]\d+)?$""")
 
@@ -255,9 +257,10 @@ object TelegramDocumentClassifier {
             val prefixRange = PREFIX_RANGE_REGEX.matchEntire(working)
             val suffixKeywordSingle = SUFFIX_KEYWORD_SINGLE_REGEX.matchEntire(working)
             val prefixSingle = PREFIX_SINGLE_REGEX.matchEntire(working)
-            val suffixGluedRange = SUFFIX_GLUED_OR_SPACED_RANGE_REGEX.matchEntire(working)
+            val suffixGluedRange = SUFFIX_GLUED_OR_SPACED_RANGE_REGEX.matchEntire(working)?.takeIf(::isPlausibleRange)
             val suffixSpecial = SUFFIX_SPECIAL_REGEX.matchEntire(working)
             val suffixTrailNum = SUFFIX_TRAIL_NUM_REGEX.matchEntire(working)
+                ?: TITLE_NUMBER_THEN_CHAPTER_REGEX.matchEntire(working)
 
             when {
                 suffixKeywordRange != null -> {
@@ -342,6 +345,23 @@ object TelegramDocumentClassifier {
             languageHint = langHint,
             groupTag = hashTags.firstOrNull().orEmpty(),
         )
+    }
+
+    /**
+     * "Mob Psycho 100 - 05" and "Kaiju No. 8 - 12" end in a title number and a chapter, not a range.
+     * A range never goes backwards, and when its dash is spaced it starts at 1 or is zero padded.
+     */
+    private fun isPlausibleRange(match: MatchResult): Boolean {
+        val (_, startText, endText) = match.destructured
+        val start = startText.replace(',', '.').toFloatOrNull() ?: return false
+        val end = endText.replace(',', '.').toFloatOrNull() ?: return false
+        if (end < start) return false
+        val separator = match.value.substring(
+            match.groups[2]!!.range.last + 1 - match.range.first,
+            match.groups[3]!!.range.first - match.range.first,
+        )
+        val spacedDash = separator.length > 1 && separator.trim() in setOf("-", "–", "—")
+        return !spacedDash || start == 1f || startText.startsWith('0')
     }
 
     fun parseTopicPresentation(
