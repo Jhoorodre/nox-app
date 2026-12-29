@@ -146,14 +146,37 @@
   };
   if (typeof g.URL === 'undefined') g.URL = URLPoly;
 
-  // AbortController / timers (bounded no-op timers so plugins cannot stall sandbox)
+  // AbortController / microtask-backed timers (prevents Boa sync recursion overflow on loops
+  // such as allanime while bounding ticks so plugins cannot spin indefinitely).
   g.AbortController = function () {
     this.signal = { aborted: false, addEventListener: noop, removeEventListener: noop };
     var self = this;
     this.abort = function () { self.signal.aborted = true; };
   };
-  g.setTimeout = function (fn) { if (typeof fn === 'function') { try { fn(); } catch (_) {} } return 0; };
-  g.clearTimeout = noop;
+  var __nextTimerId = 1;
+  var __cancelledTimers = Object.create(null);
+  var __timerTicks = 0;
+  var MAX_TIMER_TICKS = 512;
+  g.setTimeout = function (fn) {
+    if (typeof fn !== 'function') return 0;
+    var id = __nextTimerId++;
+    var args = Array.prototype.slice.call(arguments, 2);
+    if (__timerTicks >= MAX_TIMER_TICKS) return id;
+    __timerTicks++;
+    if (typeof Promise !== 'undefined' && Promise.resolve) {
+      Promise.resolve().then(function () {
+        if (__cancelledTimers[id]) {
+          delete __cancelledTimers[id];
+          return;
+        }
+        try { fn.apply(undefined, args); } catch (_) {}
+      });
+    }
+    return id;
+  };
+  g.clearTimeout = function (id) {
+    if (id) __cancelledTimers[id] = true;
+  };
   g.setInterval = function () { return 0; };
   g.clearInterval = noop;
 

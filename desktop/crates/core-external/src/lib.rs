@@ -1639,4 +1639,32 @@ mod tests {
         assert_eq!(resp["body"], "rate-wait");
         assert!(resp["bodyBase64"].as_str().unwrap().len() > 4);
     }
+
+    #[test]
+    fn nuvio_set_timeout_async_recursion_avoids_stack_overflow_and_honors_clear() {
+        let plugin = r#"
+          function getStreams() {
+            return new Promise(function (resolve) {
+              var count = 0;
+              var cancelledHit = false;
+              var badId = setTimeout(function () { cancelledHit = true; }, 0);
+              clearTimeout(badId);
+              function step() {
+                count++;
+                if (count >= 320) {
+                  resolve([{ title: 'ticks=' + count + ':cancelled=' + cancelledHit, url: 'https://cdn.example/ok.m3u8' }]);
+                  return;
+                }
+                setTimeout(step, 0);
+              }
+              setTimeout(step, 0);
+            });
+          }
+          module.exports = { getStreams };
+        "#;
+        let out = execute_nuvio_plugin(plugin, "timer-test", "1", "movie", None, None, None, None).unwrap();
+        assert_eq!(out.as_array().unwrap().len(), 1);
+        assert_eq!(out[0]["title"], "ticks=320:cancelled=false");
+        assert_eq!(out[0]["url"], "https://cdn.example/ok.m3u8");
+    }
 }

@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 pub const DEFAULT_SLICE_THRESHOLD_PX: u32 = 8192;
 pub const DEFAULT_SLICE_CHUNK_PX: u32 = 4096;
-const RAM_LRU_MAX_BYTES: usize = 128 * 1024 * 1024;
+const RAM_LRU_MAX_BYTES: usize = 48 * 1024 * 1024;
 const HEADER_PROBE_INITIAL_BYTES: usize = 64 * 1024;
 const HEADER_PROBE_MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_OFFLINE_REGISTRY_ENTRIES: usize = 2048;
