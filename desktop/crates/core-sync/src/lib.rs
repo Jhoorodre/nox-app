@@ -8,7 +8,10 @@ pub mod store;
 
 pub use crypto::{CipherChannel, DeviceIdentity, PairingCode, QrPairingPayload, Spake2PairingSide};
 pub use spake2_p256::{Spake2P256Side, RFC9382_P256_M_HEX, RFC9382_P256_N_HEX};
-pub use discovery::{discover_lan_peers, is_usable_lan_ip, list_lan_ipv4_candidates, MdnsAdvertiser};
+pub use discovery::{
+    discover_lan_peers, is_usable_lan_ip, list_lan_ipv4_candidates, MdnsAdvertiser,
+    UdpBeaconResponder, UDP_DISCOVERY_PORT,
+};
 pub use engine::{
     apply_delta_batch, detect_case_collision, evaluate_bilateral_decision, safe_join_media_path,
     BilateralResolution, DeltaPayloadData,

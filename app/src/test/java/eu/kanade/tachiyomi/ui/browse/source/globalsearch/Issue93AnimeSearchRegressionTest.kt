@@ -229,6 +229,7 @@ class Issue93AnimeSearchRegressionTest {
         }
         val sourceManager = mockk<SourceManager> {
             every { getAll() } returns sources
+            every { this@mockk.sources } returns flowOf(sources)
         }
         val extensionManager = mockk<ExtensionManager> {
             every { installedExtensionsFlow } returns MutableStateFlow(emptyList())

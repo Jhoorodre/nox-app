@@ -58,6 +58,7 @@ class Phase5UiContractsTest {
 
         val sourceManager = mockk<SourceManager>()
         every { sourceManager.getAll() } returns listOf(source1, source2, disabled)
+        every { sourceManager.sources } returns flowOf(listOf(source1, source2, disabled))
 
         val extManager = mockk<ExtensionManager>(relaxed = true)
         val viewModel = object : SearchViewModel(

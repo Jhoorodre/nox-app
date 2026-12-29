@@ -83,9 +83,14 @@ import eu.kanade.tachiyomi.data.sync.WorkKeyDto
 import eu.kanade.tachiyomi.data.sync.WorkRecordDto
 import eu.kanade.tachiyomi.data.sync.WorkTrackerRecordDto
 import eu.kanade.tachiyomi.data.sync.XpEventDto
+import eu.kanade.tachiyomi.data.sync.buildSelectionFromFlags
 import eu.kanade.tachiyomi.data.sync.normalizeCrossPlatformPath
 import eu.kanade.tachiyomi.data.sync.normalizeSyncUrl
 import eu.kanade.tachiyomi.data.sync.noxSyncJson
+import eu.kanade.tachiyomi.data.sync.parseNoxPairingInput
+import eu.kanade.tachiyomi.data.sync.prefMatchesSelection
+import eu.kanade.tachiyomi.data.sync.reconcileSyncPeerLists
+import eu.kanade.tachiyomi.data.sync.resolveLivePeerAddress
 import eu.kanade.tachiyomi.data.sync.sanitizeRepoUrl
 import eu.kanade.tachiyomi.data.sync.sanitizeSharedPrefs
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -233,7 +238,7 @@ class NoxSyncScreen : Screen() {
             onDispose { nsd.stop() }
         }
 
-        var manualHost by remember { mutableStateOf("127.0.0.1") }
+        var manualHost by remember { mutableStateOf("") }
         var manualPort by remember { mutableStateOf("49210") }
         var pairingCode by remember { mutableStateOf("") }
         var isBusy by remember { mutableStateOf(false) }
@@ -242,6 +247,15 @@ class NoxSyncScreen : Screen() {
         var showFirstSyncModal by remember { mutableStateOf(false) }
         var pendingPeer by remember { mutableStateOf<TrustedSyncPeer?>(null) }
         var remoteConnectedHints by remember { mutableStateOf<List<String>>(emptyList()) }
+        val checkedCats = remember {
+            androidx.compose.runtime.mutableStateListOf<Boolean>().apply {
+                repeat(15) { add(true) }
+                add(false) // Downloads desmarcado por padrão
+            }
+        }
+        val (dedupPaired, visibleLanPeers) = remember(state.peers, lanPeers) {
+            reconcileSyncPeerLists(state.peers, lanPeers)
+        }
 
         val codeTooShortMsg = stringResource(MR.strings.nox_sync_code_too_short)
         val pairFailedMsg = stringResource(MR.strings.nox_sync_pair_failed)
@@ -249,16 +263,20 @@ class NoxSyncScreen : Screen() {
         val unifyDoneMsg = stringResource(MR.strings.nox_sync_decision_unify_done)
         val waitingLocalMsg = stringResource(MR.strings.nox_sync_decision_waiting_local)
 
-        suspend fun syncPeerLive(peer: TrustedSyncPeer, reason: String) {
+        suspend fun syncPeerLive(
+            peer: TrustedSyncPeer,
+            reason: String,
+            selection: SyncCategorySelectionDto = buildSelectionFromFlags(checkedCats),
+        ) {
             isBusy = true
             feedback = null
             store.setStatus(NoxSyncUiStatus.SYNCING)
+            val (liveHost, livePort) = resolveLivePeerAddress(peer, lanPeers)
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val nowMs = System.currentTimeMillis()
-                    val selection = SyncCategorySelectionDto()
                     val favorites = getFavorites.await()
-                    val allCategories = getCategories.await()
+                    val allCategories = if (selection.categories) getCategories.await() else emptyList()
                     val categoryRecords = allCategories.map { cat ->
                         val ct = when (cat.mediaType) {
                             Category.MediaType.ANIME -> SyncContentType.ANIME
@@ -537,7 +555,11 @@ class NoxSyncScreen : Screen() {
                         "custom_openai_endpoint" to JsonPrimitive(translationPreferences.customOpenAiEndpoint().get()),
                         "custom_openai_model" to JsonPrimitive(translationPreferences.customOpenAiModel().get()),
                     )
-                    val safePrefs = sanitizeSharedPrefs(rawPrefs)
+                    val safePrefs = if (selection.preferences) {
+                        sanitizeSharedPrefs(rawPrefs).filterKeys { prefMatchesSelection(it, selection) }
+                    } else {
+                        emptyMap()
+                    }
                     val prefsPatch = SharedPreferencesPatchDto(
                         entries = safePrefs,
                         revision = RevisionMetaDto(
@@ -563,7 +585,11 @@ class NoxSyncScreen : Screen() {
                     val wallpaperRaw = uiPreferences.customBackgroundGifPath.get()
                         .ifBlank { uiPreferences.customBackgroundPngPath.get() }
                     val wallpaperAsset = pickAsset(wallpaperRaw, "wallpaper")
-                    val mediaAssetsToSend = listOfNotNull(avatarAsset, bannerAsset, wallpaperAsset)
+                    val mediaAssetsToSend = if (selection.mediaAssets || selection.downloads) {
+                        listOfNotNull(avatarAsset, bannerAsset, wallpaperAsset)
+                    } else {
+                        emptyList()
+                    }
 
                     val gamiState = gamificationManager.state.value
                     val connectedHints = buildSet {
@@ -592,17 +618,25 @@ class NoxSyncScreen : Screen() {
                         connectedServicesHint = connectedHints,
                     )
                     val rewardById = NoxGamificationManager.ACHIEVEMENTS.associate { it.id to it.xpReward }
-                    val xpEventRecords = gamiState.unlockedAt.map { (achId, unlockedMs) ->
-                        XpEventDto(
-                            eventId = "ach_$achId",
-                            kind = "achievement_unlock",
-                            deltaXp = rewardById[achId] ?: 0,
-                            occurredAtMs = unlockedMs,
-                            deviceId = identity.deviceId,
-                        )
+                    val xpEventRecords = if (selection.achievementsXp) {
+                        gamiState.unlockedAt.map { (achId, unlockedMs) ->
+                            XpEventDto(
+                                eventId = "ach_$achId",
+                                kind = "achievement_unlock",
+                                deltaXp = rewardById[achId] ?: 0,
+                                occurredAtMs = unlockedMs,
+                                deviceId = identity.deviceId,
+                            )
+                        }
+                    } else {
+                        emptyList()
                     }
 
-                    val allTracks = runCatching { getTracks.awaitAll() }.getOrDefault(emptyList())
+                    val allTracks = if (selection.trackers) {
+                        runCatching { getTracks.awaitAll() }.getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
                     val trackerRecords = allTracks.mapNotNull { tr ->
                         val wk = workKeyByMangaId[tr.mangaId] ?: run {
                             val m = getManga.await(tr.mangaId) ?: return@mapNotNull null
@@ -652,36 +686,49 @@ class NoxSyncScreen : Screen() {
                     }
                     store.createSafetySnapshot(reason, noxSyncJson.encodeToString(JsonElement.serializer(), snapshotJson))
 
+                    val filteredWorks = if (selection.library) workRecords else emptyList()
+                    val filteredProgress = progressRecords.filter { pr ->
+                        when (pr.workKey.contentType) {
+                            SyncContentType.ANIME -> selection.progressAnime
+                            SyncContentType.NOVEL -> selection.progressNovel
+                            SyncContentType.MANGA -> selection.progressManga
+                        }
+                    }
+                    val filteredHistory = if (selection.history) historyRecords else emptyList()
+                    val filteredRepos = if (selection.reposExtensions) repoRecords else emptyList()
+                    val filteredExtensions = if (selection.reposExtensions) extensionRecords else emptyList()
+                    val filteredProfile = if (selection.profileXp) profilePayload else null
+
                     val batch = DeltaBatchPayload(
                         batchId = UUID.randomUUID().toString(),
                         senderDeviceId = identity.deviceId,
                         lamport = nowMs,
-                        works = workRecords,
+                        works = filteredWorks,
                         categories = categoryRecords,
-                        progress = progressRecords,
-                        history = historyRecords,
+                        progress = filteredProgress,
+                        history = filteredHistory,
                         xpEvents = xpEventRecords,
-                        repos = repoRecords,
-                        extensions = extensionRecords,
-                        prefs = prefsPatch,
+                        repos = filteredRepos,
+                        extensions = filteredExtensions,
+                        prefs = if (safePrefs.isNotEmpty()) prefsPatch else null,
                         selection = selection,
-                        profile = profilePayload,
+                        profile = filteredProfile,
                         workTrackers = trackerRecords,
                         isFinal = true,
                     )
-                    val sentCount = workRecords.size +
+                    val sentCount = filteredWorks.size +
                         categoryRecords.size +
-                        progressRecords.size +
-                        historyRecords.size +
+                        filteredProgress.size +
+                        filteredHistory.size +
                         xpEventRecords.size +
-                        repoRecords.size +
-                        extensionRecords.size +
+                        filteredRepos.size +
+                        filteredExtensions.size +
                         trackerRecords.size +
                         (if (safePrefs.isNotEmpty()) 1 else 0) +
-                        1 // profile payload
+                        (if (filteredProfile != null) 1 else 0)
 
                     val client = NoxSyncClient(identity, state.displayName, "android")
-                    client.resumeAndConnect(peer.lastHost, peer.lastPort, peer).use { session ->
+                    client.resumeAndConnect(liveHost, livePort, peer).use { session ->
                         val sentAcked = client.sendDeltaBatch(session, batch)
                         var receivedApplied = 0L
 
@@ -945,6 +992,9 @@ class NoxSyncScreen : Screen() {
             }
             isBusy = false
             outcome.onSuccess { summary ->
+                if (liveHost != peer.lastHost || livePort != peer.lastPort) {
+                    store.upsertPeer(peer.copy(lastHost = liveHost, lastPort = livePort))
+                }
                 store.markFirstSyncDone(peer.deviceId)
                 store.setStatus(NoxSyncUiStatus.UP_TO_DATE)
                 isError = false
@@ -1061,6 +1111,7 @@ class NoxSyncScreen : Screen() {
                                     value = manualHost,
                                     onValueChange = { manualHost = it },
                                     label = { Text(stringResource(MR.strings.nox_sync_field_host)) },
+                                    placeholder = { Text("192.168.1.50") },
                                     singleLine = true,
                                     modifier = Modifier.weight(1.6f),
                                 )
@@ -1079,6 +1130,26 @@ class NoxSyncScreen : Screen() {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                    val parsed = parseNoxPairingInput(clip)
+                                    if (parsed != null) {
+                                        manualHost = parsed.host
+                                        manualPort = parsed.port.toString()
+                                        pairingCode = parsed.code
+                                        isError = false
+                                        feedback = "Dados do QR preenchidos (${parsed.host}:${parsed.port}). Toque em conectar."
+                                    } else {
+                                        isError = true
+                                        feedback = "Copie o link do QR Code (projectnox://pair?...) no computador e tente novamente."
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Colar link do QR Code")
+                            }
                             Button(
                                 onClick = {
                                     val port = manualPort.toIntOrNull() ?: return@Button
@@ -1134,16 +1205,16 @@ class NoxSyncScreen : Screen() {
                     }
                 }
 
-                // LAN discovered peers
-                if (lanPeers.isNotEmpty()) {
-                    item {
+                // LAN discovered peers (deduplicated & excluding already-paired peers to prevent Compose duplicate key crash)
+                if (visibleLanPeers.isNotEmpty()) {
+                    item(key = "hdr_lan_peers") {
                         Text(
-                            text = stringResource(MR.strings.nox_sync_lan_devices, lanPeers.size),
+                            text = stringResource(MR.strings.nox_sync_lan_devices, visibleLanPeers.size),
                             style = MaterialTheme.typography.labelLarge,
                             color = accentYellow,
                         )
                     }
-                    items(lanPeers, key = { it.deviceId }) { peer ->
+                    items(visibleLanPeers, key = { "lan_${it.deviceId}" }) { peer ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -1223,8 +1294,8 @@ class NoxSyncScreen : Screen() {
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
-                if (state.peers.isEmpty()) {
-                    item {
+                if (dedupPaired.isEmpty()) {
+                    item(key = "empty_paired_peers") {
                         Text(
                             text = stringResource(MR.strings.nox_sync_no_paired),
                             style = MaterialTheme.typography.bodySmall,
@@ -1232,7 +1303,7 @@ class NoxSyncScreen : Screen() {
                         )
                     }
                 } else {
-                    items(state.peers, key = { it.deviceId }) { peer ->
+                    items(dedupPaired, key = { "paired_${it.deviceId}" }) { peer ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
@@ -1338,12 +1409,6 @@ class NoxSyncScreen : Screen() {
                     "Rastreadores (sem tokens)",
                     "Downloads (opcional)",
                 )
-            }
-            val checkedCats = remember {
-                androidx.compose.runtime.mutableStateListOf<Boolean>().apply {
-                    repeat(15) { add(true) }
-                    add(false) // Downloads desmarcado por padrão
-                }
             }
             val activeCount = checkedCats.count { it }
             val modeOptions = listOf(
@@ -1465,7 +1530,8 @@ class NoxSyncScreen : Screen() {
                                 "merge" -> "pre_first_sync_unify"
                                 else -> "pre_first_sync_prefer_b"
                             }
-                            scope.launch { syncPeerLive(peer, reason) }
+                            val sel = buildSelectionFromFlags(checkedCats)
+                            scope.launch { syncPeerLive(peer, reason, sel) }
                         },
                     ) { Text("Confirmar") }
                 },

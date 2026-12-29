@@ -78,15 +78,25 @@ class NoxSyncStore(private val context: Context) {
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     fun getOrCreateIdentity(): NoxSyncCrypto.DeviceIdentity {
+        val persistedId = prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }
         val currentId = _state.value.deviceId.ifBlank {
-            "and_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            persistedId ?: "and_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         }
         val storedSecretB64 = prefs.getString("ed25519_secret_b64", null)
         return if (!storedSecretB64.isNullOrBlank()) {
+            if (_state.value.deviceId != currentId) {
+                updateState { it.copy(deviceId = currentId) }
+            }
+            if (persistedId != currentId) {
+                prefs.edit().putString("device_id", currentId).apply()
+            }
             NoxSyncCrypto.DeviceIdentity.fromSecretBytes(currentId, NoxSyncCrypto.b64Decode(storedSecretB64))
         } else {
             val fresh = NoxSyncCrypto.DeviceIdentity.generate(currentId)
-            prefs.edit().putString("ed25519_secret_b64", NoxSyncCrypto.b64Encode(fresh.secretBytes)).apply()
+            prefs.edit()
+                .putString("device_id", currentId)
+                .putString("ed25519_secret_b64", NoxSyncCrypto.b64Encode(fresh.secretBytes))
+                .apply()
             updateState { it.copy(deviceId = currentId) }
             fresh
         }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FilterList
@@ -728,7 +729,7 @@ fun addonsStoreTab(): TabContent {
                             }
                         }
                     }
-                    items(stremioInstalled, key = { it.id }) { entry ->
+                    itemsIndexed(stremioInstalled, key = { idx, entry -> "stremio_${idx}_${entry.id}" }) { _, entry ->
                         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -745,7 +746,7 @@ fun addonsStoreTab(): TabContent {
                             }
                         }
                     }
-                    items(filteredPlugins, key = { it.id }) { plugin ->
+                    itemsIndexed(filteredPlugins, key = { idx, plugin -> "plugin_${idx}_${plugin.id}" }) { _, plugin ->
                         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -1354,7 +1355,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                     }
                                 }
                             }
-                            items(meta.videos, key = { it.id }) { v ->
+                            itemsIndexed(meta.videos, key = { idx, v -> "stremio_vid_${idx}_${v.id}" }) { _, v ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1373,7 +1374,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 }
                             }
                         } else {
-                            items(stremioItems, key = { it.id }) { preview ->
+                            itemsIndexed(stremioItems, key = { idx, preview -> "stremio_item_${idx}_${preview.id}" }) { _, preview ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1446,7 +1447,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                     }
                                 }
                             }
-                            items(details.episodes, key = { it.data }) { ep ->
+                            itemsIndexed(details.episodes, key = { idx, ep -> "cs3_ep_${idx}_${ep.data}" }) { _, ep ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1486,7 +1487,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 }
                             }
                         } else {
-                            items(cs3Items, key = { it.url }) { item ->
+                            itemsIndexed(cs3Items, key = { idx, item -> "cs3_item_${idx}_${item.url}" }) { _, item ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,

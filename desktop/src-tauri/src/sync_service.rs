@@ -24,6 +24,7 @@ use nox_core_sync::{
     safe_join_media_path, send_delta_batch, send_media_resumable, BilateralResolution,
     DeltaPayloadData, DeviceIdentity, DiscoveryPeer, FirstSyncChoice, FirstSyncDecision,
     FirstSyncScope, MdnsAdvertiser, PairingCode, PlainHandshakeMsg, QrPairingPayload, SyncStore,
+    UdpBeaconResponder,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -124,6 +125,53 @@ fn is_sync_internal_key(key: &str) -> bool {
         || key == "extensions.reinstall_queue"
         || key == "nox_showcase_profile_v1"
         || key == "library.categories"
+}
+
+fn pref_matches_selection(key: &str, sel: &SyncCategorySelection) -> bool {
+    let k = key.to_ascii_lowercase();
+    if k.contains("accent") {
+        return sel.accent_colors;
+    }
+    if k.starts_with("reader.")
+        || k.starts_with("tr.")
+        || k.contains("translate")
+        || k.contains("ocr_")
+        || k.starts_with("pref_reader_")
+        || k == "show_translations"
+        || k == "pref_enable_transitions_key"
+        || k == "pref_show_page_number_key"
+        || k == "fullscreen"
+        || k == "pref_auto_webtoon"
+        || k == "pref_default_reading_mode_key"
+        || k == "pref_image_scale_type_key"
+        || k == "pref_zoom_start_key"
+        || k == "crop_borders"
+        || k == "crop_borders_webtoon"
+        || k == "webtoon_side_padding"
+    {
+        return sel.reader_prefs;
+    }
+    if k.starts_with("player.")
+        || k.starts_with("player_")
+        || k == "pref_preserve_watching_position"
+        || k == "pref_progress_preference"
+        || k == "pref_enable_skip_intro"
+        || k == "pref_player_speed"
+    {
+        return sel.player_prefs;
+    }
+    if k.starts_with("feed.") || k == "pref_hide_feed_tab" {
+        return sel.feed_saved_searches;
+    }
+    sel.appearance_theme
+}
+
+fn progress_matches_selection(ct: ContentType, sel: &SyncCategorySelection) -> bool {
+    match ct {
+        ContentType::Anime => sel.progress_anime,
+        ContentType::Novel => sel.progress_novel,
+        ContentType::Manga => sel.progress_manga,
+    }
 }
 
 fn map_incoming_pref_key(key: &str) -> String {
@@ -668,18 +716,21 @@ pub fn export_app_db_delta_with_store(
         if let Ok(list) = db.list_all_chapter_progress() {
             delta.progress = list
                 .into_iter()
-                .map(|p| {
+                .filter_map(|p| {
                     let meta = db.lookup_library_meta_for_url(&p.manga_url);
                     let ct = meta
                         .as_ref()
                         .map(|(c, _)| parse_ct(c))
                         .unwrap_or_else(|| parse_ct(&p.content_type));
+                    if !progress_matches_selection(ct, selection) {
+                        return None;
+                    }
                     let source_id = meta
                         .map(|(_, sid)| sid)
                         .or_else(|| ext_source_lookup.get(&p.source_pkg).copied())
                         .unwrap_or(0);
                     let ts = parse_rfc3339_ms(&p.read_at).unwrap_or(0);
-                    ChapterOrEpisodeProgress {
+                    Some(ChapterOrEpisodeProgress {
                         work_key: WorkKey::new(ct, source_id, &p.manga_url),
                         item_url: p.chapter_url,
                         name: p.chapter_name,
@@ -705,7 +756,7 @@ pub fn export_app_db_delta_with_store(
                         },
                         last_read_at_ms: ts,
                         revision: mk_rev(ts),
-                    }
+                    })
                 })
                 .collect();
         }
@@ -811,7 +862,7 @@ pub fn export_app_db_delta_with_store(
                     }
                     continue;
                 }
-                if selection.preferences {
+                if selection.preferences && pref_matches_selection(&k, selection) {
                     let norm_v = roots.normalize_value(&k, &v);
                     entries.insert(
                         k,
@@ -878,9 +929,11 @@ pub fn export_app_db_delta_with_store(
             unlocked_at,
             connected_services_hint,
         });
-        if let Some(s) = store {
-            if let Ok(events) = s.list_xp_events() {
-                delta.xp_events = events;
+        if selection.achievements_xp {
+            if let Some(s) = store {
+                if let Ok(events) = s.list_xp_events() {
+                    delta.xp_events = events;
+                }
             }
         }
     }
@@ -1049,6 +1102,9 @@ pub fn apply_delta_to_app_db_with_context(
     if selection.progress {
         let mut touched_progress_works: BTreeMap<(String, String), bool> = BTreeMap::new();
         for p in &delta.progress {
+            if !progress_matches_selection(p.work_key.content_type, selection) {
+                continue;
+            }
             let ct = p.work_key.content_type.as_str();
             let source_pkg = p.scanlator.clone().unwrap_or_else(|| "sync".into());
             let page_index = if ct == "anime" { 0 } else { p.last_page_or_ms };
@@ -1334,6 +1390,7 @@ pub fn apply_delta_to_app_db_with_context(
                 if AppDb::is_secret_setting_key(&k)
                     || is_source_pref_key(&k)
                     || is_sync_internal_key(&k)
+                    || !pref_matches_selection(&k, selection)
                 {
                     continue;
                 }
@@ -1752,6 +1809,7 @@ pub struct DesktopSyncService {
     pub data_root: PathBuf,
     pub db_path: PathBuf,
     mdns: Mutex<Option<MdnsAdvertiser>>,
+    udp_beacon: Mutex<Option<UdpBeaconResponder>>,
     server_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
@@ -1785,6 +1843,7 @@ impl DesktopSyncService {
             data_root: data_root.to_path_buf(),
             db_path: data_root.join("nox_desktop.db"),
             mdns: Mutex::new(None),
+            udp_beacon: Mutex::new(None),
             server_task: Mutex::new(None),
         })
     }
@@ -1823,6 +1882,9 @@ impl DesktopSyncService {
         };
         if let Ok(adv) = MdnsAdvertiser::start(&peer_info) {
             *self.mdns.lock().unwrap() = Some(adv);
+        }
+        if let Ok(udp) = UdpBeaconResponder::start(&peer_info) {
+            *self.udp_beacon.lock().unwrap() = Some(udp);
         }
 
         let handle = tauri::async_runtime::spawn(async move {
@@ -1866,6 +1928,9 @@ impl DesktopSyncService {
         }
         if let Some(adv) = self.mdns.lock().ok().and_then(|mut g| g.take()) {
             adv.stop();
+        }
+        if let Some(udp) = self.udp_beacon.lock().ok().and_then(|mut g| g.take()) {
+            udp.stop();
         }
     }
 
@@ -2049,10 +2114,29 @@ impl DesktopSyncService {
         }
 
         let addr = format!("{}:{}", peer.last_host, peer.last_port);
-        let mut stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr))
-            .await
-            .map_err(|_| format!("Tempo esgotado conectando em {addr}"))?
-            .map_err(|e| format!("Falha conectando em {addr}: {e}"))?;
+        let mut stream = match tokio::time::timeout(Duration::from_secs(6), TcpStream::connect(&addr)).await {
+            Ok(Ok(s)) => s,
+            first_err => {
+                // Auto-reconnect on LAN IP change via mDNS + UDP broadcast fallback.
+                let discovered = discover_lan_peers(Duration::from_millis(1800)).unwrap_or_default();
+                if let Some(live) = discovered.into_iter().find(|d| d.device_id == peer_id) {
+                    let live_addr = format!("{}:{}", live.host, live.port);
+                    let s = tokio::time::timeout(Duration::from_secs(6), TcpStream::connect(&live_addr))
+                        .await
+                        .map_err(|_| format!("Tempo esgotado conectando em {live_addr}"))?
+                        .map_err(|e| format!("Falha conectando em {live_addr}: {e}"))?;
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    let _ = self.store.update_peer_endpoint(peer_id, &live.host, live.port, now_ms);
+                    s
+                } else {
+                    match first_err {
+                        Ok(Err(e)) => return Err(format!("Falha conectando em {addr}: {e}")),
+                        Err(_) => return Err(format!("Tempo esgotado conectando em {addr}")),
+                        Ok(Ok(_)) => unreachable!(),
+                    }
+                }
+            }
+        };
         let (_p, mut ch) = resume_as_initiator(&mut stream, &self.identity, &self.store, peer_id)
             .await
             .map_err(|e| format!("Falha retomando sessão criptografada: {e}"))?;

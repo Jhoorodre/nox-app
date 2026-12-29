@@ -347,6 +347,26 @@ pub struct SyncCategorySelection {
     pub trackers: bool,
     #[serde(default = "default_true")]
     pub media_assets: bool,
+    #[serde(default = "default_true")]
+    pub progress_manga: bool,
+    #[serde(default = "default_true")]
+    pub progress_anime: bool,
+    #[serde(default = "default_true")]
+    pub progress_novel: bool,
+    #[serde(default = "default_true")]
+    pub achievements_xp: bool,
+    #[serde(default = "default_true")]
+    pub appearance_theme: bool,
+    #[serde(default = "default_true")]
+    pub accent_colors: bool,
+    #[serde(default = "default_true")]
+    pub reader_prefs: bool,
+    #[serde(default = "default_true")]
+    pub player_prefs: bool,
+    #[serde(default = "default_true")]
+    pub feed_saved_searches: bool,
+    #[serde(default)]
+    pub downloads: bool,
 }
 
 impl Default for SyncCategorySelection {
@@ -362,6 +382,16 @@ impl Default for SyncCategorySelection {
             source_prefs: true,
             trackers: true,
             media_assets: true,
+            progress_manga: true,
+            progress_anime: true,
+            progress_novel: true,
+            achievements_xp: true,
+            appearance_theme: true,
+            accent_colors: true,
+            reader_prefs: true,
+            player_prefs: true,
+            feed_saved_searches: true,
+            downloads: false,
         }
     }
 }

@@ -255,7 +255,133 @@ data class SyncCategorySelectionDto(
     @SerialName("source_prefs") val sourcePrefs: Boolean = true,
     val trackers: Boolean = true,
     @SerialName("media_assets") val mediaAssets: Boolean = true,
+    @SerialName("progress_manga") val progressManga: Boolean = true,
+    @SerialName("progress_anime") val progressAnime: Boolean = true,
+    @SerialName("progress_novel") val progressNovel: Boolean = true,
+    @SerialName("achievements_xp") val achievementsXp: Boolean = true,
+    @SerialName("appearance_theme") val appearanceTheme: Boolean = true,
+    @SerialName("accent_colors") val accentColors: Boolean = true,
+    @SerialName("reader_prefs") val readerPrefs: Boolean = true,
+    @SerialName("player_prefs") val playerPrefs: Boolean = true,
+    @SerialName("feed_saved_searches") val feedSavedSearches: Boolean = true,
+    val downloads: Boolean = false,
 )
+
+data class ParsedPairingTarget(
+    val host: String,
+    val port: Int,
+    val code: String,
+)
+
+/**
+ * Parses either a `projectnox://pair?host=...&port=...&code=...` URI or a pasted
+ * `"192.168.1.10:49210 ABC123"` shortcut without touching external URL handlers.
+ */
+fun parseNoxPairingInput(raw: String): ParsedPairingTarget? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("projectnox://pair", ignoreCase = true)) {
+        val qIdx = trimmed.indexOf('?')
+        if (qIdx < 0) return null
+        val params = trimmed.substring(qIdx + 1)
+            .split('&')
+            .mapNotNull { part ->
+                val eq = part.indexOf('=')
+                if (eq <= 0) return@mapNotNull null
+                val k = java.net.URLDecoder.decode(part.substring(0, eq), "UTF-8")
+                val v = java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                k to v
+            }
+            .toMap()
+        val host = params["host"]?.trim().orEmpty()
+        val port = params["port"]?.toIntOrNull() ?: 49210
+        val code = params["code"]?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+        if (host.isEmpty() || port !in 1..65535 || code.length < 6) return null
+        return ParsedPairingTarget(host, port, code)
+    }
+    val match = Regex("""^([A-Za-z0-9._:-]+):(\d{2,5})\s+([A-Za-z0-9]{6,16})$""").find(trimmed)
+        ?: return null
+    val port = match.groupValues[2].toIntOrNull() ?: return null
+    if (port !in 1..65535) return null
+    return ParsedPairingTarget(
+        host = match.groupValues[1],
+        port = port,
+        code = match.groupValues[3].uppercase(java.util.Locale.ROOT),
+    )
+}
+
+fun buildSelectionFromFlags(checkedCats: List<Boolean>): SyncCategorySelectionDto {
+    fun at(i: Int, fallback: Boolean = true): Boolean = checkedCats.getOrNull(i) ?: fallback
+    val pm = at(2)
+    val pa = at(3)
+    val pn = at(4)
+    val appTheme = at(8)
+    val accents = at(9)
+    val reader = at(10)
+    val player = at(11)
+    val feed = at(12)
+    val profile = at(6)
+    val xp = at(7)
+    val downloads = at(15, false)
+    return SyncCategorySelectionDto(
+        library = at(0),
+        categories = at(1),
+        progress = pm || pa || pn,
+        history = at(5),
+        profileXp = profile || xp,
+        reposExtensions = at(13),
+        preferences = appTheme || accents || reader || player || feed,
+        sourcePrefs = reader || player || at(13),
+        trackers = at(14),
+        mediaAssets = profile || downloads,
+        progressManga = pm,
+        progressAnime = pa,
+        progressNovel = pn,
+        achievementsXp = xp,
+        appearanceTheme = appTheme,
+        accentColors = accents,
+        readerPrefs = reader,
+        playerPrefs = player,
+        feedSavedSearches = feed,
+        downloads = downloads,
+    )
+}
+
+fun resolveLivePeerAddress(
+    paired: TrustedSyncPeer,
+    lanPeers: List<DiscoveredLanPeer>,
+): Pair<String, Int> {
+    val live = lanPeers.firstOrNull { it.deviceId == paired.deviceId && it.host.isNotBlank() && it.port in 1..65535 }
+    return if (live != null) live.host to live.port else paired.lastHost to paired.lastPort
+}
+
+fun reconcileSyncPeerLists(
+    pairedPeers: List<TrustedSyncPeer>,
+    lanPeers: List<DiscoveredLanPeer>,
+): Pair<List<TrustedSyncPeer>, List<DiscoveredLanPeer>> {
+    val dedupPaired = pairedPeers.distinctBy { it.deviceId }
+    val pairedIds = dedupPaired.map { it.deviceId }.toSet()
+    val visibleLan = lanPeers.distinctBy { it.deviceId }.filterNot { it.deviceId in pairedIds }
+    return dedupPaired to visibleLan
+}
+
+fun prefMatchesSelection(key: String, selection: SyncCategorySelectionDto): Boolean {
+    return when {
+        key.contains("accent", ignoreCase = true) -> selection.accentColors
+        key.startsWith("pref_reader_") || key == "show_translations" || key == "pref_enable_transitions_key" ||
+            key == "pref_show_page_number_key" || key == "fullscreen" || key == "pref_auto_webtoon" ||
+            key == "pref_default_reading_mode_key" || key == "pref_image_scale_type_key" ||
+            key == "pref_zoom_start_key" || key == "crop_borders" || key == "crop_borders_webtoon" ||
+            key == "webtoon_side_padding" || key.contains("translate", ignoreCase = true) ||
+            key.contains("ocr_", ignoreCase = true) || key == "deepseek_model" ||
+            key == "libretranslate_url" || key.startsWith("custom_openai_") -> selection.readerPrefs
+        key.startsWith("player_") || key == "pref_preserve_watching_position" ||
+            key == "pref_progress_preference" || key == "pref_enable_skip_intro" ||
+            key == "pref_player_speed" -> selection.playerPrefs
+        key == "pref_hide_feed_tab" -> selection.feedSavedSearches
+        else -> selection.appearanceTheme
+    }
+}
 
 @Serializable
 data class ProfileSyncPayloadDto(

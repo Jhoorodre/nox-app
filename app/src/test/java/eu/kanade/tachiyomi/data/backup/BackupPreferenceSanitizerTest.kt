@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
@@ -140,7 +141,10 @@ class BackupPreferenceSanitizerTest {
         sourceStore.getString("pref_app_layout_style", "NOX").set(AppLayoutStyle.KOMIKKU.name)
 
         val creator = PreferenceBackupCreator(
-            sourceManager = mockk<SourceManager> { every { getAll() } returns emptyList() },
+            sourceManager = mockk<SourceManager> {
+                every { getAll() } returns emptyList()
+                every { sources } returns flowOf(emptyList())
+            },
             preferenceStore = sourceStore,
         )
         val exported = creator.createApp(includePrivatePreferences = false)

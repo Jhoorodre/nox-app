@@ -149,10 +149,19 @@ class FeedViewModelTest {
         assertEquals("Fast Source", fastVisible.rows.single().sourceName)
 
         val finalState = withTimeout(3_000L) {
-            vm.state.first { it is FeedViewModel.State.Success && it.failedSources == 1 } as FeedViewModel.State.Success
+            vm.state.first { it is FeedViewModel.State.Success && it.failedSources == 1 && !it.isRefreshing } as FeedViewModel.State.Success
         }
         assertEquals(1, finalState.rows.size)
         assertEquals(1, finalState.failedSources)
+        disposeVm(vm)
+    }
+
+    private fun disposeVm(vm: FeedViewModel) {
+        runCatching {
+            val m = androidx.lifecycle.ViewModel::class.java.getDeclaredMethod("clear\$lifecycle_viewmodel")
+            m.isAccessible = true
+            m.invoke(vm)
+        }
     }
 
     @Test

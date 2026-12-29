@@ -394,6 +394,7 @@ mod idempotency_tests {
             source_prefs: false,
             trackers: true,
             media_assets: false,
+            ..Default::default()
         });
         let (applied, _) = apply_delta_batch(&store, 1, &delta).unwrap();
         assert_eq!(applied, 3, "xp_event + profile + work_tracker only");

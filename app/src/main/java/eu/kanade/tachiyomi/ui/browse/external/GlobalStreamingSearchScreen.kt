@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1026,7 +1027,7 @@ private fun StreamingHitDetailPane(
         state.stremioMeta?.let { meta ->
             if (meta.videos.isNotEmpty()) {
                 item("eps_hdr") { Text("Episódios (${meta.videos.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
-                items(meta.videos, key = { it.id }) { v: StremioVideoItem ->
+                itemsIndexed(meta.videos, key = { idx, v -> "gs_stremio_vid_${idx}_${v.id}" }) { _, v: StremioVideoItem ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1048,7 +1049,7 @@ private fun StreamingHitDetailPane(
         state.cs3Details?.let { det ->
             if (det.episodes.isNotEmpty()) {
                 item("cs3_eps_hdr") { Text("Episódios (${det.episodes.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
-                items(det.episodes, key = { it.data }) { ep ->
+                itemsIndexed(det.episodes, key = { idx, ep -> "gs_cs3_ep_${idx}_${ep.data}" }) { _, ep ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,

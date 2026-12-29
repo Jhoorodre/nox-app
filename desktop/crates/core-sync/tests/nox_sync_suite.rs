@@ -336,6 +336,7 @@ async fn sync_01_to_12_offline_120_chapters_3_devices_and_resumable_media() {
             wallpaper_rel_path: None,
             privacy_hide_nsfw: true,
             updated_at_ms: 201_000,
+            ..Default::default()
         }),
         source_prefs: vec![],
         work_trackers: vec![WorkTrackerRecord {

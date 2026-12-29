@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { renderQrSvg } from '../lib/qrcode';
   import type { SyncOverview } from '../lib/types';
   import Icon from './Icon.svelte';
   import NoxSelect from './ui/NoxSelect.svelte';
@@ -108,8 +109,28 @@
       source_prefs: syncCats.readerPrefs || syncCats.playerPrefs || syncCats.extensionsRepos,
       trackers: syncCats.trackers,
       media_assets: syncCats.profileShowcase || syncCats.downloads,
+      progress_manga: syncCats.readingProgress,
+      progress_anime: syncCats.animeProgress,
+      progress_novel: syncCats.novelProgress,
+      achievements_xp: syncCats.achievementsXp,
+      appearance_theme: syncCats.appearanceTheme,
+      accent_colors: syncCats.accentColors,
+      reader_prefs: syncCats.readerPrefs,
+      player_prefs: syncCats.playerPrefs,
+      feed_saved_searches: syncCats.feedSavedSearches,
+      downloads: syncCats.downloads,
     };
   }
+
+  const qrSvg = $derived.by(() => {
+    const uri = syncInfo?.qrUri || '';
+    if (!uri) return null;
+    try {
+      return renderQrSvg(uri, 3);
+    } catch {
+      return null;
+    }
+  });
 
   async function openSummaryPreview() {
     showFirstSyncSummary = !showFirstSyncSummary;
@@ -330,19 +351,49 @@
     <div class="sync-cards">
       <div class="sync-stat card">
         <span class="sync-label">Código para conectar</span>
-        <div class="sync-code-row">
-          <span class="sync-code">{syncInfo.pairingCode}</span>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            onclick={() => {
-              navigator.clipboard?.writeText(syncInfo!.pairingCode);
-              onNotify('Código copiado!', 'ok');
-            }}
-          >Copiar</button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick={renewCode} title="Gerar novo código">
-            <Icon name="refresh" size={15} />
-          </button>
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+          {#if qrSvg}
+            <div
+              data-testid="sync-qr-code"
+              aria-label="QR Code de pareamento Nox Sync"
+              style="width:108px;height:108px;background:#fff;border-radius:10px;padding:4px;flex-shrink:0;display:flex;align-items:center;justify-content:center"
+            >
+              <svg viewBox={qrSvg.viewBox} width="100%" height="100%" shape-rendering="crispEdges">
+                <rect width={qrSvg.size} height={qrSvg.size} fill="#fff" />
+                <path d={qrSvg.path} fill="#0a0612" />
+              </svg>
+            </div>
+          {/if}
+          <div style="display:flex;flex-direction:column;gap:6px;min-width:0;flex:1">
+            <div class="sync-code-row">
+              <span class="sync-code">{syncInfo.pairingCode}</span>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                onclick={() => {
+                  navigator.clipboard?.writeText(syncInfo!.pairingCode);
+                  onNotify('Código copiado!', 'ok');
+                }}
+              >Copiar</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={renewCode} title="Gerar novo código">
+                <Icon name="refresh" size={15} />
+              </button>
+            </div>
+            {#if syncInfo.qrUri}
+              <button
+                type="button"
+                class="btn btn-tonal btn-sm"
+                style="align-self:flex-start"
+                onclick={() => {
+                  navigator.clipboard?.writeText(syncInfo!.qrUri);
+                  onNotify('Link do QR Code copiado!', 'ok');
+                }}
+              >Copiar link QR</button>
+            {/if}
+            {#if syncInfo.lanIps.length === 0}
+              <span class="sync-muted" style="font-size:12px">Nenhuma rede local detectada ainda. Conecte Wi-Fi ou cabo LAN.</span>
+            {/if}
+          </div>
         </div>
       </div>
 
