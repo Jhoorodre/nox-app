@@ -496,11 +496,25 @@ fn build_discord_activity_value(safe: &SanitizedDiscordActivity) -> serde_json::
 }
 
 #[cfg(unix)]
+/// Official Project Nox public RPC Application ID (matches Android DiscordOAuthClient fallback)
+/// so Discord Rich Presence works plug-and-play without requiring users to create a developer app.
+pub const DEFAULT_DISCORD_APP_ID: &str = "962990036020756480";
+
+pub fn resolve_discord_app_id(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_DISCORD_APP_ID
+    } else {
+        trimmed
+    }
+}
+
 pub fn send_discord_ipc_in_dir(
     runtime_dir: &Path,
     app_id: &str,
     payload: &DiscordPresencePayload,
 ) -> Result<SanitizedDiscordActivity, String> {
+    let eff_app_id = resolve_discord_app_id(app_id);
     use std::os::unix::net::UnixStream;
     let mut last_res: Option<SanitizedDiscordActivity> = None;
     let mut any_exists = false;
@@ -510,7 +524,7 @@ pub fn send_discord_ipc_in_dir(
             continue;
         }
         any_exists = true;
-        if app_id.trim().is_empty() {
+        if eff_app_id.is_empty() {
             if UnixStream::connect(&candidate).is_ok() {
                 let mut safe = sanitize_discord_activity(payload);
                 safe.ipc_available = true;
@@ -519,7 +533,7 @@ pub fn send_discord_ipc_in_dir(
             }
             continue;
         }
-        let res = send_discord_ipc_to_path(&candidate, app_id, payload)?;
+        let res = send_discord_ipc_to_path(&candidate, eff_app_id, payload)?;
         if res.ipc_status == "SENT" || res.ipc_status == "HIDDEN" {
             return Ok(res);
         }
@@ -556,11 +570,8 @@ fn send_discord_ipc_named_pipe(
         }
     };
     safe.ipc_available = true;
-    if app_id.trim().is_empty() {
-        safe.ipc_status = "IPC_AVAILABLE".to_string();
-        return Ok(safe);
-    }
-    let hs = serde_json::json!({ "v": 1, "client_id": app_id.trim() }).to_string();
+    let eff_app_id = resolve_discord_app_id(app_id);
+    let hs = serde_json::json!({ "v": 1, "client_id": eff_app_id }).to_string();
     if write_discord_frame(&mut pipe, 0, hs.as_bytes()).is_err() {
         safe.ipc_status = "CONNECT_FAILED".to_string();
         return Ok(safe);

@@ -90,6 +90,12 @@
   let autoScaleFactor = $state(1);
   let downloadedOnly = $state(false);
   let incognitoMode = $state(false);
+  let isScrolling = $state(false);
+  let scrollIdleTimer: number | null = null;
+  let scrollRafPending = false;
+  let discordNsfwOverrides = $state<Record<string, boolean>>({});
+  const hydratedCovers = new Set<string>();
+  const DEFAULT_DISCORD_APP_ID = '962990036020756480';
   let locale = $state<LocaleCode>('pt-BR');
   let moveHistoryToMore = $state(false);
   let hideFeedTab = $state(false);
@@ -862,40 +868,52 @@
 
   function handleContentScroll() {
     if (!scrollEl) return;
-    const st = scrollEl.scrollTop;
-    const viewKey = `${activeTab}:${browseTab}:${mediaTab}:${activeSourceId}:${selectedWork?.url || ''}`;
-    scrollPosMap.set(viewKey, st);
-    // Progressive windowing expansion when nearing bottom of long lists (zero 1000-node DOM stalls!)
-    const nearBottom = st + scrollEl.clientHeight >= scrollEl.scrollHeight - 420;
-    if (nearBottom) {
-      if (activeTab === 'library' && visibleLibCount < filteredLibrary.length) visibleLibCount += 48;
-      if (activeTab === 'browse' && activeSourceId && !selectedWork && searchHasNextPage && !loadingMoreSearch && !searchLoading) {
-        void loadNextSourcePage();
+    if (!isScrolling) isScrolling = true;
+    if (scrollIdleTimer !== null) clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = window.setTimeout(() => {
+      isScrolling = false;
+      scrollIdleTimer = null;
+    }, 160);
+    if (scrollRafPending) return;
+    scrollRafPending = true;
+    requestAnimationFrame(() => {
+      scrollRafPending = false;
+      if (!scrollEl) return;
+      const st = scrollEl.scrollTop;
+      const viewKey = `${activeTab}:${browseTab}:${mediaTab}:${activeSourceId}:${selectedWork?.url || ''}`;
+      scrollPosMap.set(viewKey, st);
+      // Progressive windowing expansion when nearing bottom of long lists (zero 1000-node DOM stalls!)
+      const nearBottom = st + scrollEl.clientHeight >= scrollEl.scrollHeight - 420;
+      if (nearBottom) {
+        if (activeTab === 'library' && visibleLibCount < filteredLibrary.length) visibleLibCount += 48;
+        if (activeTab === 'browse' && activeSourceId && !selectedWork && searchHasNextPage && !loadingMoreSearch && !searchLoading) {
+          void loadNextSourcePage();
+        }
+        if (activeTab === 'history' && visibleHistCount < historyItems.length) visibleHistCount += 48;
       }
-      if (activeTab === 'history' && visibleHistCount < historyItems.length) visibleHistCount += 48;
-    }
-    if (!navAutoHide || (navPosition !== 'bottom_floating' && navPosition !== 'top')) {
-      navHidden = false;
-      return;
-    }
-    const delta = st - lastScrollTop;
-    lastScrollTop = st;
-    if (st <= 6) {
-      navHidden = false;
-      scrollDownAccum = 0;
-      scrollUpAccum = 0;
-      return;
-    }
-    if (Math.abs(delta) < 0.5) return;
-    if (delta > 0) {
-      scrollDownAccum += delta;
-      scrollUpAccum = 0;
-      if (scrollDownAccum >= 24) navHidden = true;
-    } else {
-      scrollUpAccum += -delta;
-      scrollDownAccum = 0;
-      if (scrollUpAccum >= 16) navHidden = false;
-    }
+      if (!navAutoHide || (navPosition !== 'bottom_floating' && navPosition !== 'top')) {
+        navHidden = false;
+        return;
+      }
+      const delta = st - lastScrollTop;
+      lastScrollTop = st;
+      if (st <= 6) {
+        navHidden = false;
+        scrollDownAccum = 0;
+        scrollUpAccum = 0;
+        return;
+      }
+      if (Math.abs(delta) < 0.5) return;
+      if (delta > 0) {
+        scrollDownAccum += delta;
+        scrollUpAccum = 0;
+        if (scrollDownAccum >= 24) navHidden = true;
+      } else {
+        scrollUpAccum += -delta;
+        scrollDownAccum = 0;
+        if (scrollUpAccum >= 16) navHidden = false;
+      }
+    });
   }
 
   function notify(msg: string, kind: 'ok' | 'err' = 'ok') {
@@ -1840,8 +1858,11 @@
       maybeOpenCategoryPopup();
       const vDlOnly = get('ui.downloadedOnly');
       if (typeof vDlOnly === 'boolean') downloadedOnly = vDlOnly;
-      const vIncog = get('ui.incognitoMode');
-      if (typeof vIncog === 'boolean') incognitoMode = vIncog;
+      // Match Android MainActivity.kt:247 — always reset incognito on cold boot.
+      incognitoMode = false;
+      if (get('ui.incognitoMode') === true) {
+        void saveSetting('ui.incognitoMode', false);
+      }
       const vRMode = get('reader.mode');
       if (['webtoon', 'rtl', 'ltr', 'vertical_paged', 'double_page'].includes(vRMode)) readerMode = vRMode;
       const vRFit = get('reader.fit');
@@ -1988,6 +2009,13 @@
       if (typeof vDiscShowTitle === 'boolean') discordShowTitle = vDiscShowTitle;
       const vDiscNsfwMode = get('discord.nsfwProtectionMode');
       if (typeof vDiscNsfwMode === 'string' && vDiscNsfwMode.trim()) discordNsfwMode = vDiscNsfwMode;
+      const vDiscOverrides = get('discord.nsfwWorkOverridesJson');
+      if (vDiscOverrides) {
+        try {
+          const parsed = typeof vDiscOverrides === 'string' ? JSON.parse(vDiscOverrides) : vDiscOverrides;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) discordNsfwOverrides = parsed;
+        } catch {}
+      }
       const vDiscStyle = get('discord.presenceStyle');
       if (typeof vDiscStyle === 'string' && vDiscStyle.trim()) discordPresenceStyle = vDiscStyle;
       const vDiscBackdrop = get('discord.coverBackdropStyle');
@@ -2143,9 +2171,17 @@
       else if (key === 'discord.showProgress') discordShowProgress = Boolean(value);
       else if (key === 'discord.showCover') discordShowCover = Boolean(value);
       else if (key === 'discord.showTimestamp') discordShowTimestamp = Boolean(value);
-      if (key === 'discord.enabled' && !Boolean(value) && discordAppId) {
+      else if (key === 'discord.nsfwWorkOverridesJson') {
+        try {
+          const parsed = typeof value === 'string' ? JSON.parse(value || '{}') : value;
+          discordNsfwOverrides = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch {
+          discordNsfwOverrides = {};
+        }
+      }
+      if (key === 'discord.enabled' && !Boolean(value)) {
         invoke('discord_update_presence', {
-          appId: discordAppId,
+          appId: discordAppId || DEFAULT_DISCORD_APP_ID,
           payload: { state: '', details: '', isNsfw: false, shieldNsfw: true, mediaVerb: 'Navegando', incognitoHidden: true },
         }).catch(() => {});
       }
@@ -3261,6 +3297,8 @@
       if (fullHit) return isPlatformThumbUrl(fullHit) ? rewriteThumbToCover(fullHit) : fullHit;
       if (isPlatformCoverUrl(rawUrl)) return rawUrl;
       if (isPlatformThumbUrl(rawUrl)) return rewriteThumbToCover(rawUrl);
+      const thumbHit = coverCache.get(`t:${rawUrl}`);
+      if (thumbHit) return isPlatformThumbUrl(thumbHit) ? rewriteThumbToCover(thumbHit) : thumbHit;
       return '';
     }
     const hit = coverCache.get(`t:${rawUrl}`) || coverCache.get(`f:${rawUrl}`);
@@ -3281,6 +3319,7 @@
     coverFailed.set(cacheId, true);
     if (rawUrl.startsWith('http')) {
       coverCache.delete(cacheId);
+      hydratedCovers.delete(cacheId);
       fetchCoverLazy(rawUrl, pkgOverride, srcOverride, false);
     }
   }
@@ -3637,7 +3676,10 @@
       if (extRes.status === 'fulfilled') installed = exts;
 
       const sandboxOk = Boolean(bridge?.sandboxAvailable ?? bridge?.sandbox_available ?? false);
-      const workers = Number(bridge?.activeWorkers ?? bridge?.active_workers ?? 0);
+      const rawWorkers = bridge?.activeWorkers ?? bridge?.active_workers;
+      const workers = Array.isArray(rawWorkers)
+        ? rawWorkers.length
+        : (typeof rawWorkers === 'number' && Number.isFinite(rawWorkers) ? rawWorkers : 0);
       const errLines = diags.filter((d) => /err|fail|timeout|denied|refused|exception/i.test(d)).length;
       const ok = sandboxOk && errLines === 0;
       const text = `Bridge: ${sandboxOk ? 'OK' : 'indisponível'} · Workers: ${workers} · Extensões: ${exts.length} · Atualizações: ${upds.length}${errLines > 0 ? ` · Alertas: ${errLines}` : ''}`;
@@ -3732,7 +3774,7 @@
     if (isAnime) {
       invoke('mpv_prewarm').catch(() => {});
     }
-    const coverCandidate = work.thumbnailUrl || work.coverUrl;
+    const coverCandidate = work.originalCoverUrl || work.thumbnailUrl || work.coverUrl;
     if (coverCandidate && !isLocalEbook) {
       void fetchCoverLazy(coverCandidate, pkgSnap, sidSnap, false, false).finally(() => {
         void fetchCoverLazy(coverCandidate, pkgSnap, sidSnap, false, true);
@@ -3813,34 +3855,60 @@
             memoJson: work.memoJson || (selectedWork?.memoJson ?? null),
             forceRefresh: Boolean(forceRefresh),
           });
-      const [detSettled, chSettled] = await Promise.allSettled([detailsPromise, chaptersPromise]);
-      if (gen !== detailsGen) return;
-      if (detSettled.status === 'fulfilled' && detSettled.value) {
-        const merged: any = { ...selectedWork };
-        for (const [k, v] of Object.entries(detSettled.value)) {
-          if (v !== '' && v !== null && v !== undefined && !(k === 'status' && v === 0 && work.status)) {
-            merged[k] = v;
-          }
+      let detDone = false;
+      let chDone = false;
+      const maybeFinish = () => {
+        if (detDone && chDone && gen === detailsGen) {
+          busy = false;
         }
-        selectedWork = merged;
-        const detCover = merged.thumbnailUrl || merged.coverUrl;
-        if (detCover && detCover !== coverCandidate) {
-          void fetchCoverLazy(detCover, pkgSnap, sidSnap, false, true);
-        }
-      }
-      if (chSettled.status === 'fulfilled') {
-        const chs = chSettled.value;
-        const nextChs = isAnime
-          ? (Array.isArray(chs?.episodes) ? chs.episodes : null)
-          : (Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : null);
-        if (nextChs) workChapters = nextChs;
-      } else {
-        if (workChapters.length === 0) {
-          chaptersError = toFriendlyError(chSettled.reason);
-        } else {
-          notify('Sem conexão com a fonte; exibindo capítulos locais disponíveis.', 'err');
-        }
-      }
+      };
+      await new Promise<void>((resolve) => {
+        const checkDone = () => {
+          maybeFinish();
+          if (detDone && chDone) resolve();
+        };
+        detailsPromise
+          .then((det) => {
+            if (gen !== detailsGen || !det) return;
+            const merged: any = { ...selectedWork };
+            for (const [k, v] of Object.entries(det)) {
+              if (v !== '' && v !== null && v !== undefined && !(k === 'status' && v === 0 && work.status)) {
+                merged[k] = v;
+              }
+            }
+            selectedWork = merged;
+            const detCover = merged.originalCoverUrl || merged.thumbnailUrl || merged.coverUrl;
+            if (detCover && detCover !== coverCandidate) {
+              void fetchCoverLazy(detCover, pkgSnap, sidSnap, false, true);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            detDone = true;
+            checkDone();
+          });
+        chaptersPromise
+          .then((chs) => {
+            if (gen !== detailsGen) return;
+            const nextChs = isAnime
+              ? (Array.isArray(chs?.episodes) ? chs.episodes : null)
+              : (Array.isArray(chs) ? chs : Array.isArray(chs?.chapters) ? chs.chapters : null);
+            if (nextChs) workChapters = nextChs;
+          })
+          .catch((err) => {
+            if (gen !== detailsGen) return;
+            if (workChapters.length === 0) {
+              chaptersError = toFriendlyError(err);
+            } else {
+              notify('Sem conexão com a fonte; exibindo capítulos locais disponíveis.', 'err');
+            }
+          })
+          .finally(() => {
+            chDone = true;
+            if (gen === detailsGen) detailsLoading = false;
+            checkDone();
+          });
+      });
     } catch (e) {
       if (gen === detailsGen) {
         if (!forceRefresh || workChapters.length === 0) {
@@ -3905,7 +3973,7 @@
       url: work.url,
       title: work.title || 'Sem título',
       author: work.author || null,
-      coverUrl: coverRefForDb(work.thumbnailUrl || work.coverUrl),
+      coverUrl: coverRefForDb(work.originalCoverUrl || work.thumbnailUrl || work.coverUrl),
       category: chosenCat,
       favorite: true,
       chaptersRead: 0,
@@ -3932,15 +4000,23 @@
   }
 
   $effect(() => {
-    if (searchLoading) return; // P0-07: never compete with active source search
+    if (searchLoading || isScrolling) return; // P0-07 / AD2-01: never compete with active source search or scroll
     // Hydrate remote HTTP, un-offloaded data:, and local ebook covers inside Library & History lazily
-    const libBatch = filteredLibrary.slice(0, visibleLibCount).filter((x) => x.coverUrl && /^(?:https?:\/\/|data:image\/|\/|[A-Za-z]:[\\/])/i.test(x.coverUrl) && !coverCache.has(`t:${x.coverUrl}`));
+    const libBatch = filteredLibrary
+      .slice(0, visibleLibCount)
+      .filter((x) => x.coverUrl && /^(?:https?:\/\/|data:image\/|\/|[A-Za-z]:[\\/])/i.test(x.coverUrl) && !hydratedCovers.has(`t:${x.coverUrl}`));
     for (const it of libBatch.slice(0, 8)) {
-      fetchCoverLazy(it.coverUrl || undefined, '', it.sourceIdStr || String(it.sourceId || 'local'), true);
+      if (!it.coverUrl) continue;
+      hydratedCovers.add(`t:${it.coverUrl}`);
+      fetchCoverLazy(it.coverUrl, '', it.sourceIdStr || String(it.sourceId || 'local'), true);
     }
-    const histBatch = historyItems.slice(0, visibleHistCount).filter((h) => h.coverUrl && /^(?:https?:\/\/|\/|[A-Za-z]:[\\/])/i.test(h.coverUrl) && !coverCache.has(`t:${h.coverUrl}`));
+    const histBatch = historyItems
+      .slice(0, visibleHistCount)
+      .filter((h) => h.coverUrl && /^(?:https?:\/\/|\/|[A-Za-z]:[\\/])/i.test(h.coverUrl) && !hydratedCovers.has(`t:${h.coverUrl}`));
     for (const h of histBatch.slice(0, 8)) {
-      fetchCoverLazy(h.coverUrl || undefined, h.sourcePkg, h.sourceId, true);
+      if (!h.coverUrl) continue;
+      hydratedCovers.add(`t:${h.coverUrl}`);
+      fetchCoverLazy(h.coverUrl, h.sourcePkg, h.sourceId, true);
     }
   });
 
@@ -4429,9 +4505,10 @@
 
   function syncDiscordPresence(kind: 'nav' | 'manga' | 'anime' | 'novel', title = '', detail = '', isNsfw = false) {
     if (!discordEnabled) return;
+    const effectiveAppId = discordAppId || DEFAULT_DISCORD_APP_ID;
     if (incognitoMode && discordHideInIncognito) {
       invoke('discord_update_presence', {
-        appId: discordAppId || '',
+        appId: effectiveAppId,
         payload: {
           state: '',
           details: '',
@@ -4447,13 +4524,27 @@
     if (kind === 'anime' && !discordShowAnime) return;
     if (kind === 'novel' && !discordShowNovel) return;
     if (kind === 'nav' && !discordShowNav) return;
+    let effectiveNsfw = isNsfw;
+    if (kind !== 'nav') {
+      const candidates = [
+        selectedWork?.url ? `${activeSourceId}:${selectedWork.url}` : '',
+        selectedWork?.title ? `${activeSourceId}:${selectedWork.title}` : '',
+        title,
+      ].filter(Boolean);
+      for (const ck of candidates) {
+        if (typeof discordNsfwOverrides[ck] === 'boolean') {
+          effectiveNsfw = discordNsfwOverrides[ck];
+          break;
+        }
+      }
+    }
     const verb = kind === 'anime' ? 'Assistindo' : kind === 'manga' || kind === 'novel' ? 'Lendo' : 'Navegando';
     invoke('discord_update_presence', {
-      appId: discordAppId || '',
+      appId: effectiveAppId,
       payload: {
         state: kind === 'nav' ? discordIdleText : detail,
         details: kind === 'nav' ? 'Project Nox Desktop' : (discordShowTitle ? title : ''),
-        isNsfw,
+        isNsfw: effectiveNsfw,
         shieldNsfw: discordShieldNsfw,
         nsfwProtectionMode: discordNsfwMode,
         mediaVerb: verb,
@@ -4520,9 +4611,9 @@
   });
 </script>
 
-<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:reduce-motion={perfReduceMotion} data-glass-enabled={glassEnabled ? 'true' : 'false'} data-profile-effects={profileEffects ? 'true' : 'false'} data-reduce-motion={perfReduceMotion ? 'true' : 'false'} data-display-profile={displayProfile} data-feed-sections-len={feedRawSections.length} dir={isRtl ? 'rtl' : 'ltr'}>
-  <CosmicBackground {theme} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
-  <AmbientOverlay effectId={ambientEffect} intensity={ambientIntensity} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
+<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:reduce-motion={perfReduceMotion} class:scrolling={isScrolling} data-glass-enabled={glassEnabled ? 'true' : 'false'} data-profile-effects={profileEffects ? 'true' : 'false'} data-reduce-motion={perfReduceMotion ? 'true' : 'false'} data-display-profile={displayProfile} data-feed-sections-len={feedRawSections.length} dir={isRtl ? 'rtl' : 'ltr'}>
+  <CosmicBackground {theme} paused={isScrolling || (perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
+  <AmbientOverlay effectId={ambientEffect} intensity={ambientIntensity} paused={isScrolling || (perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
 
   <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
   {#if !activeChapter && !playerModalOpen && !playerOpenUrl && !novelReaderOpen && !(activeTab === 'more' && (moreSection === 'settings' || moreSection === 'sync'))}
@@ -4570,6 +4661,23 @@
 
   <!-- Main column -->
   <main class="main-col" class:compact-ui={isCompactViewport}>
+    {#if incognitoMode && !activeChapter && !novelReaderOpen && !playerModalOpen && !playerOpenUrl}
+      <div class="incognito-banner" role="status" aria-live="polite" data-testid="incognito-banner">
+        <span class="incognito-banner-copy">
+          <Icon name="incognito" size={16} />
+          <span>Modo anônimo ativado</span>
+        </span>
+        <button
+          type="button"
+          class="incognito-banner-btn"
+          onclick={() => {
+            incognitoMode = false;
+            saveSetting('ui.incognitoMode', false);
+            syncDiscordPresence('nav');
+          }}
+        >Desativar</button>
+      </div>
+    {/if}
     <GlobalDownloadBar
       hidden={Boolean(activeChapter || novelReaderOpen || playerModalOpen || playerOpenUrl)}
       onOpenQueue={() => openMoreSection('downloads')}
@@ -5284,24 +5392,7 @@
               <Icon name="search" size={18} />
               <input type="text" placeholder={t.searchSources} bind:value={srcSearch} />
             </div>
-            <button type="button" class="btn btn-tonal toolbar-compact-btn" disabled={sourceHealthBusy} onclick={checkSourcesHealth} title="Verificar saúde das fontes" aria-label="Verificar saúde das fontes">
-              <Icon name={sourceHealthBusy ? 'refresh' : 'shield'} size={16} />
-              <span class="toolbar-label">{sourceHealthBusy ? 'Verificando...' : 'Verificar saúde das fontes'}</span>
-            </button>
           </div>
-          {#if sourceHealthSummary}
-            <div class="surface-card source-health-bar" class:ok={sourceHealthSummary.ok} class:warn={!sourceHealthSummary.ok}>
-              <div style="flex:1;min-width:0">
-                <div style="font-size:0.86rem;font-weight:650">{sourceHealthSummary.text}</div>
-                {#if sourceHealthSummary.details}
-                  <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px;word-break:break-word">{sourceHealthSummary.details}</div>
-                {/if}
-              </div>
-              <button type="button" class="icon-btn" aria-label="Fechar resumo" onclick={() => (sourceHealthSummary = null)}>
-                <Icon name="close" size={15} />
-              </button>
-            </div>
-          {/if}
 
           {#if hiddenSourcesByLangCount > 0 && installedSourcesList.length > 0}
             <div class="surface-card" data-testid="sources-hidden-lang-notice" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin-bottom:12px;flex-wrap:wrap">
@@ -5409,10 +5500,6 @@
               <Icon name="globe" size={16} />
               <span class="toolbar-label">{enabledExtLangs.map(langBadge).join(' · ')}</span>
             </button>
-            <button type="button" class="btn btn-tonal toolbar-compact-btn" disabled={sourceHealthBusy} onclick={checkSourcesHealth} title="Verificar saúde das fontes" aria-label="Verificar saúde das fontes">
-              <Icon name={sourceHealthBusy ? 'refresh' : 'shield'} size={16} />
-              <span class="toolbar-label">{sourceHealthBusy ? 'Verificando...' : 'Verificar saúde das fontes'}</span>
-            </button>
             {#if allExtensionsForMedia.length > 0 || installed.length > 0}
               <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={() => (extSelectMode ? clearExtSelection() : (extSelectMode = true))}>
                 <span>{extSelectMode ? 'Cancelar seleção' : 'Selecionar várias'}</span>
@@ -5440,19 +5527,6 @@
                 </button>
               {/if}
               <button type="button" class="btn btn-ghost btn-sm" onclick={clearExtSelection}>Limpar</button>
-            </div>
-          {/if}
-          {#if sourceHealthSummary}
-            <div class="surface-card source-health-bar" class:ok={sourceHealthSummary.ok} class:warn={!sourceHealthSummary.ok}>
-              <div style="flex:1;min-width:0">
-                <div style="font-size:0.86rem;font-weight:650">{sourceHealthSummary.text}</div>
-                {#if sourceHealthSummary.details}
-                  <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px;word-break:break-word">{sourceHealthSummary.details}</div>
-                {/if}
-              </div>
-              <button type="button" class="icon-btn" aria-label="Fechar resumo" onclick={() => (sourceHealthSummary = null)}>
-                <Icon name="close" size={15} />
-              </button>
             </div>
           {/if}
 
@@ -5725,7 +5799,7 @@
                 ></button>
               </div>
               <div class="pref-row">
-                <span class="pref-icon"><Icon name="shield" size={24} /></span>
+                <span class="pref-icon"><Icon name="incognito" size={24} /></span>
                 <span class="pref-copy">
                   <span class="pref-title">Modo anônimo</span>
                   <span class="pref-sub">Suspende o registro de histórico e presença externa enquanto ativo</span>

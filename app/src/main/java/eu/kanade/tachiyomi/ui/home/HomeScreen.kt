@@ -512,25 +512,28 @@ object HomeScreen : Screen() {
         activeTabs: List<eu.kanade.presentation.util.Tab>,
     ) {
         val globalProgress by GlobalProgressBus.state.collectAsState()
+        val selectionActive by selectionModeActiveFlow.collectAsState()
         val effectiveBottomNavVisible = scrollBottomNavVisibleState.value && forceShowBottomNavState.value
         Column(
             modifier = modifier.fillMaxWidth(),
         ) {
-            globalProgress?.let { progress ->
-                Box(
-                    modifier = if (!effectiveBottomNavVisible) {
-                        Modifier.windowInsetsPadding(
-                            WindowInsets.navigationBars.only(
-                                WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
-                            ),
-                        )
-                    } else {
-                        Modifier.windowInsetsPadding(
-                            WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
-                        )
-                    },
-                ) {
-                    GlobalProgressBanner(state = progress)
+            if (!selectionActive) {
+                globalProgress?.let { progress ->
+                    Box(
+                        modifier = if (!effectiveBottomNavVisible) {
+                            Modifier.windowInsetsPadding(
+                                WindowInsets.navigationBars.only(
+                                    WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
+                                ),
+                            )
+                        } else {
+                            Modifier.windowInsetsPadding(
+                                WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
+                            )
+                        },
+                    ) {
+                        GlobalProgressBanner(state = progress)
+                    }
                 }
             }
             AnimatedVisibility(
@@ -850,6 +853,12 @@ object HomeScreen : Screen() {
 
     fun showBottomNav(show: Boolean) {
         showBottomNavEvent.trySend(show)
+    }
+
+    private val selectionModeActiveFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    fun setSelectionModeActive(active: Boolean) {
+        selectionModeActiveFlow.value = active
     }
 
     sealed interface Tab {

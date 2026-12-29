@@ -947,7 +947,17 @@ pub fn apply_delta_to_app_db_with_context(
             existing_lib.insert(it.stable_id.clone(), it);
         }
         for w in &delta.works {
-            let ct = w.key.content_type.as_str();
+            let mut ct = w.key.content_type.as_str().to_string();
+            // R10-13 (Dom Casmurro): Defensive guard — local ebook files must never be downgraded to manga.
+            let url_lower = w.key.normalized_url.to_ascii_lowercase();
+            let is_local_ebook = w.key.source_id == 0
+                && [".epub", ".mobi", ".azw", ".azw3", ".prc", ".pdf", ".txt", ".html", ".htm"]
+                    .iter()
+                    .any(|ext| url_lower.ends_with(ext));
+            if is_local_ebook && ct == "manga" {
+                ct = "novel".to_string();
+            }
+            let ct = ct.as_str();
             let default_sid = w.key.stable_id();
             let logical_key = (ct.to_string(), w.key.source_id, w.key.normalized_url.clone());
             let matched_sid = if existing_lib.contains_key(&default_sid) {

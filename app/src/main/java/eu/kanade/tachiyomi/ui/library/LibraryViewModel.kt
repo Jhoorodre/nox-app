@@ -646,8 +646,16 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
         val favorites = getLibraryManga.await()
         var groupTypes: Map<Long, ContentType>? = null
         val typed = favorites.mapNotNull { item ->
+            val existingType = entryMediaTypeRepository.get(item.manga.id)
             val source = sourceManager.get(item.manga.source)
-            val type = if (source == null || source is StubSource) {
+            val urlLower = item.manga.url.lowercase()
+            val isLocalEbook = item.manga.source == tachiyomi.source.local.LocalSource.ID &&
+                (existingType == ContentType.NOVEL ||
+                    listOf(".epub", ".mobi", ".azw", ".azw3", ".prc", ".pdf", ".txt", ".html", ".htm")
+                        .any { urlLower.endsWith(it) })
+            val type = if (isLocalEbook) {
+                ContentType.NOVEL
+            } else if (source == null || source is StubSource) {
                 // An uninstalled source cannot type the entry; the stored merge group can.
                 val stored = groupTypes ?: storedGroupTypes().also { groupTypes = it }
                 stored[item.id] ?: return@mapNotNull null

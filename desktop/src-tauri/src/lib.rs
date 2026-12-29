@@ -111,7 +111,8 @@ fn media_proto_url(scheme: &str, key: &str) -> String {
 fn extract_proto_key(uri: &tauri::http::Uri) -> String {
     let path = uri.path().trim_start_matches('/').trim();
     if !path.is_empty() && path != "localhost" {
-        return path.split('/').next().unwrap_or(path).to_string();
+        let seg = path.split('/').next().unwrap_or(path);
+        return seg.split('?').next().unwrap_or(seg).to_string();
     }
     if let Some(host) = uri.host() {
         if host != "localhost" && !host.ends_with(".localhost") {
@@ -119,6 +120,14 @@ fn extract_proto_key(uri: &tauri::http::Uri) -> String {
         }
     }
     String::new()
+}
+
+fn is_incognito_setting_on(db: &AppDb) -> bool {
+    db.get_setting("ui.incognitoMode")
+        .ok()
+        .flatten()
+        .map(|raw| raw.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
 }
 
 fn extract_cover_hash(raw: &str) -> Option<&str> {
@@ -920,6 +929,10 @@ fn emit_new_achievements(app: &tauri::AppHandle, db: &AppDb) {
 
 #[tauri::command]
 fn record_reading_history(app: tauri::AppHandle, state: State<'_, AppState>, item: HistoryEntryDto) -> Result<(), String> {
+    // R10-AD2-14: Backend defensive gate — never persist history while Incognito Mode is active.
+    if is_incognito_setting_on(&state.db) {
+        return Ok(());
+    }
     let mut clean = item;
     clean.cover_url = normalize_cover_for_db(clean.cover_url, &state.cache);
     state.db.record_history(&clean)?;
@@ -957,8 +970,8 @@ fn list_reading_history(
         }
     }
     for it in &mut items {
-        // Adendo 03 #2 & Adendo 04 #2: serve ORIGINAL high-res cover (`noxcover://`) for Library grid cards!
-        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), false);
+        // R10-AD2-01: Serve lightweight thumbnails (`noxthumb://`) on list/history rows to keep scroll at 60-144 Hz.
+        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), true);
     }
     Ok(items)
 }
@@ -991,6 +1004,10 @@ fn get_chapter_progress(
 
 #[tauri::command]
 fn upsert_chapter_progress(app: tauri::AppHandle, state: State<'_, AppState>, progress: ChapterProgressDto) -> Result<(), String> {
+    // R10-AD2-14: Backend defensive gate — never persist reading/playback progress in Incognito Mode.
+    if is_incognito_setting_on(&state.db) {
+        return Ok(());
+    }
     state.db.upsert_chapter_progress(&progress)?;
     emit_new_achievements(&app, &state.db);
     Ok(())
@@ -2500,10 +2517,17 @@ async fn resolve_cover_url(
                 }
             }
         };
+        let mut upgraded_version: Option<usize> = None;
         if let Some((mime, bytes)) = fetched {
-            let _ = state.cache.put_cover_if_higher_res(&cache_key, &mime, &bytes);
+            if state.cache.put_cover_if_higher_res(&cache_key, &mime, &bytes).unwrap_or(false) {
+                upgraded_version = Some(bytes.len());
+            }
         }
-        return Ok(media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, &cache_key));
+        let base_url = media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, &cache_key);
+        return Ok(match upgraded_version {
+            Some(v) => format!("{base_url}?v={v}"),
+            None => base_url,
+        });
     }
     let url_owned = clean_url.to_string();
     let shared_http = state.http_client.clone();
@@ -2669,7 +2693,8 @@ async fn open_source_webview(
     title: String,
     user_agent: Option<String>,
 ) -> Result<String, String> {
-    webview::open_isolated_webview_async(&app, &state.data_root, &source_id, &url, &title, user_agent.as_deref()).await
+    let incognito = is_incognito_setting_on(&state.db);
+    webview::open_isolated_webview_async(&app, &state.data_root, &source_id, &url, &title, user_agent.as_deref(), incognito).await
 }
 
 #[tauri::command]
@@ -2717,6 +2742,10 @@ fn showcase_save_profile(
 
 #[tauri::command]
 fn showcase_record_event(app: tauri::AppHandle, state: State<'_, AppState>, event_id: String) -> Result<(), String> {
+    // R10-AD2-14: Suspend XP/achievement tracking while Incognito Mode is active.
+    if is_incognito_setting_on(&state.db) {
+        return Ok(());
+    }
     profile::record_event(&state.db, &event_id)?;
     emit_new_achievements(&app, &state.db);
     Ok(())
@@ -3124,6 +3153,7 @@ async fn novel_search(
 
 #[tauri::command]
 async fn novel_details(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     plugin_url: Option<String>,
     js_path: Option<String>,
@@ -3145,20 +3175,17 @@ async fn novel_details(
         "novel_details",
         &format!("{resolved_js}\n{purl}\n{url}\n{path_str}"),
     );
-    call_with_metadata_cache(
+    call_with_metadata_cache_swr(
+        &app,
         &state,
         &cache_key,
         "novel_details",
         "work_details",
         META_TTL_DETAILS_SEC,
         force_refresh.unwrap_or(false),
-        || {
-            state.bridge.call_rpc(
-                "__novel_rhino__",
-                "novel_details",
-                json!({ "jsPath": resolved_js, "pluginUrl": purl, "url": url, "path": path_str }),
-            )
-        },
+        "__novel_rhino__".to_string(),
+        "novel_details",
+        json!({ "jsPath": resolved_js, "pluginUrl": purl, "url": url, "path": path_str }),
     )
     .await
 }
@@ -3537,8 +3564,8 @@ fn list_library_inner(state: &AppState, content_type: Option<&str>) -> Result<Ve
         }
     }
     for it in &mut items {
-        // Adendo 03 #2 & Adendo 04 #2: serve ORIGINAL high-res cover (`noxcover://`) for Library grid cards!
-        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), false);
+        // R10-AD2-01: Serve lightweight thumbnails (`noxthumb://`) on list/history rows to keep scroll at 60-144 Hz.
+        it.cover_url = hydrate_cover_for_ui(it.cover_url.take(), true);
     }
     Ok(items)
 }
@@ -4891,7 +4918,8 @@ fn has_api_secret(state: State<'_, AppState>, key: String) -> Result<bool, Strin
 
 #[tauri::command]
 fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> Result<SanitizedDiscordActivity, String> {
-    send_discord_ipc_if_available(&app_id, &payload)
+    let eff = crate::integrations::resolve_discord_app_id(&app_id);
+    send_discord_ipc_if_available(eff, &payload)
 }
 
 fn ensure_tdlib_ready_if_session_exists(state: &AppState) -> crate::telegram::TdlibProbe {
@@ -7633,7 +7661,7 @@ pub fn run() {
                 });
             }
             // Clamp initial window size/position safely within primary monitor work area (fixes Win11 1280x800 taskbar clip!)
-            // Window starts visible=false in tauri.conf.json so DWM dark mode & bounds apply BEFORE first paint!
+            // R10-18: Center & clamp AFTER show() so Arch/Openbox/Wayland WMs honor the final geometry instead of Y=342px offset.
             if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
                 if let Ok(Some(mon)) = win.current_monitor() {
                     let sf = mon.scale_factor();
@@ -7642,9 +7670,22 @@ pub fn run() {
                     let target_w = 1200.0_f64.min((lw - 24.0).max(860.0));
                     let target_h = 660.0_f64.min((lh - 72.0).max(520.0));
                     let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
-                    let _ = win.center();
                 }
                 let _ = win.show();
+                let _ = win.center();
+                if let Ok(Some(mon)) = win.current_monitor() {
+                    let work = mon.work_area();
+                    if let Ok(sz) = win.outer_size() {
+                        let max_x = work.position.x + (work.size.width as i32 - sz.width as i32).max(0);
+                        let max_y = work.position.y + (work.size.height as i32 - sz.height as i32).max(0);
+                        let cx = work.position.x + ((work.size.width as i32 - sz.width as i32) / 2).max(0);
+                        let cy = work.position.y + ((work.size.height as i32 - sz.height as i32) / 2).max(0);
+                        let _ = win.set_position(tauri::PhysicalPosition::new(
+                            cx.clamp(work.position.x, max_x),
+                            cy.clamp(work.position.y, max_y),
+                        ));
+                    }
+                }
                 let _ = win.set_focus();
             }
             startup_guard::log_step(&data_root_for_setup, "window_ready", "ok");

@@ -20,12 +20,49 @@ import tachiyomi.presentation.core.components.material.padding
 fun GlobalProgressBanner(
     state: GlobalProgressBus.State,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 3.dp,
+        tonalElevation = if (compact) 2.dp else 3.dp,
     ) {
+        if (compact) {
+            Column(
+                modifier = Modifier.padding(horizontal = MaterialTheme.padding.medium, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = state.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                    val completed = state.completed
+                    val total = state.total
+                    if (completed != null && total != null) {
+                        Text(
+                            text = "$completed/$total",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (state.completed != null && state.total != null) {
+                    LinearProgressIndicator(
+                        progress = { state.completed.toFloat() / state.total.coerceAtLeast(1) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            return@Surface
+        }
         Column(
             modifier = Modifier.padding(horizontal = MaterialTheme.padding.medium, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),

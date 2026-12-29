@@ -1633,3 +1633,54 @@ input[type="radio"]:checked::before {
   object-fit: contain;
   user-select: none;
 }
+
+/* AD2-01: pause heavy backdrop blur during active scroll for smooth 60-144+ Hz */
+.app.scrolling .nox-nav,
+.app.scrolling .surface-card,
+.app.scrolling .wd-hero,
+.app.scrolling .wd-action-btn,
+.app.scrolling .hero-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* AD2-14: persistent incognito banner */
+.incognito-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px clamp(16px, 2.2vw, 36px);
+  background: linear-gradient(90deg, rgba(88, 28, 135, 0.9), rgba(30, 15, 52, 0.94));
+  border-bottom: 1px solid rgba(168, 85, 247, 0.42);
+  color: #f5f3ff;
+  font-size: 0.84rem;
+  font-weight: 600;
+  z-index: 45;
+  flex-shrink: 0;
+}
+.incognito-banner-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.incognito-banner-btn {
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--accent, #fbbf24);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.incognito-banner-btn:hover {
+  background: rgba(251, 191, 36, 0.16);
+}
+
+/* Short-height viewports (e.g. Windows 10/11 1280x680 or laptop scaling) */
+@media (max-height: 680px) {
+  .content-scroll {
+    padding-bottom: 112px;
+  }
+}

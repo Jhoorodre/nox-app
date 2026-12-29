@@ -83,6 +83,7 @@
   }: Props = $props();
 
   let synopsisExpanded = $state(false);
+  let coverLightboxOpen = $state(false);
   let customIntervalDays = $state<number | null>(null);
   let showIntervalDialog = $state(false);
   let visibleChCount = $state(80);
@@ -619,7 +620,7 @@
       <div class="wd-ambient" style={`background-image:url(${effectiveCoverSrc})`}></div>
     {/if}
     <div class="wd-hero-inner">
-      <div class="wd-cover-frame">
+      <button type="button" class="wd-cover-frame wd-cover-zoom-btn" onclick={() => { if (effectiveCoverSrc && !coverBroken) coverLightboxOpen = true; }} title="Ampliar capa" aria-label="Ampliar capa">
         {#if effectiveCoverSrc && !coverBroken}
           <img
             src={effectiveCoverSrc}
@@ -636,7 +637,7 @@
         {:else}
           <div class="wd-cover-fallback">{(work.title || '?').slice(0, 1)}</div>
         {/if}
-      </div>
+      </button>
       <div class="wd-info">
         <h1 class="wd-title">{work.title}</h1>
         <div class="wd-byline">
@@ -959,8 +960,36 @@
   </div>
 {/if}
 
+{#if coverLightboxOpen && effectiveCoverSrc}
+  <div
+    class="wd-cover-lightbox"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Capa ampliada"
+    tabindex="-1"
+    onclick={() => (coverLightboxOpen = false)}
+    onkeydown={(e) => { if (e.key === 'Escape') coverLightboxOpen = false; }}
+  >
+    <button type="button" class="icon-btn wd-lightbox-close" aria-label="Fechar capa ampliada" onclick={(e) => { e.stopPropagation(); coverLightboxOpen = false; }}>
+      <Icon name="close" size={22} />
+    </button>
+    <img
+      src={effectiveCoverSrc}
+      alt={work.title}
+      class="wd-lightbox-img"
+      onclick={(e) => e.stopPropagation()}
+    />
+  </div>
+{/if}
+
 <style>
   .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 144px; }
+  .wd-cover-zoom-btn { all: unset; cursor: zoom-in; display: block; width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; box-shadow: 0 18px 40px rgba(0,0,0,0.65); background: #1e0f34; transition: transform 150ms ease; }
+  .wd-cover-zoom-btn:hover { transform: scale(1.02); }
+  .wd-cover-zoom-btn img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }
+  .wd-cover-lightbox { position: fixed; inset: 0; z-index: 950; background: rgba(4, 2, 10, 0.92); backdrop-filter: blur(12px); display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; }
+  .wd-lightbox-img { max-width: 90vw; max-height: 88vh; width: auto; height: auto; object-fit: contain; border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8); cursor: default; }
+  .wd-lightbox-close { position: fixed; top: 18px; right: 20px; width: 40px; height: 40px; border-radius: 999px; background: rgba(30, 18, 48, 0.85); color: #fff; border: 1px solid rgba(255,255,255,0.18); }
   .wd-topbar { display: flex; justify-content: space-between; align-items: center; }
   .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--glass-border, var(--outline-variant)); background: rgba(20, 12, 34, 0.88); background-image: var(--glass-sheen, none); backdrop-filter: blur(var(--glass-blur, 16px)); -webkit-backdrop-filter: blur(var(--glass-blur, 16px)); }
   .wd-ambient { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(42px) saturate(1.4) brightness(0.32); opacity: 0.65; pointer-events: none; transition: transform 240ms cubic-bezier(0.2, 0, 0, 1); }

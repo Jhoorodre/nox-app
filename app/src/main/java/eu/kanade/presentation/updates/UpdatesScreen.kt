@@ -37,6 +37,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -237,13 +238,30 @@ fun UpdateScreen(
             )
         },
         bottomBar = {
-            UpdatesBottomBar(
-                selected = state.selected,
-                onDownloadChapter = onDownloadChapter,
-                onMultiBookmarkClicked = onMultiBookmarkClicked,
-                onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
-                onMultiDeleteClicked = onMultiDeleteClicked,
-            )
+            androidx.compose.runtime.LaunchedEffect(state.selectionMode) {
+                eu.kanade.tachiyomi.ui.home.HomeScreen.setSelectionModeActive(state.selectionMode)
+            }
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                onDispose { eu.kanade.tachiyomi.ui.home.HomeScreen.setSelectionModeActive(false) }
+            }
+            val globalProgress by eu.kanade.tachiyomi.data.GlobalProgressBus.state.collectAsState()
+            Column {
+                if (state.selectionMode) {
+                    globalProgress?.let { progress ->
+                        eu.kanade.presentation.components.GlobalProgressBanner(
+                            state = progress,
+                            compact = true,
+                        )
+                    }
+                }
+                UpdatesBottomBar(
+                    selected = state.selected,
+                    onDownloadChapter = onDownloadChapter,
+                    onMultiBookmarkClicked = onMultiBookmarkClicked,
+                    onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
+                    onMultiDeleteClicked = onMultiDeleteClicked,
+                )
+            }
         },
         snackbarHost = {
             eu.kanade.presentation.components.NoxSnackbarHost(

@@ -192,6 +192,7 @@ pub async fn open_isolated_webview_async(
     url_str: &str,
     title: &str,
     user_agent: Option<&str>,
+    incognito: bool,
 ) -> Result<String, String> {
     let parsed = validate_webview_url(url_str)?;
     let label = source_window_label(source_id);
@@ -261,8 +262,10 @@ pub async fn open_isolated_webview_async(
         .inner_size(1100.0, 720.0)
         .min_inner_size(640.0, 480.0)
         .center()
-        .data_directory(data_dir)
-        .incognito(false);
+        .incognito(incognito);
+    if !incognito {
+        builder = builder.data_directory(data_dir);
+    }
 
     if let Some(proxy_str) = use_proxy_url {
         if let Ok(purl) = Url::parse(&proxy_str) {

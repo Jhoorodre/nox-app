@@ -388,6 +388,12 @@ object LocalDocumentImporter {
                 ),
             )
             val freshManga = getManga.await(resolvedManga.id) ?: resolvedManga
+            // R10-13 (Dom Casmurro): persist ContentType.NOVEL for imported local ebooks so sync
+            // and library backfill never classify them as MANGA.
+            runCatching {
+                val entryMediaTypeRepository: tachiyomi.domain.manga.repository.EntryMediaTypeRepository = Injekt.get()
+                entryMediaTypeRepository.set(freshManga.id, tachiyomi.domain.merge.model.ContentType.NOVEL)
+            }
             if (chapters.isNotEmpty()) {
                 syncChaptersWithSource.await(chapters, freshManga, localSource)
             }

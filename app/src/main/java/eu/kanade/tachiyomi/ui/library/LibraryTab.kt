@@ -268,24 +268,41 @@ data object LibraryTab : Tab {
                 )
             },
             bottomBar = {
-                LibraryBottomActionMenu(
-                    visible = state.selectionMode,
-                    onChangeCategoryClicked = viewModel::openChangeCategoryDialog,
-                    onMarkAsReadClicked = { viewModel.markReadSelection(true) },
-                    onMarkAsUnreadClicked = { viewModel.markReadSelection(false) },
-                    onDownloadClicked = viewModel::performDownloadAction
-                        .takeIf { state.selectedManga.fastAll { !it.isLocal() } },
-                    onDeleteClicked = viewModel::openDeleteMangaDialog,
-                    onMigrateClicked = {
-                        val selection = state.selection
-                        viewModel.clearSelection()
-                        navigator.push(MigrationConfigScreen(selection))
-                    },
-                    onMergeClicked = viewModel::mergeSelection
-                        .takeIf { seriesMergingEnabled && state.canMergeSelection },
-                    onUnmergeClicked = viewModel::unmergeSelection
-                        .takeIf { seriesMergingEnabled && state.selectionContainsMerged },
-                )
+                androidx.compose.runtime.LaunchedEffect(state.selectionMode) {
+                    eu.kanade.tachiyomi.ui.home.HomeScreen.setSelectionModeActive(state.selectionMode)
+                }
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    onDispose { eu.kanade.tachiyomi.ui.home.HomeScreen.setSelectionModeActive(false) }
+                }
+                val globalProgress by eu.kanade.tachiyomi.data.GlobalProgressBus.state.collectAsState()
+                androidx.compose.foundation.layout.Column {
+                    if (state.selectionMode) {
+                        globalProgress?.let { progress ->
+                            eu.kanade.presentation.components.GlobalProgressBanner(
+                                state = progress,
+                                compact = true,
+                            )
+                        }
+                    }
+                    LibraryBottomActionMenu(
+                        visible = state.selectionMode,
+                        onChangeCategoryClicked = viewModel::openChangeCategoryDialog,
+                        onMarkAsReadClicked = { viewModel.markReadSelection(true) },
+                        onMarkAsUnreadClicked = { viewModel.markReadSelection(false) },
+                        onDownloadClicked = viewModel::performDownloadAction
+                            .takeIf { state.selectedManga.fastAll { !it.isLocal() } },
+                        onDeleteClicked = viewModel::openDeleteMangaDialog,
+                        onMigrateClicked = {
+                            val selection = state.selection
+                            viewModel.clearSelection()
+                            navigator.push(MigrationConfigScreen(selection))
+                        },
+                        onMergeClicked = viewModel::mergeSelection
+                            .takeIf { seriesMergingEnabled && state.canMergeSelection },
+                        onUnmergeClicked = viewModel::unmergeSelection
+                            .takeIf { seriesMergingEnabled && state.selectionContainsMerged },
+                    )
+                }
             },
             snackbarHost = {
                 eu.kanade.presentation.components.NoxSnackbarHost(

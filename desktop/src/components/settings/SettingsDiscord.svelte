@@ -15,6 +15,15 @@
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   } = $props();
 
+  type LibraryPickItem = {
+    stableId: string;
+    sourceId: string;
+    sourceIdStr?: string;
+    url: string;
+    title: string;
+    contentType?: string;
+  };
+
   let prefs = $state<Record<string, any>>({
     'discord.enabled': false,
     'discord.presenceStyle': 'NOX_SIGNATURE',
@@ -55,10 +64,11 @@
   let avatarUrlError = $state('');
   let companionUrlDraft = $state('');
   let companionUrlError = $state('');
-  let nsfwOverridesDraft = $state('{}');
-  let nsfwOverridesError = $state('');
   let accountsDraft = $state('[]');
   let accountsError = $state('');
+  let libraryWorks = $state<LibraryPickItem[]>([]);
+  let workFilter = $state('');
+  let nsfwOverrides = $state<Record<string, boolean>>({});
 
   const parsedAccounts = $derived.by(() => {
     try {
@@ -79,6 +89,31 @@
       return '';
     }
   });
+
+  const filteredWorks = $derived.by(() => {
+    const q = workFilter.trim().toLowerCase();
+    const list = q
+      ? libraryWorks.filter((w) => (w.title || '').toLowerCase().includes(q))
+      : libraryWorks;
+    return list.slice(0, 40);
+  });
+
+  const overrideEntries = $derived.by(() =>
+    Object.entries(nsfwOverrides).filter(([, v]) => typeof v === 'boolean')
+  );
+
+  function workOverrideKey(w: LibraryPickItem): string {
+    return `${w.sourceIdStr || w.sourceId || 'local'}:${w.url}`;
+  }
+
+  function workOverrideValue(w: LibraryPickItem): string {
+    const key = workOverrideKey(w);
+    if (nsfwOverrides[key] === true) return 'HIDE';
+    if (nsfwOverrides[key] === false) return 'SHOW';
+    if (nsfwOverrides[w.title] === true) return 'HIDE';
+    if (nsfwOverrides[w.title] === false) return 'SHOW';
+    return 'DEFAULT';
+  }
 
   function normalizeNsfwMode(raw: unknown): string {
     const upper = String(raw || '').trim().toUpperCase();
@@ -105,28 +140,43 @@
     }
   }
 
-  async function probeDiscordIpc() {
+  async function probeDiscordIpc(enableAfter = false) {
     ipcStatus = 'checking';
     try {
-      const res = await invoke<{ ipcAvailable?: boolean; ipcStatus?: string }>('discord_update_presence', {
-        appId: '',
+      const res = await invoke<{ ipcAvailable?: boolean }>('discord_update_presence', {
+        appId: String(prefs['discord.applicationId'] || '').trim(),
         payload: {
-          state: '',
-          details: '',
+          state: enableAfter ? String(prefs['discord.idleText'] || 'Navegando no Project Nox') : '',
+          details: enableAfter ? 'Project Nox Desktop' : '',
           isNsfw: false,
           shieldNsfw: Boolean(prefs['discord.hideNsfw']),
           mediaVerb: 'Navegando',
         },
       });
       ipcStatus = res?.ipcAvailable ? 'available' : 'unavailable';
+      if (enableAfter) {
+        if (res?.ipcAvailable) {
+          await save('discord.enabled', true);
+          onNotify('Conectado ao Discord com sucesso.');
+        } else {
+          onNotify('Abra o aplicativo Discord neste computador e tente novamente.', 'err');
+        }
+      }
     } catch {
       ipcStatus = 'error';
+      if (enableAfter) {
+        onNotify('Não foi possível conectar ao Discord agora.', 'err');
+      }
     }
   }
 
   onMount(async () => {
     try {
-      const all = await invoke<Record<string, string>>('get_all_app_settings');
+      const [all, lib] = await Promise.all([
+        invoke<Record<string, string>>('get_all_app_settings'),
+        invoke<LibraryPickItem[]>('list_library').catch(() => [] as LibraryPickItem[]),
+      ]);
+      libraryWorks = Array.isArray(lib) ? lib : [];
       const next = { ...prefs };
       for (const k of Object.keys(next)) {
         if (all[k] !== undefined) {
@@ -145,16 +195,21 @@
       appIdDraft = String(next['discord.applicationId'] || '');
       avatarUrlDraft = String(next['discord.avatarUrl'] || '');
       companionUrlDraft = String(next['discord.companionEndpointUrl'] || '');
-      nsfwOverridesDraft =
-        typeof next['discord.nsfwWorkOverridesJson'] === 'string'
-          ? next['discord.nsfwWorkOverridesJson']
-          : JSON.stringify(next['discord.nsfwWorkOverridesJson'] || {});
       accountsDraft =
         typeof next['discord.accountsJson'] === 'string'
           ? next['discord.accountsJson']
           : JSON.stringify(next['discord.accountsJson'] || []);
+      try {
+        const rawOv = next['discord.nsfwWorkOverridesJson'];
+        const parsed = typeof rawOv === 'string' ? JSON.parse(rawOv || '{}') : rawOv;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          nsfwOverrides = parsed;
+        }
+      } catch {
+        nsfwOverrides = {};
+      }
     } catch {}
-    await probeDiscordIpc();
+    await probeDiscordIpc(false);
   });
 
   async function save(key: string, val: any): Promise<boolean> {
@@ -170,6 +225,15 @@
       onNotify(typeof e === 'string' ? e : 'Erro ao salvar preferência do Discord.', 'err');
       return false;
     }
+  }
+
+  async function setWorkOverride(key: string, mode: string) {
+    const next = { ...nsfwOverrides };
+    if (mode === 'HIDE') next[key] = true;
+    else if (mode === 'SHOW') next[key] = false;
+    else delete next[key];
+    nsfwOverrides = next;
+    await save('discord.nsfwWorkOverridesJson', JSON.stringify(next));
   }
 
   async function saveCustomMessage() {
@@ -204,31 +268,12 @@
     await save('discord.companionEndpointUrl', trimmed);
   }
 
-  async function saveNsfwOverrides() {
-    const raw = nsfwOverridesDraft.trim() || '{}';
-    try {
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        nsfwOverridesError = 'Informe um objeto JSON válido (ex.: {"obra:1": true}).';
-        onNotify(nsfwOverridesError, 'err');
-        return;
-      }
-      const normalized = JSON.stringify(parsed);
-      nsfwOverridesError = '';
-      nsfwOverridesDraft = normalized;
-      await save('discord.nsfwWorkOverridesJson', normalized);
-    } catch {
-      nsfwOverridesError = 'JSON inválido em exceções +18.';
-      onNotify(nsfwOverridesError, 'err');
-    }
-  }
-
   async function saveAccountsJson() {
     const raw = accountsDraft.trim() || '[]';
     try {
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) {
-        accountsError = 'Informe um array JSON válido (ex.: [{"id":"1","username":"usuario"}]).';
+        accountsError = 'Informe uma lista válida de contas.';
         onNotify(accountsError, 'err');
         return;
       }
@@ -237,29 +282,66 @@
       accountsDraft = normalized;
       await save('discord.accountsJson', normalized);
     } catch {
-      accountsError = 'JSON inválido na lista de contas Discord.';
+      accountsError = 'Lista de contas inválida.';
       onNotify(accountsError, 'err');
     }
   }
+
+  const previewTitle = $derived.by(() => {
+    if (prefs['discord.showTitle'] === false) return 'Lendo uma obra';
+    return 'Solo Leveling';
+  });
+
+  const previewState = $derived.by(() => {
+    if (prefs['discord.showProgress'] === false) return String(prefs['discord.idleText'] || 'Navegando no Project Nox');
+    return prefs['discord.useChapterTitles'] ? 'Capítulo 110 — O Rei das Sombras' : 'Capítulo 110';
+  });
 </script>
 
 <div class="surface-card settings-section-card">
+  <!-- Conexão simples com 1 clique -->
   <div class="pref-row" style="gap:12px;flex-wrap:wrap">
     <div class="pref-copy">
-      <span class="pref-title">Status local do Discord IPC</span>
+      <span class="pref-title">Discord Rich Presence</span>
       <span class="pref-sub">
         {#if ipcStatus === 'checking'}
-          Verificando socket local discord-ipc...
+          Procurando o aplicativo Discord neste computador...
         {:else if ipcStatus === 'available'}
-          Socket discord-ipc detectado localmente.{prefs['discord.enabled'] && String(prefs['discord.applicationId'] || '').trim() ? ' Pronto para enviar presença sanitizada.' : ' Ative o Rich Presence e informe um Application ID para enviar atividade.'}
+          Discord detectado e pronto.{prefs['discord.enabled'] ? ' Sua atividade está sendo compartilhada.' : ' Ative abaixo para mostrar o que você está lendo ou assistindo.'}
         {:else if ipcStatus === 'unavailable'}
-          Discord desktop IPC não está em execução neste dispositivo (nenhuma presença sendo enviada).
+          Discord não está aberto neste momento. Abra o Discord e clique em Conectar.
         {:else}
-          Não foi possível consultar o IPC do Discord neste ambiente.
+          Não foi possível se comunicar com o Discord neste momento.
         {/if}
       </span>
     </div>
-    <button type="button" class="btn btn-tonal btn-sm" onclick={probeDiscordIpc}>Verificar IPC</button>
+    <button type="button" class="btn btn-primary btn-sm" onclick={() => probeDiscordIpc(true)}>
+      {ipcStatus === 'available' ? 'Atualizar conexão' : 'Conectar ao Discord'}
+    </button>
+  </div>
+
+  <!-- Pré-visualização ao vivo -->
+  <div class="discord-preview" aria-label="Pré-visualização do status no Discord">
+    <div class="discord-preview-art">
+      {#if prefs['discord.showCover']}
+        <span>NOX</span>
+      {:else}
+        <span style="opacity:0.45">—</span>
+      {/if}
+    </div>
+    <div class="discord-preview-meta">
+      <div class="discord-preview-head">
+        {#if validPreviewAvatar}
+          <img src={validPreviewAvatar} alt="Avatar Discord" class="discord-preview-avatar" />
+        {/if}
+        <strong>Project Nox</strong>
+      </div>
+      <div class="discord-preview-line">{previewTitle}</div>
+      <div class="discord-preview-sub">{previewState}</div>
+      {#if prefs['discord.showTimestamp']}
+        <div class="discord-preview-time">00:12 decorrido</div>
+      {/if}
+    </div>
   </div>
 
   <div class="pref-divider"></div>
@@ -267,12 +349,10 @@
   <div class="pref-row">
     <div class="pref-copy">
       <span class="pref-title">Ativar Discord Rich Presence</span>
-      <span class="pref-sub">Exibe Lendo, Assistindo ou Navegando quando o Discord desktop está aberto</span>
+      <span class="pref-sub">Mostra automaticamente o que você está lendo ou assistindo</span>
     </div>
     <button type="button" aria-label="Ativar Discord Rich Presence" class="nox-switch" class:on={prefs['discord.enabled']} onclick={() => save('discord.enabled', !prefs['discord.enabled'])}></button>
   </div>
-
-  <div class="pref-divider"></div>
 
   <div class="pref-row">
     <div class="pref-copy">
@@ -299,52 +379,25 @@
   </div>
 
   <div class="pref-row">
-    <div class="pref-copy"><span class="pref-title">Ocultar no modo anônimo</span></div>
+    <div class="pref-copy">
+      <span class="pref-title">Ocultar no modo anônimo</span>
+      <span class="pref-sub">Remove sua atividade enquanto o modo anônimo estiver ligado</span>
+    </div>
     <button type="button" aria-label="Ocultar no modo anônimo" class="nox-switch" class:on={prefs['discord.hideInIncognito']} onclick={() => save('discord.hideInIncognito', !prefs['discord.hideInIncognito'])}></button>
   </div>
 
   <div class="pref-divider"></div>
 
-  <div class="pref-row">
-    <div class="pref-copy"><span class="pref-title">Estilo da presença</span></div>
-    <NoxSelect
-      value={prefs['discord.presenceStyle']}
-      options={[
-        { value: 'NOX_SIGNATURE', label: 'Assinatura Nox' },
-        { value: 'MINIMAL', label: 'Minimalista' },
-        { value: 'DETAILED', label: 'Detalhado' },
-      ]}
-      onchange={(v) => save('discord.presenceStyle', String(v))}
-    />
-  </div>
-
-  <div class="pref-row">
-    <div class="pref-copy"><span class="pref-title">Fundo da capa</span></div>
-    <NoxSelect
-      value={prefs['discord.coverBackdropStyle']}
-      options={[
-        { value: 'AMBIENT_BLUR', label: 'Desfoque ambiente' },
-        { value: 'DARK_SOLID', label: 'Preto sólido' },
-        { value: 'PURPLE_GLOW', label: 'Brilho Obsidian Purple' },
-      ]}
-      onchange={(v) => save('discord.coverBackdropStyle', String(v))}
-    />
-  </div>
-
   {#each [
     ['discord.showManga', 'Mostrar leitura de Mangás'],
     ['discord.showAnime', 'Mostrar reprodução de Animes'],
     ['discord.showNovel', 'Mostrar leitura de Light Novels'],
-    ['discord.showAppNavigation', 'Mostrar estado "Navegando"'],
+    ['discord.showAppNavigation', 'Mostrar quando estiver navegando'],
     ['discord.showCover', 'Exibir capa da obra'],
     ['discord.showTitle', 'Exibir título da obra'],
-    ['discord.useChapterTitles', 'Usar título completo do capítulo/episódio'],
-    ['discord.showProgress', 'Exibir capítulo/episódio atual'],
+    ['discord.showProgress', 'Exibir capítulo ou episódio atual'],
     ['discord.showTimestamp', 'Exibir tempo decorrido'],
     ['discord.freezeTimerOnPause', 'Pausar temporizador ao pausar vídeo'],
-    ['discord.showButtons', 'Exibir botões do Project Nox'],
-    ['discord.showSource', 'Exibir nome da fonte'],
-    ['discord.useCustomAssets', 'Usar assets personalizados'],
   ] as [key, label]}
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">{label}</span></div>
@@ -354,66 +407,235 @@
 
   <div class="pref-divider"></div>
 
-  <div style="display:flex;flex-direction:column;gap:8px">
-    <label style="font-size:13px;color:var(--text-dim)">Mensagem personalizada ({customMessageDraft.length}/128)
-      <input class="nox-input" style="width:100%;margin-top:4px" maxlength="128" bind:value={customMessageDraft} placeholder="Opcional (links e menções @everyone são sanitizados)" onblur={saveCustomMessage} />
-    </label>
-    <label style="font-size:13px;color:var(--text-dim)">Texto ao navegar
-      <input class="nox-input" style="width:100%;margin-top:4px" bind:value={idleTextDraft} onblur={() => save('discord.idleText', idleTextDraft.trim() || 'Navegando no Project Nox')} />
-    </label>
-    <div class="pref-row" style="padding:4px 0">
-      <div class="pref-copy"><span class="pref-title">Status de presença</span></div>
-      <NoxSelect
-        value={Number(prefs['discord.status'] ?? 1)}
-        options={[
-          { value: 1, label: 'Online' },
-          { value: 0, label: 'Ausente' },
-          { value: -1, label: 'Não perturbe' },
-        ]}
-        onchange={(v) => save('discord.status', Number(v))}
-      />
+  <!-- Seletor visual de exceções +18 por obra (zero JSON manual) -->
+  <div class="discord-overrides">
+    <div class="pref-copy" style="margin-bottom:8px">
+      <span class="pref-title">Exceções de privacidade por obra</span>
+      <span class="pref-sub">Escolha individualmente quais obras da biblioteca ocultar ou sempre exibir</span>
     </div>
-    <label style="font-size:13px;color:var(--text-dim)">Nome de usuário Discord exibido (opcional)
-      <input class="nox-input" style="width:100%;margin-top:4px" bind:value={usernameDraft} placeholder="@usuario" onblur={() => save('discord.username', usernameDraft.trim())} />
-    </label>
-    <label style="font-size:13px;color:var(--text-dim)">Application ID (avançado)
-      <input class="nox-input" style="width:100%;margin-top:4px" bind:value={appIdDraft} placeholder="ID da aplicação Discord" onblur={() => save('discord.applicationId', appIdDraft.trim())} />
-    </label>
-    <label style="font-size:13px;color:var(--text-dim)">Avatar URL do perfil Discord (opcional)
-      <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
-        {#if validPreviewAvatar}
-          <img src={validPreviewAvatar} alt="Avatar Discord" style="width:32px;height:32px;border-radius:999px;object-fit:cover;flex-shrink:0" />
-        {/if}
-        <input class="nox-input" style="width:100%" bind:value={avatarUrlDraft} placeholder="https://cdn.discordapp.com/avatars/..." onblur={saveAvatarUrl} />
+    <input
+      class="nox-input"
+      style="width:100%;margin-bottom:8px"
+      bind:value={workFilter}
+      placeholder="Buscar obra da biblioteca..."
+    />
+    {#if filteredWorks.length === 0}
+      <div class="pref-sub" style="padding:8px 0">
+        {libraryWorks.length === 0 ? 'Adicione obras à biblioteca para configurar exceções.' : 'Nenhuma obra encontrada.'}
       </div>
-      {#if avatarUrlError}
-        <span style="color:var(--danger, #f87171);font-size:12px">{avatarUrlError}</span>
-      {/if}
-    </label>
-    <label style="font-size:13px;color:var(--text-dim)">Companion Endpoint URL (opcional)
-      <input class="nox-input" style="width:100%;margin-top:4px" bind:value={companionUrlDraft} placeholder="http://127.0.0.1:..." onblur={saveCompanionUrl} />
-      {#if companionUrlError}
-        <span style="color:var(--danger, #f87171);font-size:12px">{companionUrlError}</span>
-      {/if}
-    </label>
-    <label style="font-size:13px;color:var(--text-dim)">Contas Discord locais (JSON — {parsedAccounts.length === 0 ? 'nenhuma conta' : `${parsedAccounts.length} conta(s)`})
-      {#if parsedAccounts.length > 0}
-        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">
-          {#each parsedAccounts as acc, idx (acc?.id ?? idx)}
-            <span class="chip">{String(acc?.username || acc?.name || acc?.id || `Conta ${idx + 1}`)}</span>
-          {/each}
-        </div>
-      {/if}
-      <textarea class="nox-textarea" rows="2" style="width:100%;margin-top:4px" bind:value={accountsDraft} placeholder="[]" onblur={saveAccountsJson}></textarea>
-      {#if accountsError}
-        <span style="color:var(--danger, #f87171);font-size:12px">{accountsError}</span>
-      {/if}
-    </label>
-    <label style="font-size:13px;color:var(--text-dim)">Exceções +18 por obra (JSON)
-      <textarea class="nox-textarea" rows="2" style="width:100%;margin-top:4px" bind:value={nsfwOverridesDraft} placeholder={`{"fonte:id": true}`} onblur={saveNsfwOverrides}></textarea>
-      {#if nsfwOverridesError}
-        <span style="color:var(--danger, #f87171);font-size:12px">{nsfwOverridesError}</span>
-      {/if}
-    </label>
+    {:else}
+      <div class="discord-override-list">
+        {#each filteredWorks as w (w.stableId)}
+          {@const key = workOverrideKey(w)}
+          <div class="discord-override-row">
+            <span class="discord-override-title">{w.title}</span>
+            <NoxSelect
+              value={workOverrideValue(w)}
+              options={[
+                { value: 'DEFAULT', label: 'Padrão' },
+                { value: 'HIDE', label: 'Sempre ocultar' },
+                { value: 'SHOW', label: 'Sempre exibir' },
+              ]}
+              onchange={(v) => setWorkOverride(key, String(v))}
+            />
+          </div>
+        {/each}
+      </div>
+    {/if}
+    {#if overrideEntries.length > 0}
+      <div class="pref-sub" style="margin-top:8px">
+        {overrideEntries.length} exceção(ões) configurada(s).
+      </div>
+    {/if}
   </div>
+
+  <div class="pref-divider"></div>
+
+  <!-- Opções técnicas e avançadas recolhidas por padrão -->
+  <details class="discord-advanced">
+    <summary>Configurações avançadas</summary>
+    <div style="display:flex;flex-direction:column;gap:10px;padding-top:12px">
+      <div class="pref-row" style="padding:4px 0">
+        <div class="pref-copy"><span class="pref-title">Estilo da presença</span></div>
+        <NoxSelect
+          value={prefs['discord.presenceStyle']}
+          options={[
+            { value: 'NOX_SIGNATURE', label: 'Assinatura Nox' },
+            { value: 'MINIMAL', label: 'Minimalista' },
+            { value: 'DETAILED', label: 'Detalhado' },
+          ]}
+          onchange={(v) => save('discord.presenceStyle', String(v))}
+        />
+      </div>
+
+      <div class="pref-row" style="padding:4px 0">
+        <div class="pref-copy"><span class="pref-title">Fundo da capa</span></div>
+        <NoxSelect
+          value={prefs['discord.coverBackdropStyle']}
+          options={[
+            { value: 'AMBIENT_BLUR', label: 'Desfoque ambiente' },
+            { value: 'DARK_SOLID', label: 'Preto sólido' },
+            { value: 'PURPLE_GLOW', label: 'Brilho Obsidian Purple' },
+          ]}
+          onchange={(v) => save('discord.coverBackdropStyle', String(v))}
+        />
+      </div>
+
+      {#each [
+        ['discord.useChapterTitles', 'Usar título completo do capítulo/episódio'],
+        ['discord.showButtons', 'Exibir botões do Project Nox'],
+        ['discord.showSource', 'Exibir nome da fonte'],
+        ['discord.useCustomAssets', 'Usar assets personalizados'],
+      ] as [key, label]}
+        <div class="pref-row" style="padding:4px 0">
+          <div class="pref-copy"><span class="pref-title">{label}</span></div>
+          <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
+        </div>
+      {/each}
+
+      <label style="font-size:13px;color:var(--text-dim)">Mensagem personalizada ({customMessageDraft.length}/128)
+        <input class="nox-input" style="width:100%;margin-top:4px" maxlength="128" bind:value={customMessageDraft} placeholder="Opcional (links e menções @everyone são removidos)" onblur={saveCustomMessage} />
+      </label>
+      <label style="font-size:13px;color:var(--text-dim)">Texto ao navegar
+        <input class="nox-input" style="width:100%;margin-top:4px" bind:value={idleTextDraft} onblur={() => save('discord.idleText', idleTextDraft.trim() || 'Navegando no Project Nox')} />
+      </label>
+      <div class="pref-row" style="padding:4px 0">
+        <div class="pref-copy"><span class="pref-title">Status de presença</span></div>
+        <NoxSelect
+          value={Number(prefs['discord.status'] ?? 1)}
+          options={[
+            { value: 1, label: 'Online' },
+            { value: 0, label: 'Ausente' },
+            { value: -1, label: 'Não perturbe' },
+          ]}
+          onchange={(v) => save('discord.status', Number(v))}
+        />
+      </div>
+      <label style="font-size:13px;color:var(--text-dim)">Nome exibido (opcional)
+        <input class="nox-input" style="width:100%;margin-top:4px" bind:value={usernameDraft} placeholder="@usuario" onblur={() => save('discord.username', usernameDraft.trim())} />
+      </label>
+      <label style="font-size:13px;color:var(--text-dim)">Application ID personalizado (opcional)
+        <input class="nox-input" style="width:100%;margin-top:4px" bind:value={appIdDraft} placeholder="Padrão oficial do Project Nox" onblur={() => save('discord.applicationId', appIdDraft.trim())} />
+      </label>
+      <label style="font-size:13px;color:var(--text-dim)">Avatar URL (opcional)
+        <input class="nox-input" style="width:100%;margin-top:4px" bind:value={avatarUrlDraft} placeholder="https://cdn.discordapp.com/avatars/..." onblur={saveAvatarUrl} />
+        {#if avatarUrlError}
+          <span style="color:var(--danger, #f87171);font-size:12px">{avatarUrlError}</span>
+        {/if}
+      </label>
+      <label style="font-size:13px;color:var(--text-dim)">Endpoint auxiliar (opcional)
+        <input class="nox-input" style="width:100%;margin-top:4px" bind:value={companionUrlDraft} placeholder="http://127.0.0.1:..." onblur={saveCompanionUrl} />
+        {#if companionUrlError}
+          <span style="color:var(--danger, #f87171);font-size:12px">{companionUrlError}</span>
+        {/if}
+      </label>
+      <label style="font-size:13px;color:var(--text-dim)">Perfis locais ({parsedAccounts.length})
+        {#if parsedAccounts.length > 0}
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">
+            {#each parsedAccounts as acc, idx (acc?.id ?? idx)}
+              <span class="chip">{String(acc?.username || acc?.name || acc?.id || `Conta ${idx + 1}`)}</span>
+            {/each}
+          </div>
+        {/if}
+        <textarea class="nox-textarea" rows="2" style="width:100%;margin-top:4px" bind:value={accountsDraft} placeholder="[]" onblur={saveAccountsJson}></textarea>
+        {#if accountsError}
+          <span style="color:var(--danger, #f87171);font-size:12px">{accountsError}</span>
+        {/if}
+      </label>
+    </div>
+  </details>
 </div>
+
+<style>
+  .discord-preview {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    margin: 10px 0 6px;
+    border-radius: 14px;
+    background: rgba(15, 10, 28, 0.72);
+    border: 1px solid rgba(147, 51, 234, 0.28);
+  }
+  .discord-preview-art {
+    width: 54px;
+    height: 54px;
+    border-radius: 10px;
+    background: linear-gradient(145deg, rgba(147, 51, 234, 0.52), rgba(30, 15, 52, 0.92));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 0.78rem;
+    letter-spacing: 0.08em;
+    color: var(--accent, #fbbf24);
+    flex-shrink: 0;
+  }
+  .discord-preview-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .discord-preview-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.9rem;
+  }
+  .discord-preview-avatar {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    object-fit: cover;
+  }
+  .discord-preview-line {
+    font-size: 0.84rem;
+    color: var(--text);
+  }
+  .discord-preview-sub,
+  .discord-preview-time {
+    font-size: 0.76rem;
+    color: var(--text-dim);
+  }
+  .discord-overrides {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .discord-override-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+  .discord-override-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .discord-override-title {
+    font-size: 0.86rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .discord-advanced summary {
+    cursor: pointer;
+    font-size: 0.88rem;
+    font-weight: 650;
+    color: var(--text-dim);
+    padding: 6px 0;
+    user-select: none;
+  }
+  .discord-advanced summary:hover {
+    color: var(--text);
+  }
+</style>

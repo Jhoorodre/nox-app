@@ -671,26 +671,7 @@
             <span class="toolbar-label">Busca global</span>
           </button>
         {/if}
-        {#if activeProviders.length > 0}
-          <button type="button" class="btn btn-tonal toolbar-compact-btn" disabled={healthBusy} onclick={checkSourcesHealth} title="Verificar saúde das fontes">
-            <Icon name={healthBusy ? 'refresh' : 'shield'} size={16} />
-            <span class="toolbar-label">{healthBusy ? 'Verificando...' : 'Verificar saúde'}</span>
-          </button>
-        {/if}
       </div>
-      {#if healthSummary}
-        <div class="surface-card source-health-bar" class:ok={healthSummary.ok} class:warn={!healthSummary.ok}>
-          <div style="flex:1;min-width:0">
-            <div style="font-size:0.86rem;font-weight:650">{healthSummary.text}</div>
-            {#if healthSummary.details}
-              <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px">{healthSummary.details}</div>
-            {/if}
-          </div>
-          <button type="button" class="icon-btn" aria-label="Fechar resumo" onclick={() => (healthSummary = null)}>
-            <Icon name="close" size={15} />
-          </button>
-        </div>
-      {/if}
     {/if}
 
     {#if emptyStateKind !== 'ready'}
