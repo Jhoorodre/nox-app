@@ -67,6 +67,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
 import eu.kanade.domain.source.interactor.SourceLanguageMatcher
 import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
@@ -926,8 +929,23 @@ class GlobalStreamingSearchScreen(
                                                     ) {
                                                         Column {
                                                             if (item.posterUrl.isNotBlank()) {
+                                                                val ctx = LocalContext.current
+                                                                val req = remember(item.posterUrl, item.id) {
+                                                                    val ref = runCatching {
+                                                                        val u = java.net.URI(item.id)
+                                                                        if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else null
+                                                                    }.getOrNull()
+                                                                    ImageRequest.Builder(ctx)
+                                                                        .data(item.posterUrl)
+                                                                        .apply {
+                                                                            if (!ref.isNullOrBlank()) {
+                                                                                httpHeaders(NetworkHeaders.Builder().set("Referer", ref).build())
+                                                                            }
+                                                                        }
+                                                                        .build()
+                                                                }
                                                                 AsyncImage(
-                                                                    model = item.posterUrl,
+                                                                    model = req,
                                                                     contentDescription = item.name,
                                                                     contentScale = ContentScale.Crop,
                                                                     modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
@@ -980,8 +998,23 @@ private fun StreamingHitDetailPane(
         item("hdr") {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (hit.posterUrl.isNotBlank()) {
+                    val ctx = LocalContext.current
+                    val req = remember(hit.posterUrl, hit.id) {
+                        val ref = runCatching {
+                            val u = java.net.URI(hit.id)
+                            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else null
+                        }.getOrNull()
+                        ImageRequest.Builder(ctx)
+                            .data(hit.posterUrl)
+                            .apply {
+                                if (!ref.isNullOrBlank()) {
+                                    httpHeaders(NetworkHeaders.Builder().set("Referer", ref).build())
+                                }
+                            }
+                            .build()
+                    }
                     AsyncImage(
-                        model = hit.posterUrl,
+                        model = req,
                         contentDescription = hit.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(width = 86.dp, height = 124.dp).clip(RoundedCornerShape(10.dp)),

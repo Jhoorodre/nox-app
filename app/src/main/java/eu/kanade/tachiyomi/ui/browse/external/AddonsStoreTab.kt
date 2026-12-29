@@ -49,6 +49,9 @@ import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
 import eu.kanade.domain.source.interactor.SourceLanguageMatcher
 import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
@@ -898,6 +901,8 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
 
     var cs3Items by remember { mutableStateOf<List<Cs3CatalogItem>>(emptyList()) }
     var cs3Details by remember { mutableStateOf<Cs3LoadDetails?>(null) }
+    var cs3DubFilter by remember { mutableStateOf("ALL") }
+    var cs3SeasonFilter by remember { mutableStateOf<Int?>(null) }
     var cs3Links by remember { mutableStateOf<List<Cs3StreamLink>>(emptyList()) }
 
     var search by remember { mutableStateOf("") }
@@ -1409,13 +1414,32 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                         val details = cs3Details
                         if (details != null) {
                             item {
+                                val dubOptions = details.episodes.mapNotNull { it.dubStatus?.takeIf(String::isNotBlank) }.distinct()
+                                val seasonOptions = details.episodes.mapNotNull { it.season }.distinct().sorted()
                                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Text(details.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                            TextButton(onClick = { cs3Details = null; cs3Links = emptyList() }) { Text("Voltar") }
+                                            TextButton(onClick = { cs3Details = null; cs3Links = emptyList(); cs3DubFilter = "ALL"; cs3SeasonFilter = null }) { Text("Voltar") }
                                         }
                                         if (details.plot.isNotBlank()) Text(details.plot, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (dubOptions.size > 1) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                androidx.compose.material3.FilterChip(selected = cs3DubFilter == "ALL", onClick = { cs3DubFilter = "ALL" }, label = { Text("Todos") })
+                                                dubOptions.forEach { d ->
+                                                    val lbl = if (d.contains("Dub", ignoreCase = true)) "Dublado" else if (d.contains("Sub", ignoreCase = true)) "Legendado" else d
+                                                    androidx.compose.material3.FilterChip(selected = cs3DubFilter == d, onClick = { cs3DubFilter = d }, label = { Text(lbl) })
+                                                }
+                                            }
+                                        }
+                                        if (seasonOptions.size > 1) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                androidx.compose.material3.FilterChip(selected = cs3SeasonFilter == null, onClick = { cs3SeasonFilter = null }, label = { Text("Todas temp.") })
+                                                seasonOptions.forEach { sn ->
+                                                    androidx.compose.material3.FilterChip(selected = cs3SeasonFilter == sn, onClick = { cs3SeasonFilter = sn }, label = { Text("T$sn") })
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1447,7 +1471,11 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                     }
                                 }
                             }
-                            itemsIndexed(details.episodes, key = { idx, ep -> "cs3_ep_${idx}_${ep.data}" }) { _, ep ->
+                            val filteredEps = details.episodes.filter { ep ->
+                                (cs3DubFilter == "ALL" || ep.dubStatus == cs3DubFilter) &&
+                                    (cs3SeasonFilter == null || ep.season == cs3SeasonFilter)
+                            }
+                            itemsIndexed(filteredEps, key = { idx, ep -> "cs3_ep_${idx}_${ep.dubStatus}_${ep.data}" }) { _, ep ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1483,7 +1511,27 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                         }
                                     },
                                 ) {
-                                    Text(ep.name, modifier = Modifier.padding(12.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(ep.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val dubLbl = when {
+                                            ep.dubStatus.isNullOrBlank() -> null
+                                            ep.dubStatus.contains("Dub", ignoreCase = true) -> "Dublado"
+                                            ep.dubStatus.contains("Sub", ignoreCase = true) -> "Legendado"
+                                            else -> ep.dubStatus
+                                        }
+                                        if (dubLbl != null) {
+                                            Text(
+                                                dubLbl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(start = 8.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         } else {
@@ -1525,8 +1573,24 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         if (item.posterUrl.isNotBlank()) {
+                                            val ref = remember(item.url) {
+                                                runCatching {
+                                                    val u = java.net.URI(item.url)
+                                                    if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else null
+                                                }.getOrNull()
+                                            }
+                                            val imgModel = remember(item.posterUrl, ref) {
+                                                ImageRequest.Builder(context)
+                                                    .data(item.posterUrl)
+                                                    .apply {
+                                                        if (!ref.isNullOrBlank()) {
+                                                            httpHeaders(NetworkHeaders.Builder().set("Referer", ref).build())
+                                                        }
+                                                    }
+                                                    .build()
+                                            }
                                             AsyncImage(
-                                                model = item.posterUrl,
+                                                model = imgModel,
                                                 contentDescription = item.name,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier

@@ -5,6 +5,7 @@
   import NoxSelect from './ui/NoxSelect.svelte';
   import ChapterDownloadButton from './ChapterDownloadButton.svelte';
   import { downloadStore } from '../lib/downloadStore.svelte';
+  import { ensureStreamingImg, getStreamingImg, inferReferer, markStreamingImgFailed } from '../lib/streamingImages.svelte';
   import type { ExternalRepo, LibraryItem } from '../lib/types';
 
   interface StremioCatalog {
@@ -233,9 +234,69 @@
 
   let selectedMeta = $state<any | null>(null);
   let selectedVideo = $state<any | null>(null);
+  let selectedDubFilter = $state<string>('all');
+  let selectedSeasonFilter = $state<string>('all');
   let streams = $state<any[]>([]);
   let loadingStreams = $state(false);
   let debridProviders = $state<any[]>([]);
+
+  function normalizeDubLabel(raw?: string | null): string {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    if (s.includes('dub')) return 'Dublado';
+    if (s.includes('sub') || s.includes('leg')) return 'Legendado';
+    if (s.includes('raw')) return 'Original';
+    return String(raw).trim();
+  }
+
+  const activeProviderReferer = $derived.by(() => {
+    const sampleItemUrl = items[0]?.url || selectedMeta?.id || '';
+    return inferReferer(sampleItemUrl, activeProvider?.url || '');
+  });
+
+  const availableDubStatuses = $derived.by<string[]>(() => {
+    const vids = selectedMeta?.videos;
+    if (!Array.isArray(vids)) return [];
+    const seen = new Set<string>();
+    for (const v of vids) {
+      if (v.dubLabel) seen.add(v.dubLabel);
+    }
+    return Array.from(seen);
+  });
+
+  const availableSeasons = $derived.by<number[]>(() => {
+    const vids = selectedMeta?.videos;
+    if (!Array.isArray(vids)) return [];
+    const seen = new Set<number>();
+    for (const v of vids) {
+      const s = Number(v.season || 0);
+      if (s > 0) seen.add(s);
+    }
+    return Array.from(seen).sort((a, b) => a - b);
+  });
+
+  const filteredVideos = $derived.by<any[]>(() => {
+    const vids = Array.isArray(selectedMeta?.videos) ? selectedMeta.videos : [];
+    return vids.filter((v: any) => {
+      if (selectedDubFilter !== 'all' && v.dubLabel !== selectedDubFilter) return false;
+      if (selectedSeasonFilter !== 'all' && String(v.season || 1) !== selectedSeasonFilter) return false;
+      return true;
+    });
+  });
+
+  $effect(() => {
+    for (const p of activeProviders) {
+      if (p.iconUrl) ensureStreamingImg(p.iconUrl, '', true);
+    }
+    const ref = activeProviderReferer;
+    for (const it of items) {
+      const u = it.poster || it.posterUrl;
+      if (u) ensureStreamingImg(u, ref, true);
+    }
+    if (selectedMeta?.poster) {
+      ensureStreamingImg(selectedMeta.poster, ref, false);
+    }
+  });
 
   const activeProvider = $derived(navigableProviders.find((a) => a.id === selectedProviderId) || null);
   const catalogOptions = $derived(catalogs.map((c) => ({ value: `${c.type}::${c.id}`, label: `${c.name || c.id} (${c.type})` })));
@@ -460,8 +521,12 @@
             title: ep.name || `Episódio ${ep.episode}`,
             season: ep.season || 1,
             episode: ep.episode || 1,
+            dubStatus: ep.dubStatus || '',
+            dubLabel: normalizeDubLabel(ep.dubStatus),
           })),
         };
+        selectedDubFilter = 'all';
+        selectedSeasonFilter = 'all';
       }
     } catch (e) {
       loadError = friendlyError(e, 'Não foi possível carregar os detalhes desta obra.');
@@ -715,8 +780,8 @@
               onclick={() => void openProvider(prov.id)}
             >
               <div class="ext-icon-box" style="width:52px;height:52px;border-radius:13px;overflow:hidden;flex-shrink:0;background:linear-gradient(145deg, rgba(147,51,234,0.35), rgba(46,16,101,0.7));display:flex;align-items:center;justify-content:center">
-                {#if prov.iconUrl}
-                  <img src={prov.iconUrl} alt={prov.name} style="width:100%;height:100%;object-fit:cover" loading="lazy" />
+                {#if getStreamingImg(prov.iconUrl, '', true)}
+                  <img src={getStreamingImg(prov.iconUrl, '', true)} alt={prov.name} style="width:100%;height:100%;object-fit:cover" loading="lazy" onerror={() => markStreamingImgFailed(prov.iconUrl, '', true)} />
                 {:else}
                   <Icon name="streaming" size={24} />
                 {/if}
@@ -836,7 +901,14 @@
       <div class="surface-card" style="padding:18px;display:flex;flex-direction:column;gap:14px">
         <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
           {#if selectedMeta.poster}
-            <img src={selectedMeta.poster} alt={selectedMeta.name} style="width:136px;aspect-ratio:2/3;border-radius:12px;object-fit:cover;flex-shrink:0" />
+            {@const detailPoster = getStreamingImg(selectedMeta.poster, activeProviderReferer, false)}
+            {#if detailPoster}
+              <img src={detailPoster} alt={selectedMeta.name} style="width:136px;aspect-ratio:2/3;border-radius:12px;object-fit:cover;flex-shrink:0" onerror={() => markStreamingImgFailed(selectedMeta.poster, activeProviderReferer, false)} />
+            {:else}
+              <div style="width:136px;aspect-ratio:2/3;border-radius:12px;background:rgba(139,92,246,0.14);display:flex;align-items:center;justify-content:center;flex-shrink:0">
+                <Icon name="streaming" size={32} />
+              </div>
+            {/if}
           {/if}
           <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
@@ -871,17 +943,40 @@
         </div>
 
         {#if selectedMeta.videos?.length}
-          <div style="font-weight:650;font-size:0.9rem">Episódios ({selectedMeta.videos.length})</div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;max-height:280px;overflow-y:auto">
-            {#each selectedMeta.videos as v (v.id)}
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div style="font-weight:650;font-size:0.9rem">Episódios ({filteredVideos.length}{#if filteredVideos.length !== selectedMeta.videos.length} de {selectedMeta.videos.length}{/if})</div>
+            {#if availableDubStatuses.length > 1 || availableSeasons.length > 1}
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                {#if availableDubStatuses.length > 1}
+                  <button type="button" class="chip" class:active={selectedDubFilter === 'all'} style="font-size:0.75rem" onclick={() => (selectedDubFilter = 'all')}>Todos</button>
+                  {#each availableDubStatuses as ds (ds)}
+                    <button type="button" class="chip" class:active={selectedDubFilter === ds} style="font-size:0.75rem" onclick={() => (selectedDubFilter = ds)}>{ds}</button>
+                  {/each}
+                {/if}
+                {#if availableSeasons.length > 1}
+                  <button type="button" class="chip" class:active={selectedSeasonFilter === 'all'} style="font-size:0.75rem" onclick={() => (selectedSeasonFilter = 'all')}>Todas temp.</button>
+                  {#each availableSeasons as sn (sn)}
+                    <button type="button" class="chip" class:active={selectedSeasonFilter === String(sn)} style="font-size:0.75rem" onclick={() => (selectedSeasonFilter = String(sn))}>T{sn}</button>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px;max-height:300px;overflow-y:auto">
+            {#each filteredVideos as v (v.id + ':' + (v.dubLabel || ''))}
               <button
                 type="button"
                 class="chip"
                 class:active={selectedVideo?.id === v.id}
-                style="justify-content:flex-start;text-align:start"
+                style="justify-content:space-between;text-align:start;gap:8px"
                 onclick={() => loadStreamsForVideo(v)}
               >
-                {v.season ? `T${v.season} ` : ''}{v.episode ? `E${v.episode} — ` : ''}{v.title || v.id}
+                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  {v.season ? `T${v.season} ` : ''}{v.episode ? `E${v.episode} — ` : ''}{v.title || v.id}
+                </span>
+                {#if v.dubLabel}
+                  <span style="font-size:0.68rem;opacity:0.85;padding:1px 6px;border-radius:999px;background:rgba(147,51,234,0.22);flex-shrink:0">{v.dubLabel}</span>
+                {/if}
               </button>
             {/each}
           </div>
@@ -945,10 +1040,10 @@
             style="padding:8px;display:flex;flex-direction:column;gap:6px;text-align:start;cursor:pointer"
             onclick={() => openItem(it)}
           >
-            {#if it.poster || it.posterUrl}
-              <img src={it.poster || it.posterUrl} alt={it.name} loading="lazy" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px" />
+            {#if getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)}
+              <img src={getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)} alt={it.name} loading="lazy" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px" onerror={() => markStreamingImgFailed(it.poster || it.posterUrl || '', activeProviderReferer, true)} />
             {:else}
-              <div style="width:100%;aspect-ratio:2/3;border-radius:8px;background:rgba(139,92,246,0.1);display:flex;align-items:center;justify-content:center">
+              <div style="width:100%;aspect-ratio:2/3;border-radius:8px;background:rgba(139,92,246,0.12);display:flex;align-items:center;justify-content:center">
                 <Icon name="streaming" size={26} />
               </div>
             {/if}

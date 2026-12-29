@@ -44,6 +44,7 @@ data class Cs3EpisodeItem(
     val data: String,
     val season: Int? = null,
     val episode: Int? = null,
+    val dubStatus: String? = null,
 )
 
 data class Cs3LoadDetails(
@@ -251,8 +252,16 @@ object CloudStreamRuntimeShim {
             is TvSeriesLoadResponse -> res.episodes.mapIndexed { i, ep ->
                 Cs3EpisodeItem(ep.name ?: "Episódio ${ep.episode ?: (i + 1)}", ep.data, ep.season, ep.episode)
             }
-            is AnimeLoadResponse -> res.episodes.values.flatten().mapIndexed { i, ep ->
-                Cs3EpisodeItem(ep.name ?: "Episódio ${ep.episode ?: (i + 1)}", ep.data, ep.season, ep.episode)
+            is AnimeLoadResponse -> res.episodes.entries.flatMap { (dub, list) ->
+                list.mapIndexed { i, ep ->
+                    Cs3EpisodeItem(
+                        name = ep.name ?: "Episódio ${ep.episode ?: (i + 1)}",
+                        data = ep.data,
+                        season = ep.season,
+                        episode = ep.episode,
+                        dubStatus = dub.name,
+                    )
+                }
             }
             is MovieLoadResponse -> listOf(Cs3EpisodeItem(res.name, res.dataUrl, null, 1))
             else -> emptyList()

@@ -1125,7 +1125,7 @@
       if (autoScrolling) { autoScrolling = false; return; }
       if (settingsOpen) { settingsOpen = false; return; }
       if (ocrOpen) { ocrOpen = false; return; }
-      onClose();
+      handleClose();
     } else if (e.key === 'ArrowRight') {
       stepPage(mode === 'rtl' ? -1 : 1);
     } else if (e.key === 'ArrowLeft') {

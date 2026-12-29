@@ -2,6 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import { ensureStreamingImg, getStreamingImg, markStreamingImgFailed } from '../lib/streamingImages.svelte';
   import type { ExternalRepo } from '../lib/types';
 
   interface RepoPluginItem {
@@ -85,6 +86,16 @@
   let batchRunning = $state(false);
   let cancelBatch = false;
   let batchProgress = $state<{ phase: string; done: number; total: number; ok: number; failed: number } | null>(null);
+
+  $effect(() => {
+    for (const p of filteredAvailablePlugins) {
+      if (p.iconUrl) ensureStreamingImg(p.iconUrl, '', true);
+    }
+    for (const p of filteredInstalledPlugins) {
+      if (p.iconUrl) ensureStreamingImg(p.iconUrl, '', true);
+    }
+    if (detailPlugin?.iconUrl) ensureStreamingImg(detailPlugin.iconUrl, '', true);
+  });
   let lastFailedPlugins = $state<RepoPluginItem[]>([]);
 
   const pluralize = (n: number, singular: string, plural: string) => `${n} ${n === 1 ? singular : plural}`;
@@ -504,8 +515,8 @@
             {/if}
             <button type="button" class="ext-card-main" onclick={() => (detailPlugin = p)}>
               <div class="ext-icon-box">
-                {#if p.iconUrl}
-                  <img src={p.iconUrl} alt="" loading="lazy" />
+                {#if getStreamingImg(p.iconUrl, '', true)}
+                  <img src={getStreamingImg(p.iconUrl, '', true)} alt="" loading="lazy" onerror={() => markStreamingImgFailed(p.iconUrl, '', true)} />
                 {:else}
                   <span>{(p.name || '?').slice(0, 1).toUpperCase()}</span>
                 {/if}
@@ -564,8 +575,8 @@
           <div class="surface-card ext-compact-card">
             <button type="button" class="ext-card-main" onclick={() => (detailPlugin = p)}>
               <div class="ext-icon-box">
-                {#if p.iconUrl}
-                  <img src={p.iconUrl} alt="" loading="lazy" />
+                {#if getStreamingImg(p.iconUrl, '', true)}
+                  <img src={getStreamingImg(p.iconUrl, '', true)} alt="" loading="lazy" onerror={() => markStreamingImgFailed(p.iconUrl, '', true)} />
                 {:else}
                   <span>{(p.name || '?').slice(0, 1).toUpperCase()}</span>
                 {/if}

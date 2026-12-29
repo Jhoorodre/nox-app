@@ -2677,6 +2677,7 @@ async fn resolve_cover_url(
     url: String,
     thumb: Option<bool>,
     upgrade_if_better: Option<bool>,
+    referer: Option<String>,
 ) -> Result<String, String> {
     use base64::Engine;
     let use_thumb = thumb.unwrap_or(false);
@@ -2702,24 +2703,33 @@ async fn resolve_cover_url(
         state.cache.record_category_event("covers", true, false, 0);
         return Ok(media_proto_url(if use_thumb { "noxthumb" } else { "noxcover" }, &cache_key));
     }
-    let (ext_mt, source_base_url) = if pkg_name.is_empty() || pkg_name.starts_with("novel:") || source_id == "novel" {
-        ("novel".to_string(), String::new())
+    let explicit_referer = referer
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (ext_mt, source_base_url) = if pkg_name.is_empty() || pkg_name.starts_with("novel:") || source_id == "novel" || source_id == "streaming" {
+        (
+            if source_id == "streaming" { "streaming".to_string() } else { "novel".to_string() },
+            explicit_referer.clone().unwrap_or_default(),
+        )
     } else {
         state
             .db
             .get_extension(&pkg_name)
             .ok()
             .map(|e| {
-                let b = e
-                    .sources
-                    .iter()
-                    .find(|s| s.id == source_id)
-                    .or_else(|| e.sources.first())
-                    .map(|s| s.base_url.clone())
-                    .unwrap_or_default();
+                let b = explicit_referer
+                    .clone()
+                    .unwrap_or_else(|| {
+                        e.sources
+                            .iter()
+                            .find(|s| s.id == source_id)
+                            .or_else(|| e.sources.first())
+                            .map(|s| s.base_url.clone())
+                            .unwrap_or_default()
+                    });
                 (e.media_type, b)
             })
-            .unwrap_or_else(|| ("manga".into(), String::new()))
+            .unwrap_or_else(|| ("manga".into(), explicit_referer.clone().unwrap_or_default()))
     };
     let bridge_only_key = format!("{pkg_name}:{source_id}");
     let is_bridge_only = state
@@ -2812,7 +2822,7 @@ async fn resolve_cover_url(
                         g.insert(bridge_only_key.clone());
                     }
                 }
-                if pkg_name.is_empty() || pkg_name.starts_with("novel:") || source_id == "novel" {
+                if pkg_name.is_empty() || pkg_name.starts_with("novel:") || source_id == "novel" || source_id == "streaming" {
                     None
                 } else {
                     call_ext(&state, &pkg_name, "fetch_cover", json!({ "sourceId": source_id, "url": clean_url, "mediaType": ext_mt })).await.ok().and_then(|val| {
@@ -2865,7 +2875,7 @@ async fn resolve_cover_url(
                     Ok::<CachedBlob, String>(CachedBlob { mime, bytes })
                 };
 
-                if pkg.is_empty() || pkg.starts_with("novel:") || sid == "novel" {
+                if pkg.is_empty() || pkg.starts_with("novel:") || sid == "novel" || sid == "streaming" {
                     return try_direct_http_cover(cli, u, src_base).await;
                 }
                 if is_bridge_only {
