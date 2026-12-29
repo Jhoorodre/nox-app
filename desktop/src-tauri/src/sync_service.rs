@@ -2723,7 +2723,7 @@ mod tests {
         db_a.set_setting("feed.timeoutSeconds", "60").unwrap();
         db_a.set_setting("feed.sections", "[{\"id\":\"s1\",\"mediaType\":\"manga\",\"pkgName\":\"pkg\",\"sourceId\":\"1\",\"sourceName\":\"Test\",\"kind\":\"latest\"}]").unwrap();
         db_a.set_setting("tracker.anilist.token", "\"SUPER_SECRET_DO_NOT_SYNC\"").unwrap();
-        db_a.upsert_tracker_account("anilist", "AniList", "awerkori", true).unwrap();
+        db_a.upsert_tracker_account("anilist", "AniList", "demo_user", true).unwrap();
 
         let mut ua = BTreeMap::new();
         ua.insert("first_chapter".to_string(), 1_700_000_000_000i64);

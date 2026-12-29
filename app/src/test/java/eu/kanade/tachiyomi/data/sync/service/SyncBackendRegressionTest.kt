@@ -18,8 +18,8 @@ import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 
 /**
- * Collaborator regression suite from PR #108:
  * Two devices sharing one remote object, an unreadable remote object and secrets in backups.
+ * The server is an OkHttp interceptor honouring ETag, If-Match and If-None-Match.
  */
 class SyncBackendRegressionTest {
 
@@ -142,6 +142,7 @@ class SyncBackendRegressionTest {
         }
     }
 
+    /** [InMemoryPreferenceStore] does not keep values between lookups, so this one does. */
     private class MapStore(
         private val base: PreferenceStore = InMemoryPreferenceStore(),
     ) : PreferenceStore by base {

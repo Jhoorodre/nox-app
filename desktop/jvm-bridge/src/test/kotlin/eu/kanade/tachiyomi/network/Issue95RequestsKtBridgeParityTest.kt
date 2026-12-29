@@ -174,7 +174,8 @@ class Issue95RequestsKtBridgeParityTest {
 
     @Test
     fun `bridge extractSigningCertSha256 reads real signed APK certificate`() {
-        val sampleApk = java.io.File("/home/awerkori/.local/share/opencode/nox-workspace/laboratorios/nox-desktop/r8-work/ext/animesfhd.apk")
+        val sampleApkPath = System.getenv("NOX_SAMPLE_ANIME_APK")?.takeIf { it.isNotBlank() } ?: return
+        val sampleApk = java.io.File(sampleApkPath)
         if (!sampleApk.isFile) return
         val sha = org.projectnox.desktop.bridge.ApkConverter.extractSigningCertSha256(sampleApk)
         assertEquals(64, sha.length, "Expected 64-hex SHA-256 cert digest, got '$sha'")

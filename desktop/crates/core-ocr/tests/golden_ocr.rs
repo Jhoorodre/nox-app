@@ -14,8 +14,14 @@ fn golden_063_real_ppocrv6_pipeline() {
     let yml = res_root.join("ocr/rec/inference.yml");
     let ort_lib = res_root.join("ocr/libonnxruntime.so.1.20.1");
     let font_path = res_root.join("fonts/comic_neue_bold.ttf");
-    let golden_dir = Path::new("/home/awerkori/.local/share/opencode/nox-workspace/laboratorios/rodada-06.3/golden_063");
-    let out_dir = Path::new("/home/awerkori/.local/share/opencode/nox-workspace/relatorios/antigravity/nox-desktop/adendo5/evidencias/OCR-Traducao");
+    let Ok(golden_env) = std::env::var("NOX_OCR_GOLDEN_DIR") else {
+        eprintln!("Skipping golden_063 test: NOX_OCR_GOLDEN_DIR not set");
+        return;
+    };
+    let golden_dir = Path::new(&golden_env);
+    let out_env = std::env::var("NOX_OCR_OUT_DIR")
+        .unwrap_or_else(|_| std::env::temp_dir().join("nox-golden-ocr").to_string_lossy().into_owned());
+    let out_dir = Path::new(&out_env);
 
     if !det.is_file() || !ort_lib.is_file() || !golden_dir.is_dir() {
         eprintln!("Skipping golden_063 test: staged models or golden dir absent");

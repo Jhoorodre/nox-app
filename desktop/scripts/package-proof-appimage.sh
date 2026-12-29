@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-NOX_WS="/home/awerkori/.local/share/opencode/nox-workspace"
-WT="$NOX_WS/laboratorios/nox-desktop-worktree"
-OUT="$NOX_WS/laboratorios/nox-desktop/marco1-prova"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WT="${WT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
+NOX_WS="${NOX_WS:-$HOME/.local/share/opencode/nox-workspace}"
+OUT="${OUT:-$NOX_WS/laboratorios/nox-desktop/marco1-prova}"
 APPDIR="$OUT/AppDir"
-APPTOOL="$NOX_WS/ferramentas/appimagetool/appimagetool-x86_64.AppImage"
+APPTOOL="${APPTOOL:-$NOX_WS/ferramentas/appimagetool/appimagetool-x86_64.AppImage}"
 APPIMAGE="$OUT/Project-Nox-Desktop-Marco1-Proof-x86_64.AppImage"
 
 rm -rf "$APPDIR"

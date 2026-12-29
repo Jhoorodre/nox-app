@@ -170,7 +170,8 @@ class NovelCatalogParserTest {
 
     @Test
     fun `matches real novel-extensoes index pb against plugins min json when present locally`() {
-        val repoDir = File("/home/awerkori/.local/share/opencode/nox-workspace/projetos-auxiliares/antigravity/novel-extensoes")
+        val repoDirPath = System.getenv("NOX_NOVEL_EXTENSOES_DIR")?.takeIf { it.isNotBlank() } ?: return
+        val repoDir = File(repoDirPath)
         val pbFile = File(repoDir, "index.pb")
         val jsonFile = File(repoDir, ".dist/plugins.min.json")
         if (!pbFile.exists() || !jsonFile.exists()) return

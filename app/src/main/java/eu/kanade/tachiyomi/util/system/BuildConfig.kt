@@ -13,6 +13,9 @@ val updaterEnabled: Boolean
 val isDebugBuildType: Boolean
     inline get() = BuildConfig.BUILD_TYPE == "debug"
 
+val isDevBuildType: Boolean
+    inline get() = BuildConfig.BUILD_TYPE == "dev"
+
 val isPreviewBuildType: Boolean
     inline get() = BuildConfig.BUILD_TYPE == "preview"
 

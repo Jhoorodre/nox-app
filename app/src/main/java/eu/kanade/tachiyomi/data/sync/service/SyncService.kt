@@ -74,6 +74,9 @@ abstract class SyncService(
     /** Returns true when two backups have identical normalized structural content. */
     internal fun structurallyEquals(a: Backup, b: Backup): Boolean = normalize(a) == normalize(b)
 
+    /** Whether both backups hold the same data, regardless of instances and list order (#97). */
+    fun hasSameContent(first: Backup, second: Backup): Boolean = structurallyEquals(first, second)
+
     /** Merges [remote] into [local] without mutating either input or sharing mutable objects. */
     protected fun mergeSyncData(local: Backup, remote: Backup): Backup {
         val (categories, categoryRemap) = mergeCategoriesWithRemap(

@@ -1,0 +1,441 @@
+name: Dev CI (Android & Desktop)
+
+on:
+  push:
+    branches:
+      - dev
+    paths-ignore:
+      - 'fastlane/**'
+  pull_request:
+    branches:
+      - dev
+  workflow_dispatch:
+    inputs:
+      build_android:
+        description: 'Compilar APKs Android Dev (universal e arm64-v8a)'
+        required: false
+        default: true
+        type: boolean
+      build_desktop_linux:
+        description: 'Compilar Desktop Linux Dev (x86_64)'
+        required: false
+        default: false
+        type: boolean
+      build_desktop_windows:
+        description: 'Compilar Desktop Windows Dev (x64)'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: dev-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Least-privilege default: read-only, zero secrets exposed to untrusted PRs.
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: Higiene e Segurança
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verificar relatórios internos, binários e caminhos pessoais
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORBIDDEN_REGEX='((^|/)RELATORIO_.*\.md$|(^|/).*_RODADA_.*\.md$|(^|/)AUDITORIA_INTERNA.*\.md$|^docs/PROJECT_NOX_AUDIT\.md$|^docs/superpowers/|^docs/.*-(execution|preflight-status)\.md$|\.(keystore|jks|p12|pfx|session|binlog|qcow2|iso|apk|aab|AppImage|deb|rpm|flatpak|exe|msi)$|(^|/)\.env(\..+)?$)'
+          MATCHES=$(git ls-files | grep -E "$FORBIDDEN_REGEX" || true)
+          if [[ -n "$MATCHES" ]]; then
+            echo "::error::Arquivos proibidos detectados no repositório:" >&2
+            echo "$MATCHES" >&2
+            exit 1
+          fi
+          PERSONAL_PATHS=$(git grep -n -E '/home/[^/[:space:]]+/\.local/share/opencode' -- ':!.github/workflows/dev-ci.yml' || true)
+          if [[ -n "$PERSONAL_PATHS" ]]; then
+            echo "::error::Caminhos pessoais hardcoded detectados:" >&2
+            echo "$PERSONAL_PATHS" >&2
+            exit 1
+          fi
+          echo "Higiene e segurança verificadas com sucesso."
+
+  changes:
+    name: Detectar alterações
+    runs-on: ubuntu-24.04
+    outputs:
+      desktop_tests: ${{ steps.filter.outputs.desktop_tests }}
+      desktop_build: ${{ steps.filter.outputs.desktop_build }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classificar escopo alterado
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          DESKTOP_TESTS="false"
+          DESKTOP_BUILD="false"
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            DESKTOP_TESTS="true"
+          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
+            BASE_BRANCH="${BASE_REF:-dev}"
+            if git rev-parse --verify "origin/${BASE_BRANCH}" >/dev/null 2>&1; then
+              git diff --name-only "origin/${BASE_BRANCH}...HEAD" > "$RUNNER_TEMP/changed_files.txt"
+              if grep -q '^desktop/' "$RUNNER_TEMP/changed_files.txt"; then
+                DESKTOP_TESTS="true"
+              fi
+            else
+              DESKTOP_TESTS="true"
+            fi
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" == "$ZERO_SHA" ]]; then
+              # Initial push of dev: run fast desktop tests, keep heavy native builds opt-in.
+              DESKTOP_TESTS="true"
+              DESKTOP_BUILD="false"
+            elif git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed_files.txt"
+              if grep -q '^desktop/' "$RUNNER_TEMP/changed_files.txt"; then
+                DESKTOP_TESTS="true"
+                DESKTOP_BUILD="true"
+              fi
+            else
+              DESKTOP_TESTS="true"
+            fi
+          fi
+          echo "desktop_tests=${DESKTOP_TESTS}" >> "$GITHUB_OUTPUT"
+          echo "desktop_build=${DESKTOP_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "desktop_tests=${DESKTOP_TESTS} desktop_build=${DESKTOP_BUILD}"
+
+  android-dev:
+    name: Android Tests & Dev APK
+    needs: hygiene
+    if: github.event_name != 'workflow_dispatch' || inputs.build_android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configurar JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Verificar ícones oficiais do Nox
+        shell: bash
+        run: |
+          set -euo pipefail
+          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            test -f "app/src/main/res/mipmap-$density/ic_launcher.png"
+            test -f "app/src/main/res/mipmap-$density/ic_launcher_round.png"
+            test -f "app/src/main/res/mipmap-$density/ic_launcher_foreground.png"
+          done
+
+      - name: Extrair versão e revisão
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          COMMIT_COUNT="$(git rev-list --count HEAD)"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit_count=${COMMIT_COUNT}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Executar testes unitários Android
+        id: unit_tests
+        run: ./gradlew :core:common:testDebugUnitTest :domain:testDebugUnitTest :app:testDebugUnitTest --no-daemon
+
+      - name: Compilar fontes de androidTest e verificar migrações SQLDelight
+        run: ./gradlew :app:compileDebugAndroidTestSources verifySqlDelightMigration --no-daemon
+
+      - name: Gerar assinatura efêmera exclusiva de desenvolvimento
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/nox-dev.keystore"
+          keytool -genkeypair \
+            -keystore "$RUNNER_TEMP/nox-dev.keystore" \
+            -alias nox-dev \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 3650 \
+            -storepass noxdevpass \
+            -keypass noxdevpass \
+            -dname "CN=Project Nox Dev, OU=Development, O=Project Nox, C=BR" \
+            -noprompt
+
+      - name: Compilar APKs Project Nox Dev (sem updater e sem secrets oficiais)
+        env:
+          NOX_DEV_STORE_FILE: ${{ runner.temp }}/nox-dev.keystore
+          NOX_DEV_STORE_PASSWORD: noxdevpass
+          NOX_DEV_KEY_ALIAS: nox-dev
+          NOX_DEV_KEY_PASSWORD: noxdevpass
+        run: ./gradlew :app:assembleDev --no-daemon
+
+      - name: Validar APKs, bibliotecas nativas e preparar artefatos
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT_COUNT: ${{ steps.meta.outputs.commit_count }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dev-apks
+          UNI_SRC="app/build/outputs/apk/dev/app-universal-dev.apk"
+          ARM_SRC="app/build/outputs/apk/dev/app-arm64-v8a-dev.apk"
+          test -f "$UNI_SRC"
+          test -f "$ARM_SRC"
+
+          UNI_OUT="dev-apks/Project-Nox-Dev-${VERSION}-r${COMMIT_COUNT}-${SHORT_SHA}-universal.apk"
+          ARM_OUT="dev-apks/Project-Nox-Dev-${VERSION}-r${COMMIT_COUNT}-${SHORT_SHA}-arm64-v8a.apk"
+          cp -f "$UNI_SRC" "$UNI_OUT"
+          cp -f "$ARM_SRC" "$ARM_OUT"
+
+          unzip -Z1 "$UNI_OUT" > "$RUNNER_TEMP/uni.list"
+          unzip -Z1 "$ARM_OUT" > "$RUNNER_TEMP/arm.list"
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            for lib in libtdjni.so libmpv.so libquickjs.so libonnxruntime.so libnoxmobi.so; do
+              grep -Fxq "lib/${abi}/${lib}" "$RUNNER_TEMP/uni.list" || { echo "$lib ausente em universal ($abi)"; exit 1; }
+            done
+          done
+          for lib in libtdjni.so libmpv.so libquickjs.so libonnxruntime.so libnoxmobi.so; do
+            grep -Fxq "lib/arm64-v8a/${lib}" "$RUNNER_TEMP/arm.list" || { echo "$lib ausente em arm64-v8a"; exit 1; }
+          done
+
+          BT_DIR="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n1)"
+          "${BT_DIR}/aapt2" dump badging "$ARM_OUT" > "$RUNNER_TEMP/badging.txt"
+          grep -Fq "package: name='org.projectnox.nox.dev'" "$RUNNER_TEMP/badging.txt"
+          grep -Fq "application-label:'Project Nox Dev'" "$RUNNER_TEMP/badging.txt"
+
+          (cd dev-apks && sha256sum *.apk > SHA256SUMS-android-dev.txt)
+          cat dev-apks/SHA256SUMS-android-dev.txt
+
+          {
+            echo "## Project Nox Dev — APKs Android"
+            echo ""
+            echo "- Identificador: \`org.projectnox.nox.dev\` (coexiste com a versão estável)"
+            echo "- Nome do app: **Project Nox Dev**"
+            echo "- Revisão: \`r${COMMIT_COUNT}\` (\`${SHORT_SHA}\`)"
+            echo "- Atualizador oficial: **desativado**"
+            echo "- Assinatura: chave efêmera exclusiva de desenvolvimento (diferente da release oficial)"
+            echo ""
+            echo "\`\`\`"
+            cat dev-apks/SHA256SUMS-android-dev.txt
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload relatório de testes em caso de falha
+        if: failure() && steps.unit_tests.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-test-report-${{ github.sha }}
+          path: '**/build/reports/tests/testDebugUnitTest'
+          retention-days: 7
+
+      - name: Upload APKs Project Nox Dev
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Project-Nox-Dev-Android-APKs
+          path: dev-apks/*
+          retention-days: 30
+
+  desktop-tests:
+    name: Desktop Tests (Svelte, Rust & Bridge)
+    needs: [hygiene, changes]
+    if: needs.changes.outputs.desktop_tests == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Configurar Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+
+      - name: Configurar JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Verificar e compilar frontend Svelte
+        working-directory: desktop
+        run: |
+          npm ci
+          ./node_modules/.bin/tsc --noEmit
+          npm run build
+
+      - name: Testes Rust (core crates)
+        run: cargo test --manifest-path desktop/Cargo.toml -p nox-core-domain -p nox-core-sync -p nox-core-ebook -p nox-core-external
+
+      - name: Testes JVM Bridge
+        run: ./gradlew -p desktop/jvm-bridge test --no-daemon
+
+  desktop-linux-dev:
+    name: Desktop Linux Dev Build (x86_64)
+    needs: [hygiene, changes]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.build_desktop_linux) ||
+      (github.event_name == 'push' && needs.changes.outputs.desktop_build == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar dependências nativas GTK/WebKitGTK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Configurar Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+
+      - name: Configurar JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Compilar frontend, JVM Bridge e binário Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix desktop ci
+          npm --prefix desktop run build
+          ./gradlew -p desktop/jvm-bridge fatJar --no-daemon
+          cargo build --release --manifest-path desktop/src-tauri/Cargo.toml
+          mkdir -p out-linux/bridge
+          cp -f desktop/target/release/project-nox-desktop out-linux/
+          cp -f desktop/jvm-bridge/build/libs/nox-ext-bridge.jar out-linux/bridge/
+          (cd out-linux && sha256sum project-nox-desktop bridge/nox-ext-bridge.jar > SHA256SUMS.txt)
+          tar -czf Project-Nox-Dev-Linux-x86_64.tar.gz -C out-linux .
+
+      - name: Upload Desktop Linux Dev
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Project-Nox-Dev-Linux-x86_64
+          path: Project-Nox-Dev-Linux-x86_64.tar.gz
+          retention-days: 14
+
+  desktop-windows-dev:
+    name: Desktop Windows Dev Build (x64)
+    needs: [hygiene, changes]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.build_desktop_windows) ||
+      (github.event_name == 'push' && needs.changes.outputs.desktop_build == 'true')
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Configurar Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+
+      - name: Configurar JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Compilar frontend, JVM Bridge e binário Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm --prefix desktop ci
+          npm --prefix desktop run build
+          .\gradlew.bat -p desktop/jvm-bridge fatJar --no-daemon
+          cargo build --release --manifest-path desktop/src-tauri/Cargo.toml
+          New-Item -ItemType Directory -Force -Path out-win/bridge | Out-Null
+          Copy-Item desktop/target/release/project-nox-desktop.exe out-win/
+          Copy-Item desktop/jvm-bridge/build/libs/nox-ext-bridge.jar out-win/bridge/
+          Get-FileHash out-win/project-nox-desktop.exe, out-win/bridge/nox-ext-bridge.jar -Algorithm SHA256 |
+            Format-Table -AutoSize | Out-String | Set-Content out-win/SHA256SUMS.txt
+          Compress-Archive -Path out-win/* -DestinationPath Project-Nox-Dev-Windows-x64.zip -Force
+
+      - name: Upload Desktop Windows Dev
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Project-Nox-Dev-Windows-x64
+          path: Project-Nox-Dev-Windows-x64.zip
+          retention-days: 14

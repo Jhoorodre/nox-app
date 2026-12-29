@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Helper script: creates a minimal desktop/src-tauri/resources/jre using jlink once nox-ext-bridge.jar is built.
-WT="/home/awerkori/.local/share/opencode/nox-workspace/laboratorios/nox-desktop-worktree"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WT="${WT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 JAR="$WT/desktop/jvm-bridge/build/libs/nox-ext-bridge.jar"
 RES_DIR="$WT/desktop/src-tauri/resources"
 mkdir -p "$RES_DIR/bridge"

@@ -3,12 +3,13 @@ set -euo pipefail
 # Packages Project Nox Desktop Linux AppImage v2 WITH baseline x86_64 libmpv.so.2 closure
 # (ZERO AVX-512 instructions!) + THIRD_PARTY_LICENSES.txt + embedded JDK 21 jlink runtime.
 
-NOX_WS="/home/awerkori/.local/share/opencode/nox-workspace"
-WT="$NOX_WS/laboratorios/nox-desktop-worktree"
-OUT="$NOX_WS/laboratorios/nox-desktop/release-linux"
-MPV_BUNDLE="$NOX_WS/downloads/libmpv/linux-arch/bundle"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WT="${WT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
+NOX_WS="${NOX_WS:-$HOME/.local/share/opencode/nox-workspace}"
+OUT="${OUT:-$NOX_WS/laboratorios/nox-desktop/release-linux}"
+MPV_BUNDLE="${MPV_BUNDLE:-$NOX_WS/downloads/libmpv/linux-arch/bundle}"
 APPDIR="$OUT/AppDir"
-APPTOOL="$NOX_WS/ferramentas/appimagetool/appimagetool-x86_64.AppImage"
+APPTOOL="${APPTOOL:-$NOX_WS/ferramentas/appimagetool/appimagetool-x86_64.AppImage}"
 VERSION_TAG="${1:-0.4.1}"
 OUT_NAME="${2:-Project-Nox-${VERSION_TAG}-Preview-x86_64.AppImage}"
 APPIMAGE="$OUT/$OUT_NAME"

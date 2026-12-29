@@ -12,14 +12,16 @@ import java.security.MessageDigest
 
 class MobiEpubConverterTest {
 
-    private fun resolveFixturesDir(): File {
-        val env = System.getenv("NOX_AD7_FIXTURES")?.takeIf { it.isNotBlank() }
-        return File(env ?: "/home/awerkori/.local/share/opencode/nox-workspace/laboratorios/nox-desktop/r9-work/ad7/fixtures")
+    private fun resolveFixturesDir(): File? {
+        val env = System.getenv("NOX_AD7_FIXTURES")?.takeIf { it.isNotBlank() } ?: return null
+        return File(env)
     }
 
-    private fun resolveNativePath(): File {
-        val prop = System.getProperty("nox.mobi.native.path")?.takeIf { it.isNotBlank() }
-        return File(prop ?: "/home/awerkori/.local/share/opencode/nox-workspace/laboratorios/nox-desktop/r9-work/ad7/libnoxmobi_host.so")
+    private fun resolveNativePath(): File? {
+        val prop = (System.getProperty("nox.mobi.native.path") ?: System.getenv("NOX_MOBI_HOST_LIB"))
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        return File(prop)
     }
 
     private fun sha256(file: File): String {
@@ -32,13 +34,14 @@ class MobiEpubConverterTest {
     fun convertsCorpusValidatesSecurityAndPreservesOriginals() {
         val fixturesDir = resolveFixturesDir()
         val nativeLib = resolveNativePath()
-        assumeTrue(fixturesDir.isDirectory, "Fixtures dir missing: ${fixturesDir.absolutePath}")
-        assumeTrue(nativeLib.isFile, "Host libnoxmobi_host.so missing: ${nativeLib.absolutePath}")
-        System.setProperty("nox.mobi.native.path", nativeLib.absolutePath)
+        assumeTrue(fixturesDir != null && fixturesDir.isDirectory, "Fixtures dir missing or NOX_AD7_FIXTURES not set")
+        assumeTrue(nativeLib != null && nativeLib.isFile, "Host libnoxmobi_host.so missing or not set")
+        System.setProperty("nox.mobi.native.path", nativeLib!!.absolutePath)
+        val fixturesRoot = fixturesDir!!
 
         val cacheDir = Files.createTempDirectory("nox_mobi_test_cache").toFile()
         try {
-            val expectedHashes = File(fixturesDir, "SHA256SUMS.txt")
+            val expectedHashes = File(fixturesRoot, "SHA256SUMS.txt")
                 .readLines()
                 .mapNotNull { line ->
                     val parts = line.trim().split(Regex("\\s+"), limit = 2)
@@ -52,7 +55,7 @@ class MobiEpubConverterTest {
             var drmRejected = 0
             var corruptRejected = 0
 
-            val files = fixturesDir.listFiles()?.sortedBy { it.name }.orEmpty()
+            val files = fixturesRoot.listFiles()?.sortedBy { it.name }.orEmpty()
             for (file in files) {
                 val ext = file.extension.lowercase()
                 val name = file.name
@@ -121,7 +124,7 @@ class MobiEpubConverterTest {
 
             // Prove zero original fixture mutation
             for ((fname, expHash) in expectedHashes) {
-                val f = File(fixturesDir, fname)
+                val f = File(fixturesRoot, fname)
                 assertEquals(expHash, sha256(f), "Original fixture mutated: $fname")
             }
             println("ANDROID_CORPUS_PASS mobi=$mobiCount azw=$azwCount azw3=$azw3Count drm=$drmRejected corrupt=$corruptRejected")

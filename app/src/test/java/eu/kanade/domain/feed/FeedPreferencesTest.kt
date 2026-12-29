@@ -52,6 +52,16 @@ class FeedPreferencesTest {
     }
 
     @Test
+    fun `rows of the same source move independently`() {
+        val preferences = FeedPreferences(InMemoryPreferenceStore())
+        preferences.save(listOf(section("latest", 1), section("popular", 1, FeedSectionKind.POPULAR)))
+
+        preferences.move("popular", -1)
+
+        assertEquals(listOf("popular", "latest"), preferences.sections().map { it.id })
+    }
+
+    @Test
     fun `move skips sections from other media tabs`() {
         val preferences = FeedPreferences(InMemoryPreferenceStore())
         preferences.save(

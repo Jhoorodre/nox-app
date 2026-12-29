@@ -1422,11 +1422,10 @@ mod tests {
 
     #[test]
     fn handles_corpus_fixtures_when_present() {
-        let dir_env = std::env::var("NOX_AD7_FIXTURES").ok();
-        let dir = dir_env
-            .as_deref()
-            .map(std::path::Path::new)
-            .unwrap_or_else(|| std::path::Path::new("/home/awerkori/.local/share/opencode/nox-workspace/laboratorios/nox-desktop/r9-work/ad7/fixtures"));
+        let Ok(dir_env) = std::env::var("NOX_AD7_FIXTURES") else {
+            return;
+        };
+        let dir = std::path::Path::new(&dir_env);
         if !dir.is_dir() {
             return;
         }

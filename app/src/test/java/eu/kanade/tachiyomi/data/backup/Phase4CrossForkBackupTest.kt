@@ -23,9 +23,9 @@ class Phase4CrossForkBackupTest {
 
     @Test
     fun realKomikkuBackupDecodesWithoutMissingFieldAndQuarantinesForkKeys() {
-        val komikkuFile = File(
-            "/home/awerkori/.local/share/opencode/nox-workspace/relatorios/antigravity/rodada-05.0-local/fixtures/app.komikku_2026-12-11_21-25.tachibk",
-        )
+        val fixturePath = System.getenv("NOX_CROSS_FORK_FIXTURE")?.takeIf { it.isNotBlank() }
+        assumeTrue(fixturePath != null, "NOX_CROSS_FORK_FIXTURE not set")
+        val komikkuFile = File(fixturePath!!)
         assumeTrue(komikkuFile.isFile, "Real Komikku backup fixture present")
 
         val rawBytes = GZIPInputStream(komikkuFile.inputStream()).use { it.readBytes() }

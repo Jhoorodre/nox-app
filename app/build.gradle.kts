@@ -81,6 +81,25 @@ android {
         }
     }
 
+    signingConfigs {
+        create("devSigning") {
+            val devStorePath = System.getenv("NOX_DEV_STORE_FILE")?.takeIf { it.isNotBlank() }
+            if (devStorePath != null && file(devStorePath).isFile) {
+                storeFile = file(devStorePath)
+                storePassword = System.getenv("NOX_DEV_STORE_PASSWORD") ?: "noxdevpass"
+                keyAlias = System.getenv("NOX_DEV_KEY_ALIAS") ?: "nox-dev"
+                keyPassword = System.getenv("NOX_DEV_KEY_PASSWORD") ?: "noxdevpass"
+            } else {
+                // Dedicated local dev key; never inherits keystore.properties or release secrets.
+                val defaultDebugStore = file(System.getProperty("user.home")).resolve(".android/debug.keystore")
+                storeFile = defaultDebugStore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         val debug = getByName("debug") {
             applicationIdSuffix = ".dev"
@@ -108,6 +127,15 @@ android {
             matchingFallbacks.addAll(commonMatchingFallbacks)
             buildConfigField("String", "BUILD_TIME", "\"${getBuildTime(useLatestCommitTime = false)}\"")
         }
+        create("dev") {
+            initWith(release)
+            signingConfig = signingConfigs.getByName("devSigning")
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev.${getLatestCommitCount()}"
+            matchingFallbacks.addAll(commonMatchingFallbacks)
+            buildConfigField("boolean", "UPDATER_ENABLED", "false")
+            buildConfigField("String", "BUILD_TIME", "\"${getBuildTime(useLatestCommitTime = false)}\"")
+        }
         create("benchmark") {
             initWith(release)
             versionNameSuffix = "-benchmark"
@@ -118,6 +146,7 @@ android {
 
     sourceSets {
         getByName("preview").res.directories.add("src/debug/res")
+        getByName("dev").res.directories.add("src/debug/res")
         getByName("benchmark").res.directories.add("src/debug/res")
     }
     splits {
