@@ -3873,6 +3873,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "hkdf",
+ "libc",
  "mdns-sd",
  "nox-core-domain",
  "p256",
