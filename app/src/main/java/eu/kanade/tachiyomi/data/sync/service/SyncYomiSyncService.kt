@@ -6,14 +6,12 @@ import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.delay
 import kotlinx.serialization.protobuf.ProtoBuf
-import logcat.LogPriority
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import tachiyomi.core.common.util.lang.withIOContext
-import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.IOException
@@ -52,7 +50,12 @@ class SyncYomiSyncService(
                     syncPreferences.lastSyncEtag().set("")
                 }
 
-                val etagToMatch = if (pulled.status == PullStatus.NOT_FOUND) "" else lastEtag
+                // Conditional on the version just read; see WebDavSyncService.
+                val etagToMatch = when (pulled.status) {
+                    PullStatus.NOT_FOUND -> ""
+                    PullStatus.NOT_MODIFIED -> lastEtag
+                    PullStatus.LOADED -> pulled.etag
+                }
                 val merged = when {
                     pulled.status == PullStatus.NOT_MODIFIED -> {
                         if (localHash == syncPreferences.lastPushedHash().get()) return@withIOContext local
@@ -99,12 +102,12 @@ class SyncYomiSyncService(
                 response.code == 304 -> Pulled(PullStatus.NOT_MODIFIED, null)
                 response.code == 404 -> Pulled(PullStatus.NOT_FOUND, null)
                 response.isSuccessful -> {
+                    val bytes = response.body.bytes()
+                    // Abort on an unreadable payload so it is never overwritten.
                     val backup = runCatching {
-                        protoBuf.decodeFromByteArray(Backup.serializer(), response.body.bytes())
-                    }.onFailure {
-                        logcat(LogPriority.ERROR, it) { "Remote SyncYomi payload is not a valid backup" }
-                    }.getOrNull()
-                    Pulled(PullStatus.LOADED, backup)
+                        protoBuf.decodeFromByteArray(Backup.serializer(), bytes)
+                    }.getOrElse { throw SyncYomiException("Remote SyncYomi payload is not a valid backup") }
+                    Pulled(PullStatus.LOADED, backup, response.header("ETag")?.trim('"').orEmpty())
                 }
                 response.code == 401 || response.code == 403 ->
                     throw SyncYomiException("SyncYomi denied access: HTTP ${response.code}")
@@ -150,7 +153,7 @@ class SyncYomiSyncService(
 
     private enum class PullStatus { NOT_MODIFIED, NOT_FOUND, LOADED }
 
-    private data class Pulled(val status: PullStatus, val backup: Backup?)
+    private data class Pulled(val status: PullStatus, val backup: Backup?, val etag: String = "")
 
     private companion object {
         const val MAX_ATTEMPTS = 3
