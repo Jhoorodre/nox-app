@@ -50,4 +50,18 @@ class FeedPreferencesTest {
 
         assertEquals(1, preferences.sections().size)
     }
+
+    @Test
+    fun `move skips sections from other media tabs`() {
+        val preferences = FeedPreferences(InMemoryPreferenceStore())
+        preferences.save(
+            listOf(
+                section("m1", 1),
+                FeedSection(id = "a1", sourceId = 2, sourceName = "Anime 2", media = "Anime", kind = FeedSectionKind.LATEST),
+                section("m2", 3),
+            ),
+        )
+        preferences.move("m2", -1)
+        assertEquals(listOf("m2", "a1", "m1"), preferences.sections().map { it.id })
+    }
 }

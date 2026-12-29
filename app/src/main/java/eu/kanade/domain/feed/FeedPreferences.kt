@@ -103,10 +103,13 @@ class FeedPreferences(
         if (media == null) {
             val index = current.indexOfFirst { it.id == sectionId }
             if (index < 0) return
-            val target = (index + delta).coerceIn(0, current.lastIndex)
+            // Skip rows belonging to other media tabs even on the 2-arg overload (PR #107).
+            val sameMedia = current.indices.filter { current[it].media == current[index].media }
+            val target = sameMedia[(sameMedia.indexOf(index) + delta).coerceIn(0, sameMedia.lastIndex)]
             if (target == index) return
-            val item = current.removeAt(index)
-            current.add(target, item)
+            val item = current[index]
+            current[index] = current[target]
+            current[target] = item
             save(current)
             return
         }

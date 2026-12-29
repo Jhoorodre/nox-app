@@ -69,7 +69,13 @@ class WebDavSyncService(
                 }
 
                 val remote = pulled.backup
-                val etagToMatch = if (pulled.status == PullStatus.NOT_FOUND) "" else lastEtag
+                // The write must be conditional on the version just read, not on the last one published:
+                // otherwise every PUT after another device's push fails with 412 forever (PR #108).
+                val etagToMatch = when (pulled.status) {
+                    PullStatus.NOT_FOUND -> ""
+                    PullStatus.NOT_MODIFIED -> lastEtag
+                    PullStatus.LOADED -> pulled.etag
+                }
                 val merged = when {
                     // 304 means the remote did not change, not that the local copy is unchanged.
                     // Publishing only when our own payload changed keeps the remote current without
@@ -173,12 +179,14 @@ class WebDavSyncService(
                         logcat(LogPriority.WARN) { "Remote sync file is empty; treating it as absent" }
                         Pulled(PullStatus.NOT_FOUND, null)
                     } else {
+                        // Abort instead of treating an unreadable remote file as absent, which would overwrite it (PR #108).
                         val backup = runCatching {
                             protoBuf.decodeFromByteArray(Backup.serializer(), bytes)
-                        }.onFailure {
+                        }.getOrElse {
                             logcat(LogPriority.ERROR, it) { "Remote sync file is not a valid backup" }
-                        }.getOrNull()
-                        Pulled(if (backup == null) PullStatus.NOT_FOUND else PullStatus.LOADED, backup)
+                            throw IOException("Remote sync file is not a valid backup", it)
+                        }
+                        Pulled(PullStatus.LOADED, backup, response.header("ETag").orEmpty())
                     }
                 }
                 response.code == 401 || response.code == 403 ->
@@ -233,7 +241,7 @@ class WebDavSyncService(
 
     private enum class PullStatus { NOT_MODIFIED, NOT_FOUND, LOADED }
 
-    private data class Pulled(val status: PullStatus, val backup: Backup?)
+    private data class Pulled(val status: PullStatus, val backup: Backup?, val etag: String = "")
 
     private enum class PushResult { SUCCESS, PRECONDITION_FAILED, SERVER_ERROR }
 

@@ -239,6 +239,14 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "sync_identity_key",
     "sig=",
     "x-amz-signature",
+    "access_key",
+    "server_key",
+    "discord_accounts",
+    "nox_discord_accounts",
+    "telegram_chat_id",
+    "chat_id",
+    "bot_token",
+    "session_key",
 ];
 
 pub fn is_forbidden_secret_key(key: &str) -> bool {
@@ -528,6 +536,26 @@ mod tests {
             "apiHash",
             "custom_secret",
             "oauth_state",
+            // PR #108 parity keys
+            "translation_grok_api_key",
+            "ocr_space_api_key",
+            "ocr_gemini_api_key",
+            "ocr_google_vision_api_key",
+            "ocr_azure_vision_api_key",
+            "ocr_custom_api_key",
+            "ocr_pc_server_key",
+            "azure_translator_api_key",
+            "deepseek_api_key",
+            "libretranslate_api_key",
+            "custom_openai_api_key",
+            "pref_sync_webdav_password",
+            "pref_sync_syncyomi_token",
+            "pref_sync_s3_access_key",
+            "pref_sync_s3_secret_key",
+            "nox_discord_oauth_token",
+            "nox_discord_accounts_v1",
+            "discord_accounts",
+            "pref_telegram_chat_id",
         ];
         for key in blocked {
             assert!(

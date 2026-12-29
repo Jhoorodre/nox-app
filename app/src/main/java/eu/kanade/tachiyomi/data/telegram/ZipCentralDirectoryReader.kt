@@ -119,7 +119,6 @@ object ZipCentralDirectoryReader {
                 throw IllegalStateException("ARCHIVE_TOO_MANY_ENTRIES")
             }
 
-            val flags = buf.getShort(pos + 8).toInt() and 0xFFFF
             val method = buf.getShort(pos + 10).toInt() and 0xFFFF
             var compSize = buf.getInt(pos + 20).toLong() and 0xFFFFFFFFL
             var uncompSize = buf.getInt(pos + 24).toLong() and 0xFFFFFFFFL
@@ -131,8 +130,8 @@ object ZipCentralDirectoryReader {
             val headerEnd = pos + 46 + nameLen + extraLen + commentLen
             if (headerEnd > cdBytes.size) break
 
-            val charset = if ((flags and 0x0800) != 0) StandardCharsets.UTF_8 else StandardCharsets.ISO_8859_1
-            val name = String(cdBytes, pos + 46, nameLen, charset)
+            // UTF-8 even without flag bit 11: many tools omit it, and names must match java.util.zip.ZipFile (PR #109).
+            val name = String(cdBytes, pos + 46, nameLen, StandardCharsets.UTF_8)
 
             // Parse ZIP64 extended extra field (tag 0x0001) if any field is 0xFFFFFFFF
             if ((compSize == 0xFFFFFFFFL || uncompSize == 0xFFFFFFFFL || localOff == 0xFFFFFFFFL) && extraLen >= 4) {
