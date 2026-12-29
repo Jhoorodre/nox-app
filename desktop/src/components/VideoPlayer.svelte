@@ -549,6 +549,7 @@
   let cachedImgH = 0;
   let lastRenderW = 0;
   let lastRenderH = 0;
+  let emptyFramePolls = 0;
 
   async function renderLoop(myLoopGen: number) {
     if (!frameActive || !mounted || myLoopGen !== renderLoopGen) return;
@@ -571,13 +572,19 @@
       return;
     }
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const targetW = Math.max(320, Math.min(1920, Math.round((canvas.clientWidth || 1280) * dpr)));
-    const targetH = Math.max(180, Math.min(1080, Math.round((canvas.clientHeight || 720) * dpr)));
+    const maxW = Math.min(1920, Math.round((canvas.clientWidth || 1280) * dpr));
+    const maxH = Math.min(1080, Math.round((canvas.clientHeight || 720) * dpr));
+    // Never upscale lower-res video (e.g. 720p anime) into larger CPU/IPC buffers.
+    const vidW = status.videoWidth > 0 ? status.videoWidth : maxW;
+    const vidH = status.videoHeight > 0 ? status.videoHeight : maxH;
+    const targetW = Math.max(320, Math.min(maxW, vidW));
+    const targetH = Math.max(180, Math.min(maxH, vidH));
     if (Math.abs(targetW - lastRenderW) > 32 || Math.abs(targetH - lastRenderH) > 32) {
       lastRenderW = targetW;
       lastRenderH = targetH;
       invoke('mpv_set_render_size', { width: targetW, height: targetH }).catch(() => {});
     }
+    let gotNewFrame = false;
     try {
       const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('mpv_get_frame', { lastSeq: lastFrameSeq });
       if (!frameActive || !mounted || myLoopGen !== renderLoopGen) return;
@@ -593,6 +600,8 @@
         const w = dv.getUint32(8, true);
         const h = dv.getUint32(12, true);
         if (seq > lastFrameSeq && w > 0 && h > 0 && bytes.byteLength === 16 + w * h * 4) {
+          gotNewFrame = true;
+          emptyFramePolls = 0;
           lastFrameSeq = seq;
           if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
@@ -610,7 +619,20 @@
       }
     } catch {}
     if (frameActive && mounted && myLoopGen === renderLoopGen) {
-      requestAnimationFrame(() => renderLoop(myLoopGen));
+      if (gotNewFrame) {
+        requestAnimationFrame(() => renderLoop(myLoopGen));
+      } else {
+        emptyFramePolls++;
+        // Pace IPC polling on 24–30fps content viewed on 120–144Hz monitors to save CPU/IPC.
+        if (emptyFramePolls >= 2) {
+          frameTimer = window.setTimeout(() => {
+            frameTimer = undefined;
+            renderLoop(myLoopGen);
+          }, Math.min(18, 6 + emptyFramePolls * 2));
+        } else {
+          requestAnimationFrame(() => renderLoop(myLoopGen));
+        }
+      }
     }
   }
 

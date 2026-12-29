@@ -2491,28 +2491,12 @@ async fn open_offline_chapter_refs(
     path: String,
     max_slice_height: Option<u32>,
 ) -> Result<Vec<reader_http::ReaderPageRefDto>, String> {
-    let cache = state.cache.clone();
     let srv = state.reader_http.clone();
     tokio::task::spawn_blocking(move || {
-        use std::io::Read;
         let p = std::path::Path::new(&path);
         if !p.exists() {
             return Err(format!("Capítulo offline não encontrado: {}", p.display()));
         }
-        let is_img = |ext: &str| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "bmp"
-            )
-        };
-        let mime_for = |ext: &str| match ext.to_ascii_lowercase().as_str() {
-            "png" => "image/png",
-            "webp" => "image/webp",
-            "gif" => "image/gif",
-            "avif" => "image/avif",
-            "bmp" => "image/bmp",
-            _ => "image/jpeg",
-        };
         let mut refs = Vec::new();
         if p.is_file()
             && p.extension()
@@ -2536,25 +2520,33 @@ async fn open_offline_chapter_refs(
                         .extension()
                         .and_then(|x| x.to_str())
                         .unwrap_or("");
-                    if !e.is_dir() && is_img(ext) && !n.contains("..") {
+                    if !e.is_dir() && reader_http::is_supported_image_ext(ext) && !n.contains("..") {
                         names.push(n);
                     }
                 }
             }
             names.sort();
+            let cbz_pb = p.to_path_buf();
             for (idx, n) in names.into_iter().enumerate() {
                 let key = GlobalCacheManager::hash_key("offline_cbz", &format!("{path}\n{mtime}\n{n}"));
-                if !cache.has_key("pages", &key) {
-                    let mut e = zip.by_name(&n).map_err(|err| err.to_string())?;
-                    let mut buf = Vec::new();
-                    e.read_to_end(&mut buf).map_err(|err| err.to_string())?;
-                    let ext = std::path::Path::new(&n)
-                        .extension()
-                        .and_then(|x| x.to_str())
-                        .unwrap_or("jpg");
-                    let _ = cache.put_sync("pages", &key, mime_for(ext), &buf);
+                if let Some(cached) = srv.get_cached_offline_ref(idx, &n, &key) {
+                    refs.push(cached);
+                    continue;
                 }
-                refs.push(srv.build_page_ref(idx, n, &key, max_slice_height));
+                let ext = std::path::Path::new(&n)
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .unwrap_or("jpg");
+                let mime = reader_http::mime_for_ext(ext).to_string();
+                let src = reader_http::OfflinePageSource::CbzEntry {
+                    path: cbz_pb.clone(),
+                    entry_name: n.clone(),
+                    mime,
+                };
+                let dto = srv.register_offline_page(idx, n.clone(), &key, src, max_slice_height, || {
+                    zip.by_name(&n).ok()
+                });
+                refs.push(dto);
             }
             return Ok(refs);
         }
@@ -2567,7 +2559,7 @@ async fn open_offline_chapter_refs(
                     .and_then(|x| x.to_str())
                     .unwrap_or("")
                     .to_string();
-                if fp.is_file() && is_img(&ext) {
+                if fp.is_file() && reader_http::is_supported_image_ext(&ext) {
                     files.push(fp);
                 }
             }
@@ -2584,12 +2576,20 @@ async fn open_offline_chapter_refs(
                     "offline_dir",
                     &format!("{}\n{mtime}", fp.display()),
                 );
-                if !cache.has_key("pages", &key) {
-                    let buf = std::fs::read(&fp).map_err(|e| e.to_string())?;
-                    let ext = fp.extension().and_then(|x| x.to_str()).unwrap_or("jpg");
-                    let _ = cache.put_sync("pages", &key, mime_for(ext), &buf);
+                if let Some(cached) = srv.get_cached_offline_ref(idx, &fname, &key) {
+                    refs.push(cached);
+                    continue;
                 }
-                refs.push(srv.build_page_ref(idx, fname, &key, max_slice_height));
+                let ext = fp.extension().and_then(|x| x.to_str()).unwrap_or("jpg");
+                let mime = reader_http::mime_for_ext(ext).to_string();
+                let src = reader_http::OfflinePageSource::File {
+                    path: fp.clone(),
+                    mime,
+                };
+                let dto = srv.register_offline_page(idx, fname, &key, src, max_slice_height, || {
+                    std::fs::File::open(&fp).ok()
+                });
+                refs.push(dto);
             }
             return Ok(refs);
         }
@@ -2597,6 +2597,11 @@ async fn open_offline_chapter_refs(
     })
     .await
     .map_err(|e| format!("Falha ao abrir capítulo offline: {e}"))?
+}
+
+#[tauri::command]
+fn trim_reader_ram_cache(state: State<'_, AppState>) {
+    state.reader_http.trim_ram_cache();
 }
 
 #[tauri::command]
@@ -8182,6 +8187,7 @@ pub fn run() {
             get_reader_http_base,
             resolve_page_http,
             open_offline_chapter_refs,
+            trim_reader_ram_cache,
             fetch_cover_image,
             resolve_cover_url,
             get_source_preferences,

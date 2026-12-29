@@ -1,20 +1,117 @@
 //! Dedicated loopback HTTP/1.1 binary server for MangaReader pages & ultra-tall strip slices.
 //! Eliminates base64 JSON IPC for offline chapters, avoids synchronous WebKitGTK custom URI
-//! scheme stalls on the main thread, and lazily slices >8192px webtoon strips into GPU-safe chunks.
+//! scheme stalls on the main thread, avoids disk-cache floods on chapter open via an in-memory
+//! `OfflineSourceRegistry` + bounded RAM LRU, and slices >8192px webtoon strips asynchronously
+//! with zero-copy RGB8 encoding.
 
 use crate::cache::{CachedBlob, GlobalCacheManager};
 use rand::RngCore;
 use serde::Serialize;
-use std::collections::HashMap;
-use std::io::Cursor;
+use std::collections::{HashMap, VecDeque};
+use std::io::{Cursor, Read};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const DEFAULT_SLICE_THRESHOLD_PX: u32 = 8192;
 pub const DEFAULT_SLICE_CHUNK_PX: u32 = 4096;
+const RAM_LRU_MAX_BYTES: usize = 128 * 1024 * 1024;
+const HEADER_PROBE_INITIAL_BYTES: usize = 64 * 1024;
+const HEADER_PROBE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_OFFLINE_REGISTRY_ENTRIES: usize = 2048;
 
 type SliceLocks = Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>;
+
+#[derive(Debug, Clone)]
+pub enum OfflinePageSource {
+    CbzEntry {
+        path: PathBuf,
+        entry_name: String,
+        mime: String,
+    },
+    File {
+        path: PathBuf,
+        mime: String,
+    },
+}
+
+#[derive(Default)]
+struct RamBlobCache {
+    map: HashMap<String, CachedBlob>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+    max_bytes: usize,
+}
+
+impl RamBlobCache {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            total_bytes: 0,
+            max_bytes,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<CachedBlob> {
+        let val = self.map.get(key)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.to_string());
+        Some(val)
+    }
+
+    fn put(&mut self, key: String, blob: CachedBlob) {
+        let add = blob.bytes.len();
+        if add > self.max_bytes / 2 {
+            return;
+        }
+        if let Some(prev) = self.map.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes.len());
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+        }
+        while self.total_bytes + add > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(ev) = self.map.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(ev.bytes.len());
+            }
+        }
+        self.total_bytes += add;
+        self.order.push_back(key.clone());
+        self.map.insert(key, blob);
+    }
+}
+
+#[derive(Default)]
+struct OfflineRegistry {
+    sources: HashMap<String, OfflinePageSource>,
+    dim_meta: HashMap<String, (u32, u32, Vec<u32>)>,
+    order: VecDeque<String>,
+}
+
+impl OfflineRegistry {
+    fn insert(&mut self, key: String, src: OfflinePageSource, dims: Option<(u32, u32, Vec<u32>)>) {
+        if !self.sources.contains_key(&key) {
+            while self.order.len() >= MAX_OFFLINE_REGISTRY_ENTRIES {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.sources.remove(&oldest);
+                    self.dim_meta.remove(&oldest);
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.sources.insert(key.clone(), src);
+        if let Some(d) = dims {
+            self.dim_meta.insert(key, d);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +138,10 @@ pub struct ReaderHttpServer {
     port: u16,
     token: String,
     cache: Arc<GlobalCacheManager>,
+    ram: Arc<Mutex<RamBlobCache>>,
+    offline: Arc<Mutex<OfflineRegistry>>,
     slice_locks: SliceLocks,
+    pre_slice_sem: Arc<tokio::sync::Semaphore>,
     started: Arc<OnceLock<()>>,
 }
 
@@ -65,7 +165,10 @@ impl ReaderHttpServer {
             port,
             token,
             cache,
+            ram: Arc::new(Mutex::new(RamBlobCache::new(RAM_LRU_MAX_BYTES))),
+            offline: Arc::new(Mutex::new(OfflineRegistry::default())),
             slice_locks: Arc::new(Mutex::new(HashMap::new())),
+            pre_slice_sem: Arc::new(tokio::sync::Semaphore::new(2)),
             started: Arc::new(OnceLock::new()),
         };
         Ok((srv, listener))
@@ -75,9 +178,7 @@ impl ReaderHttpServer {
         if self.started.set(()).is_err() {
             return;
         }
-        let cache = self.cache.clone();
-        let locks = self.slice_locks.clone();
-        let token = self.token.clone();
+        let srv = self.clone();
         tauri::async_runtime::spawn(async move {
             let listener = match TcpListener::from_std(std_listener) {
                 Ok(l) => l,
@@ -86,7 +187,7 @@ impl ReaderHttpServer {
                     return;
                 }
             };
-            run_accept_loop(listener, cache, locks, token).await;
+            run_accept_loop(listener, srv).await;
         });
     }
 
@@ -102,9 +203,75 @@ impl ReaderHttpServer {
         format!("{}/slice/{key}/{slice_idx}", self.base_url())
     }
 
+    /// Clears RAM LRU blobs when a reader session closes to free memory promptly.
+    pub fn trim_ram_cache(&self) {
+        if let Ok(mut ram) = self.ram.lock() {
+            ram.map.clear();
+            ram.order.clear();
+            ram.total_bytes = 0;
+        }
+    }
+
+    pub fn get_cached_offline_ref(
+        &self,
+        index: usize,
+        name: &str,
+        key: &str,
+    ) -> Option<ReaderPageRefDto> {
+        let reg = self.offline.lock().ok()?;
+        if !reg.sources.contains_key(key) {
+            return None;
+        }
+        let (w, h, heights) = reg.dim_meta.get(key)?;
+        Some(make_page_ref_dto(self, index, name.to_string(), key, *w, *h, heights))
+    }
+
+    /// Registers an offline CBZ entry or file directly in memory with header-only dimension
+    /// probing — ZERO full-file read and ZERO disk-cache write during chapter open.
+    pub fn register_offline_page<R: Read>(
+        &self,
+        index: usize,
+        name: String,
+        key: &str,
+        source: OfflinePageSource,
+        max_slice_height: Option<u32>,
+        probe_reader: impl FnOnce() -> Option<R>,
+    ) -> ReaderPageRefDto {
+        if let Some(cached) = self.get_cached_offline_ref(index, &name, key) {
+            return cached;
+        }
+        let threshold = max_slice_height
+            .unwrap_or(DEFAULT_SLICE_THRESHOLD_PX)
+            .max(DEFAULT_SLICE_CHUNK_PX);
+        let dims = probe_reader().and_then(probe_dimensions_streaming);
+        let meta = dims.map(|(w, h)| {
+            if h <= threshold || w == 0 {
+                (w, h, Vec::new())
+            } else {
+                let chunk_h = DEFAULT_SLICE_CHUNK_PX.min(threshold);
+                (w, h, compute_slice_heights(h, chunk_h))
+            }
+        });
+        {
+            let mut reg = self.offline.lock().unwrap_or_else(|e| e.into_inner());
+            reg.insert(key.to_string(), source, meta.clone());
+        }
+        if let Some((w, h, heights)) = meta {
+            make_page_ref_dto(self, index, name, key, w, h, &heights)
+        } else {
+            ReaderPageRefDto {
+                index,
+                name,
+                url: self.page_url(key),
+                width: None,
+                height: None,
+                slices: None,
+            }
+        }
+    }
+
     /// Probes cached image dimensions from headers only and plans GPU-safe slice URLs
-    /// for ultra-tall webtoon strips (>8192px). Actual decoding & encoding happen lazily
-    /// on the first HTTP GET for a slice so chapter open stays sub-second.
+    /// for ultra-tall webtoon strips (>8192px). Used for online pages stored in GlobalCacheManager.
     pub fn build_page_ref(
         &self,
         index: usize,
@@ -115,6 +282,11 @@ impl ReaderHttpServer {
         let threshold = max_slice_height
             .unwrap_or(DEFAULT_SLICE_THRESHOLD_PX)
             .max(DEFAULT_SLICE_CHUNK_PX);
+        if let Ok(reg) = self.offline.lock() {
+            if let Some((w, h, heights)) = reg.dim_meta.get(key) {
+                return make_page_ref_dto(self, index, name, key, *w, *h, heights);
+            }
+        }
         let meta_key = GlobalCacheManager::hash_key("page_dim", key);
         if let Some(meta_blob) = self.cache.get_sync("pages", &meta_key) {
             if let Ok(text) = std::str::from_utf8(&meta_blob.bytes) {
@@ -148,44 +320,295 @@ impl ReaderHttpServer {
             };
         };
 
-        if h <= threshold || w == 0 {
-            let meta = format!("{w},{h},0,0");
-            let _ = self.cache.put_sync("pages", &meta_key, "text/plain", meta.as_bytes());
-            return ReaderPageRefDto {
-                index,
-                name,
-                url: self.page_url(key),
-                width: Some(w),
-                height: Some(h),
-                slices: None,
-            };
+        let heights = if h <= threshold || w == 0 {
+            Vec::new()
+        } else {
+            compute_slice_heights(h, DEFAULT_SLICE_CHUNK_PX.min(threshold))
+        };
+        let meta = if heights.is_empty() {
+            format!("{w},{h},0,0")
+        } else {
+            format!(
+                "{w},{h},{},{}",
+                heights.len(),
+                heights.iter().map(|sh| sh.to_string()).collect::<Vec<_>>().join(":")
+            )
+        };
+        let _ = self.cache.put_sync("pages", &meta_key, "text/plain", meta.as_bytes());
+        make_page_ref_dto(self, index, name, key, w, h, &heights)
+    }
+
+    fn load_page_blob(&self, key: &str) -> Option<CachedBlob> {
+        if let Ok(mut ram) = self.ram.lock() {
+            if let Some(hit) = ram.get(key) {
+                return Some(hit);
+            }
+        }
+        let offline_src = self.offline.lock().ok().and_then(|r| r.sources.get(key).cloned());
+        if let Some(src) = offline_src {
+            let blob = read_offline_source(&src)?;
+            if let Ok(mut ram) = self.ram.lock() {
+                ram.put(key.to_string(), blob.clone());
+            }
+            return Some(blob);
+        }
+        let disk = self.cache.get_sync("pages", key)?;
+        if let Ok(mut ram) = self.ram.lock() {
+            ram.put(key.to_string(), disk.clone());
+        }
+        Some(disk)
+    }
+
+    fn slice_cache_key(parent_key: &str, idx: usize) -> String {
+        GlobalCacheManager::hash_key("page_slice", &format!("{parent_key}:{idx}"))
+    }
+
+    fn get_cached_slice(&self, parent_key: &str, idx: usize) -> Option<CachedBlob> {
+        let skey = Self::slice_cache_key(parent_key, idx);
+        if let Ok(mut ram) = self.ram.lock() {
+            if let Some(hit) = ram.get(&skey) {
+                return Some(hit);
+            }
+        }
+        if let Some(disk) = self.cache.get_sync("pages", &skey) {
+            if let Ok(mut ram) = self.ram.lock() {
+                ram.put(skey, disk.clone());
+            }
+            return Some(disk);
+        }
+        None
+    }
+
+    fn ensure_target_slice_and_warm_siblings(
+        &self,
+        parent_key: &str,
+        target_idx: usize,
+        chunk_h: u32,
+    ) -> Option<(CachedBlob, usize)> {
+        if let Some(hit) = self.get_cached_slice(parent_key, target_idx) {
+            return Some((hit, 0));
         }
 
-        let chunk_h = DEFAULT_SLICE_CHUNK_PX.min(threshold);
+        let key_lock = {
+            let mut map = self.slice_locks.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(parent_key.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = key_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        if let Some(hit) = self.get_cached_slice(parent_key, target_idx) {
+            return Some((hit, 0));
+        }
+
+        let parent_blob = self.load_page_blob(parent_key)?;
+        let decoded = image::load_from_memory(&parent_blob.bytes).ok()?;
+        let w = decoded.width();
+        let h = decoded.height();
+        if w == 0 || h == 0 {
+            return None;
+        }
         let heights = compute_slice_heights(h, chunk_h);
-        let slices: Vec<ReaderSliceDto> = heights
+        let total_slices = heights.len();
+        if target_idx >= total_slices {
+            return None;
+        }
+
+        // Encode the requested slice FIRST so HTTP response returns immediately without
+        // blocking on sibling slices.
+        let target_blob = encode_slice_zero_copy(&decoded, &heights, target_idx)?;
+        let target_skey = Self::slice_cache_key(parent_key, target_idx);
+        if let Ok(mut ram) = self.ram.lock() {
+            ram.put(target_skey, target_blob.clone());
+        }
+
+        // Pre-encode sibling slices in the same pass only in RAM? No, return target now and
+        // let caller spawn a bounded background warmer using the already-decoded image!
+        let _ = heights;
+        Some((target_blob, total_slices))
+    }
+
+    fn warm_all_slices_bg(&self, parent_key: String, chunk_h: u32) {
+        let srv = self.clone();
+        let sem = self.pre_slice_sem.clone();
+        tokio::spawn(async move {
+            let Ok(_permit) = sem.try_acquire() else {
+                return;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                let key_lock = {
+                    let mut map = srv.slice_locks.lock().unwrap_or_else(|e| e.into_inner());
+                    map.entry(parent_key.clone())
+                        .or_insert_with(|| Arc::new(Mutex::new(())))
+                        .clone()
+                };
+                let _guard = key_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(parent_blob) = srv.load_page_blob(&parent_key) else {
+                    return;
+                };
+                let Ok(decoded) = image::load_from_memory(&parent_blob.bytes) else {
+                    return;
+                };
+                let heights = compute_slice_heights(decoded.height(), chunk_h);
+                for idx in 0..heights.len() {
+                    if srv.get_cached_slice(&parent_key, idx).is_some() {
+                        continue;
+                    }
+                    if let Some(blob) = encode_slice_zero_copy(&decoded, &heights, idx) {
+                        let skey = Self::slice_cache_key(&parent_key, idx);
+                        if let Ok(mut ram) = srv.ram.lock() {
+                            ram.put(skey, blob);
+                        }
+                    }
+                }
+            })
+            .await;
+        });
+    }
+}
+
+fn read_offline_source(src: &OfflinePageSource) -> Option<CachedBlob> {
+    match src {
+        OfflinePageSource::File { path, mime } => {
+            let bytes = std::fs::read(path).ok()?;
+            Some(CachedBlob {
+                mime: mime.clone(),
+                bytes,
+            })
+        }
+        OfflinePageSource::CbzEntry {
+            path,
+            entry_name,
+            mime,
+        } => {
+            let f = std::fs::File::open(path).ok()?;
+            let mut zip = zip::ZipArchive::new(f).ok()?;
+            let mut entry = zip.by_name(entry_name).ok()?;
+            let mut bytes = Vec::with_capacity(entry.size().min(32 * 1024 * 1024) as usize);
+            entry.read_to_end(&mut bytes).ok()?;
+            Some(CachedBlob {
+                mime: mime.clone(),
+                bytes,
+            })
+        }
+    }
+}
+
+/// Reads only enough leading bytes to parse image header dimensions (64 KiB fast path,
+/// expanding up to 2 MiB only if a large EXIF/APP segment pushes SOF/IHDR deeper).
+fn probe_dimensions_streaming<R: Read>(mut reader: R) -> Option<(u32, u32)> {
+    let mut buf = Vec::with_capacity(HEADER_PROBE_INITIAL_BYTES);
+    let mut chunk = [0u8; 16 * 1024];
+    while buf.len() < HEADER_PROBE_INITIAL_BYTES {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => return None,
+        }
+    }
+    if let Some(d) = image::ImageReader::new(Cursor::new(&buf))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+    {
+        return Some(d);
+    }
+    while buf.len() < HEADER_PROBE_MAX_BYTES {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => return None,
+        }
+        if buf.len() >= 256 * 1024 && buf.len() % (256 * 1024) < chunk.len() {
+            if let Some(d) = image::ImageReader::new(Cursor::new(&buf))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok())
+            {
+                return Some(d);
+            }
+        }
+    }
+    image::ImageReader::new(Cursor::new(&buf))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+}
+
+fn encode_slice_zero_copy(
+    decoded: &image::DynamicImage,
+    heights: &[u32],
+    target_idx: usize,
+) -> Option<CachedBlob> {
+    let w = decoded.width();
+    let y: u32 = heights[..target_idx].iter().copied().sum();
+    let sh = heights[target_idx];
+    let mut out = Vec::with_capacity((w as usize).saturating_mul(sh as usize) / 6);
+    if !decoded.color().has_alpha() {
+        if let Some(rgb) = decoded.as_rgb8() {
+            let row_bytes = (w as usize) * 3;
+            let start = (y as usize) * row_bytes;
+            let end = start + (sh as usize) * row_bytes;
+            if end <= rgb.as_raw().len() {
+                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88);
+                enc.encode(&rgb.as_raw()[start..end], w, sh, image::ExtendedColorType::Rgb8)
+                    .ok()?;
+                return Some(CachedBlob {
+                    mime: "image/jpeg".to_string(),
+                    bytes: out,
+                });
+            }
+        }
+        let sub = decoded.crop_imm(0, y, w, sh);
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88);
+        enc.encode_image(&sub.to_rgb8()).ok()?;
+        Some(CachedBlob {
+            mime: "image/jpeg".to_string(),
+            bytes: out,
+        })
+    } else {
+        let sub = decoded.crop_imm(0, y, w, sh);
+        sub.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .ok()?;
+        Some(CachedBlob {
+            mime: "image/png".to_string(),
+            bytes: out,
+        })
+    }
+}
+
+fn make_page_ref_dto(
+    srv: &ReaderHttpServer,
+    index: usize,
+    name: String,
+    key: &str,
+    w: u32,
+    h: u32,
+    heights: &[u32],
+) -> ReaderPageRefDto {
+    if heights.is_empty() {
+        ReaderPageRefDto {
+            index,
+            name,
+            url: srv.page_url(key),
+            width: Some(w),
+            height: Some(h),
+            slices: None,
+        }
+    } else {
+        let slices = heights
             .iter()
             .enumerate()
             .map(|(idx, &sh)| ReaderSliceDto {
-                url: self.slice_url(key, idx),
+                url: srv.slice_url(key, idx),
                 width: w,
                 height: sh,
             })
             .collect();
-        let meta = format!(
-            "{w},{h},{},{}",
-            slices.len(),
-            heights
-                .iter()
-                .map(|sh| sh.to_string())
-                .collect::<Vec<_>>()
-                .join(":")
-        );
-        let _ = self.cache.put_sync("pages", &meta_key, "text/plain", meta.as_bytes());
         ReaderPageRefDto {
             index,
             name,
-            url: self.page_url(key),
+            url: srv.page_url(key),
             width: Some(w),
             height: Some(h),
             slices: Some(slices),
@@ -217,100 +640,15 @@ fn parse_dim_meta(
     let h: u32 = parts.next()?.parse().ok()?;
     let count: usize = parts.next()?.parse().ok()?;
     if count == 0 {
-        return Some(ReaderPageRefDto {
-            index,
-            name: name.to_string(),
-            url: srv.page_url(key),
-            width: Some(w),
-            height: Some(h),
-            slices: None,
-        });
+        return Some(make_page_ref_dto(srv, index, name.to_string(), key, w, h, &[]));
     }
     let heights_str = parts.next()?;
-    let mut slices = Vec::with_capacity(count);
-    for (i, hs) in heights_str.split(':').enumerate() {
-        let sh: u32 = hs.parse().ok()?;
-        slices.push(ReaderSliceDto {
-            url: srv.slice_url(key, i),
-            width: w,
-            height: sh,
-        });
-    }
-    if slices.len() != count {
+    let heights: Option<Vec<u32>> = heights_str.split(':').map(|hs| hs.parse::<u32>().ok()).collect();
+    let heights = heights?;
+    if heights.len() != count {
         return None;
     }
-    Some(ReaderPageRefDto {
-        index,
-        name: name.to_string(),
-        url: srv.page_url(key),
-        width: Some(w),
-        height: Some(h),
-        slices: Some(slices),
-    })
-}
-
-fn ensure_slices_materialized(
-    cache: &GlobalCacheManager,
-    locks: &SliceLocks,
-    parent_key: &str,
-    target_idx: usize,
-    chunk_h: u32,
-) -> Option<CachedBlob> {
-    let target_skey = GlobalCacheManager::hash_key("page_slice", &format!("{parent_key}:{target_idx}"));
-    if let Some(hit) = cache.get_sync("pages", &target_skey) {
-        return Some(hit);
-    }
-
-    let key_lock = {
-        let mut map = locks.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(parent_key.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
-    };
-    let _guard = key_lock.lock().unwrap_or_else(|e| e.into_inner());
-
-    // Double-check after acquiring per-strip lock so concurrent GETs decode once.
-    if let Some(hit) = cache.get_sync("pages", &target_skey) {
-        return Some(hit);
-    }
-
-    let parent_blob = cache.get_sync("pages", parent_key)?;
-    let decoded = image::load_from_memory(&parent_blob.bytes).ok()?;
-    let w = decoded.width();
-    let h = decoded.height();
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let is_opaque = !decoded.color().has_alpha();
-    let heights = compute_slice_heights(h, chunk_h);
-    let mut y = 0u32;
-    let mut target_out: Option<CachedBlob> = None;
-
-    for (idx, sh) in heights.into_iter().enumerate() {
-        let sub = decoded.crop_imm(0, y, w, sh);
-        let mut out = Vec::new();
-        let (mime, ok) = if is_opaque {
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88);
-            ("image/jpeg", enc.encode_image(&sub.to_rgb8()).is_ok())
-        } else {
-            let ok = sub
-                .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
-                .is_ok();
-            ("image/png", ok)
-        };
-        if ok && !out.is_empty() {
-            let skey = GlobalCacheManager::hash_key("page_slice", &format!("{parent_key}:{idx}"));
-            let _ = cache.put_sync("pages", &skey, mime, &out);
-            if idx == target_idx {
-                target_out = Some(CachedBlob {
-                    mime: mime.to_string(),
-                    bytes: out,
-                });
-            }
-        }
-        y += sh;
-    }
-    target_out
+    Some(make_page_ref_dto(srv, index, name.to_string(), key, w, h, &heights))
 }
 
 /// Extracts the `pages` cache key from a loopback URL generated by `ReaderHttpServer`.
@@ -350,22 +688,14 @@ fn is_valid_key(k: &str) -> bool {
     !k.is_empty() && k.len() <= 128 && k.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-async fn run_accept_loop(
-    listener: TcpListener,
-    cache: Arc<GlobalCacheManager>,
-    locks: SliceLocks,
-    token: String,
-) {
-    let token = Arc::new(token);
+async fn run_accept_loop(listener: TcpListener, srv: ReaderHttpServer) {
     loop {
         match listener.accept().await {
             Ok((stream, _addr)) => {
                 let _ = stream.set_nodelay(true);
-                let cache_c = cache.clone();
-                let locks_c = locks.clone();
-                let tok_c = token.clone();
+                let srv_c = srv.clone();
                 tokio::spawn(async move {
-                    let _ = handle_conn(stream, cache_c, locks_c, tok_c).await;
+                    let _ = handle_conn(stream, srv_c).await;
                 });
             }
             Err(_) => {
@@ -375,12 +705,7 @@ async fn run_accept_loop(
     }
 }
 
-async fn handle_conn(
-    stream: TcpStream,
-    cache: Arc<GlobalCacheManager>,
-    locks: SliceLocks,
-    token: Arc<String>,
-) -> std::io::Result<()> {
+async fn handle_conn(stream: TcpStream, srv: ReaderHttpServer) -> std::io::Result<()> {
     let (rd, mut wr) = stream.into_split();
     let mut reader = BufReader::with_capacity(8192, rd);
     let mut line = String::with_capacity(256);
@@ -442,7 +767,7 @@ async fn handle_conn(
             continue;
         }
 
-        let prefix = format!("/r/{}/", token.as_str());
+        let prefix = format!("/r/{}/", srv.token.as_str());
         let Some(rest) = path.strip_prefix(&prefix) else {
             write_simple(&mut wr, "403 Forbidden", "text/plain", b"", keep_alive).await?;
             if !keep_alive {
@@ -483,23 +808,27 @@ async fn handle_conn(
             continue;
         };
 
-        let cache_c = cache.clone();
-        let locks_c = locks.clone();
-        let blob = tokio::task::spawn_blocking(move || match target {
-            ReqTarget::Page(key) => cache_c.get_sync("pages", &key),
-            ReqTarget::Slice(parent_key, idx) => ensure_slices_materialized(
-                &cache_c,
-                &locks_c,
-                &parent_key,
-                idx,
-                DEFAULT_SLICE_CHUNK_PX,
-            ),
-        })
-        .await
-        .ok()
-        .flatten();
+        let srv_b = srv.clone();
+        let (blob_opt, warm_parent): (Option<CachedBlob>, Option<String>) =
+            tokio::task::spawn_blocking(move || match target {
+                ReqTarget::Page(key) => (srv_b.load_page_blob(&key), None),
+                ReqTarget::Slice(parent_key, idx) => {
+                    match srv_b.ensure_target_slice_and_warm_siblings(
+                        &parent_key,
+                        idx,
+                        DEFAULT_SLICE_CHUNK_PX,
+                    ) {
+                        Some((b, total)) if total > 1 => (Some(b), Some(parent_key)),
+                        Some((b, _)) => (Some(b), None),
+                        None => (None, None),
+                    }
+                }
+            })
+            .await
+            .ok()
+            .unwrap_or((None, None));
 
-        let Some(blob) = blob else {
+        let Some(blob) = blob_opt else {
             write_simple(&mut wr, "404 Not Found", "text/plain", b"", keep_alive).await?;
             if !keep_alive {
                 break;
@@ -518,6 +847,9 @@ async fn handle_conn(
             wr.write_all(&blob.bytes).await?;
         }
         wr.flush().await?;
+        if let Some(pk) = warm_parent {
+            srv.warm_all_slices_bg(pk, DEFAULT_SLICE_CHUNK_PX);
+        }
         if !keep_alive {
             break;
         }
@@ -544,6 +876,24 @@ async fn write_simple(
     wr.flush().await
 }
 
+pub fn mime_for_ext(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        _ => "image/jpeg",
+    }
+}
+
+pub fn is_supported_image_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "bmp"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,8 +908,7 @@ mod tests {
 
         let (srv, std_l) = ReaderHttpServer::bind_sync(cache.clone()).unwrap();
         let listener = TcpListener::from_std(std_l).unwrap();
-        let tok = srv.token.clone();
-        let task = tokio::spawn(run_accept_loop(listener, cache.clone(), srv.slice_locks.clone(), tok));
+        let task = tokio::spawn(run_accept_loop(listener, srv.clone()));
 
         let client = reqwest::Client::new();
         let ok_resp = client.get(srv.page_url(key)).send().await.unwrap();
@@ -575,15 +924,19 @@ mod tests {
         assert_eq!(client.get(trav).send().await.unwrap().status(), 404);
 
         assert_eq!(extract_reader_http_key(&srv.page_url(key)).as_deref(), Some(key));
-        assert_eq!(extract_reader_http_key(&srv.slice_url(key, 2)).as_deref(), Some(GlobalCacheManager::hash_key("page_slice", "abc123def456:2").as_str()));
+        assert_eq!(
+            extract_reader_http_key(&srv.slice_url(key, 2)).as_deref(),
+            Some(GlobalCacheManager::hash_key("page_slice", "abc123def456:2").as_str())
+        );
 
         task.abort();
     }
 
     #[tokio::test]
-    async fn slices_ultra_tall_webtoon_strip_and_caches_metadata() {
+    async fn offline_cbz_zero_disk_cache_and_lazy_zero_copy_slices() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Arc::new(GlobalCacheManager::new(dir.path()));
+        let cbz_path = dir.path().join("strip.cbz");
         let img = image::RgbImage::from_fn(200, 9600, |x, y| {
             image::Rgb([(x % 255) as u8, ((y / 40) % 255) as u8, 120])
         });
@@ -591,26 +944,46 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80)
             .encode_image(&img)
             .unwrap();
-        let key = "00112233445566778899aabbccddeeff";
-        cache.put_sync("pages", key, "image/jpeg", &buf).unwrap();
+        {
+            use std::io::Write;
+            let f = std::fs::File::create(&cbz_path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            z.start_file("001.jpg", opts).unwrap();
+            z.write_all(&buf).unwrap();
+            z.finish().unwrap();
+        }
 
         let (srv, std_l) = ReaderHttpServer::bind_sync(cache.clone()).unwrap();
-        let r1 = srv.build_page_ref(0, "001.jpg".into(), key, Some(8192));
+        let key = GlobalCacheManager::hash_key("offline_cbz", "strip_test");
+        let r1 = srv.register_offline_page(
+            0,
+            "001.jpg".into(),
+            &key,
+            OfflinePageSource::CbzEntry {
+                path: cbz_path.clone(),
+                entry_name: "001.jpg".into(),
+                mime: "image/jpeg".into(),
+            },
+            Some(8192),
+            || {
+                let f = std::fs::File::open(&cbz_path).ok()?;
+                let mut z = zip::ZipArchive::new(f).ok()?;
+                let mut e = z.by_name("001.jpg").ok()?;
+                let mut head = Vec::new();
+                e.by_ref().take(HEADER_PROBE_MAX_BYTES as u64).read_to_end(&mut head).ok()?;
+                Some(Cursor::new(head))
+            },
+        );
         assert_eq!(r1.width, Some(200));
         assert_eq!(r1.height, Some(9600));
         let slices = r1.slices.as_ref().expect("should plan slices for >8192px strip");
         assert_eq!(slices.len(), 3);
-        assert_eq!(slices.iter().map(|s| s.height).sum::<u32>(), 9600);
-        // Lazy: slices must NOT be decoded/encoded before the first HTTP GET.
-        assert!(!cache.has_key("pages", &GlobalCacheManager::hash_key("page_slice", &format!("{key}:0"))));
+        // Zero disk-cache flood on chapter open!
+        assert!(!cache.has_key("pages", &key));
 
         let listener = TcpListener::from_std(std_l).unwrap();
-        let task = tokio::spawn(run_accept_loop(
-            listener,
-            cache.clone(),
-            srv.slice_locks.clone(),
-            srv.token.clone(),
-        ));
+        let task = tokio::spawn(run_accept_loop(listener, srv.clone()));
         let client = reqwest::Client::new();
         let mut decoded_sum = 0u32;
         for (idx, s) in slices.iter().enumerate() {
@@ -627,10 +1000,10 @@ mod tests {
             decoded_sum += sh;
         }
         assert_eq!(decoded_sum, 9600);
-        assert!(cache.has_key("pages", &GlobalCacheManager::hash_key("page_slice", &format!("{key}:2"))));
-
-        let r2 = srv.build_page_ref(0, "001.jpg".into(), key, Some(8192));
+        // Warm reopen hits in-memory metadata directly.
+        let r2 = srv.get_cached_offline_ref(0, "001.jpg", &key).unwrap();
         assert_eq!(r2.slices.as_ref().unwrap().len(), 3);
+        srv.trim_ram_cache();
         task.abort();
     }
 }

@@ -332,7 +332,7 @@
   }
 
   // Chapters/pages kept behind the current page in memory to bound RAM & DOM usage.
-  const KEEP_BEHIND = 4;
+  const KEEP_BEHIND = 2;
 
   // Fine-grained reactive SvelteMap caches so loading 1 page never re-renders all sibling pages!
   let imgCache = new SvelteMap<number, string>();
@@ -404,9 +404,10 @@
     onClose();
   }
 
-  function preDecodeUrl(url: string) {
+  function preDecodeUrl(url: string, urgent = false) {
     if (!url || decodedUrls.has(url) || url.startsWith('data:')) return;
-    if (decodedUrls.size > 64) decodedUrls.clear();
+    if (scrollingActive && !urgent) return;
+    if (decodedUrls.size > 32) decodedUrls.clear();
     decodedUrls.add(url);
     try {
       const im = new Image();
@@ -474,7 +475,8 @@
     return `contain-intrinsic-size:auto ${estH}px;`;
   }
 
-  // Hydrate static dimensions/slices/URLs provided directly by open_offline_chapter_refs (zero IPC!)
+  // Hydrate static dimensions/slices/URLs provided directly by open_offline_chapter_refs (zero IPC,
+  // zero mount-time decode storm!). Only current page + next page are pre-decoded by the prefetch effect.
   $effect(() => {
     const list = pages;
     untrack(() => {
@@ -489,7 +491,6 @@
         }
         if (p.dataUrl && !imgCache.has(i)) {
           imgCache.set(i, p.dataUrl);
-          if (!p.dataUrl.startsWith('data:')) preDecodeUrl(p.dataUrl);
         }
       }
       offsetsDirty = true;
@@ -515,6 +516,7 @@
       pageDims.clear();
       decodedUrls.clear();
       ownedBlobUrls.clear();
+      invoke('trim_reader_ram_cache').catch(() => {});
     };
   });
 
@@ -878,10 +880,18 @@
   async function loadPage(idx: number) {
     if (idx < 0 || idx >= pages.length) return;
     if (imgCache.has(idx) || inFlight.has(idx)) {
-      const existing = imgCache.get(idx);
-      if (existing) preDecodeUrl(existing);
-      const sl = pageSlices.get(idx);
-      if (sl) for (const s of sl) preDecodeUrl(s.url);
+      // Pre-decode ONLY current and immediately adjacent page to avoid decode storms on WebKitGTK.
+      if (idx >= currentIndex && idx <= currentIndex + 1) {
+        const urgent = idx === currentIndex;
+        const sl = pageSlices.get(idx);
+        if (sl?.length) {
+          preDecodeUrl(sl[0].url, urgent);
+          if (sl.length > 1 && !scrollingActive) preDecodeUrl(sl[1].url, false);
+        } else {
+          const existing = imgCache.get(idx);
+          if (existing) preDecodeUrl(existing, urgent);
+        }
+      }
       return;
     }
     if (lowConcurrency && inFlight.size >= 1 && idx !== currentIndex) return;
@@ -1244,8 +1254,8 @@
     (hasTransform ? `transform: scale(${zoom}) translate(${panX / zoom}px, ${panY / zoom}px);` : '')
       + (activeFilter ? ` filter: ${activeFilter};` : '')
   );
-  const winStart = $derived(Math.max(0, currentIndex - KEEP_BEHIND));
-  const winEnd = $derived(Math.min(pages.length - 1, currentIndex + 10));
+  const winStart = $derived(Math.max(0, currentIndex - (mode === 'webtoon' ? 1 : KEEP_BEHIND)));
+  const winEnd = $derived(Math.min(pages.length - 1, currentIndex + (mode === 'webtoon' ? 2 : 3)));
 </script>
 
 <svelte:window onkeydown={onKeydown} />

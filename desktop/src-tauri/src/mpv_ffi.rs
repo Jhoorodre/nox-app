@@ -292,6 +292,16 @@ struct EglOffscreenGl {
     gl_check_fb_status: unsafe extern "C" fn(u32) -> u32,
     gl_pixel_store_i: unsafe extern "C" fn(u32, c_int),
     gl_read_pixels: unsafe extern "C" fn(c_int, c_int, c_int, c_int, u32, u32, *mut c_void),
+    pbo_ids: [u32; 2],
+    pbo_idx: usize,
+    pbo_bytes: usize,
+    pbo_primed: bool,
+    gl_gen_buffers: Option<unsafe extern "C" fn(c_int, *mut u32)>,
+    gl_bind_buffer: Option<unsafe extern "C" fn(u32, u32)>,
+    gl_buffer_data: Option<unsafe extern "C" fn(u32, isize, *const c_void, u32)>,
+    gl_map_buffer_range: Option<unsafe extern "C" fn(u32, isize, isize, u32) -> *mut c_void>,
+    gl_unmap_buffer: Option<unsafe extern "C" fn(u32) -> u8>,
+    gl_delete_buffers: Option<unsafe extern "C" fn(c_int, *const u32)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -560,6 +570,31 @@ impl EglOffscreenGl {
         gl_gen_framebuffers(1, &mut fbo);
         gl_gen_textures(1, &mut tex);
 
+        // Optional async double-buffered PBOs so glReadPixels never stalls GPU command queues.
+        let gl_gen_buffers: Option<unsafe extern "C" fn(c_int, *mut u32)> =
+            Self::load_sym(&gl_lookup, b"glGenBuffers\0").ok().map(|p| std::mem::transmute(p));
+        let gl_bind_buffer: Option<unsafe extern "C" fn(u32, u32)> =
+            Self::load_sym(&gl_lookup, b"glBindBuffer\0").ok().map(|p| std::mem::transmute(p));
+        let gl_buffer_data: Option<unsafe extern "C" fn(u32, isize, *const c_void, u32)> =
+            Self::load_sym(&gl_lookup, b"glBufferData\0").ok().map(|p| std::mem::transmute(p));
+        let gl_map_buffer_range: Option<unsafe extern "C" fn(u32, isize, isize, u32) -> *mut c_void> =
+            Self::load_sym(&gl_lookup, b"glMapBufferRange\0").ok().map(|p| std::mem::transmute(p));
+        let gl_unmap_buffer: Option<unsafe extern "C" fn(u32) -> u8> =
+            Self::load_sym(&gl_lookup, b"glUnmapBuffer\0").ok().map(|p| std::mem::transmute(p));
+        let gl_delete_buffers: Option<unsafe extern "C" fn(c_int, *const u32)> =
+            Self::load_sym(&gl_lookup, b"glDeleteBuffers\0").ok().map(|p| std::mem::transmute(p));
+        let mut pbo_ids = [0u32; 2];
+        if let (Some(gen), Some(_), Some(_), Some(_), Some(_), Some(_)) = (
+            gl_gen_buffers,
+            gl_bind_buffer,
+            gl_buffer_data,
+            gl_map_buffer_range,
+            gl_unmap_buffer,
+            gl_delete_buffers,
+        ) {
+            gen(2, pbo_ids.as_mut_ptr());
+        }
+
         let mut this = Self {
             _egl_lib: egl_lib,
             gl_lookup,
@@ -587,6 +622,16 @@ impl EglOffscreenGl {
             gl_check_fb_status,
             gl_pixel_store_i,
             gl_read_pixels,
+            pbo_ids,
+            pbo_idx: 0,
+            pbo_bytes: 0,
+            pbo_primed: false,
+            gl_gen_buffers,
+            gl_bind_buffer,
+            gl_buffer_data,
+            gl_map_buffer_range,
+            gl_unmap_buffer,
+            gl_delete_buffers,
         };
         this.ensure_fbo_size(init_w.max(16), init_h.max(16))?;
         Ok(this)
@@ -638,13 +683,63 @@ impl EglOffscreenGl {
         Ok(())
     }
 
-    unsafe fn read_fbo_rgba(&self, dst: &mut [u8]) {
+    unsafe fn read_fbo_rgba(&mut self, dst: &mut [u8]) -> bool {
         const GL_FRAMEBUFFER: u32 = 0x8D40;
         const GL_PACK_ALIGNMENT: u32 = 0x0D05;
+        const GL_PIXEL_PACK_BUFFER: u32 = 0x88EB;
+        const GL_STREAM_READ: u32 = 0x88E1;
+        const GL_MAP_READ_BIT: u32 = 0x0001;
         const GL_RGBA: u32 = 0x1908;
         const GL_UNSIGNED_BYTE: u32 = 0x1401;
+        let need_bytes = dst.len();
         (self.gl_bind_framebuffer)(GL_FRAMEBUFFER, self.fbo);
         (self.gl_pixel_store_i)(GL_PACK_ALIGNMENT, 1);
+
+        if self.pbo_ids[0] != 0 && self.pbo_ids[1] != 0 {
+            if let (Some(bind_b), Some(buf_data), Some(map_r), Some(unmap_b)) = (
+                self.gl_bind_buffer,
+                self.gl_buffer_data,
+                self.gl_map_buffer_range,
+                self.gl_unmap_buffer,
+            ) {
+                if self.pbo_bytes != need_bytes {
+                    for &id in &self.pbo_ids {
+                        bind_b(GL_PIXEL_PACK_BUFFER, id);
+                        buf_data(GL_PIXEL_PACK_BUFFER, need_bytes as isize, std::ptr::null(), GL_STREAM_READ);
+                    }
+                    self.pbo_bytes = need_bytes;
+                    self.pbo_primed = false;
+                }
+                let write_idx = self.pbo_idx;
+                let read_idx = 1 - write_idx;
+                bind_b(GL_PIXEL_PACK_BUFFER, self.pbo_ids[write_idx]);
+                (self.gl_read_pixels)(
+                    0,
+                    0,
+                    self.tex_w as c_int,
+                    self.tex_h as c_int,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    std::ptr::null_mut(),
+                );
+                let mut got_frame = false;
+                if self.pbo_primed {
+                    bind_b(GL_PIXEL_PACK_BUFFER, self.pbo_ids[read_idx]);
+                    let ptr = map_r(GL_PIXEL_PACK_BUFFER, 0, need_bytes as isize, GL_MAP_READ_BIT);
+                    if !ptr.is_null() {
+                        std::ptr::copy_nonoverlapping(ptr as *const u8, dst.as_mut_ptr(), need_bytes);
+                        unmap_b(GL_PIXEL_PACK_BUFFER);
+                        got_frame = true;
+                    }
+                }
+                bind_b(GL_PIXEL_PACK_BUFFER, 0);
+                (self.gl_bind_framebuffer)(GL_FRAMEBUFFER, 0);
+                self.pbo_idx = read_idx;
+                self.pbo_primed = true;
+                return got_frame;
+            }
+        }
+
         (self.gl_read_pixels)(
             0,
             0,
@@ -655,6 +750,7 @@ impl EglOffscreenGl {
             dst.as_mut_ptr() as *mut c_void,
         );
         (self.gl_bind_framebuffer)(GL_FRAMEBUFFER, 0);
+        true
     }
 
     fn init_params_ctx(&mut self) -> *mut c_void {
@@ -666,6 +762,12 @@ impl EglOffscreenGl {
 impl Drop for EglOffscreenGl {
     fn drop(&mut self) {
         unsafe {
+            if self.pbo_ids[0] != 0 || self.pbo_ids[1] != 0 {
+                if let Some(del_b) = self.gl_delete_buffers {
+                    del_b(2, self.pbo_ids.as_ptr());
+                }
+                self.pbo_ids = [0, 0];
+            }
             if self.fbo != 0 {
                 (self.gl_delete_framebuffers)(1, &self.fbo);
                 self.fbo = 0;
@@ -919,6 +1021,30 @@ pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
             })
         };
         let is_nixos = Path::new("/run/opengl-driver/lib/dri").is_dir();
+        // Inspect /sys/class/drm/card*/device/{vendor,driver} directly so Intel Arc (xe/i915),
+        // AMD (amdgpu), and NVIDIA are distinguished reliably even when multiple DRI drivers exist.
+        let mut drm_vendor = String::new();
+        let mut drm_driver = String::new();
+        if let Ok(entries) = Path::new("/sys/class/drm").read_dir() {
+            for ent in entries.flatten() {
+                let name = ent.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("card") || name.contains('-') {
+                    continue;
+                }
+                let dev = ent.path().join("device");
+                if let Ok(v) = std::fs::read_to_string(dev.join("vendor")) {
+                    drm_vendor = v.trim().to_ascii_lowercase();
+                }
+                if let Ok(drv) = std::fs::read_link(dev.join("driver")) {
+                    if let Some(fname) = drv.file_name() {
+                        drm_driver = fname.to_string_lossy().to_ascii_lowercase();
+                    }
+                }
+                if !drm_vendor.is_empty() {
+                    break;
+                }
+            }
+        }
         if !has_dri || is_sw_gl {
             return GpuHwdecProfile {
                 hwdec_list: "no".into(),
@@ -927,15 +1053,22 @@ pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
                 reason: "Sem /dev/dri/renderD* ou renderização em software — usando decode SW seguro.".into(),
             };
         }
-        if libva.contains("ihd") || (libva.is_empty() && has_driver("iHD") && !has_driver("radeonsi")) {
+        if libva.contains("ihd") || drm_vendor == "0x8086" || drm_driver == "xe" || drm_driver == "i915" || (libva.is_empty() && has_driver("iHD") && !has_driver("radeonsi")) {
+            let tag = if drm_driver == "xe" {
+                if is_nixos { "nixos-intel-arc-xe" } else { "intel-arc-xe" }
+            } else if is_nixos {
+                "nixos-intel-iHD"
+            } else {
+                "intel-iHD"
+            };
             return GpuHwdecProfile {
                 hwdec_list: "vaapi-copy,auto-copy,no".into(),
-                driver_hint: if is_nixos { "nixos-intel-iHD".into() } else { "intel-iHD".into() },
+                driver_hint: tag.into(),
                 is_software_fallback: false,
-                reason: "Intel VA-API (iHD) detectado; fallback automático para software.".into(),
+                reason: format!("Intel GPU ({tag}) detectado; vaapi-copy com watchdog de fallback SW."),
             };
         }
-        if libva.contains("radeonsi") || has_driver("radeonsi") {
+        if libva.contains("radeonsi") || drm_vendor == "0x1002" || drm_driver == "amdgpu" || has_driver("radeonsi") {
             return GpuHwdecProfile {
                 hwdec_list: "vaapi-copy,vulkan-copy,auto-copy,no".into(),
                 driver_hint: if is_nixos { "nixos-amd-radeonsi".into() } else { "amd-radeonsi".into() },
@@ -943,7 +1076,7 @@ pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
                 reason: "AMD VA-API (radeonsi) detectado; fallback automático para software.".into(),
             };
         }
-        if libva.contains("nvidia") || Path::new("/dev/nvidiactl").exists() {
+        if libva.contains("nvidia") || drm_vendor == "0x10de" || drm_driver == "nvidia" || Path::new("/dev/nvidiactl").exists() {
             return GpuHwdecProfile {
                 hwdec_list: "nvdec-copy,auto-copy,no".into(),
                 driver_hint: if is_nixos { "nixos-nvidia-nvdec".into() } else { "nvidia-nvdec".into() },
@@ -1107,6 +1240,7 @@ pub struct EmbeddedMpvController {
     force_render_once: Arc<AtomicBool>,
     render_wake: Arc<(Mutex<()>, std::sync::Condvar)>,
     render_api: Arc<Mutex<String>>,
+    prefer_opengl: Arc<AtomicBool>,
     gpu_renderer: Arc<Mutex<String>>,
     active_shaders_count: Arc<AtomicUsize>,
     target_w: Arc<AtomicUsize>,
@@ -1142,6 +1276,7 @@ impl EmbeddedMpvController {
             force_render_once: Arc::new(AtomicBool::new(false)),
             render_wake: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
             render_api: Arc::new(Mutex::new("sw".into())),
+            prefer_opengl: Arc::new(AtomicBool::new(false)),
             gpu_renderer: Arc::new(Mutex::new(String::new())),
             active_shaders_count: Arc::new(AtomicUsize::new(0)),
             target_w: Arc::new(AtomicUsize::new(DEFAULT_FRAME_W)),
@@ -1423,7 +1558,12 @@ impl EmbeddedMpvController {
             set_opt("cache-pause-wait", "0.25");
             set_opt("demuxer-lavf-probesize", "262144");
             set_opt("demuxer-lavf-analyzeduration", "0.5");
-            set_opt("vd-lavc-threads", "0");
+            // Cap decoder threads so low-core laptops never saturate the UI compositor.
+            let safe_threads = std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(1, 4))
+                .unwrap_or(2)
+                .to_string();
+            set_opt("vd-lavc-threads", &safe_threads);
             set_opt("sws-fast", "yes");
 
             let rc = fn_init(ctx);
@@ -1453,6 +1593,8 @@ impl EmbeddedMpvController {
             let t_first_frame_c = self.t_first_frame_ms.clone();
             let tw_c = self.target_w.clone();
             let th_c = self.target_h.clone();
+            let prefer_gl_now = self.prefer_opengl.load(Ordering::Acquire) && !gpu_profile.is_software_fallback;
+            let notes_c = self.notes.clone();
             let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(String, String), String>>(1);
 
             let render_handle = std::thread::Builder::new()
@@ -1464,43 +1606,49 @@ impl EmbeddedMpvController {
                     let mut scratch = vec![0u8; cur_w * cur_h * 4];
                     let mut seq: u64 = frame_seq_c.load(Ordering::Relaxed);
                     let mut render_ctx: *mut MpvRenderContext = std::ptr::null_mut();
+                    let mut slow_frame_streak: u32 = 0;
+                    let mut hwdec_downgraded = gpu_profile.is_software_fallback;
 
                     #[cfg(target_os = "linux")]
                     let mut egl_gl: Option<EglOffscreenGl> = None;
                     let mut use_opengl = false;
 
-                    // 1) Prefer headless OpenGL/EGL FBO so Anime4K GLSL shaders execute on GPU.
+                    // 1) Only create headless OpenGL/EGL FBO when Anime4K explicitly requested it
+                    //    AND GPU is not software fallback. Otherwise default to zero-readback SW
+                    //    so Intel Arc/NixOS/WebKitGTK EGL compositors never stall on glReadPixels.
                     #[cfg(target_os = "linux")]
                     {
-                        if let Ok(mut gl) = EglOffscreenGl::try_new(cur_w, cur_h) {
-                            let api_gl = CString::new("opengl").unwrap();
-                            let mut gl_init = MpvOpenGlInitParams {
-                                get_proc_address: Some(egl_get_proc_cb),
-                                get_proc_address_ctx: gl.init_params_ctx(),
-                                extra_exts: std::ptr::null(),
-                            };
-                            let mut params = [
-                                MpvRenderParam {
-                                    param_type: MPV_RENDER_PARAM_API_TYPE,
-                                    data: api_gl.as_ptr() as *mut c_void,
-                                },
-                                MpvRenderParam {
-                                    param_type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
-                                    data: (&mut gl_init as *mut MpvOpenGlInitParams) as *mut c_void,
-                                },
-                                MpvRenderParam {
-                                    param_type: 0,
-                                    data: std::ptr::null_mut(),
-                                },
-                            ];
-                            let mut rctx: *mut MpvRenderContext = std::ptr::null_mut();
-                            let rrc = fn_render_create(&mut rctx, ctx_ptr, params.as_mut_ptr());
-                            if rrc >= 0 && !rctx.is_null() {
-                                render_ctx = rctx;
-                                egl_gl = Some(gl);
-                                use_opengl = true;
-                            } else {
-                                drop(gl);
+                        if prefer_gl_now {
+                            if let Ok(mut gl) = EglOffscreenGl::try_new(cur_w, cur_h) {
+                                let api_gl = CString::new("opengl").unwrap();
+                                let mut gl_init = MpvOpenGlInitParams {
+                                    get_proc_address: Some(egl_get_proc_cb),
+                                    get_proc_address_ctx: gl.init_params_ctx(),
+                                    extra_exts: std::ptr::null(),
+                                };
+                                let mut params = [
+                                    MpvRenderParam {
+                                        param_type: MPV_RENDER_PARAM_API_TYPE,
+                                        data: api_gl.as_ptr() as *mut c_void,
+                                    },
+                                    MpvRenderParam {
+                                        param_type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                                        data: (&mut gl_init as *mut MpvOpenGlInitParams) as *mut c_void,
+                                    },
+                                    MpvRenderParam {
+                                        param_type: 0,
+                                        data: std::ptr::null_mut(),
+                                    },
+                                ];
+                                let mut rctx: *mut MpvRenderContext = std::ptr::null_mut();
+                                let rrc = fn_render_create(&mut rctx, ctx_ptr, params.as_mut_ptr());
+                                if rrc >= 0 && !rctx.is_null() {
+                                    render_ctx = rctx;
+                                    egl_gl = Some(gl);
+                                    use_opengl = true;
+                                } else {
+                                    drop(gl);
+                                }
                             }
                         }
                     }
@@ -1573,6 +1721,7 @@ impl EmbeddedMpvController {
                         }
 
                         let mut block_time: c_int = if forced || is_paused { 0 } else { 1 };
+                        let frame_t0 = std::time::Instant::now();
                         let rendered = if use_opengl {
                             #[cfg(target_os = "linux")]
                             {
@@ -1605,8 +1754,7 @@ impl EmbeddedMpvController {
                                         ];
                                         let rc = fn_render(render_ctx, params.as_mut_ptr());
                                         if rc == 0 {
-                                            gl.read_fbo_rgba(&mut scratch);
-                                            true
+                                            gl.read_fbo_rgba(&mut scratch)
                                         } else {
                                             false
                                         }
@@ -1655,15 +1803,35 @@ impl EmbeddedMpvController {
                         };
 
                         if rendered {
+                            let render_ms = frame_t0.elapsed().as_millis();
+                            if !is_paused && !hwdec_downgraded && render_ms > 120 {
+                                slow_frame_streak = slow_frame_streak.saturating_add(1);
+                                if slow_frame_streak >= 5 {
+                                    hwdec_downgraded = true;
+                                    let ck_hw = CString::new("hwdec").unwrap();
+                                    let cv_no = CString::new("no").unwrap();
+                                    fn_set_prop_str(ctx_ptr, ck_hw.as_ptr(), cv_no.as_ptr());
+                                    let ck_gl = CString::new("glsl-shaders").unwrap();
+                                    let cv_empty = CString::new("").unwrap();
+                                    fn_set_prop_str(ctx_ptr, ck_gl.as_ptr(), cv_empty.as_ptr());
+                                    if let Ok(mut ng) = notes_c.lock() {
+                                        ng.push("Fallback automático para decodificação por software após lentidão de hardware.".into());
+                                    }
+                                    eprintln!("[NOX-MPV] Watchdog triggered SW fallback after 5 slow frames ({render_ms}ms)");
+                                }
+                            } else {
+                                slow_frame_streak = 0;
+                            }
                             seq = seq.wrapping_add(1).max(1);
                             if let Ok(mut fg) = frame_c.lock() {
                                 fg.seq = seq;
                                 fg.width = cur_w;
                                 fg.height = cur_h;
-                                if fg.rgba.len() != scratch.len() {
-                                    fg.rgba.resize(scratch.len(), 0);
-                                }
-                                fg.rgba.copy_from_slice(&scratch);
+                                // Zero-copy double-buffer handoff under lock instead of memcpy.
+                                std::mem::swap(&mut fg.rgba, &mut scratch);
+                            }
+                            if scratch.len() != cur_w * cur_h * 4 {
+                                scratch.resize(cur_w * cur_h * 4, 0);
                             }
                             frame_seq_c.store(seq, Ordering::Release);
                             if t_first_frame_c.load(Ordering::Relaxed) == 0 && seq > open_base_seq_c.load(Ordering::Acquire) {
@@ -1826,6 +1994,14 @@ impl EmbeddedMpvController {
             .unwrap_or_else(|_| "sw".into());
         let gpu_profile = probe_gpu_hwdec_profile();
         let anime4k_mode = get_str(&["player.anime4k", "player.anime4k_mode"]);
+        let want_anime4k_gl = anime4k_mode
+            .as_deref()
+            .map(|m| {
+                let up = m.trim().to_ascii_uppercase();
+                !up.is_empty() && up != "OFF" && up != "NONE"
+            })
+            .unwrap_or(false);
+        self.prefer_opengl.store(want_anime4k_gl, Ordering::Release);
         let anime4k_guard_note = anime4k_mode.as_deref().and_then(|m| {
             let up = m.trim().to_ascii_uppercase();
             if up.is_empty() || up == "OFF" || up == "NONE" {

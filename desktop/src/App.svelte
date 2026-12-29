@@ -6586,7 +6586,7 @@
   </main>
 
   {#if appLocked}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" style="z-index:9999;backdrop-filter:blur(20px)">
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="z-index:9999;backdrop-filter:blur(var(--glass-blur, 0px))">
       <div class="modal-card" style="max-width:360px;text-align:center;display:flex;flex-direction:column;gap:12px">
         <h3 style="margin:0">Project Nox bloqueado</h3>
         <p style="margin:0;color:var(--text-dim);font-size:0.9rem">Bloqueio automático por inatividade ({securityLockMins} min).</p>
