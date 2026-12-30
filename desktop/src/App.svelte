@@ -7930,8 +7930,8 @@
   {/if}
 
   {#if showReleaseCalendarModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="release-calendar-modal" onclick={() => (showReleaseCalendarModal = false)}>
-      <div class="modal-card" style="width:min(620px,94vw);max-height:82vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px" onclick={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" role="dialog" aria-modal="true" tabindex="-1" data-testid="release-calendar-modal" onclick={() => (showReleaseCalendarModal = false)} onkeydown={(e) => { if (e.key === 'Escape') showReleaseCalendarModal = false; }}>
+      <div class="modal-card" style="width:min(620px,94vw);max-height:82vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px" role="document" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
         <div class="modal-head">
           <h2 style="margin:0;font-size:1.1rem">Calendário local de lançamentos</h2>
           <button type="button" class="icon-btn" aria-label="Fechar" onclick={() => (showReleaseCalendarModal = false)}><Icon name="close" /></button>
@@ -7944,7 +7944,7 @@
               <div style="display:flex;flex-direction:column;gap:6px">
                 {#each bk.items.slice(0, 8) as row (row.item.stableId)}
                   <button type="button" class="pref-row" style="border-radius:10px" onclick={() => { showReleaseCalendarModal = false; void openLibraryWork(row.item); }}>
-                    <span class="pref-copy"><span class="pref-title">{row.item.title}</span><span class="pref-sub">{row.item.contentType.toUpperCase()}</span></span>
+                    <span class="pref-copy"><span class="pref-title">{row.item.title}</span><span class="pref-sub">{row.item.contentType === 'manga' ? 'MANGÁ' : row.item.contentType === 'novel' ? 'LIGHT NOVEL' : row.item.contentType.toUpperCase()}</span></span>
                     <span class="chip">{row.nextLabel}</span>
                   </button>
                 {/each}

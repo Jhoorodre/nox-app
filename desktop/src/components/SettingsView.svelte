@@ -284,7 +284,7 @@
   const CATEGORIES: Array<{ id: SettingsCategory | 'profile' | 'sync'; group: 'personalization' | 'content' | 'services' | 'system'; icon: string; title: string; subtitle: string }> = [
     { id: 'appearance', group: 'personalization', icon: 'palette', title: 'Aparência', subtitle: 'Tema AMOLED, Liquid Glass, efeitos, layout e escala' },
     { id: 'performance', group: 'personalization', icon: 'speed', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
-    { id: 'profile', group: 'personalization', icon: 'user', title: 'Perfil', subtitle: 'Personalize seu perfil, nível, conquistas e aparência' },
+    { id: 'profile', group: 'personalization', icon: 'user', title: 'Perfil', subtitle: 'Personalize seu perfil, nível e conquistas' },
     { id: 'library', group: 'content', icon: 'books', title: 'Biblioteca', subtitle: 'Duplicatas, categorias e atualização' },
     { id: 'reader', group: 'content', icon: 'manga', title: 'Leitor', subtitle: 'Modos de leitura, direção e ajuste de página' },
     { id: 'player', group: 'content', icon: 'play', title: 'Player', subtitle: 'Preferências de vídeo, legendas, áudio e atalhos' },

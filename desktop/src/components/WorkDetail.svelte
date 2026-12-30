@@ -111,7 +111,6 @@
   let localDetailStyle = $state<WorkDetailStyle | null>(null);
   let hideDuplicateChapters = $state(false);
   let heroEl = $state<HTMLDivElement | null>(null);
-  let ambientPalette = $state<CoverPalette>(DEFAULT_NOX_PALETTE);
   const activeDetailStyle = $derived<WorkDetailStyle>(localDetailStyle ?? normalizeWorkDetailStyle(detailStyle));
   const bannerUrl = $derived(String(work?.bannerUrl || work?.backdropUrl || '').trim());
   const readCountDisplay = $derived(chapters.reduce((acc, c) => acc + (isChapterRead(c) ? 1 : 0), 0));
@@ -129,20 +128,22 @@
     activeDetailStyle === 'cinematic' ? 'Cinematográfico' : activeDetailStyle === 'centered' ? 'Centralizado' : 'Compacto'
   );
   $effect(() => {
+    const el = heroEl;
     const url = effectiveCoverSrc;
     const enabled = noxAmbientEnabled;
     const intensity = normalizeAmbientIntensity(noxAmbientIntensity);
+    if (!el) return;
     let cancelled = false;
     if (!enabled) {
-      applyAmbientCssVars(heroEl, DEFAULT_NOX_PALETTE, false, intensity);
+      applyAmbientCssVars(el, DEFAULT_NOX_PALETTE, false, intensity);
       return;
     }
-    applyAmbientCssVars(heroEl, ambientPalette, true, intensity);
+    const lite = typeof document !== 'undefined' && document.documentElement.dataset.noxPerfLite === 'true';
+    applyAmbientCssVars(el, DEFAULT_NOX_PALETTE, true, intensity, lite);
     resolveAmbientPalette(url).then((pal) => {
       if (cancelled) return;
-      ambientPalette = pal;
-      const lite = typeof document !== 'undefined' && document.documentElement.dataset.noxPerfLite === 'true';
-      applyAmbientCssVars(heroEl, pal, true, intensity, lite);
+      const isLite = typeof document !== 'undefined' && document.documentElement.dataset.noxPerfLite === 'true';
+      applyAmbientCssVars(el, pal, true, intensity, isLite);
     });
     return () => { cancelled = true; };
   });

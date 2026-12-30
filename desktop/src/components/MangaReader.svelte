@@ -157,8 +157,9 @@
     const now = Date.now();
     if (lastTimedIdx >= 0 && lastTimedIdx !== idx) {
       const sec = (now - pageEnteredAt) / 1000;
-      const next = recordMangaPageDuration(telemetry, sec);
-      if (next !== telemetry) {
+      const currentTel = untrack(() => telemetry);
+      const next = recordMangaPageDuration(currentTel, sec);
+      if (next !== currentTel) {
         telemetry = next;
         invoke('set_app_setting', { key: 'reader.telemetry.v1', valueJson: JSON.stringify(next) }).catch(() => {});
       }
