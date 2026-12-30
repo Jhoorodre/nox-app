@@ -357,3 +357,16 @@ input {
   object-fit: contain;
   border-radius: 4px;
 }
+
+/* R13-P2 §10: Adaptive lightweight mode for modest hardware (preserves colors & identity) */
+html[data-nox-perf-lite="true"] .surface-card,
+html[data-nox-perf-lite="true"] .bottom-nav,
+html[data-nox-perf-lite="true"] .wd-hero,
+html[data-nox-perf-lite="true"] .wd-action-btn,
+html[data-nox-perf-lite="true"] .modal-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-nox-perf-lite="true"] canvas.ambient-canvas {
+  opacity: 0.45 !important;
+}

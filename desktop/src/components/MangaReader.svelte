@@ -113,11 +113,42 @@
   // R13 Adendo 01 §12: page bookmarks, border crop toggle, double-page split, cache-busting retry
   let pageBookmarks = $state<Record<string, number[]>>({});
   let cropBorders = $state(false);
+  let cropMarginsCache = new SvelteMap<string, { topPct: number; rightPct: number; bottomPct: number; leftPct: number; hasCrop: boolean }>();
+  const cropInFlight = new Set<string>();
   let splitDoublePages = $state(false);
   let splitHalf = $state<0 | 1>(0);
   let retryNonces = new SvelteMap<number, number>();
   const bmKey = $derived(`${pkgName}:${sourceId}:${title}:${chapterName}`);
   const currentBookmarks = $derived(pageBookmarks[bmKey] ?? []);
+
+  function requestCropMargins(url: string | undefined) {
+    if (!cropBorders || !url || !url.startsWith('http://127.0.0.1:')) return;
+    if (cropMarginsCache.has(url) || cropInFlight.has(url)) return;
+    cropInFlight.add(url);
+    invoke<{ topPct: number; rightPct: number; bottomPct: number; leftPct: number; hasCrop: boolean }>('detect_page_crop_margins', { pageUrl: url })
+      .then((res) => {
+        if (res && typeof res.leftPct === 'number') {
+          cropMarginsCache.set(url, res);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        cropInFlight.delete(url);
+      });
+  }
+
+  function cropStyleFor(url: string | undefined): string {
+    if (!cropBorders || !url) return '';
+    const m = cropMarginsCache.get(url);
+    if (!m) {
+      requestCropMargins(url);
+      return '';
+    }
+    if (!m.hasCrop) return '';
+    const remainW = Math.max(0.64, 1 - (m.leftPct + m.rightPct) / 100);
+    const scale = Math.min(1.32, 1 / remainW);
+    return `clip-path: inset(${m.topPct}% ${m.rightPct}% ${m.bottomPct}% ${m.leftPct}%); transform: scale(${scale.toFixed(3)}); transform-origin: center;`;
+  }
   const isCurrentPageBookmarked = $derived(currentBookmarks.includes(currentIndex));
   function isWideSpread(idx: number): boolean {
     const d = pageDims.get(idx);
@@ -640,25 +671,31 @@
   }
 
   function trimImageCache() {
-    const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 6 : 3)));
-    const keepAhead = reducedImageCache ? Math.min(baseAhead, 5) : Math.max(baseAhead, 10);
+    const isLite = typeof document !== 'undefined' && document.documentElement.dataset.noxPerfLite === 'true';
+    const baseAhead = Math.max(2, Math.min(isLite ? 4 : 8, Number(preloadPages) || (isContinuous ? 5 : 3)));
+    const keepAhead = reducedImageCache || isLite ? Math.min(baseAhead, 4) : Math.max(baseAhead, 6);
     const minKeep = Math.max(0, currentIndex - KEEP_BEHIND);
     const maxKeep = currentIndex + keepAhead;
     for (const k of Array.from(imgCache.keys())) {
-      // Keep zero-IPC HTTP URLs for pages provided directly by open_offline_chapter_refs (tiny strings!)
-      if (pages[k]?.dataUrl && !pages[k].dataUrl!.startsWith('data:')) continue;
       if (k < minKeep || k > maxKeep) {
         releaseCachedPage(k);
       }
     }
-    const maxSize = reducedImageCache ? 16 : 48;
-    const keepSize = reducedImageCache ? 10 : 40;
+    const maxSize = reducedImageCache || isLite ? 12 : 24;
+    const keepSize = reducedImageCache || isLite ? 8 : 18;
     if (imgCache.size > maxSize) {
       const keys = Array.from(imgCache.keys())
-        .filter((k) => !(pages[k]?.dataUrl && !pages[k].dataUrl!.startsWith('data:')))
         .sort((a, b) => Math.abs(b - currentIndex) - Math.abs(a - currentIndex));
       for (const k of keys.slice(0, Math.max(0, keys.length - keepSize))) {
         releaseCachedPage(k);
+      }
+    }
+    if (cropMarginsCache.size > 160) {
+      const excess = cropMarginsCache.size - 120;
+      let removed = 0;
+      for (const ck of Array.from(cropMarginsCache.keys())) {
+        cropMarginsCache.delete(ck);
+        if (++removed >= excess) break;
       }
     }
   }
@@ -728,6 +765,16 @@
     inFlight.delete(idx);
     void loadPage(idx, true);
   }
+
+  $effect(() => () => {
+    for (const url of Array.from(ownedBlobUrls)) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    ownedBlobUrls.clear();
+    imgCache.clear();
+    cropMarginsCache.clear();
+    invoke('trim_reader_ram_cache').catch(() => {});
+  });
 
   function saveReaderPref(key: string, value: any) {
     applyReaderPref(key, value);
@@ -1639,7 +1686,7 @@
                   height={sl.height}
                   alt={`Página ${idx + 1} (${si + 1}/${slices.length})`}
                   class="webtoon-img gapless"
-                  class:crop-borders={cropBorders}
+                  style={cropStyleFor(sl.url)}
                   decoding="async"
                 />
               {/each}
@@ -1651,7 +1698,7 @@
                 alt={`Página ${idx + 1}`}
                 class="webtoon-img"
                 class:gapless={mode === 'webtoon'}
-                class:crop-borders={cropBorders}
+                style={cropStyleFor(pageSrc)}
                 decoding="async"
                 onload={(e) => recordImgLoad(idx, e)}
               />
@@ -1680,9 +1727,8 @@
               src={pageSrc}
               alt={`Página ${idx + 1}`}
               class="paged-img fit-{ef}"
-              class:crop-borders={cropBorders}
               class:split-spread={splitActive}
-              style={`${ef === 'width' ? `width: ${widthPct}%; max-width: 100%; height: auto;` : ''}${splitActive ? `object-fit: cover; object-position: ${posX} center; width: min(92vw, 920px); max-width: 100%;` : ''}`}
+              style={`${cropStyleFor(pageSrc)}${ef === 'width' ? `width: ${widthPct}%; max-width: 100%; height: auto;` : ''}${splitActive ? `object-fit: cover; object-position: ${posX} center; width: min(92vw, 920px); max-width: 100%;` : ''}`}
               onload={(e) => recordImgLoad(idx, e)}
               ondblclick={() => {
                 if (clickToggleTimer) { clearTimeout(clickToggleTimer); clickToggleTimer = null; }
@@ -2007,6 +2053,5 @@
     cursor: pointer;
   }
   .vn-num { font-size: 0.72rem; font-weight: 700; color: var(--accent); line-height: 1; }
-  .crop-borders { clip-path: inset(0 4% 0 4%); transform: scale(1.045); transform-origin: center; }
   .split-spread { aspect-ratio: 0.71; height: calc(100vh - 144px); }
 </style>

@@ -101,6 +101,7 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
         return Ok(c);
     }
     let built = reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(crate::dns_resolver::NoxDnsResolver))
         .timeout(Duration::from_secs(15))
         .user_agent("ProjectNox-Desktop/0.4.1 (https://github.com/ProjectNox-org/project-nox-app)")
         .build()

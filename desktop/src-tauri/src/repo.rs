@@ -387,7 +387,7 @@ async fn get_with_retry(client: &reqwest::Client, url: &Url) -> Result<reqwest::
         match client.get(url.clone()).send().await {
             Ok(resp) => return Ok(resp),
             Err(e) => {
-                last_err = format!("{e}");
+                last_err = crate::dns_resolver::format_reqwest_error(&e);
                 if attempt < 2 {
                     let delay = if attempt == 0 { 250 } else { 700 };
                     tokio::time::sleep(Duration::from_millis(delay)).await;

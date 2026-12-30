@@ -123,6 +123,13 @@ class DownloadCache(
                         val diskCache = diskCacheFile.inputStream().use {
                             ProtoBuf.decodeFromByteArray<RootDirectory>(it.readBytes())
                         }
+                        // Relink shared SourceDirectory instances by folder URI so multi-source
+                        // downloads stay unified after disk-cache deserialization (Komikku e7879d8219).
+                        val byUri = mutableMapOf<String, SourceDirectory>()
+                        diskCache.sourceDirs = diskCache.sourceDirs.mapValues { (_, sd) ->
+                            val u = sd.dir?.uri?.toString()
+                            if (u != null) byUri.getOrPut(u) { sd } else sd
+                        }
                         rootDownloadsDir = diskCache
                         lastRenew = System.currentTimeMillis()
                         loadedFromDisk = true
@@ -210,11 +217,13 @@ class DownloadCache(
     fun getTotalDownloadCount(): Int {
         renewCache()
 
-        return rootDownloadsDir.sourceDirs.values.sumOf { sourceDir ->
-            sourceDir.mangaDirs.values.sumOf { mangaDir ->
-                mangaDir.chapterDirs.size
+        return rootDownloadsDir.sourceDirs.values
+            .distinctBy { it.dir?.uri }
+            .sumOf { sourceDir ->
+                sourceDir.mangaDirs.values.sumOf { mangaDir ->
+                    mangaDir.chapterDirs.size
+                }
             }
-        }
     }
 
     /**
@@ -402,7 +411,7 @@ class DownloadCache(
                 sources = getSources()
             }
 
-            val sourceMap = sources.associate { provider.getSourceDirName(it).lowercase() to it.id }
+            val sourceMap = sources.groupBy { provider.getSourceDirName(it).lowercase() }
 
             rootDownloadsDirMutex.withLock {
                 val downloadsDir = storageManager.getDownloadsDirectory()
@@ -410,17 +419,20 @@ class DownloadCache(
                     throw IllegalStateException("Downloads directory temporarily unavailable; preserving offline index")
                 }
                 val updatedRootDir = RootDirectory(downloadsDir)
+                val sourceDirsByUri = mutableMapOf<String, SourceDirectory>()
 
                 updatedRootDir.sourceDirs = updatedRootDir.dir?.listFiles().orEmpty()
                     .filter { it.isDirectory && !it.name.isNullOrBlank() }
-                    .mapNotNull { dir ->
-                        val name = dir.name ?: return@mapNotNull null
-                        val sourceId = sourceMap[name.lowercase()]
-                        sourceId?.let { it to SourceDirectory(dir) }
+                    .flatMap { dir ->
+                        val name = dir.name ?: return@flatMap emptyList()
+                        val matchingSources = sourceMap[name.lowercase()].orEmpty()
+                        if (matchingSources.isEmpty()) return@flatMap emptyList()
+                        val shared = sourceDirsByUri.getOrPut(dir.uri.toString()) { SourceDirectory(dir) }
+                        matchingSources.map { it.id to shared }
                     }
                     .toMap()
 
-                updatedRootDir.sourceDirs.values.map { sourceDir ->
+                updatedRootDir.sourceDirs.values.distinctBy { it.dir?.uri }.map { sourceDir ->
                     async {
                         sourceDir.mangaDirs = sourceDir.dir?.listFiles().orEmpty()
                             .filter { it.isDirectory && !it.name.isNullOrBlank() }

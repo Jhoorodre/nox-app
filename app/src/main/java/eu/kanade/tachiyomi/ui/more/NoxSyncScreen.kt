@@ -190,6 +190,8 @@ private data class SyncRunSummary(
     val sentAcked: Long,
     val receivedApplied: Long,
     val mediaCount: Int,
+    val resolvedHost: String,
+    val resolvedPort: Int,
 )
 
 class NoxSyncScreen : Screen() {
@@ -744,7 +746,27 @@ class NoxSyncScreen : Screen() {
                         (if (filteredProfile != null) 1 else 0)
 
                     val client = NoxSyncClient(identity, state.displayName, "android")
-                    client.resumeAndConnect(liveHost, livePort, peer).use { session ->
+                    var activeHost = liveHost
+                    var activePort = livePort
+                    val connectedSession = try {
+                        client.resumeAndConnect(activeHost, activePort, peer)
+                    } catch (firstErr: Exception) {
+                        // §17 IP-change auto-rediscovery: probe NSD peers again before failing.
+                        val freshPeers = nsd.peers.value
+                        val rediscovered = freshPeers.firstOrNull {
+                            !it.deviceId.isNullOrBlank() && it.deviceId == peer.deviceId
+                        } ?: freshPeers.firstOrNull {
+                            it.host != activeHost && it.displayName.equals(peer.displayName, ignoreCase = true)
+                        }
+                        if (rediscovered != null) {
+                            activeHost = rediscovered.host
+                            activePort = rediscovered.port
+                            client.resumeAndConnect(activeHost, activePort, peer)
+                        } else {
+                            throw firstErr
+                        }
+                    }
+                    connectedSession.use { session ->
                         val sentAcked = client.sendDeltaBatch(session, batch)
                         var receivedApplied = 0L
 
@@ -835,14 +857,20 @@ class NoxSyncScreen : Screen() {
                                                     entryMediaTypeRepository.set(existing.id, mappedContentType)
                                                 }
                                             }
-                                            if (!existing.favorite) {
+                                            val newerRemote = inc.revision.updatedAtMs > existing.lastModifiedAt
+                                            val titleChanged = newerRemote && inc.title.isNotBlank() && inc.title != existing.title
+                                            val authorChanged = newerRemote && !inc.author.isNullOrBlank() && inc.author != existing.author
+                                            val coverChanged = newerRemote && !safeCover.isNullOrBlank() && safeCover != existing.thumbnailUrl
+                                            val descChanged = newerRemote && !inc.description.isNullOrBlank() && inc.description != existing.description
+                                            if (!existing.favorite || titleChanged || authorChanged || coverChanged || descChanged) {
                                                 updateManga.await(
                                                     MangaUpdate(
                                                         id = existing.id,
                                                         favorite = true,
-                                                        title = existing.title.ifBlank { inc.title },
-                                                        author = existing.author?.takeIf { it.isNotBlank() } ?: inc.author,
-                                                        thumbnailUrl = existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: safeCover,
+                                                        title = if (titleChanged || existing.title.isBlank()) inc.title else existing.title,
+                                                        author = if (authorChanged || existing.author.isNullOrBlank()) inc.author else existing.author,
+                                                        thumbnailUrl = if (coverChanged || existing.thumbnailUrl.isNullOrBlank()) safeCover else existing.thumbnailUrl,
+                                                        description = if (descChanged || existing.description.isNullOrBlank()) inc.description else existing.description,
                                                     ),
                                                 )
                                                 applied += 1L
@@ -1097,14 +1125,16 @@ class NoxSyncScreen : Screen() {
                             sentAcked = sentAcked,
                             receivedApplied = receivedApplied,
                             mediaCount = mediaCount,
+                            resolvedHost = activeHost,
+                            resolvedPort = activePort,
                         )
                     }
                 }
             }
             isBusy = false
             outcome.onSuccess { summary ->
-                if (liveHost != peer.lastHost || livePort != peer.lastPort) {
-                    store.upsertPeer(peer.copy(lastHost = liveHost, lastPort = livePort))
+                if (summary.resolvedHost != peer.lastHost || summary.resolvedPort != peer.lastPort) {
+                    store.upsertPeer(peer.copy(lastHost = summary.resolvedHost, lastPort = summary.resolvedPort))
                 }
                 store.markFirstSyncDone(peer.deviceId)
                 store.setStatus(NoxSyncUiStatus.UP_TO_DATE)

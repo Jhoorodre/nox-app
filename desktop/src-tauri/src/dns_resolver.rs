@@ -204,6 +204,35 @@ impl Resolve for NoxDnsResolver {
     }
 }
 
+/// Formats full error source chain (DNS vs TLS vs timeout vs HTTP status) without altering TLS checks.
+pub fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(s) = src {
+        let txt = s.to_string();
+        if !txt.is_empty() && !parts.iter().any(|p| p == &txt) {
+            parts.push(txt);
+        }
+        src = s.source();
+    }
+    parts.join(" | causa: ")
+}
+
+/// Builds a strict-TLS reqwest Client using NoxDnsResolver (IPv4-first + DoH fallback) and
+/// BOTH WebPKI roots + OS native roots (fixes fresh Win10 VMs lacking updated WinINet CTLs).
+pub fn build_nox_http_client(timeout_sec: u64, connect_timeout_sec: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(NoxDnsResolver))
+        .timeout(Duration::from_secs(timeout_sec))
+        .connect_timeout(Duration::from_secs(connect_timeout_sec))
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60))
+        .user_agent(get_default_user_agent())
+        .build()
+        .map_err(|e| format!("Falha criando cliente HTTP: {}", format_reqwest_error(&e)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +251,11 @@ mod tests {
         assert_eq!(get_default_user_agent(), "NoxTestUA/1.0");
         set_default_user_agent("   ".into());
         assert_eq!(get_default_user_agent(), "ProjectNoxDesktop/0.4.1");
+    }
+
+    #[test]
+    fn build_nox_http_client_succeeds_with_strict_tls() {
+        let cli = build_nox_http_client(15, 8);
+        assert!(cli.is_ok());
     }
 }

@@ -1636,20 +1636,24 @@ private fun LazyListScope.sharedChapterItems(
                     sourceLabel,
                     item.chapter.scanlator.takeIf { !it.isNullOrBlank() },
                 ).joinToString(" • ").ifEmpty { null }
-                MangaChapterListItem(
-                    title = if (manga.displayMode == Manga.CHAPTER_DISPLAY_NUMBER) {
-                        stringResource(
-                            if (isAnime) AYMR.strings.display_mode_episode else MR.strings.display_mode_chapter,
-                            if (isAnime) {
-                                formatEpisodeNumber(item.chapter.chapterNumber, item.chapter.name)
-                            } else {
-                                formatChapterNumber(item.chapter.chapterNumber)
-                            },
-                        )
+                val formattedTitle = remember(item.chapter.id, manga.displayMode, item.chapter.chapterNumber, item.chapter.name, isAnime) {
+                    if (manga.displayMode == Manga.CHAPTER_DISPLAY_NUMBER) {
+                        null
                     } else {
                         item.chapter.name
-                    },
-                    date = relativeDateText(item.chapter.dateUpload),
+                    }
+                }
+                val formattedDate = relativeDateText(item.chapter.dateUpload)
+                MangaChapterListItem(
+                    title = formattedTitle ?: stringResource(
+                        if (isAnime) AYMR.strings.display_mode_episode else MR.strings.display_mode_chapter,
+                        if (isAnime) {
+                            formatEpisodeNumber(item.chapter.chapterNumber, item.chapter.name)
+                        } else {
+                            formatChapterNumber(item.chapter.chapterNumber)
+                        },
+                    ),
+                    date = formattedDate,
                     readProgress = when {
                         isAnime -> {
                             item.chapter.lastPageRead

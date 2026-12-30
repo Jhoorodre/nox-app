@@ -22,6 +22,7 @@ mod telegram;
 mod telegram_cloud;
 mod trackers;
 mod translation;
+mod tts_engine;
 mod updater;
 mod webview;
 mod webview_rpc;
@@ -372,6 +373,7 @@ async fn perform_safe_novel_js_update(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(45);
     let client = reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(crate::dns_resolver::NoxDnsResolver))
         .timeout(std::time::Duration::from_secs(timeout))
         .user_agent("ProjectNox-Desktop/0.4.1")
         .build()
@@ -1241,6 +1243,7 @@ async fn install_extension(
     // LNReader Light Novel plugins are JS scripts (not Android APKs). Persist directly with repo_url = plugin URL.
     if is_novel_js_extension(&entry) {
         let client = reqwest::Client::builder()
+            .dns_resolver(std::sync::Arc::new(crate::dns_resolver::NoxDnsResolver))
             .timeout(std::time::Duration::from_secs(timeout))
             .user_agent("ProjectNox-Desktop/0.4.1")
             .build()
@@ -6984,17 +6987,59 @@ fn get_app_setting(state: State<'_, AppState>, key: String) -> Result<Option<Str
 
 #[tauri::command]
 fn set_app_setting(state: State<'_, AppState>, key: String, value_json: String) -> Result<(), String> {
-    state.db.set_setting(&key, &value_json)?;
-    if key == "network.dohProvider" {
+    let canonical = if key == "reader.splitDoublePages" {
+        "reader.dualPageSplit".to_string()
+    } else {
+        key
+    };
+    state.db.set_setting(&canonical, &value_json)?;
+    if canonical == "network.dohProvider" {
         if let Ok(p) = serde_json::from_str::<i32>(&value_json) {
             crate::dns_resolver::set_doh_provider(p);
         }
-    } else if key == "network.defaultUserAgent" {
+    } else if canonical == "network.defaultUserAgent" {
         if let Ok(ua) = serde_json::from_str::<String>(&value_json) {
             crate::dns_resolver::set_default_user_agent(ua);
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn detect_page_crop_margins(
+    state: State<'_, AppState>,
+    page_url: String,
+) -> Result<crate::reader_http::PageCropMarginsDto, String> {
+    let key = crate::reader_http::extract_reader_http_key(&page_url)
+        .ok_or_else(|| "URL da página não pertence ao cache local do leitor.".to_string())?;
+    let rh = state.reader_http.clone();
+    tokio::task::spawn_blocking(move || rh.detect_crop_margins_for_key(&key))
+        .await
+        .map_err(|e| format!("Falha na tarefa de detecção de margens: {e}"))?
+}
+
+#[tauri::command]
+fn tts_get_status(app: tauri::AppHandle) -> crate::tts_engine::TtsStatusDto {
+    let rdir = tauri::Manager::path(&app).resource_dir().ok();
+    crate::tts_engine::get_status(rdir.as_deref())
+}
+
+#[tauri::command]
+async fn tts_list_voices(app: tauri::AppHandle) -> Vec<crate::tts_engine::TtsVoiceDto> {
+    let rdir = tauri::Manager::path(&app).resource_dir().ok();
+    crate::tts_engine::list_voices(rdir.as_deref()).await
+}
+
+#[tauri::command]
+async fn tts_synthesize_wav(
+    app: tauri::AppHandle,
+    text: String,
+    lang: String,
+    rate: f32,
+    voice: Option<String>,
+) -> Result<crate::tts_engine::TtsAudioDto, String> {
+    let rdir = tauri::Manager::path(&app).resource_dir().ok();
+    crate::tts_engine::synthesize_wav(rdir.as_deref(), &text, &lang, rate, voice.as_deref()).await
 }
 
 #[tauri::command]
@@ -7925,6 +7970,7 @@ pub fn run() {
             return;
         }
     };
+    let db_for_migration = db.clone();
     let sync_for_setup = sync.clone();
     let sync_for_exit = sync.clone();
     let data_root_for_setup = data_root.clone();
@@ -7946,13 +7992,7 @@ pub fn run() {
     let tg_cloud_rt = Arc::new(telegram_cloud::TelegramCloudRuntime::new());
     let torrent = Arc::new(nox_core_torrent::TorrentSessionManager::new(data_root.join("torrent_cache")));
     let torrent_for_exit = torrent.clone();
-    let http_client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .connect_timeout(std::time::Duration::from_secs(8))
-        .pool_max_idle_per_host(16)
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .tcp_keepalive(std::time::Duration::from_secs(60))
-        .build()
+    let http_client = crate::dns_resolver::build_nox_http_client(15, 8)
         .unwrap_or_else(|_| reqwest::Client::new());
     let downloads = Arc::new(DownloadManager::new(
         db.clone(),
@@ -7999,6 +8039,12 @@ pub fn run() {
         .setup(move |app| {
             if let Ok(rdir) = tauri::Manager::path(app).resource_dir() {
                 bridge_for_setup.set_resource_hint(rdir);
+            }
+            // R13-P2 §13.2: Migrate legacy reader.splitDoublePages -> canonical reader.dualPageSplit
+            if db_for_migration.get_setting("reader.dualPageSplit").ok().flatten().is_none() {
+                if let Some(old_val) = db_for_migration.get_setting("reader.splitDoublePages").ok().flatten() {
+                    let _ = db_for_migration.set_setting("reader.dualPageSplit", &old_val);
+                }
             }
             sync_for_setup.start_background();
             if let Some(l) = reader_http_listener_opt.take() {
@@ -8403,6 +8449,10 @@ pub fn run() {
             get_all_app_settings,
             get_app_setting,
             set_app_setting,
+            detect_page_crop_margins,
+            tts_get_status,
+            tts_list_voices,
+            tts_synthesize_wav,
             bootstrap_app_state,
             cancel_bridge_request,
             storage_get_status,

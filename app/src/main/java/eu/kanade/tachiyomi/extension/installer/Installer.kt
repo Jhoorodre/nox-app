@@ -98,13 +98,20 @@ abstract class Installer(private val service: Service) {
         if (!ready) {
             return
         }
-        if (queue.isEmpty()) {
-            service.stopSelf()
-            return
+        val nextEntry = synchronized(queue) {
+            if (queue.isEmpty()) {
+                service.stopSelf()
+                return
+            }
+            val head = queue.first()
+            if (waitingInstall.compareAndSet(null, head)) {
+                queue.removeAt(0)
+                head
+            } else {
+                null
+            }
         }
-        val nextEntry = queue.first()
-        if (waitingInstall.compareAndSet(null, nextEntry)) {
-            queue.removeAt(0)
+        if (nextEntry != null) {
             processEntry(nextEntry)
         }
     }
@@ -115,8 +122,12 @@ abstract class Installer(private val service: Service) {
     @CallSuper
     open fun onDestroy() {
         LocalBroadcastManager.getInstance(service).unregisterReceiver(cancelReceiver)
-        queue.forEach { extensionManager.updateInstallStep(it.downloadId, InstallStep.Error) }
-        queue.clear()
+        val pending = synchronized(queue) {
+            val copy = queue.toList()
+            queue.clear()
+            copy
+        }
+        pending.forEach { extensionManager.updateInstallStep(it.downloadId, InstallStep.Error) }
         waitingInstall.store(null)
     }
 

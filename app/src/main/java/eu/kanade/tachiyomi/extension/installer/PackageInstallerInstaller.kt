@@ -30,30 +30,40 @@ class PackageInstallerInstaller(private val service: Service) : Installer(servic
 
     private val packageActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+            val currentSessionId = activeSession?.second
+            if (currentSessionId != null && sessionId != -1 && sessionId != currentSessionId) {
+                logcat(LogPriority.WARN) { "Ignoring stale PackageInstaller broadcast for session $sessionId (active=$currentSessionId)" }
+                return
+            }
             when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                     val userAction = intent.getParcelableExtraCompat<Intent>(Intent.EXTRA_INTENT)
                         ?.run {
-                            // Doesn't actually needed as the receiver is actually not exported
-                            // But the warnings can't be suppressed without this
                             IntentSanitizer.Builder()
                                 .allowAction(this.action!!)
                                 .allowExtra(PackageInstaller.EXTRA_SESSION_ID) { id -> id == activeSession?.second }
                                 .allowAnyComponent()
-                                .allowPackage {
-                                    // There is no way to check the actual installer name so allow all.
-                                    true
-                                }
+                                .allowPackage { true }
                                 .build()
                                 .sanitizeByFiltering(this)
                         }
                     if (userAction == null) {
                         logcat(LogPriority.ERROR) { "Fatal error for $intent" }
+                        if (sessionId != -1) {
+                            runCatching { packageInstaller.abandonSession(sessionId) }
+                        }
                         continueQueue(InstallStep.Error)
                         return
                     }
                     userAction.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    service.startActivity(userAction)
+                    runCatching { service.startActivity(userAction) }.onFailure { err ->
+                        logcat(LogPriority.ERROR, err) { "Failed to start PackageInstaller confirmation" }
+                        if (sessionId != -1) {
+                            runCatching { packageInstaller.abandonSession(sessionId) }
+                        }
+                        continueQueue(InstallStep.Error)
+                    }
                 }
                 PackageInstaller.STATUS_FAILURE_ABORTED -> {
                     continueQueue(InstallStep.Idle)

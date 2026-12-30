@@ -384,6 +384,7 @@ impl std::fmt::Debug for DebridClient {
 impl DebridClient {
     pub fn new(timeout: Duration) -> Result<Self, DebridError> {
         let http = Client::builder()
+            .dns_resolver(std::sync::Arc::new(crate::Ipv4FirstDnsResolver))
             .timeout(timeout)
             .connect_timeout(timeout.min(Duration::from_secs(10)))
             .user_agent("ProjectNox-Desktop/0.4.1")

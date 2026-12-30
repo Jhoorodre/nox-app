@@ -132,6 +132,47 @@ class BrowseSourceViewModel(
     val hub: StateFlow<HubState> = _hub.asStateFlow()
     private var hubJob: Job? = null
 
+    private val savedGridStates = mutableMapOf<String, androidx.compose.foundation.lazy.grid.LazyGridState>()
+    private val savedListStates = mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>()
+    private val loadedListingKeys = mutableSetOf<String>()
+    var quickActionsVisible: Boolean = true
+    private var lastQuickActionsResetKey: String? = null
+
+    fun listingStateKey(listing: Listing = state.value.listing, refreshNonce: Long = state.value.refreshNonce): String {
+        val kind = when (listing) {
+            is Listing.Popular -> "popular"
+            is Listing.Latest -> "latest"
+            is Listing.Search -> "search:${listing.query.orEmpty()}:${listing.filters.hashCode()}"
+        }
+        return "$sourceId|$kind|$refreshNonce"
+    }
+
+    fun getGridState(key: String): androidx.compose.foundation.lazy.grid.LazyGridState {
+        return savedGridStates.getOrPut(key) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    }
+
+    fun getListState(key: String): androidx.compose.foundation.lazy.LazyListState {
+        return savedListStates.getOrPut(key) { androidx.compose.foundation.lazy.LazyListState() }
+    }
+
+    fun markListingLoaded(key: String) {
+        loadedListingKeys.add(key)
+    }
+
+    fun wasListingLoaded(key: String): Boolean = key in loadedListingKeys
+
+    fun syncQuickActionsResetKey(key: String): Boolean {
+        if (lastQuickActionsResetKey == null) {
+            lastQuickActionsResetKey = key
+            return quickActionsVisible
+        }
+        if (lastQuickActionsResetKey != key) {
+            lastQuickActionsResetKey = key
+            quickActionsVisible = true
+        }
+        return quickActionsVisible
+    }
+
     private fun safeGetFilterList(reportWarning: Boolean = false): FilterList {
         return try {
             source.getFilterList()

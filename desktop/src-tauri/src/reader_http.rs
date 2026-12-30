@@ -876,6 +876,189 @@ async fn write_simple(
     wr.flush().await
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageCropMarginsDto {
+    pub top_pct: f32,
+    pub right_pct: f32,
+    pub bottom_pct: f32,
+    pub left_pct: f32,
+    pub has_crop: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Detects uniform white (luma >= 242) or dark (luma <= 16) margins independently on all 4 edges.
+/// Preserves a safety padding (>= 3 px or 0.4%) so text/panels near edges are never clipped.
+/// Clamps each side to <= 18% to prevent over-cropping solid-background splash panels.
+pub fn compute_crop_margins_from_image(img: &image::DynamicImage) -> PageCropMarginsDto {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w < 16 || h < 16 {
+        return PageCropMarginsDto {
+            top_pct: 0.0,
+            right_pct: 0.0,
+            bottom_pct: 0.0,
+            left_pct: 0.0,
+            has_crop: false,
+            width: w,
+            height: h,
+        };
+    }
+
+    let step_x = ((w / 160).max(1)) as usize;
+    let step_y = ((h / 160).max(1)) as usize;
+    let raw = rgba.as_raw();
+    let stride = (w as usize) * 4;
+
+    let sample_luma = |x: u32, y: u32| -> Option<f32> {
+        let idx = (y as usize) * stride + (x as usize) * 4;
+        let a = raw[idx + 3];
+        if a < 16 {
+            return None; // transparent treated as uniform background
+        }
+        let r = raw[idx] as f32;
+        let g = raw[idx + 1] as f32;
+        let b = raw[idx + 2] as f32;
+        Some(0.299 * r + 0.587 * g + 0.114 * b)
+    };
+
+    let row_is_uniform_border = |y: u32, target_white: bool| -> bool {
+        let mut count = 0u32;
+        let mut off = 0u32;
+        let mut x = 0u32;
+        while x < w {
+            if let Some(luma) = sample_luma(x, y) {
+                count += 1;
+                let ok = if target_white { luma >= 242.0 } else { luma <= 16.0 };
+                if !ok {
+                    off += 1;
+                }
+            }
+            x += step_x as u32;
+        }
+        if count == 0 {
+            return true;
+        }
+        // Require >=99.0% uniform pixels so even thin text/line-art stops cropping immediately.
+        (off as f32 / count as f32) <= 0.01
+    };
+
+    let col_is_uniform_border = |x: u32, target_white: bool| -> bool {
+        let mut count = 0u32;
+        let mut off = 0u32;
+        let mut y = 0u32;
+        while y < h {
+            if let Some(luma) = sample_luma(x, y) {
+                count += 1;
+                let ok = if target_white { luma >= 242.0 } else { luma <= 16.0 };
+                if !ok {
+                    off += 1;
+                }
+            }
+            y += step_y as u32;
+        }
+        if count == 0 {
+            return true;
+        }
+        (off as f32 / count as f32) <= 0.01
+    };
+
+    let pick_edge_mode = |is_row: bool, coord: u32| -> Option<bool> {
+        if is_row {
+            if row_is_uniform_border(coord, true) {
+                Some(true)
+            } else if row_is_uniform_border(coord, false) {
+                Some(false)
+            } else {
+                None
+            }
+        } else if col_is_uniform_border(coord, true) {
+            Some(true)
+        } else if col_is_uniform_border(coord, false) {
+            Some(false)
+        } else {
+            None
+        }
+    };
+
+    let max_x = ((w as f32) * 0.18).floor() as u32;
+    let max_y = ((h as f32) * 0.18).floor() as u32;
+    let pad_x = ((w as f32) * 0.004).ceil().max(3.0) as u32;
+    let pad_y = ((h as f32) * 0.004).ceil().max(3.0) as u32;
+
+    let scan_top = pick_edge_mode(true, 0).map(|is_w| {
+        let mut y = 0u32;
+        while y < max_y && row_is_uniform_border(y, is_w) {
+            y += 1;
+        }
+        y.saturating_sub(pad_y)
+    }).unwrap_or(0);
+
+    let scan_bottom = pick_edge_mode(true, h - 1).map(|is_w| {
+        let mut y = 0u32;
+        while y < max_y && row_is_uniform_border(h - 1 - y, is_w) {
+            y += 1;
+        }
+        y.saturating_sub(pad_y)
+    }).unwrap_or(0);
+
+    let scan_left = pick_edge_mode(false, 0).map(|is_w| {
+        let mut x = 0u32;
+        while x < max_x && col_is_uniform_border(x, is_w) {
+            x += 1;
+        }
+        x.saturating_sub(pad_x)
+    }).unwrap_or(0);
+
+    let scan_right = pick_edge_mode(false, w - 1).map(|is_w| {
+        let mut x = 0u32;
+        while x < max_x && col_is_uniform_border(w - 1 - x, is_w) {
+            x += 1;
+        }
+        x.saturating_sub(pad_x)
+    }).unwrap_or(0);
+
+    // Avoid cropping huge vertical webtoon inter-panel blank space if side margins are absent
+    // and top/bottom would merely shave intentional story pacing.
+    let (eff_top, eff_bottom) = if h > w * 3 && scan_left == 0 && scan_right == 0 {
+        (0, 0)
+    } else {
+        (scan_top, scan_bottom)
+    };
+
+    let to_pct = |px: u32, dim: u32| -> f32 {
+        let pct = (px as f32 * 100.0) / (dim as f32);
+        if pct < 0.75 { 0.0 } else { (pct * 100.0).round() / 100.0 }
+    };
+    let top_pct = to_pct(eff_top, h);
+    let right_pct = to_pct(scan_right, w);
+    let bottom_pct = to_pct(eff_bottom, h);
+    let left_pct = to_pct(scan_left, w);
+    let has_crop = top_pct > 0.0 || right_pct > 0.0 || bottom_pct > 0.0 || left_pct > 0.0;
+
+    PageCropMarginsDto {
+        top_pct,
+        right_pct,
+        bottom_pct,
+        left_pct,
+        has_crop,
+        width: w,
+        height: h,
+    }
+}
+
+impl ReaderHttpServer {
+    pub fn detect_crop_margins_for_key(&self, key: &str) -> Result<PageCropMarginsDto, String> {
+        let blob = self
+            .load_page_blob(key)
+            .ok_or_else(|| "Imagem da página não encontrada no cache/leitor.".to_string())?;
+        let decoded = image::load_from_memory(&blob.bytes)
+            .map_err(|e| format!("Falha ao decodificar página para detecção de bordas: {e}"))?;
+        Ok(compute_crop_margins_from_image(&decoded))
+    }
+}
+
 pub fn mime_for_ext(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "png" => "image/png",
@@ -897,6 +1080,64 @@ pub fn is_supported_image_ext(ext: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_margins_handles_white_dark_asymmetric_edge_text_color_webtoon_spread() {
+        // 1. Full-bleed color image: zero crop
+        let full = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 300, |x, y| {
+            image::Rgb([(x % 200) as u8, (y % 200) as u8, 120])
+        }));
+        assert!(!compute_crop_margins_from_image(&full).has_crop);
+
+        // 2. White margins on all sides
+        let white_border = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 300, |x, y| {
+            if x < 20 || x >= 180 || y < 24 || y >= 276 {
+                image::Rgb([255, 255, 255])
+            } else {
+                image::Rgb([60, 60, 70])
+            }
+        }));
+        let cw = compute_crop_margins_from_image(&white_border);
+        assert!(cw.has_crop);
+        assert!(cw.left_pct > 5.0 && cw.left_pct < 10.0);
+        assert!(cw.right_pct > 5.0 && cw.right_pct < 10.0);
+        assert!(cw.top_pct > 4.0 && cw.top_pct < 8.5);
+        assert!(cw.bottom_pct > 4.0 && cw.bottom_pct < 8.5);
+
+        // 3. Dark asymmetric margins (left only thick, right none)
+        let dark_asym = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 200, |x, _| {
+            if x < 30 { image::Rgb([5, 5, 5]) } else { image::Rgb([150, 120, 90]) }
+        }));
+        let cd = compute_crop_margins_from_image(&dark_asym);
+        assert!(cd.has_crop);
+        assert!(cd.left_pct > 10.0 && cd.right_pct == 0.0);
+
+        // 4. Text/content near edge: safety padding prevents clipping
+        let near_edge = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 200, |x, y| {
+            if (x == 4 && y >= 10 && y <= 190) || (x > 25 && x < 175) {
+                image::Rgb([10, 10, 10])
+            } else {
+                image::Rgb([255, 255, 255])
+            }
+        }));
+        let cn = compute_crop_margins_from_image(&near_edge);
+        assert_eq!(cn.left_pct, 0.0);
+
+        // 5. Tall vertical webtoon with blank top/bottom but no side margins keeps vertical pacing
+        let webtoon = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(100, 450, |_, y| {
+            if y < 60 || y >= 390 { image::Rgb([255, 255, 255]) } else { image::Rgb([80, 90, 110]) }
+        }));
+        let ct = compute_crop_margins_from_image(&webtoon);
+        assert!(!ct.has_crop);
+
+        // 6. Double-page wide spread with white outer margins preserves center
+        let spread = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 200, |x, _| {
+            if x < 32 || x >= 368 { image::Rgb([255, 255, 255]) } else { image::Rgb([40, 50, 60]) }
+        }));
+        let cs = compute_crop_margins_from_image(&spread);
+        assert!(cs.has_crop);
+        assert!(cs.left_pct > 4.0 && cs.right_pct > 4.0);
+    }
 
     #[tokio::test]
     async fn serves_raw_bytes_and_rejects_bad_token_or_traversal() {

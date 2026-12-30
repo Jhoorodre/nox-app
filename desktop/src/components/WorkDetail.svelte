@@ -627,6 +627,11 @@
     return diff > 0 && diff < 500 ? diff : 0;
   }
 
+  const displaySourceName = $derived.by(() => {
+    const sn = (sourceName || '').trim();
+    if (!sn) return '';
+    return /^Fonte\s*-?\d+$/.test(sn) || /^-?\d{6,}$/.test(sn) ? 'Fonte externa' : sourceName;
+  });
   const missingTotal = $derived.by(() => {
     if (hideMissingChapters || chapters.length < 2) return 0;
     const nums = chapters.map((c) => Number(c.chapterNumber ?? -1)).filter((n) => n >= 0).sort((a, b) => b - a);
@@ -696,7 +701,9 @@
         </div>
         <div class="wd-pills">
           <span class="wd-pill status">{statusLabel}</span>
-          {#if sourceName}<span class="wd-pill source">{sourceName}</span>{/if}
+          {#if sourceName}
+            <span class="wd-pill source">{displaySourceName}</span>
+          {/if}
           {#if sourceLang}<span class="wd-pill lang">{sourceLang.toUpperCase()}</span>{/if}
           {#if missingTotal > 0}
             <span class="wd-pill warn">{missingTotal} ausente(s)</span>
@@ -1121,7 +1128,7 @@
 {/if}
 
 <style>
-  .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 144px; }
+  .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 184px; }
   .wd-cover-zoom-btn { all: unset; cursor: zoom-in; display: block; width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; box-shadow: 0 18px 40px rgba(0,0,0,0.65); background: #1e0f34; transition: transform 150ms ease; }
   .wd-cover-zoom-btn:hover { transform: scale(1.02); }
   .wd-cover-zoom-btn img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }

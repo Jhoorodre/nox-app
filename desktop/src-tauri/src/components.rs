@@ -806,6 +806,7 @@ pub async fn install_or_resume_component_with_progress(
     let part_path = part_file_path(data_root, &spec.id);
 
     let client = match reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(crate::dns_resolver::NoxDnsResolver))
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .read_timeout(Duration::from_secs(READ_TIMEOUT_SECS))
         .redirect(reqwest::redirect::Policy::limited(5))

@@ -126,18 +126,15 @@ class LibraryUpdateJob(private val context: Context, workerParams: WorkerParamet
             }
         }
 
-        setForegroundSafely()
-
-        libraryPreferences.lastUpdatedTimestamp.set(Clock.System.now().toEpochMilliseconds())
-
-        val categoryId = inputData.getLong(KEY_CATEGORY, -1L)
-        val mediaType = inputData.getString(KEY_MEDIA_TYPE)
-        val mangaIds = inputData.getLongArray(KEY_MANGA_IDS)?.takeIf { it.isNotEmpty() }?.toList()
-        addMangaToQueue(categoryId, mediaType, mangaIds)
-
         return withIOContext {
+            GlobalProgressBus.start("Atualizando biblioteca")
             try {
-                GlobalProgressBus.start("Atualizando biblioteca")
+                setForegroundSafely()
+                libraryPreferences.lastUpdatedTimestamp.set(Clock.System.now().toEpochMilliseconds())
+                val categoryId = inputData.getLong(KEY_CATEGORY, -1L)
+                val mediaType = inputData.getString(KEY_MEDIA_TYPE)
+                val mangaIds = inputData.getLongArray(KEY_MANGA_IDS)?.takeIf { it.isNotEmpty() }?.toList()
+                addMangaToQueue(categoryId, mediaType, mangaIds)
                 updateChapterList()
                 Result.success()
             } catch (e: Exception) {

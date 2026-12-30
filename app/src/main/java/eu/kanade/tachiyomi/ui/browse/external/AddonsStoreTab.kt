@@ -1028,7 +1028,7 @@ fun addonsStoreTab(): TabContent {
                             ) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        text = "Nenhuma extensão de Streaming instalada. Use o menu ⋮ para abrir a Loja de extensões.",
+                                        text = "Nenhuma extensão de Streaming instalada. Use o menu de três pontos no topo para abrir a Loja de extensões.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

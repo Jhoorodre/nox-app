@@ -199,13 +199,6 @@ data class BrowseSourceScreen(
         val noxAdultEnabled by noxManager.adultCatalogEnabled.collectAsState()
         val noxHeaderExpanded by noxManager.headerExpanded.collectAsState()
         val noxCatalogConfigVersion by noxManager.catalogConfigVersion.collectAsState()
-        var lastObservedCatalogConfigVersion by remember { mutableStateOf(noxCatalogConfigVersion) }
-        LaunchedEffect(isOfficialNox, noxCatalogConfigVersion) {
-            if (isOfficialNox && noxCatalogConfigVersion != lastObservedCatalogConfigVersion) {
-                lastObservedCatalogConfigVersion = noxCatalogConfigVersion
-                viewModel.refreshNoxCatalog()
-            }
-        }
         val noxPendingSync by noxManager.pendingSyncCount.collectAsState()
         val noxHistory by noxManager.history.collectAsState()
         val noxAuthState by noxManager.deviceAuthState.collectAsState()
@@ -251,20 +244,26 @@ data class BrowseSourceScreen(
                 showThresholdPx = 20f,
             )
         }
-        var showQuickActions by remember(sourceId, state.showHub) { mutableStateOf(true) }
-        LaunchedEffect(state.listing, state.showHub, state.activeSavedSearchId, state.toolbarQuery != null) {
-            quickActionsTracker.reset()
-            showQuickActions = true
+        val quickActionsContextKey = "${state.listing::class.simpleName}|${(state.listing as? Listing.Search)?.query.orEmpty()}|${state.showHub}|${state.activeSavedSearchId.orEmpty()}|${state.toolbarQuery != null}"
+        var showQuickActions by remember(sourceId) { mutableStateOf(viewModel.quickActionsVisible) }
+        LaunchedEffect(quickActionsContextKey) {
+            val shouldBeVisible = viewModel.syncQuickActionsResetKey(quickActionsContextKey)
+            if (shouldBeVisible && !showQuickActions) {
+                quickActionsTracker.reset()
+                showQuickActions = true
+            }
         }
         val quickActionsNestedScroll = remember(quickActionsTracker) {
             object : NestedScrollConnection {
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                     // Only collapse when content actually scrolls (short/non-scrollable lists stay visible)
-                    showQuickActions = if (consumed.y != 0f) {
+                    val nextVisible = if (consumed.y != 0f) {
                         quickActionsTracker.onPreScroll(consumed.y)
                     } else {
                         quickActionsTracker.onPostScroll(consumed.y, available.y)
                     }
+                    showQuickActions = nextVisible
+                    viewModel.quickActionsVisible = nextVisible
                     return Offset.Zero
                 }
             }
@@ -417,13 +416,23 @@ data class BrowseSourceScreen(
                         onSearch = viewModel::search,
                     )
                 } else {
+                    val listingKey = viewModel.listingStateKey(state.listing, state.refreshNonce)
+                    val mangaPagingItems = viewModel.mangaPagerFlowFlow.collectAsLazyPagingItems()
+                    LaunchedEffect(listingKey, mangaPagingItems.itemCount) {
+                        if (mangaPagingItems.itemCount > 0) {
+                            viewModel.markListingLoaded(listingKey)
+                        }
+                    }
                     BrowseSourceContent(
                         source = viewModel.source,
-                        mangaList = viewModel.mangaPagerFlowFlow.collectAsLazyPagingItems(),
+                        mangaList = mangaPagingItems,
                         columns = viewModel.getColumnsPreference(LocalConfiguration.current.orientation),
                         displayMode = viewModel.displayMode,
                         snackbarHostState = snackbarHostState,
                         contentPadding = paddingValues,
+                        gridState = viewModel.getGridState(listingKey),
+                        listState = viewModel.getListState(listingKey),
+                        wasLoadedBefore = viewModel.wasListingLoaded(listingKey),
                         onWebViewClick = onWebViewClick,
                         onHelpClick = { uriHandler.openUri(Constants.URL_HELP) },
                         onLocalSourceHelpClick = onHelpClick,

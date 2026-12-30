@@ -559,12 +559,73 @@ pub fn validate_cs3_archive(path: &Path) -> Result<ValidatedCs3, ExternalError> 
     })
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct Ipv4FirstDnsResolver;
+
+impl reqwest::dns::Resolve for Ipv4FirstDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let iter = tokio::net::lookup_host((host.as_str(), 443))
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
+            let mut addrs: Vec<std::net::SocketAddr> = iter.collect();
+            addrs.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
+            addrs.dedup();
+            let it: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(it)
+        })
+    }
+}
+
+/// Strict-TLS client combining WebPKI + OS native roots and IPv4-first DNS (fixes fresh Win10 VMs
+/// on QEMU SLIRP without weakening TLS verification).
+pub fn external_http_client(timeout_sec: u64) -> Result<reqwest::Client, ExternalError> {
+    Ok(reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(Ipv4FirstDnsResolver))
+        .timeout(std::time::Duration::from_secs(timeout_sec))
+        .connect_timeout(std::time::Duration::from_secs(timeout_sec.min(12)))
+        .user_agent("ProjectNox-Desktop/0.4.1")
+        .build()?)
+}
+
+fn format_ext_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(s) = src {
+        let txt = s.to_string();
+        if !txt.is_empty() && !parts.iter().any(|p| p == &txt) {
+            parts.push(txt);
+        }
+        src = s.source();
+    }
+    parts.join(" | causa: ")
+}
+
+async fn get_bytes_with_retry(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, ExternalError> {
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        match client.get(url).send().await {
+            Ok(resp) => match resp.error_for_status() {
+                Ok(ok_resp) => match ok_resp.bytes().await {
+                    Ok(b) => return Ok(b.to_vec()),
+                    Err(e) => last_err = format_ext_reqwest_error(&e),
+                },
+                Err(e) => return Err(ExternalError::Policy(format_ext_reqwest_error(&e))),
+            },
+            Err(e) => last_err = format_ext_reqwest_error(&e),
+        }
+        if attempt < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(if attempt == 0 { 250 } else { 700 })).await;
+        }
+    }
+    Err(ExternalError::Policy(format!("HTTP error ({url}): {last_err}")))
+}
+
 pub async fn fetch_and_detect_repo(raw_url: &str) -> Result<(String, ExternalRepoFormat, String), ExternalError> {
     let safe = validate_external_url(raw_url)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
-    let bytes = client.get(&safe).send().await?.error_for_status()?.bytes().await?;
+    let client = external_http_client(15)?;
+    let bytes = get_bytes_with_retry(&client, &safe).await?;
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(ExternalError::Policy("Manifest exceeds 10 MiB limit".into()));
     }
@@ -647,13 +708,11 @@ pub async fn fetch_cloudstream_repo_plugins(
     prefetched_body: Option<&str>,
 ) -> Result<(String, Vec<ExternalRepoPluginEntry>), ExternalError> {
     let safe_url = validate_external_url(repo_url)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()?;
+    let client = external_http_client(20)?;
     let body = match prefetched_body {
         Some(b) => b.to_string(),
         None => {
-            let bytes = client.get(&safe_url).send().await?.error_for_status()?.bytes().await?;
+            let bytes = get_bytes_with_retry(&client, &safe_url).await?;
             if bytes.len() > MAX_MANIFEST_BYTES {
                 return Err(ExternalError::Policy("CloudStream repo exceeds 10 MiB limit".into()));
             }
@@ -678,9 +737,7 @@ pub async fn fetch_cloudstream_repo_plugins(
     let mut seen_ids = std::collections::HashSet::new();
     for list_url in lists.into_iter().take(20) {
         let Ok(safe_list) = validate_external_url(&list_url) else { continue };
-        let Ok(resp) = client.get(&safe_list).send().await else { continue };
-        if !resp.status().is_success() { continue; }
-        let Ok(bytes) = resp.bytes().await else { continue };
+        let Ok(bytes) = get_bytes_with_retry(&client, &safe_list).await else { continue };
         if bytes.len() > MAX_MANIFEST_BYTES || is_html_or_xml(&bytes) { continue; }
         let list_body = String::from_utf8_lossy(&bytes);
         if let Ok(entries) = parse_cloudstream_plugins_json(repo_id, &safe_url, &list_body) {
@@ -791,10 +848,8 @@ pub async fn fetch_nuvio_repo_plugins(
     let body = match prefetched_body {
         Some(b) => b.to_string(),
         None => {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(20))
-                .build()?;
-            let bytes = client.get(&safe_url).send().await?.error_for_status()?.bytes().await?;
+            let client = external_http_client(20)?;
+            let bytes = get_bytes_with_retry(&client, &safe_url).await?;
             if bytes.len() > MAX_MANIFEST_BYTES {
                 return Err(ExternalError::Policy("Nuvio repo exceeds 10 MiB limit".into()));
             }
@@ -877,10 +932,8 @@ pub async fn fetch_stremio_catalog(
         format!("{base}/catalog/{ctype}/{cid}/{}.json", extras.join("&"))
     };
     let safe = validate_external_url(&url)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
-    let bytes = client.get(&safe).send().await?.error_for_status()?.bytes().await?;
+    let client = external_http_client(15)?;
+    let bytes = get_bytes_with_retry(&client, &safe).await?;
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(ExternalError::Policy("Catalog exceeds 10 MiB limit".into()));
     }
@@ -917,10 +970,9 @@ pub async fn fetch_stremio_meta(
         encode_path_segment(item_id)
     );
     let safe = validate_external_url(&url)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
-    let v: serde_json::Value = client.get(&safe).send().await?.error_for_status()?.json().await?;
+    let client = external_http_client(15)?;
+    let raw_bytes = get_bytes_with_retry(&client, &safe).await?;
+    let v: serde_json::Value = serde_json::from_slice(&raw_bytes)?;
     let meta = v.get("meta").unwrap_or(&v);
     let videos = meta
         .get("videos")
@@ -960,10 +1012,9 @@ pub async fn fetch_stremio_streams(
         encode_path_segment(video_id)
     );
     let safe = validate_external_url(&url)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
-    let v: serde_json::Value = client.get(&safe).send().await?.error_for_status()?.json().await?;
+    let client = external_http_client(15)?;
+    let raw_bytes = get_bytes_with_retry(&client, &safe).await?;
+    let v: serde_json::Value = serde_json::from_slice(&raw_bytes)?;
     let streams = v
         .get("streams")
         .and_then(|x| x.as_array())
@@ -1051,10 +1102,9 @@ pub async fn fetch_stremio_subtitles(
         encode_path_segment(video_id)
     );
     let safe = validate_external_url(&url)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
-    let v: serde_json::Value = client.get(&safe).send().await?.error_for_status()?.json().await?;
+    let client = external_http_client(15)?;
+    let raw_bytes = get_bytes_with_retry(&client, &safe).await?;
+    let v: serde_json::Value = serde_json::from_slice(&raw_bytes)?;
     let subs = v
         .get("subtitles")
         .and_then(|x| x.as_array())
@@ -1151,11 +1201,12 @@ pub fn ssrf_guarded_fetch_full(
     let body_owned = body.map(|s| s.to_string());
     let res = std::thread::spawn(move || -> Result<serde_json::Value, String> {
         let client = reqwest::blocking::Client::builder()
+            .dns_resolver(std::sync::Arc::new(Ipv4FirstDnsResolver))
             .connect_timeout(std::time::Duration::from_secs(5))
             .timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| format!("HTTP client error: {e}"))?;
+            .map_err(|e| format!("HTTP client error: {}", format_ext_reqwest_error(&e)))?;
         let mut current = initial;
         let mut cur_method = method_upper;
         let mut cur_body = body_owned;

@@ -132,7 +132,8 @@ abstract class SearchViewModel(
     }
 
     protected fun initializeDefaultSourceFilter() {
-        val pinnedCount = getEnabledSources().count { "${it.id}" in pinnedSources || it.id in pinnedSourceIds }
+        val pinnedIds = pinnedSourceIds
+        val pinnedCount = getEnabledSources().count { it.id in pinnedIds }
         val defaultFilter = if (pinnedCount > 0) SourceFilter.PinnedOnly else SourceFilter.All
         mutableState.update { it.copy(sourceFilter = defaultFilter) }
         refreshCategoryDiagnostics()
@@ -141,9 +142,8 @@ abstract class SearchViewModel(
     protected fun refreshCategoryDiagnostics() {
         val allInCat = getAllCategorySources()
         val enabledInCat = getEnabledSources()
-        val pinnedSet = pinnedSources
         val pinnedIds = pinnedSourceIds
-        val pinnedInCat = enabledInCat.count { "${it.id}" in pinnedSet || it.id in pinnedIds }
+        val pinnedInCat = enabledInCat.count { it.id in pinnedIds }
         val offline = runCatching { !networkChecker() }.getOrDefault(false)
         mutableState.update {
             it.copy(
@@ -179,15 +179,13 @@ abstract class SearchViewModel(
     open fun getEnabledSources(): List<Source> {
         val langs = enabledLanguages
         val disabledIds = disabledSourceIds
-        val disabledStr = disabledSources
         val pinnedIds = pinnedSourceIds
         val allowsNsfw = sourcePreferences.contentRatingValue().allowsNsfw
         return getAllCategorySources()
             .filter {
                 (allowsNsfw || !extensionManager.isSourceNsfw(it.id)) &&
                     SourceLanguageMatcher.matchesInstalledSource(it.lang, langs) &&
-                    it.id !in disabledIds &&
-                    "${it.id}" !in disabledStr
+                    it.id !in disabledIds
             }
             .sortedWith(
                 compareBy(
@@ -201,7 +199,6 @@ abstract class SearchViewModel(
     protected open fun getSelectedSources(): List<Source> {
         val enabledSources = getEnabledSources()
         val pinnedIds = pinnedSourceIds
-        val pinnedStr = pinnedSources
 
         val base = if (extensionFilter.isNullOrEmpty()) {
             enabledSources
@@ -213,7 +210,7 @@ abstract class SearchViewModel(
                 .filter { it in enabledSources }
         }
         return if (state.value.sourceFilter == SourceFilter.PinnedOnly) {
-            base.filter { "${it.id}" in pinnedStr || it.id in pinnedIds }
+            base.filter { it.id in pinnedIds }
         } else {
             base
         }

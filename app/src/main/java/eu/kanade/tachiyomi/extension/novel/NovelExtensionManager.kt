@@ -180,8 +180,8 @@ class NovelExtensionManager(
     }
 
     fun refreshAvailablePlugins() {
+        if (!_isRefreshing.compareAndSet(false, true)) return
         scope.launch {
-            _isRefreshing.value = true
             try {
                 val stores = extensionStoreRepository.getAll().filter {
                     NovelCatalogParser.isNovelExtensionStore(it)

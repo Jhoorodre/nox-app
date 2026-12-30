@@ -67,6 +67,7 @@
   import CategoryVisibilityPopup from './components/CategoryVisibilityPopup.svelte';
   import AchievementUnlockBanner from './components/AchievementUnlockBanner.svelte';
   import { applyAccentColorsToDocument } from './lib/colorContrast';
+  import { applyAdaptivePerfAttrs, computeEffectiveLite, type PerfModePref } from './lib/perfAdaptive';
   import VirtualGrid from './components/VirtualGrid.svelte';
   import LibrarySettingsSheet, {
     type LibraryDisplayMode,
@@ -291,6 +292,7 @@
   let editingCatOld = $state('');
   let editingCatNew = $state('');
   let perfReduceMotion = $state(false);
+  let perfMode = $state<PerfModePref>('auto');
   let perfPauseMinimized = $state(true);
   let perfPreloadPages = $state(4);
   let glassEnabled = $state(false);
@@ -1125,11 +1127,70 @@
 
   const libraryUrlsSet = $derived(new Set(libraryItems.map((it) => it.url)));
 
+  interface SourceErrorState {
+    consecutiveErrors: number;
+    cooldownUntil: number;
+    lastError: string;
+  }
+  const SOURCE_ERROR_SKIP_THRESHOLD = 2;
+  const SOURCE_ERROR_COOLDOWN_MS = 15 * 60 * 1000;
   const sourceConsecutiveErrors = new Map<string, number>();
+  const sourceErrorStates = new Map<string, SourceErrorState>();
+  let libRefreshAbort: AbortController | null = null;
+  let lastSkippedSourcesCount = $state(0);
 
-  async function refreshLibrary(silent = false) {
+  function recordSourceOutcome(sourceKey: string, ok: boolean, errMsg = '', cancelled = false) {
+    if (!sourceKey || cancelled) return;
+    if (ok) {
+      sourceConsecutiveErrors.delete(sourceKey);
+      sourceErrorStates.delete(sourceKey);
+      return;
+    }
+    const prev = sourceConsecutiveErrors.get(sourceKey) ?? 0;
+    const next = prev + 1;
+    sourceConsecutiveErrors.set(sourceKey, next);
+    sourceErrorStates.set(sourceKey, {
+      consecutiveErrors: next,
+      cooldownUntil: next >= SOURCE_ERROR_SKIP_THRESHOLD ? Date.now() + SOURCE_ERROR_COOLDOWN_MS : 0,
+      lastError: errMsg,
+    });
+  }
+
+  function isSourceInCooldown(sourceKey: string): boolean {
+    const st = sourceErrorStates.get(sourceKey);
+    if (!st || st.consecutiveErrors < SOURCE_ERROR_SKIP_THRESHOLD) return false;
+    if (Date.now() >= st.cooldownUntil) {
+      // Auto-recovery after temporary cooldown expires.
+      sourceConsecutiveErrors.delete(sourceKey);
+      sourceErrorStates.delete(sourceKey);
+      return false;
+    }
+    return true;
+  }
+
+  function cancelLibraryRefresh() {
+    if (libRefreshAbort) {
+      libRefreshAbort.abort();
+      libRefreshAbort = null;
+    }
+  }
+
+  async function retrySkippedSources() {
+    for (const [k, st] of Array.from(sourceErrorStates.entries())) {
+      if (st.consecutiveErrors >= SOURCE_ERROR_SKIP_THRESHOLD) {
+        sourceErrorStates.delete(k);
+        sourceConsecutiveErrors.delete(k);
+      }
+    }
+    lastSkippedSourcesCount = 0;
+    await refreshLibrary(false, { forceAll: true });
+  }
+
+  async function refreshLibrary(silent = false, opts: { forceAll?: boolean } = {}) {
     if (libRefreshing) return;
     libRefreshing = true;
+    const ctrl = new AbortController();
+    libRefreshAbort = ctrl;
     try {
       const allSettings = await invoke<Record<string, string>>('get_all_app_settings').catch(() => ({} as Record<string, string>));
       let skipUnavailable = false;
@@ -1140,27 +1201,67 @@
       } catch {}
       const next = await invoke<LibraryItem[]>('list_library', { contentType: null });
       libraryItems = next;
-      // Adapted from Komikku / TachiyomiSY adaptive library updates: skip sources with >=2 consecutive failures when enabled.
-      let skippedSources = 0;
-      const seenSources = new Set<string>();
+      // Group library entries by source so consecutive errors track per source and multi-work
+      // sources skip cleanly when `library.skipUnavailableSources` is enabled.
+      const bySource = new Map<string, LibraryItem[]>();
       for (const it of next) {
+        if (!it.pkgName || it.sourceId == null || String(it.sourceId) === '0') continue;
         const sKey = `${it.pkgName}:${it.sourceId}`;
-        if (!sKey || seenSources.has(sKey)) continue;
-        seenSources.add(sKey);
-        if (skipUnavailable && (sourceConsecutiveErrors.get(sKey) ?? 0) >= 2) {
+        const list = bySource.get(sKey) ?? [];
+        list.push(it);
+        bySource.set(sKey, list);
+      }
+      let skippedSources = 0;
+      let checkedSources = 0;
+      let failedSources = 0;
+      for (const [sKey, items] of bySource.entries()) {
+        if (ctrl.signal.aborted) break;
+        if (!opts.forceAll && skipUnavailable && isSourceInCooldown(sKey)) {
           skippedSources++;
+          continue;
+        }
+        checkedSources++;
+        const sample = items[0];
+        const cmd = sample.contentType === 'anime'
+          ? 'anime_details'
+          : (sample.contentType === 'novel' ? 'novel_details' : 'manga_details');
+        try {
+          if (ctrl.signal.aborted) {
+            recordSourceOutcome(sKey, false, '', true);
+            break;
+          }
+          const detailArgs = sample.contentType === 'anime'
+            ? { pkgName: sample.pkgName, sourceId: Number(sample.sourceId), animeUrl: sample.url, title: sample.title }
+            : (sample.contentType === 'novel'
+                ? { pkgName: sample.pkgName, sourceId: Number(sample.sourceId), novelUrl: sample.url, title: sample.title }
+                : { pkgName: sample.pkgName, sourceId: Number(sample.sourceId), mangaUrl: sample.url, title: sample.title });
+          await invoke(cmd, detailArgs);
+          recordSourceOutcome(sKey, true);
+        } catch (err) {
+          const msg = String(err ?? '');
+          const isCancelled = ctrl.signal.aborted || /abort|cancel/i.test(msg);
+          if (!isCancelled) {
+            recordSourceOutcome(sKey, false, msg, false);
+            failedSources++;
+          }
         }
       }
+      lastSkippedSourcesCount = skippedSources;
       if (!silent) {
-        notify(
-          skippedSources > 0
-            ? `Biblioteca atualizada (${skippedSources} fonte(s) indisponível(is) ignorada(s)).`
-            : 'Biblioteca atualizada.',
-        );
+        if (ctrl.signal.aborted) {
+          notify('Atualização da biblioteca cancelada.');
+        } else if (skippedSources > 0) {
+          notify(`Biblioteca atualizada (${skippedSources} fonte(s) indisponível(is) ignorada(s); ${checkedSources} verificada(s)).`);
+        } else if (failedSources > 0) {
+          notify(`Biblioteca atualizada (${failedSources} fonte(s) com falha temporária).`, 'err');
+        } else {
+          notify('Biblioteca atualizada.');
+        }
       }
     } catch (e) {
       if (!silent) notify(typeof e === 'string' ? e : 'Erro ao atualizar biblioteca.', 'err');
     } finally {
+      if (libRefreshAbort === ctrl) libRefreshAbort = null;
       libRefreshing = false;
       libPullPx = 0;
     }
@@ -2107,6 +2208,12 @@
       if (typeof vShowUnread === 'boolean') libShowUnreadBadge = vShowUnread;
       const vRedMot = get('perf.reduceMotion');
       if (typeof vRedMot === 'boolean') perfReduceMotion = vRedMot;
+      const vPerfMode = get('perf.visualMode');
+      if (vPerfMode === 'auto' || vPerfMode === 'standard' || vPerfMode === 'lite') perfMode = vPerfMode;
+      {
+        const snap = computeEffectiveLite(perfMode, 16.6);
+        applyAdaptivePerfAttrs(snap.liteActive, snap.reason);
+      }
       const vGlass = get('ui.glassEnabled');
       if (typeof vGlass === 'boolean') glassEnabled = vGlass;
       const vAmbEff = get('ui.ambientEffect');
@@ -2276,6 +2383,11 @@
     const onPerfPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
       if (key === 'perf.reduceMotion') perfReduceMotion = Boolean(value);
+      else if (key === 'perf.visualMode') {
+        if (value === 'auto' || value === 'standard' || value === 'lite') perfMode = value;
+        const snap = computeEffectiveLite(perfMode, 16.6);
+        applyAdaptivePerfAttrs(snap.liteActive, snap.reason);
+      }
       else if (key === 'perf.pauseMinimized') perfPauseMinimized = Boolean(value);
       else if (key === 'perf.preloadPages') perfPreloadPages = Number(value);
     };

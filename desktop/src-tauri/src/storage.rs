@@ -1954,6 +1954,7 @@ pub async fn download_novel_document_cached(
 
     let tmp = entry_dir.join(format!("{}.part", marker.filename));
     let client = reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(crate::dns_resolver::NoxDnsResolver))
         .timeout(std::time::Duration::from_secs(90))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()

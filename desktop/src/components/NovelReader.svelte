@@ -88,28 +88,121 @@
   let searchBusy = $state(false);
   let searchHits = $state<SearchHit[]>([]);
   let allBookmarks = $state<Record<string, BookmarkEntry[]>>({});
-  // R13 Adendo 01 §6: built-in Web Speech API Text-to-Speech (graceful fallback when unavailable)
+  // R13-P2 §13.4: OS-native local TTS backend (espeak-ng/SAPI WAV) with Web Speech fallback
   let ttsActive = $state(false);
   let ttsPaused = $state(false);
   let ttsRate = $state(1.0);
   let ttsParaIdx = $state(-1);
-  const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+  let ttsBackend = $state<'native' | 'web' | 'none'>('none');
+  let ttsBackendName = $state('');
+  let ttsVoices = $state<Array<{ id: string; name: string; lang: string }>>([]);
+  let ttsVoice = $state('');
+  let ttsError = $state('');
+  const ttsWebSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+  const ttsSupported = $derived(ttsBackend !== 'none');
   let ttsRunGen = 0;
+  let ttsAudioEl: HTMLAudioElement | null = null;
+  let ttsAudioUrl: string | null = null;
+  const ttsPrefetchCache = new Map<string, string>();
+
+  function revokeTtsUrl() {
+    if (ttsAudioEl) {
+      try { ttsAudioEl.pause(); ttsAudioEl.src = ''; } catch {}
+      ttsAudioEl = null;
+    }
+    if (ttsAudioUrl) {
+      try { URL.revokeObjectURL(ttsAudioUrl); } catch {}
+      ttsAudioUrl = null;
+    }
+  }
+
+  function clearTtsPrefetch() {
+    for (const u of ttsPrefetchCache.values()) {
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+    ttsPrefetchCache.clear();
+  }
+
+  $effect(() => {
+    let alive = true;
+    invoke<{ available: boolean; backend: string; detail: string }>('tts_get_status')
+      .then((st) => {
+        if (!alive) return;
+        if (st?.available) {
+          ttsBackend = 'native';
+          ttsBackendName = st.backend || 'native';
+          invoke<Array<{ id: string; name: string; lang: string }>>('tts_list_voices')
+            .then((vs) => {
+              if (!alive) return;
+              ttsVoices = Array.isArray(vs) ? vs : [];
+              if (!ttsVoice && ttsVoices.length > 0) {
+                const pt = ttsVoices.find((v) => v.lang.toLowerCase().startsWith('pt'));
+                ttsVoice = pt ? pt.id : ttsVoices[0].id;
+              }
+            })
+            .catch(() => {});
+        } else if (ttsWebSupported) {
+          ttsBackend = 'web';
+          ttsBackendName = 'web-speech';
+        }
+      })
+      .catch(() => {
+        if (!alive) return;
+        if (ttsWebSupported) {
+          ttsBackend = 'web';
+          ttsBackendName = 'web-speech';
+        }
+      });
+    return () => { alive = false; };
+  });
+
+  function base64WavToObjectUrl(b64: string, mime = 'audio/wav'): string {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  }
 
   function stopTts() {
     ++ttsRunGen;
     ttsActive = false;
     ttsPaused = false;
     ttsParaIdx = -1;
-    if (ttsSupported) {
+    ttsError = '';
+    revokeTtsUrl();
+    clearTtsPrefetch();
+    if (ttsWebSupported) {
       try { window.speechSynthesis.cancel(); } catch {}
     }
+  }
+
+  async function prefetchNativePara(idx: number, rate: number, voice: string) {
+    if (ttsBackend !== 'native' || idx >= paragraphs.length) return;
+    const raw = paragraphs[idx] || '';
+    const txt = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!txt || isImageToken(raw)) return;
+    const key = `${idx}|${rate}|${voice}`;
+    if (ttsPrefetchCache.has(key)) return;
+    try {
+      const res = await invoke<{ wavBase64: string; mime: string }>('tts_synthesize_wav', {
+        text: txt,
+        lang: trNovelToLang || 'pt-BR',
+        rate,
+        voice: voice || null,
+      });
+      if (res?.wavBase64) {
+        ttsPrefetchCache.set(key, base64WavToObjectUrl(res.wavBase64, res.mime || 'audio/wav'));
+      }
+    } catch {}
   }
 
   function speakFrom(idx: number) {
     if (!ttsSupported) return;
     const myGen = ++ttsRunGen;
-    try { window.speechSynthesis.cancel(); } catch {}
+    revokeTtsUrl();
+    if (ttsWebSupported) {
+      try { window.speechSynthesis.cancel(); } catch {}
+    }
     if (idx >= paragraphs.length) {
       stopTts();
       return;
@@ -123,9 +216,58 @@
     ttsActive = true;
     ttsPaused = false;
     ttsParaIdx = idx;
+    ttsError = '';
+    const rate = Math.max(0.7, Math.min(2.0, ttsRate));
+
+    if (ttsBackend === 'native') {
+      const key = `${idx}|${rate}|${ttsVoice}`;
+      const cachedUrl = ttsPrefetchCache.get(key);
+      if (cachedUrl) ttsPrefetchCache.delete(key);
+      const startAudio = (objUrl: string) => {
+        if (myGen !== ttsRunGen || !ttsActive) {
+          try { URL.revokeObjectURL(objUrl); } catch {}
+          return;
+        }
+        ttsAudioUrl = objUrl;
+        const audio = new Audio(objUrl);
+        ttsAudioEl = audio;
+        audio.onended = () => {
+          if (myGen !== ttsRunGen || !ttsActive || ttsPaused) return;
+          speakFrom(idx + 1);
+        };
+        audio.onerror = () => {
+          if (myGen !== ttsRunGen) return;
+          ttsError = 'Falha ao reproduzir áudio TTS.';
+          stopTts();
+        };
+        void prefetchNativePara(idx + 1, rate, ttsVoice);
+        audio.play().catch((err) => {
+          if (myGen !== ttsRunGen) return;
+          ttsError = String(err?.message || 'Reprodução TTS bloqueada.');
+        });
+      };
+      if (cachedUrl) {
+        startAudio(cachedUrl);
+      } else {
+        invoke<{ wavBase64: string; mime: string }>('tts_synthesize_wav', {
+          text: txt,
+          lang: trNovelToLang || 'pt-BR',
+          rate,
+          voice: ttsVoice || null,
+        })
+          .then((res) => startAudio(base64WavToObjectUrl(res.wavBase64, res.mime || 'audio/wav')))
+          .catch((e) => {
+            if (myGen !== ttsRunGen) return;
+            ttsError = typeof e === 'string' ? e : 'Erro na síntese de voz.';
+            stopTts();
+          });
+      }
+      return;
+    }
+
     const utt = new SpeechSynthesisUtterance(txt);
     utt.lang = trNovelToLang || 'pt-BR';
-    utt.rate = Math.max(0.7, Math.min(2.0, ttsRate));
+    utt.rate = rate;
     utt.onend = () => {
       if (myGen !== ttsRunGen || !ttsActive || ttsPaused) return;
       speakFrom(idx + 1);
@@ -143,10 +285,18 @@
       speakFrom(Math.max(0, ttsParaIdx >= 0 ? ttsParaIdx : 0));
     } else if (ttsPaused) {
       ttsPaused = false;
-      try { window.speechSynthesis.resume(); } catch {}
+      if (ttsBackend === 'native' && ttsAudioEl) {
+        ttsAudioEl.play().catch(() => {});
+      } else if (ttsWebSupported) {
+        try { window.speechSynthesis.resume(); } catch {}
+      }
     } else {
       ttsPaused = true;
-      try { window.speechSynthesis.pause(); } catch {}
+      if (ttsBackend === 'native' && ttsAudioEl) {
+        try { ttsAudioEl.pause(); } catch {}
+      } else if (ttsWebSupported) {
+        try { window.speechSynthesis.pause(); } catch {}
+      }
     }
   }
 
@@ -771,10 +921,24 @@
       <Icon name={bookBookmarks.some((b) => b.chapterIndex === currentChapterIndex) ? 'check' : 'bookmark'} size={18} />
     </button>
     {#if ttsSupported && paragraphs.length > 0}
-      <button type="button" class="icon-btn" onclick={toggleTts} title={!ttsActive ? 'Ouvir capítulo (TTS)' : (ttsPaused ? 'Retomar leitura em voz alta' : 'Pausar leitura em voz alta')} aria-label="Leitura em voz alta">
+      <button type="button" class="icon-btn" onclick={toggleTts} title={!ttsActive ? `Ouvir capítulo (TTS · ${ttsBackendName || 'local'})` : (ttsPaused ? 'Retomar leitura em voz alta' : 'Pausar leitura em voz alta')} aria-label="Leitura em voz alta">
         <Icon name={!ttsActive || ttsPaused ? 'play' : 'pause'} size={18} />
       </button>
       {#if ttsActive}
+        <select aria-label="Velocidade da voz" value={String(ttsRate)} onchange={(e) => { ttsRate = Number((e.currentTarget as HTMLSelectElement).value); clearTtsPrefetch(); }} style="font-size:0.75rem;padding:2px 4px;border-radius:6px;background:var(--surface-high);color:var(--text);border:1px solid var(--outline-variant)">
+          <option value="0.8">0.8×</option>
+          <option value="1">1.0×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2.0×</option>
+        </select>
+        {#if ttsVoices.length > 1}
+          <select aria-label="Voz" value={ttsVoice} onchange={(e) => { ttsVoice = (e.currentTarget as HTMLSelectElement).value; clearTtsPrefetch(); }} style="font-size:0.75rem;padding:2px 4px;border-radius:6px;max-width:110px;background:var(--surface-high);color:var(--text);border:1px solid var(--outline-variant)">
+            {#each ttsVoices as v (v.id)}
+              <option value={v.id}>{v.name}</option>
+            {/each}
+          </select>
+        {/if}
         <button type="button" class="icon-btn" onclick={stopTts} title="Parar leitura em voz alta" aria-label="Parar TTS">
           <Icon name="close" size={16} />
         </button>

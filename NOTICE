@@ -191,6 +191,10 @@ componentes de terceiros estritamente sob `GPL-3.0-only` / `GPL-3.0-or-later`).
   "Tachiyomi", "Aniyomi", "Anikku" ou terceiros.
 - O Project Nox App é software livre para organização e reprodução local de
   fontes configuradas pelo próprio usuário e não hospeda nem distribui mídia.
+- Project Nox Desktop (Linux): pode empacotar `espeak-ng` (GPL-3.0-or-later,
+  https://github.com/espeak-ng/espeak-ng), `libpcaudio` e `libsonic` como
+  executáveis/bibliotecas auxiliares independentes para síntese de voz (TTS)
+  offline de Light Novels, sem modificação do código-fonte do `espeak-ng`.
 
 Licensed under the GNU Affero General Public License, Version 3.0 (AGPL-3.0-only),
 preserving Apache License 2.0, GPL-3.0-only, GPL-3.0-or-later, LGPL-3.0-only,
