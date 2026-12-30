@@ -823,7 +823,7 @@
   {#if !activeProvider}
     <!-- ABA FONTES: Grade de cartões idêntica à aba Mangá -> Fontes (AD1-05) -->
     {#if !animeOnly}
-      <div class="nox-browse-search-wrap">
+      <div class="nox-browse-search-wrap sd-search-row">
         <div class="search-box nox-browse-search-box">
           <Icon name="search" size={18} />
           <input type="text" placeholder="Pesquisar fontes" bind:value={sourceSearch} />
@@ -1252,6 +1252,29 @@
     width: 100%;
     padding-bottom: 168px;
   }
+  .sd-search-row {
+    display: grid;
+    grid-template-columns: 1fr minmax(180px, 680px) 1fr;
+    align-items: center;
+    gap: 10px;
+  }
+  .sd-search-row :global(.nox-browse-search-box) {
+    grid-column: 2;
+    width: 100%;
+    max-width: 680px;
+    margin-inline: 0;
+  }
+  .sd-search-row > button {
+    grid-column: 3;
+    justify-self: end;
+  }
+  @media (max-width: 960px) {
+    .sd-search-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+  }
   .sd-hero {
     position: relative;
     overflow: hidden;
@@ -1286,8 +1309,8 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
-    padding: 18px 22px;
-    gap: 12px;
+    padding: 12px 20px 14px;
+    gap: 8px;
   }
   .sd-hero.style-compact .sd-hero-inner {
     padding: 12px 16px;
@@ -1302,7 +1325,7 @@
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow: 0 14px 28px -8px rgba(0, 0, 0, 0.65);
   }
-  .sd-hero.style-centered .sd-cover { width: 132px; }
+  .sd-hero.style-centered .sd-cover { width: 108px; }
   .sd-hero.style-compact .sd-cover { width: 96px; border-radius: 10px; }
   .sd-cover-fallback {
     background: rgba(139, 92, 246, 0.14);
@@ -1317,14 +1340,21 @@
     flex-direction: column;
     gap: 8px;
   }
-  .sd-hero.style-centered .sd-info { align-items: center; }
+  .sd-hero.style-centered .sd-info { align-items: center; gap: 6px; }
   .sd-title { margin: 0; font-size: 1.45rem; font-weight: 800; line-height: 1.22; }
-  .sd-hero.style-centered .sd-title { font-size: 1.55rem; }
+  .sd-hero.style-centered .sd-title { font-size: 1.38rem; }
   .sd-hero.style-compact .sd-title { font-size: 1.18rem; }
   .sd-byline { font-size: 0.82rem; color: var(--text-dim); margin-top: 3px; }
   .sd-tags { display: flex; gap: 6px; flex-wrap: wrap; }
   .sd-hero.style-centered .sd-tags { justify-content: center; }
   .sd-desc { margin: 0; font-size: 0.87rem; color: var(--text-muted); line-height: 1.5; }
+  .sd-hero.style-centered .sd-desc {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    max-width: 760px;
+  }
   .sd-hero.style-compact .sd-desc {
     display: -webkit-box;
     -webkit-line-clamp: 3;
@@ -1332,5 +1362,5 @@
     overflow: hidden;
   }
   .sd-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
-  .sd-hero.style-centered .sd-actions { justify-content: center; }
+  .sd-hero.style-centered .sd-actions { justify-content: center; margin-top: 2px; }
 </style>

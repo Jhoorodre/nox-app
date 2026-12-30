@@ -49,6 +49,8 @@ assert.ok(stylesCss.includes('.nox-browse-search-box'), 'Shared .nox-browse-sear
 assert.ok(appSvelte.includes('nox-browse-search-box'), 'App.svelte must use standardized search box');
 assert.ok(addonsStore.includes('nox-browse-search-box'), 'AddonsStoreView must use standardized search box');
 assert.ok(streamingView.includes('nox-browse-search-box'), 'StreamingView must use standardized search box');
+assert.ok(streamingView.includes('sd-search-row'), 'StreamingView must use symmetric grid search row');
+assert.ok(streamingView.includes('grid-template-columns: 1fr minmax(180px, 680px) 1fr'), 'StreamingView search row must keep search input centered');
 assert.ok(streamingFeed.includes('data-testid="streaming-feed-panel"'), 'StreamingFeedView must render real catalog panel');
 assert.ok(streamingFeed.includes('stremio_catalog'), 'StreamingFeedView must fetch real Stremio catalogs');
 
