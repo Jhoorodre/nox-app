@@ -282,12 +282,17 @@ object HomeScreen : Screen() {
                             },
                             bottomBar = {
                                 if (tabletUi) {
+                                    val selectionActive by selectionModeActiveFlow.collectAsState()
                                     val globalProgress by GlobalProgressBus.state.collectAsState()
-                                    globalProgress?.let { progress ->
-                                        Box(
-                                            modifier = Modifier.windowInsetsPadding(NavigationBarDefaults.windowInsets),
-                                        ) {
-                                            GlobalProgressBanner(state = progress)
+                                    if (!selectionActive) {
+                                        globalProgress?.let { progress ->
+                                            Box(
+                                                modifier = Modifier.windowInsetsPadding(
+                                                    NavigationBarDefaults.windowInsets,
+                                                ),
+                                            ) {
+                                                GlobalProgressBanner(state = progress)
+                                            }
                                         }
                                     }
                                 }

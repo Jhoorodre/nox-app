@@ -439,7 +439,13 @@ object SettingsMainScreen : Screen() {
             section = Section.SYSTEM,
             titleRes = MR.strings.pref_category_about,
             formatSubtitle = {
-                "${stringResource(MR.strings.app_name)} ${AboutScreen.getVersionName(withBuildDate = false)}"
+                val appName = stringResource(MR.strings.app_name)
+                val version = AboutScreen.getVersionName(withBuildDate = false)
+                if (appName.endsWith(" Dev", ignoreCase = true) && version.startsWith("Dev ", ignoreCase = true)) {
+                    "$appName ${version.removePrefix("Dev ")}"
+                } else {
+                    "$appName $version"
+                }
             },
             icon = Icons.Outlined.Info,
             screen = AboutScreen,
