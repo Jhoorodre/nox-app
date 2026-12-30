@@ -298,7 +298,7 @@ fun streamingFeedTab(onOpenAddonsStore: () -> Unit = {}): TabContent {
                                                 modifier = Modifier
                                                     .align(Alignment.BottomCenter)
                                                     .fillMaxWidth()
-                                                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))))
+                                                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.94f))))
                                                     .padding(6.dp),
                                             ) {
                                                 Text(

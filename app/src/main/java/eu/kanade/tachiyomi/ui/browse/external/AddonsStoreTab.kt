@@ -1606,7 +1606,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                     stremioItems = emptyList(); stremioMeta = null; stremioStreams = emptyList()
                                     cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
                                     statusMsg = null
-                                }) { Text("← Fontes") }
+                                }) { Text("← Fontes", color = MaterialTheme.colorScheme.onSurface) }
                                 Text(
                                     selectedManifest?.name ?: selectedPlugin?.name.orEmpty(),
                                     style = MaterialTheme.typography.titleSmall,
@@ -2098,7 +2098,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                         .fillMaxWidth()
                                                         .background(
                                                             Brush.verticalGradient(
-                                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)),
+                                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.94f)),
                                                             ),
                                                         )
                                                         .padding(horizontal = 6.dp, vertical = 6.dp),

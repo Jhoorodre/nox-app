@@ -355,6 +355,14 @@
         prefsReady = true;
       })
       .catch(() => { prefsReady = true; });
+    const onPrefChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ key?: string; value?: unknown }>).detail;
+      if (detail?.key === 'player.controlsLayout' && (detail.value === 'center_overlay' || detail.value === 'bottom_centered')) {
+        prefControlsLayout = detail.value;
+      }
+    };
+    window.addEventListener('nox-appearance-pref-changed', onPrefChanged);
+    return () => window.removeEventListener('nox-appearance-pref-changed', onPrefChanged);
   });
 
   const epIdx = $derived(episodes.findIndex((e) => e.url === currentEpisodeUrl));
@@ -1478,14 +1486,14 @@
                 </button>
               {/if}
               <button type="button" class="btn-transport-md" onclick={() => seekDelta(-prefSkipLength)} title="Voltar {prefSkipLength}s" aria-label="Voltar {prefSkipLength} segundos">
-                <Icon name="rewind10" size={22} />
+                <Icon name="rewind10" size={26} />
                 <span class="skip-badge">{prefSkipLength}</span>
               </button>
               <button type="button" class="btn-play-hero" onclick={togglePlay} title={status.paused ? 'Reproduzir (Espaço)' : 'Pausar (Espaço)'} aria-label={status.paused ? 'Reproduzir' : 'Pausar'}>
                 <Icon name={status.paused ? 'play' : 'pause'} size={26} />
               </button>
               <button type="button" class="btn-transport-md" onclick={() => seekDelta(prefSkipLength)} title="Avançar {prefSkipLength}s" aria-label="Avançar {prefSkipLength} segundos">
-                <Icon name="forward10" size={22} />
+                <Icon name="forward10" size={26} />
                 <span class="skip-badge">{prefSkipLength}</span>
               </button>
               {#if hasNextEp}
@@ -1508,7 +1516,7 @@
           {#if videoOptions.length > 1}
             <NoxSelect
               compact
-              minWidth="130px"
+              minWidth="106px"
               ariaLabel="Servidor / qualidade"
               value={activeUrl}
               options={videoOptions.map((v, i) => ({ value: v.url, label: v.quality || `Servidor ${i + 1}` }))}
@@ -1518,7 +1526,7 @@
 
           <NoxSelect
             compact
-            minWidth="86px"
+            minWidth="78px"
             ariaLabel="Decodificação"
             value={hwdecMode}
             options={[
@@ -1533,7 +1541,7 @@
 
           <NoxSelect
             compact
-            minWidth="74px"
+            minWidth="60px"
             ariaLabel="Velocidade"
             value={status.speed}
             options={(prefSpeedPresets.length > 0 ? prefSpeedPresets : [0.5, 0.75, 1, 1.25, 1.5, 2]).map((spd) => ({ value: spd, label: `${spd}x` }))}
@@ -1801,9 +1809,9 @@
   }
   .hud-controls.bottom-centered {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.35fr);
     align-items: center;
-    gap: 10px 14px;
+    gap: 8px 12px;
   }
   .hud-left {
     display: flex;
@@ -1823,7 +1831,8 @@
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    white-space: nowrap;
     min-width: 0;
   }
   .hud-center-overlay {
@@ -1896,14 +1905,14 @@
   }
   .skip-badge {
     position: absolute;
-    font-size: 9px;
-    font-weight: 700;
+    font-size: 8.5px;
+    font-weight: 800;
     line-height: 1;
-    top: 53%;
+    top: 56%;
     left: 50%;
     transform: translate(-50%, -50%);
     pointer-events: none;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.04em;
   }
   @media (max-width: 900px) {
     .hud-controls.bottom-centered {

@@ -299,7 +299,11 @@ fun streamingMigrateTab(onOpenAddonsStore: () -> Unit = {}): TabContent {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(rec.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            "${rec.sourceFormat} • ${rec.watchedEpisodes} ep.",
+                                            if (rec.mediaType.equals("movie", ignoreCase = true) && rec.watchedEpisodes == 0) {
+                                                "${rec.sourceFormat} • Filme"
+                                            } else {
+                                                "${rec.sourceFormat} • ${rec.watchedEpisodes} ep."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
