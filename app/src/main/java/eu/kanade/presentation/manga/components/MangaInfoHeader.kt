@@ -399,6 +399,8 @@ fun MangaInfoBox(
                     sourceName = sourceName,
                     isStubSource = isStubSource,
                     layoutStyle = layoutStyle,
+                    isCinematic = isCinematic,
+                    isCompact = isCompact,
                     onCoverClick = onCoverClick,
                     onCoverLongClick = {
                         panoramaCover = !panoramaCover
@@ -693,17 +695,31 @@ private fun MangaAndSourceTitlesSmall(
     sourceName: String,
     isStubSource: Boolean,
     layoutStyle: AppLayoutStyle = AppLayoutStyle.MIHON,
+    isCinematic: Boolean = false,
+    isCompact: Boolean = false,
     onCoverClick: () -> Unit,
     onCoverLongClick: (() -> Unit)? = null,
     doSearch: (query: String, global: Boolean) -> Unit,
 ) {
-    val coverWidth = if (layoutStyle == AppLayoutStyle.TADAMI) 118.dp else 110.dp
-    val coverShape = RoundedCornerShape(12.dp)
+    // AD04-02: Distinct cinematic vs compact hero geometry matching Desktop WorkDetail.svelte 1:1
+    val coverWidth = when {
+        isCompact -> 84.dp
+        isCinematic -> 122.dp
+        layoutStyle == AppLayoutStyle.TADAMI -> 118.dp
+        else -> 110.dp
+    }
+    val topExtra = when {
+        isCompact -> 6.dp
+        isCinematic -> 32.dp
+        else -> 12.dp
+    }
+    val rowGap = if (isCompact) 12.dp else 16.dp
+    val coverShape = RoundedCornerShape(if (isCompact) 10.dp else 12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, top = appBarPadding + 12.dp, end = 16.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(start = 16.dp, top = appBarPadding + topExtra, end = 16.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(rowGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MangaCover.Book(

@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,6 +67,10 @@ fun MiddlePlayerControls(
     hasNext: Boolean,
     onSkipNext: () -> Unit,
 
+    // AD04-01: seek buttons flanking play/pause
+    onSeekBackward: (() -> Unit)? = null,
+    onSeekForward: (() -> Unit)? = null,
+
     enter: EnterTransition,
     exit: ExitTransition,
     modifier: Modifier = Modifier,
@@ -80,12 +86,25 @@ fun MiddlePlayerControls(
             exit = exit,
         ) {
             if (gestureSeekAmount == null) {
-                ControlsButton(
-                    Icons.Filled.SkipPrevious,
-                    onClick = onSkipPrevious,
-                    iconSize = 48.dp,
-                    enabled = hasPrevious,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ControlsButton(
+                        Icons.Filled.SkipPrevious,
+                        onClick = onSkipPrevious,
+                        iconSize = 40.dp,
+                        enabled = hasPrevious,
+                    )
+                    if (onSeekBackward != null) {
+                        ControlsButton(
+                            Icons.Filled.Replay10,
+                            onClick = onSeekBackward,
+                            iconSize = 40.dp,
+                            enabled = true,
+                        )
+                    }
+                }
             }
         }
 
@@ -143,12 +162,25 @@ fun MiddlePlayerControls(
             exit = exit,
         ) {
             if (gestureSeekAmount == null) {
-                ControlsButton(
-                    Icons.Filled.SkipNext,
-                    onClick = onSkipNext,
-                    iconSize = 48.dp,
-                    enabled = hasNext,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (onSeekForward != null) {
+                        ControlsButton(
+                            Icons.Filled.Forward10,
+                            onClick = onSeekForward,
+                            iconSize = 40.dp,
+                            enabled = true,
+                        )
+                    }
+                    ControlsButton(
+                        Icons.Filled.SkipNext,
+                        onClick = onSkipNext,
+                        iconSize = 40.dp,
+                        enabled = hasNext,
+                    )
+                }
             }
         }
     }

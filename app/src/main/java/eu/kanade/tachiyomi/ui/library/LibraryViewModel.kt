@@ -158,6 +158,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                         val type = category.mediaType
 
                         when (media) {
+                            "All" -> true
                             "Anime" -> type == tachiyomi.domain.category.model.Category.MediaType.ANIME
                             "Novel" -> type == tachiyomi.domain.category.model.Category.MediaType.NOVEL
                             "Streaming" -> type == tachiyomi.domain.category.model.Category.MediaType.STREAMING

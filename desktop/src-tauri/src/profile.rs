@@ -1143,12 +1143,13 @@ mod tests {
             assert!(build_showcase_snapshot(&db_c).unwrap().achievements.iter().find(|a| a.id == *aid).unwrap().unlocked);
         }
 
-        // Write evidence JSON to R14-P2 work folder if accessible
-        let ev_path = std::path::Path::new("/home/awerkori/.local/share/opencode/nox-workspace/laboratorios/nox-desktop/r14-p2-work/ad02_rust_176_test_results.json");
-        if let Some(parent) = ev_path.parent() {
-            if parent.is_dir() {
-                let _ = std::fs::write(ev_path, serde_json::to_string_pretty(&results_json).unwrap());
+        // Write evidence JSON when NOX_ACH_REPORT_PATH is explicitly supplied
+        if let Ok(ev_path_str) = std::env::var("NOX_ACH_REPORT_PATH") {
+            let ev_path = std::path::Path::new(&ev_path_str);
+            if let Some(parent) = ev_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
+            let _ = std::fs::write(ev_path, serde_json::to_string_pretty(&results_json).unwrap());
         }
     }
 }

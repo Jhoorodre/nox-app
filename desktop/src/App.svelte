@@ -860,28 +860,79 @@
   async function runMigrateSearch() {
     if (!migrateSourceWork || !migrateQuery.trim()) return;
     const mt = migrateSourceWork.contentType || 'manga';
-    const candidates = installed.filter((ex) => (ex.mediaType || 'manga') === mt);
+    const q = migrateQuery.trim();
     migrateLoading = true;
     migrateResults = [];
     const found: typeof migrateResults = [];
     try {
+      // AD04-04: Full cross-provider Streaming migration search (Stremio + CloudStream + Nuvio JS)
+      if (mt === 'streaming') {
+        const activeRepos = externalRepos.filter((r) => r.enabled && r.format === 'Stremio');
+        for (const repo of activeRepos) {
+          if (String(repo.id) === String(migrateSourceWork.sourceId)) continue;
+          try {
+            const m = await invoke<any>('stremio_manifest', { manifestUrl: repo.url });
+            const rawCats: any[] = Array.isArray(m?.catalogs) ? m.catalogs : [];
+            const targetCat = rawCats.find((c) => Array.isArray(c?.extra_supported) && c.extra_supported.includes('search')) || rawCats[0];
+            if (targetCat) {
+              const items = await invoke<any[]>('stremio_catalog', {
+                manifestUrl: repo.url,
+                contentType: targetCat.type,
+                catalogId: targetCat.id,
+                searchQuery: q,
+                skip: null,
+              });
+              for (const it of (Array.isArray(items) ? items : []).slice(0, 6)) {
+                found.push({
+                  extPkg: repo.id,
+                  sourceId: repo.id,
+                  sourceName: `${repo.name} (Stremio)`,
+                  mediaType: 'streaming',
+                  item: { url: `stremio://${repo.id}/${it.type || targetCat.type}/${encodeURIComponent(it.id)}`, title: it.name || it.id, thumbnailUrl: it.poster || '' },
+                });
+              }
+            }
+          } catch {}
+        }
+        const extPlugins = await invoke<any[]>('list_installed_external_plugins').catch(() => []);
+        for (const pl of (Array.isArray(extPlugins) ? extPlugins : []).filter((x) => x.enabled)) {
+          if (String(pl.id) === String(migrateSourceWork.sourceId)) continue;
+          try {
+            if (pl.format === 'CloudStream') {
+              const items = await invoke<any[]>('cs3_search', { pluginId: pl.id, query: q }).catch(() => []);
+              for (const it of (Array.isArray(items) ? items : []).slice(0, 5)) {
+                found.push({
+                  extPkg: pl.id,
+                  sourceId: pl.id,
+                  sourceName: `${pl.name} (CloudStream)`,
+                  mediaType: 'streaming',
+                  item: { url: it.url || it.id, title: it.name || it.title || it.id, thumbnailUrl: it.posterUrl || it.poster || '' },
+                });
+              }
+            }
+          } catch {}
+        }
+        migrateResults = found;
+        return;
+      }
+      const candidates = installed.filter((ex) => (ex.mediaType || 'manga') === mt);
       for (const ext of candidates) {
         const src = ext.sources[0];
         if (!src) continue;
         if (String(src.id) === exactSourceId(migrateSourceWork)) continue;
         try {
           if (mt === 'novel' || ext.extClass === 'novel-js') {
-            const res: any = await invoke('novel_search', { pluginUrl: ext.repoUrl || '', jsPath: ext.jarPath || '', pkgName: ext.pkgName || '', site: src.baseUrl || '', query: migrateQuery.trim(), page: 1 });
+            const res: any = await invoke('novel_search', { pluginUrl: ext.repoUrl || '', jsPath: ext.jarPath || '', pkgName: ext.pkgName || '', site: src.baseUrl || '', query: q, page: 1 });
             for (const it of (res?.novels ?? []).slice(0, 6)) {
               found.push({ extPkg: ext.pkgName, sourceId: String(src.id), sourceName: src.name || ext.name, mediaType: mt, item: it });
             }
           } else if (mt === 'anime') {
-            const res: any = await invoke('anime_search', { pkgName: ext.pkgName, sourceId: String(src.id), query: migrateQuery.trim(), page: 1 });
+            const res: any = await invoke('anime_search', { pkgName: ext.pkgName, sourceId: String(src.id), query: q, page: 1 });
             for (const it of (res?.animes ?? []).slice(0, 6)) {
               found.push({ extPkg: ext.pkgName, sourceId: String(src.id), sourceName: src.name || ext.name, mediaType: mt, item: it });
             }
           } else {
-            const res: any = await invoke('search_manga', { pkgName: ext.pkgName, sourceId: String(src.id), query: migrateQuery.trim(), page: 1 });
+            const res: any = await invoke('search_manga', { pkgName: ext.pkgName, sourceId: String(src.id), query: q, page: 1 });
             for (const it of (res?.mangas ?? []).slice(0, 6)) {
               found.push({ extPkg: ext.pkgName, sourceId: String(src.id), sourceName: src.name || ext.name, mediaType: mt, item: it });
             }
@@ -6171,8 +6222,8 @@
           />
 
         {:else if browseTab === 'sources'}
-          <div class="toolbar-row">
-            <div class="search-box">
+          <div class="nox-browse-search-wrap">
+            <div class="search-box nox-browse-search-box">
               <Icon name="search" size={18} />
               <input type="text" placeholder={t.searchSources} bind:value={srcSearch} />
             </div>

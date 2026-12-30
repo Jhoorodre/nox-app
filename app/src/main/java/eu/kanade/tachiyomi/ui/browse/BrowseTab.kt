@@ -111,12 +111,13 @@ data object BrowseTab : Tab {
         val hideStreaming by uiPreferences.hideStreaming.collectAsState()
         val hideFeedTab by uiPreferences.hideFeedTab.collectAsState()
         val visibleMediaList = remember(hideMangas, hideAnimes, hideNovels, hideStreaming) {
-            buildList {
+            val cats = buildList {
                 if (!hideMangas) add("Manga")
                 if (!hideAnimes) add("Anime")
                 if (!hideNovels) add("Novel")
                 if (!hideStreaming) add("Streaming")
             }.ifEmpty { listOf("Manga") }
+            if (cats.size > 1) listOf("All") + cats else cats
         }
         val rawSelectedMedia by uiPreferences.lastUsedBrowseMedia.collectAsState()
         val selectedMedia = if (rawSelectedMedia in visibleMediaList) rawSelectedMedia else visibleMediaList.first()
@@ -132,7 +133,7 @@ data object BrowseTab : Tab {
         // Lazily create only the ViewModels for the currently selected media so opening Browse
         // never triggers 7 ViewModel/DB subscriptions simultaneously on the main thread.
         val isStreaming = selectedMedia == "Streaming"
-        val sourcesViewModel = if (selectedMedia == "Manga") {
+        val sourcesViewModel = if (selectedMedia == "Manga" || selectedMedia == "All") {
             viewModel<eu.kanade.tachiyomi.ui.browse.source.SourcesViewModel>()
         } else {
             null
@@ -148,7 +149,7 @@ data object BrowseTab : Tab {
             null
         }
 
-        val extensionsViewModel = if (selectedMedia == "Manga") {
+        val extensionsViewModel = if (selectedMedia == "Manga" || selectedMedia == "All") {
             viewModel<ExtensionsViewModel>()
         } else {
             null
@@ -312,6 +313,7 @@ data object BrowseTab : Tab {
 
         TabbedScreen(
             title = when (selectedMedia) {
+                "All" -> "Todos"
                 "Anime" -> stringResource(MR.strings.browse_media_anime)
                 "Novel" -> stringResource(MR.strings.browse_media_novel)
                 "Streaming" -> "Streaming"

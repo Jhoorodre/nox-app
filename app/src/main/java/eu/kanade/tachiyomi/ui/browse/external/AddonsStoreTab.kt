@@ -323,7 +323,7 @@ fun addonsStoreTab(): TabContent {
     val revision by ExternalAddonsStore.revision.collectAsState()
     val addons = remember(revision) { ExternalAddonsStore.list(context) }
     val installedPlugins = remember(revision) { ExternalAddonsStore.listPlugins(context) }
-    var subTab by remember { mutableStateOf("Instalados") }
+    var repoQuery by remember { mutableStateOf("") }
     var urlInput by remember { mutableStateOf("") }
     var formatFilter by remember { mutableStateOf("Todos") }
     var formatHint by remember { mutableStateOf("") }
@@ -624,7 +624,6 @@ fun addonsStoreTab(): TabContent {
                                                 message = t.message ?: "Não foi possível carregar as extensões do repositório."
                                             }
                                         } else {
-                                            subTab = "Instalados"
                                             message = "Extensão adicionada: ${added.name}."
                                         }
                                         busy = false
@@ -916,18 +915,29 @@ fun addonsStoreTab(): TabContent {
                     }
                 }
 
+                // AD04-03 + AD04-04: Standardized search bar + unified continuous list (NO tab chips!)
+                item {
+                    OutlinedTextField(
+                        value = repoQuery,
+                        onValueChange = { repoQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        placeholder = { Text("Pesquisar extensões...") },
+                    )
+                }
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                            listOf("Instalados", "Repositórios").forEach { t ->
-                                val lbl = if (t == "Repositórios") "Repositórios (${addons.size})" else "Instalados (${addons.size + installedPlugins.size})"
-                                FilterChip(selected = subTab == t, onClick = { subTab = t }, label = { Text(lbl) })
-                            }
-                        }
+                        Text(
+                            "Instaladas (${addons.size + installedPlugins.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                         if (addons.isNotEmpty() || installedPlugins.isNotEmpty()) {
                             OutlinedButton(
                                 enabled = !busy,
@@ -1029,137 +1039,136 @@ fun addonsStoreTab(): TabContent {
 
                 // Format filter lives in the overflow menu (⋮ -> Filtrar)
 
-                if (subTab == "Instalados") {
-                    val stremioInstalled = filteredAddons.filter { it.format == "Stremio" }
-                    if (stremioInstalled.isEmpty() && filteredPlugins.isEmpty()) {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "Nenhuma extensão de Streaming instalada. Use o menu de três pontos no topo para abrir a Loja de extensões.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    OutlinedButton(onClick = { showStoreDialog = true }) {
-                                        Text("Loja de extensões")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    itemsIndexed(stremioInstalled, key = { idx, entry -> "stremio_${idx}_${entry.id}" }) { _, entry ->
-                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                if (selectionMode) {
-                                    Checkbox(
-                                        checked = entry.id in selectedIds,
-                                        onCheckedChange = {
-                                            selectedIds = if (entry.id in selectedIds) selectedIds - entry.id else selectedIds + entry.id
-                                        },
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${entry.format} · ${formatItemCount(entry.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(entry.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Switch(checked = entry.enabled, onCheckedChange = { ExternalAddonsStore.toggle(context, entry.id, it) })
-                                TextButton(onClick = { ExternalAddonsStore.remove(context, entry.id) }) { Text("Remover") }
-                            }
-                        }
-                    }
-                    itemsIndexed(filteredPlugins, key = { idx, plugin -> "plugin_${idx}_${plugin.id}" }) { _, plugin ->
-                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                if (selectionMode) {
-                                    Checkbox(
-                                        checked = plugin.id in selectedIds,
-                                        onCheckedChange = {
-                                            selectedIds = if (plugin.id in selectedIds) selectedIds - plugin.id else selectedIds + plugin.id
-                                        },
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(plugin.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${plugin.format} · ${plugin.language.uppercase()} · ${plugin.version}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Switch(checked = plugin.enabled, onCheckedChange = { ExternalAddonsStore.togglePlugin(context, plugin.id, it) })
-                                TextButton(onClick = { ExternalAddonsStore.uninstallPlugin(context, plugin.id) }) { Text("Remover") }
-                            }
-                        }
-                    }
-                } else {
-                    if (filteredAddons.isEmpty()) {
-                        item {
-                            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                // AD04-03: Unified continuous list — 1) Installed addons & plugins, 2) Registered repositories
+                val qNorm = repoQuery.trim().lowercase()
+                val stremioInstalled = filteredAddons.filter { it.format == "Stremio" && (qNorm.isBlank() || it.name.lowercase().contains(qNorm)) }
+                val pluginsMatching = filteredPlugins.filter { qNorm.isBlank() || it.name.lowercase().contains(qNorm) }
+                val repoAddonsMatching = filteredAddons.filter { it.format != "Stremio" && (qNorm.isBlank() || it.name.lowercase().contains(qNorm)) }
+                if (stremioInstalled.isEmpty() && pluginsMatching.isEmpty() && repoAddonsMatching.isEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Nenhum repositório cadastrado.",
+                                    text = "Nenhuma extensão de Streaming instalada. Use o menu de três pontos no topo para abrir a Loja de extensões.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(16.dp),
                                 )
+                                OutlinedButton(onClick = { showStoreDialog = true }) {
+                                    Text("Loja de extensões")
+                                }
                             }
                         }
-                    } else {
-                        items(filteredAddons, key = { it.id }) { entry ->
-                            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${entry.format} · ${formatItemCount(entry.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text(entry.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        Switch(checked = entry.enabled, onCheckedChange = { ExternalAddonsStore.toggle(context, entry.id, it) })
+                    }
+                }
+                itemsIndexed(stremioInstalled, key = { idx, entry -> "stremio_${idx}_${entry.id}" }) { _, entry ->
+                    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (selectionMode) {
+                                Checkbox(
+                                    checked = entry.id in selectedIds,
+                                    onCheckedChange = {
+                                        selectedIds = if (entry.id in selectedIds) selectedIds - entry.id else selectedIds + entry.id
+                                    },
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${entry.format} · ${formatItemCount(entry.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(entry.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Switch(checked = entry.enabled, onCheckedChange = { ExternalAddonsStore.toggle(context, entry.id, it) })
+                            TextButton(onClick = { ExternalAddonsStore.remove(context, entry.id) }) { Text("Remover") }
+                        }
+                    }
+                }
+                itemsIndexed(pluginsMatching, key = { idx, plugin -> "plugin_${idx}_${plugin.id}" }) { _, plugin ->
+                    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (selectionMode) {
+                                Checkbox(
+                                    checked = plugin.id in selectedIds,
+                                    onCheckedChange = {
+                                        selectedIds = if (plugin.id in selectedIds) selectedIds - plugin.id else selectedIds + plugin.id
+                                    },
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(plugin.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${plugin.format} · ${plugin.language.uppercase()} · ${plugin.version}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = plugin.enabled, onCheckedChange = { ExternalAddonsStore.togglePlugin(context, plugin.id, it) })
+                            TextButton(onClick = { ExternalAddonsStore.uninstallPlugin(context, plugin.id) }) { Text("Remover") }
+                        }
+                    }
+                }
+                if (repoAddonsMatching.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Disponíveis nos repositórios (${repoAddonsMatching.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    items(repoAddonsMatching, key = { "repo_${it.id}" }) { entry ->
+                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${entry.format} · ${formatItemCount(entry.itemCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(entry.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (entry.format == "CloudStream" || entry.format == "Nuvio JS") {
-                                            OutlinedButton(onClick = {
-                                                openRepo = entry
-                                                repoLoading = true
-                                                message = null
-                                                cs3Plugins = emptyList()
-                                                nuvioPlugins = emptyList()
-                                                scope.launch {
-                                                    val res = withContext(Dispatchers.IO) {
-                                                        runCatching {
-                                                            if (entry.format == "CloudStream") {
-                                                                CloudStreamRepoParser().fetchRepository(entry.url).plugins to emptyList<NuvioPluginEntry>()
-                                                            } else {
-                                                                emptyList<CloudStreamPluginEntry>() to NuvioRepoParser().fetchRepository(entry.url).plugins
-                                                            }
+                                    Switch(checked = entry.enabled, onCheckedChange = { ExternalAddonsStore.toggle(context, entry.id, it) })
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (entry.format == "CloudStream" || entry.format == "Nuvio JS") {
+                                        OutlinedButton(onClick = {
+                                            openRepo = entry
+                                            repoLoading = true
+                                            message = null
+                                            cs3Plugins = emptyList()
+                                            nuvioPlugins = emptyList()
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        if (entry.format == "CloudStream") {
+                                                            CloudStreamRepoParser().fetchRepository(entry.url).plugins to emptyList<NuvioPluginEntry>()
+                                                        } else {
+                                                            emptyList<CloudStreamPluginEntry>() to NuvioRepoParser().fetchRepository(entry.url).plugins
                                                         }
                                                     }
-                                                    repoLoading = false
-                                                    res.onSuccess { (cs3, nuv) ->
-                                                        cs3Plugins = cs3
-                                                        nuvioPlugins = nuv
-                                                    }.onFailure { t ->
-                                                        message = t.message ?: "Erro abrindo repositório."
-                                                    }
                                                 }
-                                            }) {
-                                                Text("Abrir repositório")
+                                                repoLoading = false
+                                                res.onSuccess { (cs3, nuv) ->
+                                                    cs3Plugins = cs3
+                                                    nuvioPlugins = nuv
+                                                }.onFailure { t ->
+                                                    message = t.message ?: "Erro abrindo repositório."
+                                                }
                                             }
+                                        }) {
+                                            Text("Abrir repositório")
                                         }
-                                        TextButton(onClick = { ExternalAddonsStore.remove(context, entry.id) }) {
-                                            Text("Remover")
-                                        }
+                                    }
+                                    TextButton(onClick = { ExternalAddonsStore.remove(context, entry.id) }) {
+                                        Text("Remover")
                                     }
                                 }
                             }

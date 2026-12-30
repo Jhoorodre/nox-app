@@ -572,6 +572,64 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
                         }
                     }
 
+                    // AD04-01 Alternative A: Center viewport overlay transport
+                    AnimatedVisibility(
+                        visible = controlsLayout == "center_overlay" && controlsVisible && errorText == null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.align(Alignment.Center),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    lastInteractionMs = SystemClock.elapsedRealtime()
+                                    runCatching { mpv.command("seek", "-10", "relative") }
+                                },
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .background(Color.White.copy(alpha = 0.14f), RoundedCornerShape(50)),
+                            ) {
+                                Icon(Icons.Filled.Replay10, contentDescription = "Voltar 10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    lastInteractionMs = SystemClock.elapsedRealtime()
+                                    val next = !isPaused
+                                    userPaused = next
+                                    runCatching { mpv.setPropertyBoolean("pause", next) }
+                                    isPaused = next
+                                },
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .background(Color(0xFF9333EA), RoundedCornerShape(50)),
+                            ) {
+                                Icon(
+                                    if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                    contentDescription = if (isPaused) "Reproduzir" else "Pausar",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(38.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    lastInteractionMs = SystemClock.elapsedRealtime()
+                                    runCatching { mpv.command("seek", "10", "relative") }
+                                },
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .background(Color.White.copy(alpha = 0.14f), RoundedCornerShape(50)),
+                            ) {
+                                Icon(Icons.Filled.Forward10, contentDescription = "Avançar 10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                            }
+                        }
+                    }
+
                     // HUD overlay with auto-hide
                     AnimatedVisibility(
                         visible = controlsVisible && errorText == null,
@@ -674,38 +732,54 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
                                         valueRange = 0f..durationSec.toFloat(),
                                     )
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    IconButton(onClick = {
-                                        lastInteractionMs = SystemClock.elapsedRealtime()
-                                        runCatching { mpv.command("seek", "-10", "relative") }
-                                    }) {
-                                        Icon(Icons.Filled.Replay10, contentDescription = "Voltar 10s", tint = Color.White, modifier = Modifier.size(30.dp))
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            lastInteractionMs = SystemClock.elapsedRealtime()
-                                            val next = !isPaused
-                                            userPaused = next
-                                            runCatching { mpv.setPropertyBoolean("pause", next) }
-                                            isPaused = next
-                                        },
+                                // AD04-01 Alternative B (default): prominent centered circular transport controls
+                                if (controlsLayout != "center_overlay") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(
-                                            if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                                            contentDescription = if (isPaused) "Reproduzir" else "Pausar",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(38.dp),
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        lastInteractionMs = SystemClock.elapsedRealtime()
-                                        runCatching { mpv.command("seek", "10", "relative") }
-                                    }) {
-                                        Icon(Icons.Filled.Forward10, contentDescription = "Avançar 10s", tint = Color.White, modifier = Modifier.size(30.dp))
+                                        IconButton(
+                                            onClick = {
+                                                lastInteractionMs = SystemClock.elapsedRealtime()
+                                                runCatching { mpv.command("seek", "-10", "relative") }
+                                            },
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .background(Color.White.copy(alpha = 0.14f), RoundedCornerShape(50)),
+                                        ) {
+                                            Icon(Icons.Filled.Replay10, contentDescription = "Voltar 10s", tint = Color.White, modifier = Modifier.size(26.dp))
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                lastInteractionMs = SystemClock.elapsedRealtime()
+                                                val next = !isPaused
+                                                userPaused = next
+                                                runCatching { mpv.setPropertyBoolean("pause", next) }
+                                                isPaused = next
+                                            },
+                                            modifier = Modifier
+                                                .size(60.dp)
+                                                .background(Color(0xFF9333EA), RoundedCornerShape(50)),
+                                        ) {
+                                            Icon(
+                                                if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                                contentDescription = if (isPaused) "Reproduzir" else "Pausar",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(34.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                lastInteractionMs = SystemClock.elapsedRealtime()
+                                                runCatching { mpv.command("seek", "10", "relative") }
+                                            },
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .background(Color.White.copy(alpha = 0.14f), RoundedCornerShape(50)),
+                                        ) {
+                                            Icon(Icons.Filled.Forward10, contentDescription = "Avançar 10s", tint = Color.White, modifier = Modifier.size(26.dp))
+                                        }
                                     }
                                 }
                             }

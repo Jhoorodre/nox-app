@@ -245,7 +245,41 @@ fun streamingFeedTab(onOpenAddonsStore: () -> Unit = {}): TabContent {
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                                 .clickable {
-                                                    // Open detail directly via AddonsStoreTab/player fallback if needed
+                                                    val addonEntry = addons.firstOrNull { sec.sourceId.startsWith(it.id) } ?: return@clickable
+                                                    scope.launch {
+                                                        val playRes = withContext(Dispatchers.IO) {
+                                                            runCatching {
+                                                                val m = stremioClient.fetchManifest(addonEntry.url)
+                                                                val d = stremioClient.fetchMeta(m, meta.type, meta.id)
+                                                                val targetVid = d.videos.firstOrNull()?.id ?: d.id
+                                                                val streams = stremioClient.fetchStreams(m, d.type, targetVid)
+                                                                Triple(m, d, streams)
+                                                            }
+                                                        }
+                                                        playRes.onSuccess { (m, d, streams) ->
+                                                            val httpStreams = streams.filter { it.url.isNotBlank() }
+                                                            val first = httpStreams.firstOrNull() ?: return@onSuccess
+                                                            val cands = httpStreams.map {
+                                                                StreamCandidate(
+                                                                    url = it.url,
+                                                                    label = it.name.ifBlank { it.title }.take(64),
+                                                                    headers = it.headers,
+                                                                    subtitles = it.subtitles.map { s -> s.url },
+                                                                )
+                                                            }
+                                                            context.startActivity(
+                                                                ExternalStreamPlayerActivity.newIntent(
+                                                                    context = context,
+                                                                    url = first.url,
+                                                                    title = d.name,
+                                                                    headers = first.headers,
+                                                                    subtitles = first.subtitles.map { s -> s.url },
+                                                                    candidates = cands,
+                                                                    streamKey = "${m.id}:${d.id}",
+                                                                ),
+                                                            )
+                                                        }
+                                                    }
                                                 },
                                         ) {
                                             if (cover.isNotBlank()) {

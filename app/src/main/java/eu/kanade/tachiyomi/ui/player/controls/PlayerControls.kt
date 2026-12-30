@@ -351,6 +351,7 @@ fun PlayerControls(
                     )
                 }
                 // ANK -->
+                val controlsLayout by playerPreferences.playerControlsLayout().collectAsState()
                 val isLoading = pausedForCache == true || (coreIdle == true && paused == false)
                 // ANK <--
                 AnimatedVisibility(
@@ -367,8 +368,13 @@ fun PlayerControls(
                     modifier = Modifier.constrainAs(centerControls) {
                         end.linkTo(parent.absoluteRight)
                         start.linkTo(parent.absoluteLeft)
-                        top.linkTo(parent.top)
-                        bottom.linkTo(parent.bottom)
+                        if (controlsLayout == "center_overlay") {
+                            top.linkTo(parent.top)
+                            bottom.linkTo(parent.bottom)
+                        } else {
+                            // AD04-01 Alternative B default: centered directly above seekbar
+                            bottom.linkTo(seekbar.top, spacing.small)
+                        }
                     },
                 ) {
                     val showLoadingCircle by playerPreferences.showLoadingCircle().collectAsState()
@@ -377,6 +383,8 @@ fun PlayerControls(
                         onSkipPrevious = { viewModel.changeEpisode(true) },
                         hasNext = hasNextEpisode,
                         onSkipNext = { viewModel.changeEpisode(false) },
+                        onSeekBackward = { viewModel.seekBy(-10) },
+                        onSeekForward = { viewModel.seekBy(10) },
                         isStopped = isStopped,
                         // ANK -->
                         isLoading = isLoading,

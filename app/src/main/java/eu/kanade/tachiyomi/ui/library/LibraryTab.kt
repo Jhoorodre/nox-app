@@ -122,12 +122,13 @@ data object LibraryTab : Tab {
         val hideNovels by uiPreferences.hideNovels.collectAsState()
         val hideStreaming by uiPreferences.hideStreaming.collectAsState()
         val visibleMediaList = remember(hideMangas, hideAnimes, hideNovels, hideStreaming) {
-            buildList {
+            val cats = buildList {
                 if (!hideMangas) add("Manga")
                 if (!hideAnimes) add("Anime")
                 if (!hideNovels) add("Novel")
                 if (!hideStreaming) add("Streaming")
             }.ifEmpty { listOf("Manga") }
+            if (cats.size > 1) listOf("All") + cats else cats
         }
         val rawSelectedMedia by uiPreferences.lastUsedLibraryMedia.collectAsState()
         val selectedMedia = if (rawSelectedMedia in visibleMediaList) rawSelectedMedia else visibleMediaList.first()
@@ -223,6 +224,7 @@ data object LibraryTab : Tab {
             },
             topBar = { scrollBehavior ->
                 val defaultTitle = when (selectedMedia) {
+                    "All" -> "Todos"
                     "Anime" -> stringResource(MR.strings.browse_media_anime)
                     "Novel" -> stringResource(MR.strings.browse_media_novel)
                     "Streaming" -> "Streaming"
