@@ -163,6 +163,7 @@ import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.clickableNoIndication
+import tachiyomi.presentation.core.util.collectAsState
 import tachiyomi.presentation.core.util.secondaryItemAlpha
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -170,9 +171,14 @@ import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlin.time.Instant
 
-private val coverAmbientColorCache = ConcurrentHashMap<String, Int>(64)
+private data class NoxAmbientPalette(
+    val primary: Color,
+    val secondary: Color,
+)
 
-private fun extractAmbientColorFromBitmap(bitmap: android.graphics.Bitmap): Color? {
+private val coverAmbientPaletteCache = ConcurrentHashMap<String, NoxAmbientPalette>(64)
+
+private fun extractAmbientPaletteFromBitmap(bitmap: android.graphics.Bitmap): NoxAmbientPalette? {
     val w = bitmap.width
     val h = bitmap.height
     if (w <= 0 || h <= 0) return null
@@ -182,6 +188,10 @@ private fun extractAmbientColorFromBitmap(bitmap: android.graphics.Bitmap): Colo
     var gSum = 0.0
     var bSum = 0.0
     var weightSum = 0.0
+    var rSec = 0.0
+    var gSec = 0.0
+    var bSec = 0.0
+    var wSec = 0.0
     val hsv = FloatArray(3)
     var y = 0
     while (y < h) {
@@ -196,10 +206,20 @@ private fun extractAmbientColorFromBitmap(bitmap: android.graphics.Bitmap): Colo
                 // Prefer mid-luminance vibrant tones; avoid pure black/white washing the glow.
                 val lumWeight = if (lum in 0.14f..0.86f) 1.0 else 0.18
                 val weight = (0.25 + sat * 1.65) * lumWeight
-                rSum += android.graphics.Color.red(px) * weight
-                gSum += android.graphics.Color.green(px) * weight
-                bSum += android.graphics.Color.blue(px) * weight
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                rSum += r * weight
+                gSum += g * weight
+                bSum += b * weight
                 weightSum += weight
+                // Lower-right region seeds the secondary ambient accent for a dual-tone stage.
+                if (x >= w / 2 && y >= h / 3) {
+                    rSec += r * weight
+                    gSec += g * weight
+                    bSec += b * weight
+                    wSec += weight
+                }
             }
             x += stepX
         }
@@ -212,10 +232,27 @@ private fun extractAmbientColorFromBitmap(bitmap: android.graphics.Bitmap): Colo
         (bSum / weightSum).roundToInt().coerceIn(0, 255),
     )
     ColorUtils.colorToHSL(avgRgb, hsv)
-    // Harmonize saturation & lightness for a subtle, refined ambient halo on dark AMOLED and light themes.
-    hsv[1] = hsv[1].coerceIn(0.18f, 0.72f)
+    hsv[1] = hsv[1].coerceIn(0.20f, 0.72f)
     hsv[2] = hsv[2].coerceIn(0.42f, 0.62f)
-    return Color(ColorUtils.HSLToColor(hsv))
+    val primaryColor = Color(ColorUtils.HSLToColor(hsv))
+
+    val secColor = if (wSec > 0.0) {
+        val secRgb = android.graphics.Color.rgb(
+            (rSec / wSec).roundToInt().coerceIn(0, 255),
+            (gSec / wSec).roundToInt().coerceIn(0, 255),
+            (bSec / wSec).roundToInt().coerceIn(0, 255),
+        )
+        ColorUtils.colorToHSL(secRgb, hsv)
+        hsv[1] = hsv[1].coerceIn(0.18f, 0.66f)
+        hsv[2] = hsv[2].coerceIn(0.40f, 0.64f)
+        Color(ColorUtils.HSLToColor(hsv))
+    } else {
+        ColorUtils.colorToHSL(primaryColor.toArgb(), hsv)
+        hsv[0] = (hsv[0] + 42f) % 360f
+        hsv[1] = hsv[1].coerceIn(0.22f, 0.62f)
+        Color(ColorUtils.HSLToColor(hsv))
+    }
+    return NoxAmbientPalette(primary = primaryColor, secondary = secColor)
 }
 
 @Composable
@@ -231,19 +268,26 @@ fun MangaInfoBox(
 ) {
     val uiPreferences = remember { Injekt.get<UiPreferences>() }
     var panoramaCover by remember { mutableStateOf(uiPreferences.panoramaCover.get()) }
+    val workDetailStyle by uiPreferences.workDetailStyle.collectAsState()
+    val noxAmbientEnabled by uiPreferences.noxAmbientEnabled.collectAsState()
+    val noxAmbientIntensity by uiPreferences.noxAmbientIntensity.collectAsState()
     val context = LocalContext.current
     val layoutStyle = LocalAppLayoutStyle.current
     val bgActive = LocalNoxBackgroundActive.current
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val fallbackAccent = MaterialTheme.colorScheme.primary
+    val fallbackPrimary = MaterialTheme.colorScheme.primary
+    val fallbackSecondary = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
     val cacheKey = "${manga.id}:${manga.coverLastModified}:${manga.thumbnailUrl.orEmpty()}"
-    var ambientColor by remember(cacheKey) {
-        mutableStateOf(coverAmbientColorCache[cacheKey]?.let { Color(it) } ?: fallbackAccent)
+    var ambientPalette by remember(cacheKey) {
+        mutableStateOf(
+            coverAmbientPaletteCache[cacheKey] ?: NoxAmbientPalette(fallbackPrimary, fallbackSecondary),
+        )
     }
 
-    LaunchedEffect(cacheKey, manga.thumbnailUrl) {
-        if (coverAmbientColorCache.containsKey(cacheKey)) {
-            ambientColor = Color(coverAmbientColorCache[cacheKey]!!)
+    LaunchedEffect(cacheKey, manga.thumbnailUrl, noxAmbientEnabled) {
+        if (!noxAmbientEnabled) return@LaunchedEffect
+        coverAmbientPaletteCache[cacheKey]?.let {
+            ambientPalette = it
             return@LaunchedEffect
         }
         val extracted = withContext(Dispatchers.Default) {
@@ -255,46 +299,72 @@ fun MangaInfoBox(
                     .build()
                 val result = SingletonImageLoader.get(context).execute(request)
                 if (result is SuccessResult) {
-                    extractAmbientColorFromBitmap(result.image.toBitmap())
+                    extractAmbientPaletteFromBitmap(result.image.toBitmap())
                 } else {
                     null
                 }
             }.getOrNull()
         }
         if (extracted != null) {
-            coverAmbientColorCache[cacheKey] = extracted.toArgb()
-            ambientColor = extracted
+            coverAmbientPaletteCache[cacheKey] = extracted
+            ambientPalette = extracted
         }
     }
 
-    val useEditorialCentered = isTabletUi ||
-        panoramaCover ||
-        layoutStyle == AppLayoutStyle.NOX ||
-        layoutStyle == AppLayoutStyle.YOKAI ||
-        layoutStyle == AppLayoutStyle.KOMIKKU
-    val glowCenterXFraction = if (useEditorialCentered) 0.5f else 0.24f
-    val glowAlphaPeak = when {
-        bgActive && isDark -> 0.19f
-        isDark -> 0.16f
-        else -> 0.12f
+    val useEditorialCentered = isTabletUi || panoramaCover || workDetailStyle == "centered" || workDetailStyle == "cinematic"
+    val isCinematic = workDetailStyle == "cinematic" && !isTabletUi
+    val intensityScale = when (noxAmbientIntensity) {
+        "low" -> 0.55f
+        "high" -> 1.25f
+        else -> 1.0f
     }
+    val glowAlphaPeak = (when {
+        bgActive && isDark -> 0.22f
+        isDark -> 0.20f
+        else -> 0.14f
+    }) * intensityScale
 
-    // No enlarged/blurred duplicate cover backdrop: the animated cosmic background shines cleanly
-    // behind a crisp cover framed with a soft ambient radial aura derived from the cover palette.
+    // Dual-tone Nox Ambient stage without enlarged/blurred duplicate cover backdrop.
     Box(
         modifier = modifier
             .fillMaxWidth()
             .drawBehind {
-                val cx = size.width * glowCenterXFraction
-                val cy = (appBarPadding.toPx() + size.height * 0.40f).coerceAtMost(size.height * 0.62f)
-                val radius = maxOf(size.width * 0.72f, size.height * 0.78f).coerceAtLeast(180f)
+                if (!noxAmbientEnabled) return@drawBehind
+                if (isCinematic) {
+                    val canopyH = 200.dp.toPx().coerceAtMost(size.height)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to ambientPalette.primary.copy(alpha = (glowAlphaPeak * 1.15f).coerceAtMost(0.34f)),
+                            0.45f to androidx.compose.ui.graphics.lerp(ambientPalette.primary, ambientPalette.secondary, 0.45f).copy(alpha = (glowAlphaPeak * 0.55f).coerceAtMost(0.18f)),
+                            1.0f to Color.Transparent,
+                            startY = 0f,
+                            endY = canopyH,
+                        ),
+                        size = Size(size.width, canopyH),
+                    )
+                }
+                val cx1 = size.width * if (useEditorialCentered) 0.28f else 0.18f
+                val cy1 = (appBarPadding.toPx() + size.height * if (isCinematic) 0.22f else 0.34f).coerceAtMost(size.height * 0.58f)
+                val r1 = maxOf(size.width * 0.78f, size.height * 0.85f).coerceAtLeast(180f)
                 drawRect(
                     brush = Brush.radialGradient(
-                        0.0f to ambientColor.copy(alpha = glowAlphaPeak),
-                        0.45f to ambientColor.copy(alpha = glowAlphaPeak * 0.40f),
+                        0.0f to ambientPalette.primary.copy(alpha = glowAlphaPeak.coerceAtMost(0.32f)),
+                        0.48f to ambientPalette.primary.copy(alpha = (glowAlphaPeak * 0.38f).coerceAtMost(0.16f)),
                         1.0f to Color.Transparent,
-                        center = Offset(cx, cy),
-                        radius = radius,
+                        center = Offset(cx1, cy1),
+                        radius = r1,
+                    ),
+                )
+                val cx2 = size.width * 0.84f
+                val cy2 = (appBarPadding.toPx() + size.height * if (isCinematic) 0.16f else 0.58f).coerceAtMost(size.height * 0.88f)
+                val r2 = maxOf(size.width * 0.60f, size.height * 0.62f).coerceAtLeast(150f)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        0.0f to ambientPalette.secondary.copy(alpha = (glowAlphaPeak * 0.55f).coerceAtMost(0.20f)),
+                        0.52f to ambientPalette.secondary.copy(alpha = (glowAlphaPeak * 0.18f).coerceAtMost(0.08f)),
+                        1.0f to Color.Transparent,
+                        center = Offset(cx2, cy2),
+                        radius = r2,
                     ),
                 )
             },
@@ -309,6 +379,7 @@ fun MangaInfoBox(
                     isPanorama = panoramaCover,
                     layoutStyle = layoutStyle,
                     isTabletUi = isTabletUi,
+                    isCinematic = isCinematic,
                     onCoverClick = onCoverClick,
                     onCoverLongClick = {
                         panoramaCover = !panoramaCover
@@ -361,12 +432,29 @@ fun MangaActionRow(
         }
     }
 
-    Row(
+    val isDarkDock = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    androidx.compose.material3.Surface(
         modifier = modifier
-            .padding(start = 12.dp, top = 8.dp, end = 12.dp)
-            .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .fillMaxWidth(),
+        shape = RoundedCornerShape(999.dp),
+        color = if (isDarkDock) {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.54f)
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDarkDock) 0.10f else 0.09f),
+        ),
     ) {
+        Row(
+            modifier = Modifier
+                .padding(4.dp)
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         MangaActionButton(
             title = if (favorite) {
                 stringResource(MR.strings.in_library)
@@ -416,6 +504,7 @@ fun MangaActionRow(
                 onLongClick = onWebViewLongClicked,
                 isActive = false,
             )
+        }
         }
     }
 }
@@ -525,6 +614,7 @@ private fun MangaAndSourceTitlesLarge(
     isPanorama: Boolean = false,
     layoutStyle: AppLayoutStyle = AppLayoutStyle.NOX,
     isTabletUi: Boolean = false,
+    isCinematic: Boolean = false,
     onCoverClick: () -> Unit,
     onCoverLongClick: (() -> Unit)? = null,
     doSearch: (query: String, global: Boolean) -> Unit,
@@ -532,19 +622,26 @@ private fun MangaAndSourceTitlesLarge(
     val coverWidth = when {
         isPanorama -> null
         isTabletUi -> 164.dp
+        isCinematic -> 160.dp
         layoutStyle == AppLayoutStyle.YOKAI -> 140.dp
         layoutStyle == AppLayoutStyle.KOMIKKU -> 136.dp
-        else -> 146.dp
+        else -> 142.dp
     }
     val coverShape = when {
         isPanorama -> RoundedCornerShape(16.dp)
+        isCinematic -> RoundedCornerShape(16.dp)
         layoutStyle == AppLayoutStyle.YOKAI -> RoundedCornerShape(16.dp)
         else -> RoundedCornerShape(14.dp)
     }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, top = appBarPadding + 10.dp, end = 20.dp, bottom = 6.dp),
+            .padding(
+                start = 20.dp,
+                top = appBarPadding + if (isCinematic && !isPanorama && !isTabletUi) 22.dp else 10.dp,
+                end = 20.dp,
+                bottom = 6.dp,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val coverType = if (isPanorama) MangaCover.Panorama else MangaCover.Book
@@ -1137,47 +1234,61 @@ private fun RowScope.MangaActionButton(
         }
     }
 
-    // Adapted from Yōmotsu v0.24.0 (Apache-2.0): glass sheen, press feedback and highlight pulse.
+    // ADENDO 02: organic pill action button with circular icon capsule inside the Nox Action Pill Dock.
     Surface(
         onClick = onClick,
         modifier = Modifier
             .weight(1f)
             .fillMaxHeight()
-            .defaultMinSize(minHeight = 64.dp)
+            .defaultMinSize(minHeight = 56.dp)
             .glassPress(interactionSource),
         onLongClick = onLongClick,
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(999.dp),
+        color = if (isHighlighted || isLibraryAction) containerColor else Color.Transparent,
+        border = if (isHighlighted || isLibraryAction) BorderStroke(1.dp, borderColor) else null,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(vertical = 10.dp, horizontal = 3.dp),
+                .padding(vertical = 6.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = contentColor,
+            Box(
                 modifier = Modifier
-                    .size(20.dp)
-                    .graphicsLayer {
-                        val s = if (isHighlighted) favPulse.value * favScale else 1f
-                        scaleX = s
-                        scaleY = s
-                    },
-            )
-            Spacer(Modifier.height(5.dp))
+                    .size(28.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(
+                        when {
+                            isHighlighted -> highlightContent.copy(alpha = 0.18f)
+                            isLibraryAction -> primaryColor.copy(alpha = 0.22f)
+                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer {
+                            val s = if (isHighlighted) favPulse.value * favScale else 1f
+                            scaleX = s
+                            scaleY = s
+                        },
+                )
+            }
+            Spacer(Modifier.height(3.dp))
             val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-            var fittedFontSize by remember(title, fontScale) { mutableStateOf(11.sp) }
+            var fittedFontSize by remember(title, fontScale) { mutableStateOf(10.5.sp) }
             Text(
                 text = title,
                 color = contentColor,
                 fontSize = fittedFontSize,
-                lineHeight = 13.sp,
+                lineHeight = 12.sp,
                 letterSpacing = (-0.15).sp,
                 fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,

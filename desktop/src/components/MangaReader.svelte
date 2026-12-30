@@ -4,6 +4,14 @@
   import { SvelteMap } from 'svelte/reactivity';
   import type { ReaderFitMode, ReaderMode } from '../lib/types';
   import { toFriendlyError, type FriendlyError } from '../lib/errors';
+  import {
+    DEFAULT_TELEMETRY,
+    parseTelemetry,
+    recordMangaPageDuration,
+    estimateMangaRemainingMin,
+    computeAdaptivePrefetchCount,
+  } from '../lib/readingTelemetry';
+  import { getCachedSmartCache } from '../lib/smartCache';
   import Icon from './Icon.svelte';
   import StatusState from './StatusState.svelte';
   import NoxSelect from './ui/NoxSelect.svelte';
@@ -35,10 +43,13 @@
     initialFit?: ReaderFitMode;
     initialWidthPct?: number;
     preloadPages?: number;
+    nextChapterName?: string;
     onClose: () => void;
     onPageChange?: (pageIndex: number) => void;
     onModeChange?: (mode: ReaderMode, fit: ReaderFitMode, widthPct: number) => void;
     onOpenWebView?: () => void;
+    onOpenNextChapter?: () => void;
+    onPrewarmNextChapter?: () => void;
   }
 
   let {
@@ -52,10 +63,13 @@
     initialFit = 'auto',
     initialWidthPct = 78,
     preloadPages = 4,
+    nextChapterName = '',
     onClose,
     onPageChange,
     onModeChange,
     onOpenWebView,
+    onOpenNextChapter,
+    onPrewarmNextChapter,
   }: Props = $props();
 
   let mode = $state<ReaderMode>(initialMode);
@@ -118,8 +132,44 @@
   let splitDoublePages = $state(false);
   let splitHalf = $state<0 | 1>(0);
   let retryNonces = new SvelteMap<number, number>();
+  // ADENDO 01 §06: reading telemetry EMA, adaptive prefetch, focus mode, next-chapter prewarm
+  let telemetry = $state(DEFAULT_TELEMETRY);
+  let pageEnteredAt = Date.now();
+  let lastTimedIdx = -1;
+  let prewarmedNext = false;
+  let focusMode = $state(false);
+  const etaMinutes = $derived(estimateMangaRemainingMin(Math.max(0, pages.length - currentIndex - 1), telemetry.mangaSecPerPage));
+  const adaptiveAhead = $derived(computeAdaptivePrefetchCount(telemetry.mangaSecPerPage, getCachedSmartCache().recommendedPrefetchPages || preloadPages || 4));
   const bmKey = $derived(`${pkgName}:${sourceId}:${title}:${chapterName}`);
   const currentBookmarks = $derived(pageBookmarks[bmKey] ?? []);
+
+  $effect(() => {
+    invoke<string | null>('get_app_setting', { key: 'reader.telemetry.v1' })
+      .then((raw) => { if (raw) telemetry = parseTelemetry(raw); })
+      .catch(() => {});
+    invoke<string | null>('get_app_setting', { key: 'reader.focusMode' })
+      .then((raw) => { if (raw) focusMode = raw === 'true'; })
+      .catch(() => {});
+  });
+
+  $effect(() => {
+    const idx = currentIndex;
+    const now = Date.now();
+    if (lastTimedIdx >= 0 && lastTimedIdx !== idx) {
+      const sec = (now - pageEnteredAt) / 1000;
+      const next = recordMangaPageDuration(telemetry, sec);
+      if (next !== telemetry) {
+        telemetry = next;
+        invoke('set_app_setting', { key: 'reader.telemetry.v1', valueJson: JSON.stringify(next) }).catch(() => {});
+      }
+    }
+    lastTimedIdx = idx;
+    pageEnteredAt = now;
+    if (!prewarmedNext && onPrewarmNextChapter && pages.length > 0 && idx >= Math.floor(pages.length * 0.8)) {
+      prewarmedNext = true;
+      onPrewarmNextChapter();
+    }
+  });
 
   function requestCropMargins(url: string | undefined) {
     if (!cropBorders || !url || !url.startsWith('http://127.0.0.1:')) return;
@@ -672,7 +722,7 @@
 
   function trimImageCache() {
     const isLite = typeof document !== 'undefined' && document.documentElement.dataset.noxPerfLite === 'true';
-    const baseAhead = Math.max(2, Math.min(isLite ? 4 : 8, Number(preloadPages) || (isContinuous ? 5 : 3)));
+    const baseAhead = Math.max(1, Math.min(isLite ? 4 : 8, adaptiveAhead));
     const keepAhead = reducedImageCache || isLite ? Math.min(baseAhead, 4) : Math.max(baseAhead, 6);
     const minKeep = Math.max(0, currentIndex - KEEP_BEHIND);
     const maxKeep = currentIndex + keepAhead;
@@ -1032,7 +1082,7 @@
     const idx = currentIndex;
     const isDouble = mode === 'double_page';
     const lowConc = lowConcurrency;
-    const baseAhead = Math.max(2, Math.min(12, Number(preloadPages) || (isContinuous ? 5 : 3)));
+    const baseAhead = Math.max(1, Math.min(12, adaptiveAhead));
     const ahead = lowConc ? 1 : baseAhead;
     untrack(() => {
       trimImageCache();
@@ -1234,6 +1284,9 @@
       stepPage(mode === 'rtl' ? -1 : 1);
     } else if (e.key === 'ArrowLeft') {
       stepPage(mode === 'rtl' ? 1 : -1);
+    } else if (e.key === 'z' || e.key === 'Z') {
+      focusMode = !focusMode;
+      invoke('set_app_setting', { key: 'reader.focusMode', valueJson: JSON.stringify(focusMode) }).catch(() => {});
     } else if (volumeKeys && (e.key === 'PageDown' || e.key === 'AudioVolumeDown')) {
       e.preventDefault();
       stepPage(volumeKeysInverted ? -1 : 1);
@@ -1356,8 +1409,10 @@
 
 <div
   class="reader-root"
-  class:hud-hidden={!hudVisible && !settingsOpen && !ocrOpen}
+  class:hud-hidden={(!hudVisible || focusMode) && !settingsOpen && !ocrOpen}
+  class:focus-mode={focusMode}
   class:is-scrolling={scrollingActive}
+  data-adaptive-ahead={adaptiveAhead}
   style={`background:${readerStageBg}`}
   onwheel={onWheel}
   role="region"
@@ -1395,7 +1450,7 @@
       </button>
       <div class="hud-titles">
         <div class="hud-title">{title}</div>
-        <div class="hud-sub">{chapterName}{#if showPageNumberPref}{' '}· {currentIndex + 1}/{pages.length}{/if}</div>
+        <div class="hud-sub">{chapterName}{#if showPageNumberPref}{' '}· {currentIndex + 1}/{pages.length}{/if}{#if etaMinutes > 0}{' '}· <span data-testid="reader-eta">~{etaMinutes} min</span>{/if}</div>
       </div>
     </div>
     <div class="hud-right">
@@ -1599,6 +1654,10 @@
           <button type="button" aria-label="Cortar bordas brancas" class="nox-switch" class:on={cropBorders} onclick={() => saveReaderPref('reader.cropBorders', !cropBorders)}></button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
+          <span>Modo foco (Z)</span>
+          <button type="button" aria-label="Modo foco" class="nox-switch" class:on={focusMode} onclick={() => { focusMode = !focusMode; invoke('set_app_setting', { key: 'reader.focusMode', valueJson: JSON.stringify(focusMode) }).catch(() => {}); }}></button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
           <span>Dividir páginas duplas</span>
           <button type="button" aria-label="Dividir páginas duplas" class="nox-switch" class:on={splitDoublePages} onclick={() => { splitHalf = 0; saveReaderPref('reader.dualPageSplit', !splitDoublePages); }}></button>
         </div>
@@ -1732,7 +1791,7 @@
               onload={(e) => recordImgLoad(idx, e)}
               ondblclick={() => {
                 if (clickToggleTimer) { clearTimeout(clickToggleTimer); clickToggleTimer = null; }
-                zoom = zoom > 1 ? 1 : 1.75;
+                zoom = zoom > 1.05 ? 1 : 2.0;
                 panX = 0;
                 panY = 0;
               }}
@@ -1743,6 +1802,15 @@
             <StatusState mode="loading" title={`Carregando página ${idx + 1}...`} />
           {/if}
         {/each}
+      </div>
+    {/if}
+    {#if onOpenNextChapter && pages.length > 0 && currentIndex >= pages.length - 1}
+      <div class="reader-next-transition" data-testid="reader-next-transition" style="margin:24px auto 88px;padding:16px 20px;border-radius:14px;background:rgba(16,9,28,0.92);border:1px solid rgba(var(--accent-rgb,251,191,36),0.45);display:flex;align-items:center;justify-content:space-between;gap:14px;max-width:460px;">
+        <div>
+          <strong style="display:block;font-size:0.9rem;color:#fff">Fim do capítulo</strong>
+          <span style="font-size:0.8rem;color:var(--text-dim)">{nextChapterName || 'Próximo capítulo disponível'}</span>
+        </div>
+        <button type="button" class="btn btn-accent btn-sm" onclick={onOpenNextChapter}>Próximo capítulo →</button>
       </div>
     {/if}
   </div>

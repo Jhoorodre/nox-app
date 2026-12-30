@@ -248,6 +248,25 @@ object SettingsMainScreen : Screen() {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            val isDarkSurface = isSystemInDarkTheme() || MaterialTheme.colorScheme.surface.red < 0.35f
+                            val secondaryAccent = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
+                            val (medallionBg, medallionTint) = when (item.section) {
+                                Section.PERSONALIZATION -> {
+                                    val c = MaterialTheme.colorScheme.primary
+                                    c.copy(alpha = if (isDarkSurface) 0.19f else 0.12f) to (if (isDarkSurface) Color(0xFFD8B4FE) else Color(0xFF6B21A8))
+                                }
+                                Section.CONTENT -> {
+                                    val c = if (isDarkSurface) Color(0xFF38BDF8) else Color(0xFF0284C7)
+                                    c.copy(alpha = if (isDarkSurface) 0.15f else 0.11f) to (if (isDarkSurface) Color(0xFF7DD3FC) else Color(0xFF0369A1))
+                                }
+                                Section.SERVICES -> {
+                                    secondaryAccent.copy(alpha = if (isDarkSurface) 0.15f else 0.13f) to (if (isDarkSurface) secondaryAccent else Color(0xFFB45309))
+                                }
+                                Section.SYSTEM -> {
+                                    val c = if (isDarkSurface) Color(0xFF94A3B8) else Color(0xFF475569)
+                                    c.copy(alpha = if (isDarkSurface) 0.17f else 0.11f) to (if (isDarkSurface) Color(0xFFCBD5E1) else Color(0xFF334155))
+                                }
+                            }
                             CompositionLocalProvider(LocalContentColor provides contentColor) {
                                 TextPreferenceWidget(
                                     modifier = Modifier
@@ -257,6 +276,8 @@ object SettingsMainScreen : Screen() {
                                     title = item.titleOverride ?: stringResource(item.titleRes),
                                     subtitle = item.subtitleOverride ?: item.formatSubtitle(),
                                     icon = item.icon,
+                                    iconTint = medallionTint,
+                                    iconContainerColor = medallionBg,
                                     onPreferenceClick = { navigator.navigate(item.screen, twoPane) },
                                 )
                             }

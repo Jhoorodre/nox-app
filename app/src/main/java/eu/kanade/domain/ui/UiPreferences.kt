@@ -88,6 +88,11 @@ class UiPreferences(
     val ambientEffect: Preference<Int> = preferenceStore.getInt("pref_ambient_effect", 0)
     val ambientIntensity: Preference<Int> = preferenceStore.getInt("pref_ambient_intensity", 2)
 
+    // ADENDO 01/02: selectable work detail style & dual-tone Nox Ambient stage (independent of global theme)
+    val workDetailStyle: Preference<String> = preferenceStore.getString("pref_work_detail_style", "cinematic")
+    val noxAmbientEnabled: Preference<Boolean> = preferenceStore.getBoolean("pref_nox_ambient_enabled", true)
+    val noxAmbientIntensity: Preference<String> = preferenceStore.getString("pref_nox_ambient_intensity", "medium")
+
     fun restoreNoxDefaults() {
         themeMode.set(ThemeMode.DARK)
         layoutStyle.set(AppLayoutStyle.NOX)
@@ -105,6 +110,9 @@ class UiPreferences(
         profileEffects.set(true)
         ambientEffect.set(0)
         ambientIntensity.set(2)
+        workDetailStyle.set("cinematic")
+        noxAmbientEnabled.set(true)
+        noxAmbientIntensity.set("medium")
         hideNovels.set(false)
         hideMangas.set(false)
         hideAnimes.set(false)

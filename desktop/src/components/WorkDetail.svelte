@@ -2,6 +2,17 @@
   import { invoke } from '@tauri-apps/api/core';
   import type { FriendlyError } from '../lib/errors';
   import { downloadStore } from '../lib/downloadStore.svelte';
+  import {
+    applyAmbientCssVars,
+    DEFAULT_NOX_PALETTE,
+    normalizeAmbientIntensity,
+    normalizeWorkDetailStyle,
+    resolveAmbientPalette,
+    type CoverPalette,
+    type NoxAmbientIntensity,
+    type WorkDetailStyle,
+  } from '../lib/noxAmbient';
+  import { detectDuplicateChapters } from '../lib/smartLibrary';
   import ChapterDownloadButton from './ChapterDownloadButton.svelte';
   import Icon from './Icon.svelte';
   import StatusState from './StatusState.svelte';
@@ -25,6 +36,10 @@
     chapterSortAsc: boolean;
     lastReadChapterUrl?: string;
     recommendations?: any[];
+    relatedWorks?: any[];
+    detailStyle?: WorkDetailStyle;
+    noxAmbientEnabled?: boolean;
+    noxAmbientIntensity?: NoxAmbientIntensity;
     onBack: () => void;
     onToggleLibrary: () => void;
     onOpenTracker: () => void;
@@ -63,6 +78,10 @@
     chapterSortAsc,
     lastReadChapterUrl = '',
     recommendations = [],
+    relatedWorks = [],
+    detailStyle = 'cinematic',
+    noxAmbientEnabled = true,
+    noxAmbientIntensity = 'medium',
     onBack,
     onToggleLibrary,
     onOpenTracker,
@@ -89,6 +108,44 @@
   let visibleChCount = $state(80);
   let coverBroken = $state(false);
   let coverFallbackFull = $state('');
+  let localDetailStyle = $state<WorkDetailStyle | null>(null);
+  let hideDuplicateChapters = $state(false);
+  let heroEl = $state<HTMLDivElement | null>(null);
+  let ambientPalette = $state<CoverPalette>(DEFAULT_NOX_PALETTE);
+  const activeDetailStyle = $derived<WorkDetailStyle>(localDetailStyle ?? normalizeWorkDetailStyle(detailStyle));
+  const bannerUrl = $derived(String(work?.bannerUrl || work?.backdropUrl || '').trim());
+  const readCountDisplay = $derived(chapters.reduce((acc, c) => acc + (isChapterRead(c) ? 1 : 0), 0));
+  const progressPct = $derived(chapters.length > 0 ? Math.min(100, Math.round((readCountDisplay / chapters.length) * 100)) : 0);
+  const duplicateChapterKeys = $derived(detectDuplicateChapters(chapters));
+  const hasDuplicateChapters = $derived(duplicateChapterKeys.size > 0);
+  function cycleDetailStyle() {
+    const order: WorkDetailStyle[] = ['cinematic', 'centered', 'compact'];
+    const next = order[(order.indexOf(activeDetailStyle) + 1) % order.length];
+    localDetailStyle = next;
+    invoke('set_app_setting', { key: 'ui.workDetailStyle', valueJson: JSON.stringify(next) }).catch(() => {});
+    window.dispatchEvent(new CustomEvent('nox-appearance-pref-changed', { detail: { key: 'ui.workDetailStyle', value: next } }));
+  }
+  const styleLabel = $derived(
+    activeDetailStyle === 'cinematic' ? 'Cinematográfico' : activeDetailStyle === 'centered' ? 'Centralizado' : 'Compacto'
+  );
+  $effect(() => {
+    const url = effectiveCoverSrc;
+    const enabled = noxAmbientEnabled;
+    const intensity = normalizeAmbientIntensity(noxAmbientIntensity);
+    let cancelled = false;
+    if (!enabled) {
+      applyAmbientCssVars(heroEl, DEFAULT_NOX_PALETTE, false, intensity);
+      return;
+    }
+    applyAmbientCssVars(heroEl, ambientPalette, true, intensity);
+    resolveAmbientPalette(url).then((pal) => {
+      if (cancelled) return;
+      ambientPalette = pal;
+      const lite = typeof document !== 'undefined' && document.documentElement.dataset.noxPerfLite === 'true';
+      applyAmbientCssVars(heroEl, pal, true, intensity, lite);
+    });
+    return () => { cancelled = true; };
+  });
   let selectMode = $state(false);
   let selectedUrls = $state<Record<string, boolean>>({});
   let translatedInfo = $state<Record<string, { bytes: number; filesCount: number }>>({});
@@ -593,6 +650,7 @@
       if (prefFilterBm === 'bookmarked' && !isChapterBookmarked(c)) return false;
       if (prefFilterBm === 'not_bookmarked' && isChapterBookmarked(c)) return false;
       if (prefFilterScanlator !== 'all' && String(c?.scanlator || '').trim() !== prefFilterScanlator) return false;
+      if (hideDuplicateChapters && duplicateChapterKeys.has(String(c?.url || c?.name))) return false;
       return true;
     });
 
@@ -664,15 +722,42 @@
     <button class="btn btn-ghost btn-sm" onclick={onBack}>
       <Icon name="back" size={18} /> <span>Voltar</span>
     </button>
-    <button class="btn btn-ghost btn-sm" onclick={onRefresh} disabled={detailsLoading} aria-label="Atualizar obra">
-      <Icon name="refresh" size={16} /> <span>Atualizar</span>
-    </button>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        data-testid="wd-style-cycle-btn"
+        onclick={cycleDetailStyle}
+        title="Alternar estilo da página da obra (Cinematográfico / Centralizado / Compacto)"
+        aria-label={`Estilo: ${styleLabel}`}
+      >
+        <Icon name="layers" size={15} /> <span>{styleLabel}</span>
+      </button>
+      <button class="btn btn-ghost btn-sm" onclick={onRefresh} disabled={detailsLoading} aria-label="Atualizar obra">
+        <Icon name="refresh" size={16} /> <span>Atualizar</span>
+      </button>
+    </div>
   </div>
 
-  <!-- Editorial Hero matching Android MangaInfoHeader.kt with ambient halo -->
-  <div class="wd-hero">
-    {#if effectiveCoverSrc}
-      <div class="wd-ambient" style={`background-image:url(${effectiveCoverSrc})`}></div>
+  <!-- Selectable Work Detail Hero: Cinematográfico / Centralizado / Compacto + Nox Ambient -->
+  <div
+    class="wd-hero"
+    class:style-cinematic={activeDetailStyle === 'cinematic'}
+    class:style-centered={activeDetailStyle === 'centered'}
+    class:style-compact={activeDetailStyle === 'compact'}
+    data-testid="wd-hero"
+    data-detail-style={activeDetailStyle}
+    bind:this={heroEl}
+  >
+    {#if activeDetailStyle === 'cinematic'}
+      <div class="wd-cine-banner" class:has-img={Boolean(bannerUrl)}>
+        {#if bannerUrl}
+          <img src={bannerUrl} alt="" class="wd-cine-banner-img" decoding="async" />
+        {/if}
+        <div class="wd-cine-gradient"></div>
+      </div>
+    {:else if noxAmbientEnabled}
+      <div class="wd-ambient-glow"></div>
     {/if}
     <div class="wd-hero-inner">
       <button type="button" class="wd-cover-frame wd-cover-zoom-btn" onclick={() => { if (effectiveCoverSrc && !coverBroken) coverLightboxOpen = true; }} title="Ampliar capa" aria-label="Ampliar capa">
@@ -710,8 +795,26 @@
           {/if}
         </div>
 
-        <!-- EXACT 4 Android MangaActionRow Buttons -->
-        <div class="wd-action-row">
+        {#if nextToRead || chapters.length > 0}
+          <div class="wd-primary-cta-row">
+            {#if nextToRead}
+              <button type="button" class="btn btn-accent" data-testid="wd-primary-start-btn" onclick={() => onOpenChapter(nextToRead)}>
+                <Icon name="play" size={16} /> <span>{lastReadChapterUrl ? 'Continuar' : 'Iniciar'}</span>
+              </button>
+            {/if}
+            {#if chapters.length > 0}
+              <div class="wd-progress-wrap" aria-label={`Progresso ${progressPct}%`}>
+                <div class="wd-progress-track">
+                  <div class="wd-progress-fill" style={`width:${progressPct}%`}></div>
+                </div>
+                <span class="wd-progress-text">{readCountDisplay}/{chapters.length} ({progressPct}%)</span>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- ADENDO 02: Nox Action Pill Dock (preserving exact 4 actions & test IDs) -->
+        <div class="wd-action-row" role="group" aria-label="Ações da obra">
           <button
             class="wd-action-btn"
             class:active={inLibrary}
@@ -719,7 +822,7 @@
             aria-pressed={inLibrary}
             onclick={onToggleLibrary}
           >
-            <Icon name={inLibrary ? 'heart' : 'heartOutline'} size={20} />
+            <span class="wd-act-icon"><Icon name={inLibrary ? 'heart' : 'heartOutline'} size={17} /></span>
             <span>{inLibrary ? 'Na biblioteca' : 'Adicionar'}</span>
           </button>
           <button
@@ -730,7 +833,7 @@
             onclick={() => (showIntervalDialog = true)}
             title="Intervalo médio de atualização"
           >
-            <Icon name="clock" size={20} />
+            <span class="wd-act-icon"><Icon name="clock" size={17} /></span>
             <span>{fetchIntervalLabel}</span>
           </button>
           <button
@@ -740,7 +843,7 @@
             aria-pressed={trackerCount > 0}
             onclick={onOpenTracker}
           >
-            <Icon name={trackerCount > 0 ? 'trackActive' : 'trackChanges'} size={20} />
+            <span class="wd-act-icon"><Icon name={trackerCount > 0 ? 'trackActive' : 'trackChanges'} size={17} /></span>
             <span>{trackerCount === 0 ? 'Monitorar' : trackerCount === 1 ? '1 monitorador' : `${trackerCount} monitoradores`}</span>
           </button>
           <button
@@ -750,7 +853,7 @@
             oncontextmenu={(e) => { e.preventDefault(); onOpenWebViewExternal(); }}
             title="Clique para abrir WebView interna; clique direito para navegador externo"
           >
-            <Icon name="globe" size={20} />
+            <span class="wd-act-icon"><Icon name="globe" size={17} /></span>
             <span>WebView</span>
           </button>
         </div>
@@ -775,6 +878,23 @@
       </div>
     </div>
   </div>
+
+  <!-- Related Franchise Works already in Library -->
+  {#if relatedWorks.length > 0}
+    <div class="wd-recs" data-testid="wd-related-franchise">
+      <div class="section-heading" style="margin-top:8px">
+        <span>Mesma franquia na biblioteca</span>
+      </div>
+      <div class="wd-recs-row">
+        {#each relatedWorks.slice(0, 8) as rw (rw.stableId || rw.url)}
+          <button type="button" class="wd-rec-card" onclick={() => onSelectRecommendation?.(rw)}>
+            <div class="wd-rec-cover">{(rw.title || '?').slice(0, 1)}</div>
+            <div class="wd-rec-title">{rw.title}</div>
+          </button>
+        {/each}
+      </div>
+    </div>
+  {/if}
 
   <!-- Recommendations Shelf -->
   {#if recommendations.length > 0}
@@ -817,6 +937,18 @@
           <span>{activeChapterFilterCount}</span>
         {/if}
       </button>
+      {#if hasDuplicateChapters}
+        <button
+          type="button"
+          class="btn btn-sm"
+          class:btn-accent={hideDuplicateChapters}
+          class:btn-ghost={!hideDuplicateChapters}
+          data-testid="wd-toggle-dup-chapters"
+          onclick={() => (hideDuplicateChapters = !hideDuplicateChapters)}
+        >
+          {hideDuplicateChapters ? `Duplicados ocultos (${duplicateChapterKeys.size})` : `Ocultar duplicados (${duplicateChapterKeys.size})`}
+        </button>
+      {/if}
       {#if chapters.length > 0}
         <button class="btn btn-ghost btn-sm" class:btn-tonal={selectMode} onclick={() => (selectMode ? clearSelection() : (selectMode = true))}>
           {selectMode ? 'Cancelar seleção' : 'Selecionar'}
@@ -972,7 +1104,7 @@
       onOpenWebView={onOpenWebView}
     />
   {:else if filteredChapters.length === 0}
-    <StatusState mode="empty" icon="inbox" title={mediaTab === 'anime' ? 'Nenhum episódio disponível' : 'Nenhum capítulo disponível'} message="A fonte retornou uma lista vazia para esta obra." onRetry={onRefresh} />
+    <StatusState mode="empty" icon="inbox" title={mediaTab === 'anime' ? 'Nenhum episódio encontrado nesta fonte' : 'Nenhum capítulo encontrado nesta fonte'} message="Tente atualizar a obra ou remover filtros ativos." onRetry={onRefresh} />
   {:else}
     <div class="chapter-list">
       {#each filteredChapters.slice(0, visibleChCount) as ch, idx (ch.url)}
@@ -1129,18 +1261,32 @@
 
 <style>
   .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 184px; }
-  .wd-cover-zoom-btn { all: unset; cursor: zoom-in; display: block; width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; box-shadow: 0 18px 40px rgba(0,0,0,0.65); background: #1e0f34; transition: transform 150ms ease; }
-  .wd-cover-zoom-btn:hover { transform: scale(1.02); }
+  .wd-cover-zoom-btn { all: unset; cursor: zoom-in; display: block; width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 18px 34px -8px rgba(0,0,0,0.68); background: #160c26; transition: transform 180ms cubic-bezier(0.2, 0, 0, 1); }
+  .wd-cover-zoom-btn:hover { transform: translateY(-2px) scale(1.015); }
   .wd-cover-zoom-btn img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }
   .wd-cover-lightbox { position: fixed; inset: 0; z-index: 950; background: rgba(4, 2, 10, 0.92); backdrop-filter: blur(12px); display: flex; align-items: center; justify-content: center; padding: 48px 32px; cursor: zoom-out; }
   .wd-lightbox-img { max-width: 88vw; max-height: calc(100vh - 96px); width: auto; height: auto; object-fit: contain; border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8); cursor: default; }
   .wd-lightbox-close { position: fixed; top: 18px; right: 20px; width: 40px; height: 40px; border-radius: 999px; background: rgba(30, 18, 48, 0.85); color: #fff; border: 1px solid rgba(255,255,255,0.18); }
   .wd-topbar { display: flex; justify-content: space-between; align-items: center; }
-  .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--glass-border, var(--outline-variant)); background: rgba(20, 12, 34, 0.88); background-image: var(--glass-sheen, none); backdrop-filter: blur(var(--glass-blur, 16px)); -webkit-backdrop-filter: blur(var(--glass-blur, 16px)); }
-  .wd-ambient { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(42px) saturate(1.4) brightness(0.32); opacity: 0.65; pointer-events: none; transition: transform 240ms cubic-bezier(0.2, 0, 0, 1); }
-  .wd-hero:hover .wd-ambient { transform: scale(1.035); }
-  .wd-hero-inner { position: relative; z-index: 1; display: flex; gap: 20px; padding: 18px 22px; align-items: flex-start; flex-wrap: wrap; }
-  .wd-cover-frame { width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; box-shadow: 0 18px 40px rgba(0,0,0,0.65); background: #1e0f34; }
+  .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.1)); background: linear-gradient(165deg, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 0.55)) 0%, rgba(13, 8, 22, 0.96) 52%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.22)) 100%); background-image: var(--glass-sheen, none); backdrop-filter: blur(var(--glass-blur, 16px)); -webkit-backdrop-filter: blur(var(--glass-blur, 16px)); }
+  .wd-cine-banner { position: absolute; inset: 0 0 auto 0; height: 240px; pointer-events: none; overflow: hidden; background: radial-gradient(ellipse 75% 90% at 18% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.5)), transparent 68%), radial-gradient(ellipse 65% 85% at 88% 8%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.72)), transparent 62%), linear-gradient(180deg, rgba(20, 11, 34, 0.92), rgba(10, 6, 18, 0.98)); }
+  .wd-cine-banner-img { width: 100%; height: 100%; object-fit: cover; opacity: 0.34; display: block; mask-image: linear-gradient(180deg, rgba(0,0,0,1) 25%, rgba(0,0,0,0) 100%); -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,1) 25%, rgba(0,0,0,0) 100%); }
+  .wd-cine-gradient { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(10, 6, 18, 0.14) 0%, rgba(13, 8, 22, 0.94) 94%); }
+  .wd-ambient-glow { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 68% 65% at 48% 18%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.2)), transparent 64%), radial-gradient(ellipse 52% 58% at 82% 76%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.45)), transparent 60%); }
+  .wd-hero-inner { position: relative; z-index: 1; display: flex; gap: 22px; padding: 22px 24px; align-items: flex-start; flex-wrap: wrap; }
+  .wd-hero.style-cinematic .wd-hero-inner { padding-top: 72px; }
+  .wd-hero.style-centered .wd-hero-inner { flex-direction: column; align-items: center; text-align: center; }
+  .wd-hero.style-centered .wd-info { align-items: center; }
+  .wd-hero.style-centered .wd-byline, .wd-hero.style-centered .wd-pills, .wd-hero.style-centered .wd-tags, .wd-hero.style-centered .wd-primary-cta-row, .wd-hero.style-centered .wd-action-row { justify-content: center; }
+  .wd-hero.style-compact .wd-hero-inner { padding: 14px 18px; gap: 14px; }
+  .wd-hero.style-compact .wd-cover-zoom-btn { width: 96px; border-radius: 12px; }
+  .wd-hero.style-compact .wd-title { font-size: 1.35rem; }
+  .wd-primary-cta-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; width: 100%; max-width: 760px; }
+  .wd-progress-wrap { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 150px; }
+  .wd-progress-track { flex: 1; height: 7px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  .wd-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--primary, #9333ea), var(--accent, #fbbf24)); transition: width 220ms ease; }
+  .wd-progress-text { font-size: 0.78rem; font-weight: 700; color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .wd-cover-frame { width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 18px 34px -8px rgba(0,0,0,0.68); background: #160c26; }
   .wd-cover-frame img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }
   .ptr-pill { display: inline-flex; align-items: center; gap: 8px; align-self: center; padding: 6px 14px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: var(--accent); background: rgba(147, 51, 234, 0.16); border: 1px solid rgba(147, 51, 234, 0.35); pointer-events: none; }
   .ptr-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(147, 51, 234, 0.35); border-top-color: var(--accent); animation: wd-spin 0.7s linear infinite; }
@@ -1148,24 +1294,32 @@
   @keyframes wd-spin { to { transform: rotate(360deg); } }
   .wd-cover-fallback { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 3rem; font-weight: 800; color: var(--accent); }
   .wd-info { flex: 1; min-width: min(100%, 240px); display: flex; flex-direction: column; gap: 12px; }
-  .wd-title { margin: 0; font-size: 1.85rem; font-weight: 800; line-height: 1.2; }
+  .wd-title { margin: 0; font-size: 1.85rem; font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; }
   .wd-byline { font-size: 0.94rem; color: var(--text-dim); display: flex; gap: 8px; flex-wrap: wrap; }
   .wd-pills { display: flex; gap: 8px; flex-wrap: wrap; }
-  .wd-pill { padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: rgba(147,51,234,0.22); border: 1px solid rgba(147,51,234,0.4); color: var(--text); }
-  .wd-pill.warn { background: rgba(245,158,11,0.2); border-color: rgba(245,158,11,0.5); color: #fbbf24; }
-  .wd-action-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; max-width: 760px; width: 100%; align-items: stretch; }
-  .wd-action-btn { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 72px; padding: 12px 6px; border-radius: 14px; border: 1px solid var(--glass-border, var(--outline-variant)); background: rgba(255,255,255,0.05); background-image: var(--glass-sheen, none); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: var(--text); font-size: 0.78rem; font-weight: 600; line-height: 1.25; text-align: center; cursor: pointer; transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease; }
-  .wd-action-btn span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
-  .wd-action-btn:hover { border-color: rgba(var(--primary-rgb, 147, 51, 234), 0.6); background-color: rgba(var(--primary-rgb, 147, 51, 234), 0.18); }
+  .wd-pill { padding: 4px 11px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: rgba(var(--primary-rgb, 147, 51, 234), 0.2); border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.38); color: var(--text); }
+  .wd-pill.warn { background: rgba(245,158,11,0.18); border-color: rgba(245,158,11,0.48); color: #fcd34d; }
+  .wd-action-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px; max-width: 100%; width: fit-content; border-radius: 999px; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.09); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  .wd-action-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 15px 0 6px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--text); font-size: 0.82rem; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), border-color 180ms ease, background-color 180ms ease, color 180ms ease, box-shadow 180ms ease; }
+  .wd-act-icon { width: 28px; height: 28px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: rgba(255, 255, 255, 0.08); color: var(--text); transition: background-color 180ms ease, color 180ms ease; }
+  .wd-action-btn span:not(.wd-act-icon) { overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+  .wd-action-btn:hover { background: rgba(var(--primary-rgb, 147, 51, 234), 0.16); border-color: rgba(var(--primary-rgb, 147, 51, 234), 0.34); }
+  .wd-action-btn:hover .wd-act-icon { background: rgba(var(--primary-rgb, 147, 51, 234), 0.28); color: var(--text); }
   .wd-action-btn:active { transform: scale(0.96); }
-  .wd-action-btn.active { background: var(--primary-action-bg, rgba(76, 29, 149, 0.86)); border-color: var(--primary-action-border, rgba(var(--accent-rgb, 251, 191, 36), 0.68)); color: var(--primary-action-fg, var(--accent)); box-shadow: 0 0 0 1px rgba(var(--accent-rgb, 251, 191, 36), 0.22) inset; animation: wd-fav-pulse 260ms cubic-bezier(0.2, 0, 0, 1); }
-  @media (max-width: 560px) { .wd-action-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wd-action-btn span { white-space: normal; word-break: break-word; } }
-  @keyframes wd-fav-pulse { 0% { transform: scale(1); } 45% { transform: scale(1.06); } 100% { transform: scale(1); } }
-  .wd-synopsis { margin: 0; font-size: 0.95rem; line-height: 1.55; color: rgba(245,243,255,0.92); max-width: 78ch; transition: max-height 240ms cubic-bezier(0.2, 0, 0, 1); }
+  .wd-action-btn:focus-visible { outline: 2px solid var(--accent, #fbbf24); outline-offset: 2px; }
+  .wd-action-btn.active { background: var(--primary-action-bg, #4c1d95); border-color: var(--primary-action-border, rgba(var(--accent-rgb, 251, 191, 36), 0.65)); color: var(--primary-action-fg, var(--accent)); box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.36); animation: wd-fav-pulse 240ms cubic-bezier(0.2, 0, 0, 1); }
+  .wd-action-btn.active .wd-act-icon { background: rgba(var(--accent-rgb, 251, 191, 36), 0.18); color: var(--primary-action-fg, var(--accent)); }
+  :global(.app.theme-light) .wd-hero { background: linear-gradient(165deg, rgba(var(--nox-ambient-rgb, 147, 51, 234), 0.14) 0%, #f8f5ff 58%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), 0.12) 100%); border-color: rgba(22, 13, 38, 0.1); }
+  :global(.app.theme-light) .wd-action-row { background: rgba(22, 13, 38, 0.045); border-color: rgba(22, 13, 38, 0.1); }
+  :global(.app.theme-light) .wd-act-icon { background: rgba(22, 13, 38, 0.08); }
+  :global(.app.theme-light) .wd-synopsis { color: #241936; }
+  @media (max-width: 680px) { .wd-action-row { border-radius: 20px; width: 100%; justify-content: flex-start; } .wd-action-btn { height: 38px; padding: 0 12px 0 6px; font-size: 0.78rem; } }
+  @keyframes wd-fav-pulse { 0% { transform: scale(1); } 45% { transform: scale(1.04); } 100% { transform: scale(1); } }
+  .wd-synopsis { margin: 0; font-size: 0.95rem; line-height: 1.58; color: rgba(245,243,255,0.92); max-width: 75ch; transition: max-height 240ms cubic-bezier(0.2, 0, 0, 1); }
   .wd-tags { display: flex; gap: 6px; flex-wrap: wrap; }
   .wd-tags :global(.chip) { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-color: var(--glass-border, var(--outline-variant)); }
   :global(.app[data-glass-enabled="false"]) .wd-hero,
-  :global(.app[data-glass-enabled="false"]) .wd-action-btn { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface-high); }
+  :global(.app[data-glass-enabled="false"]) .wd-action-row { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface-high); }
   :global(.app[data-glass-enabled="false"]) .wd-action-btn.active { background: var(--primary-action-bg-solid, #4c1d95); }
   .wd-recs-row { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; }
   .wd-rec-card { all: unset; cursor: pointer; width: 112px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; }

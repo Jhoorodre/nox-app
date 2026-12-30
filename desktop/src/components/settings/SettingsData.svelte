@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import type { IndexedDownloadDto, LocalItem, StorageStatusDto } from '../../lib/types';
+  import { configureSmartCache, fetchSmartCacheStatus, type SmartCacheMode, type SmartCacheStatus } from '../../lib/smartCache';
   import Icon from '../Icon.svelte';
   import StoragePanel from '../StoragePanel.svelte';
   import NoxSelect from '../ui/NoxSelect.svelte';
@@ -30,6 +31,19 @@
   let lastAutoBackupTimestamp = $state<number>(0);
   let localItems = $state<LocalItem[]>([]);
   let localLoading = $state(false);
+  let smartCache = $state<SmartCacheStatus | null>(null);
+  let smartCacheBusy = $state(false);
+
+  async function applySmartCache(mode: SmartCacheMode, dataSaver: boolean) {
+    smartCacheBusy = true;
+    try {
+      smartCache = await configureSmartCache(mode, dataSaver);
+      window.dispatchEvent(new CustomEvent('nox-smart-cache-changed', { detail: smartCache }));
+      onNotify(`Nox Smart Cache: ${smartCache.effectiveTier} (${smartCache.recommendedPrefetchPages} págs pré-carregadas).`, 'ok');
+    } finally {
+      smartCacheBusy = false;
+    }
+  }
 
   async function refreshLocalItems() {
     localLoading = true;
@@ -88,6 +102,7 @@
         }
       })
       .catch(() => {});
+    fetchSmartCacheStatus().then((st) => (smartCache = st));
     refreshLocalItems();
   });
 
@@ -237,6 +252,55 @@
       <div class="setting-sub" style="word-break:break-all">
         Último backup manual: {lastBackupInfo.path || lastBackupInfo.backupCopy || ''}
         {lastBackupInfo.bytes ? ` • ${(lastBackupInfo.bytes / 1024).toFixed(1)} KB` : ''}
+      </div>
+    {/if}
+  </div>
+
+  <!-- Nox Smart Cache (Adendo 01 §08) -->
+  <div class="surface-card" style="padding:16px;margin-top:12px;display:flex;flex-direction:column;gap:10px" data-testid="nox-smart-cache-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div>
+        <strong>Nox Smart Cache (Desempenho Adaptativo)</strong>
+        <div class="setting-sub">Ajusta RAM LRU, pré-carregamento e concorrência sem reduzir a qualidade original das imagens.</div>
+      </div>
+      {#if smartCache}
+        <span class="chip active">{smartCache.effectiveTier.toUpperCase()}</span>
+      {/if}
+    </div>
+    {#if smartCache}
+      <div class="setting-sub">
+        RAM livre: {smartCache.availableRamMb}/{smartCache.totalRamMb} MB • CPU: {smartCache.cpuCores} núcleos •
+        Pré-carga: {smartCache.recommendedPrefetchPages} páginas • Concorrência: {smartCache.recommendedConcurrency}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        {#each [
+          { id: 'auto', label: 'Automático' },
+          { id: 'eco', label: 'Econômico' },
+          { id: 'balanced', label: 'Equilibrado' },
+          { id: 'performance', label: 'Alto desempenho' },
+        ] as m}
+          <button
+            type="button"
+            class="chip"
+            disabled={smartCacheBusy}
+            class:active={smartCache.mode === m.id}
+            onclick={() => applySmartCache(m.id as SmartCacheMode, smartCache!.dataSaver)}
+          >{m.label}</button>
+        {/each}
+      </div>
+      <div class="pref-row" style="padding-left:0;padding-right:0">
+        <div class="pref-copy">
+          <span class="pref-title">Economia de dados</span>
+          <span class="pref-sub">Reduz pré-carregamento em segundo plano e downloads simultâneos</span>
+        </div>
+        <button
+          type="button"
+          aria-label="Economia de dados"
+          data-testid="smart-cache-datasaver-toggle"
+          class="nox-switch"
+          class:on={smartCache.dataSaver}
+          onclick={() => applySmartCache(smartCache!.mode, !smartCache!.dataSaver)}
+        ></button>
       </div>
     {/if}
   </div>

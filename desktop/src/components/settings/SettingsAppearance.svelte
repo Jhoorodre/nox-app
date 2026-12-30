@@ -103,6 +103,10 @@
   let lastUsedLibraryMedia = $state('Manga');
   let lastUsedBrowseMedia = $state('Manga');
   let coverBasedTheme = $state(false);
+  let workDetailStyle = $state<'cinematic' | 'centered' | 'compact'>('cinematic');
+  let noxAmbientEnabled = $state(true);
+  let noxAmbientIntensity = $state<'low' | 'medium' | 'high'>('medium');
+  let bigPictureMode = $state(false);
   let tabletUiMode = $state('AUTOMATIC');
   let displayProfile = $state('default');
   let dateFormat = $state('');
@@ -392,6 +396,10 @@
     loadPref('ui.profileEffects', (v) => { profileEffects = Boolean(v); });
     loadPref('ui.ambientEffect', (v) => { ambientEffect = Math.max(0, Math.min(8, Math.round(Number(v) || 0))); });
     loadPref('ui.ambientIntensity', (v) => { ambientIntensity = Math.max(1, Math.min(3, Math.round(Number(v) || 2))); });
+    loadPref('ui.workDetailStyle', (v) => { const s = String(v || 'cinematic'); workDetailStyle = (s === 'centered' || s === 'compact') ? s : 'cinematic'; });
+    loadPref('ui.noxAmbientEnabled', (v) => { noxAmbientEnabled = Boolean(v); });
+    loadPref('ui.noxAmbientIntensity', (v) => { const s = String(v || 'medium'); noxAmbientIntensity = (s === 'low' || s === 'high') ? s : 'medium'; });
+    loadPref('ui.bigPictureMode', (v) => { bigPictureMode = Boolean(v); });
   });
 
   function applyThemeVars(id: string) {
@@ -1120,6 +1128,58 @@
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Renderizar imagens na descrição</span></div><button class="nox-switch" class:on={renderDescImages} onclick={() => { renderDescImages = !renderDescImages; save('ui.renderDescImages', renderDescImages); }}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Capa panorâmica na obra</span></div><button class="nox-switch" class:on={panoramaCover} onclick={() => { panoramaCover = !panoramaCover; save('ui.panoramaCover', panoramaCover); }}></button></div>
     <div class="pref-row"><div class="pref-copy"><span class="pref-title">Agrupar atualizações por título</span></div><button type="button" aria-label="Agrupar atualizações por título" class="nox-switch" class:on={groupUpdates} onclick={() => { groupUpdates = !groupUpdates; save('ui.groupUpdates', groupUpdates); }}></button></div>
+  </div>
+
+  <!-- 8. Página de detalhes da obra & Nox Ambient (Adendo 01 §03/§04) -->
+  <div class="group-label">Página de detalhes e Nox Ambient</div>
+  <div class="more-group-card">
+    <div class="pref-row" style="flex-wrap:wrap;gap:12px">
+      <div class="pref-copy">
+        <span class="pref-title">Estilo da página da obra</span>
+        <span class="pref-sub">Independente do tema geral do aplicativo</span>
+      </div>
+      <div class="seg-row">
+        {#each [
+          { id: 'cinematic', label: 'Cinematográfico' },
+          { id: 'centered', label: 'Centralizado' },
+          { id: 'compact', label: 'Compacto' },
+        ] as st}
+          <button
+            type="button"
+            class="chip"
+            data-testid={`detail-style-${st.id}`}
+            class:active={workDetailStyle === st.id}
+            onclick={() => { workDetailStyle = st.id as any; save('ui.workDetailStyle', st.id); }}
+          >{st.label}</button>
+        {/each}
+      </div>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy">
+        <span class="pref-title">Nox Ambient</span>
+        <span class="pref-sub">Extrai a paleta da capa com cache local e ilumina discretamente os detalhes</span>
+      </div>
+      <button type="button" aria-label="Ativar Nox Ambient" data-testid="nox-ambient-toggle" class="nox-switch" class:on={noxAmbientEnabled} onclick={() => { noxAmbientEnabled = !noxAmbientEnabled; save('ui.noxAmbientEnabled', noxAmbientEnabled); }}></button>
+    </div>
+    {#if noxAmbientEnabled}
+      <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+        <div class="pref-copy"><span class="pref-title">Intensidade do Nox Ambient</span></div>
+        <div class="seg-row">
+          {#each [{ id: 'low', label: 'Baixa' }, { id: 'medium', label: 'Média' }, { id: 'high', label: 'Alta' }] as lv}
+            <button type="button" class="chip" class:active={noxAmbientIntensity === lv.id} onclick={() => { noxAmbientIntensity = lv.id as any; save('ui.noxAmbientIntensity', lv.id); }}>{lv.label}</button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+    <div class="pref-row">
+      <div class="pref-copy">
+        <span class="pref-title">Modo Big Picture (TV / Controle)</span>
+        <span class="pref-sub">Cards maiores e navegação espacial por gamepad (atalho Shift+F11)</span>
+      </div>
+      <button type="button" aria-label="Ativar Modo Big Picture" data-testid="big-picture-toggle" class="nox-switch" class:on={bigPictureMode} onclick={() => { bigPictureMode = !bigPictureMode; save('ui.bigPictureMode', bigPictureMode); }}></button>
+    </div>
+  </div>
+  <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Mídia padrão da Biblioteca</span><span class="pref-sub">Define a aba inicial ao abrir o aplicativo</span></div>
       <NoxSelect

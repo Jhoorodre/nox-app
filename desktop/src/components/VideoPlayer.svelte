@@ -28,9 +28,11 @@
     episodes?: EpisodeOption[];
     currentEpisodeUrl?: string;
     immersive?: boolean;
+    minimized?: boolean;
     resolving?: boolean;
     onCancelLoad?: () => void;
     onClose?: () => void;
+    onToggleMinimize?: () => void;
     onSelectEpisode?: (ep: EpisodeOption) => void;
     onPlaybackStarted?: (durSec: number) => void;
     onProgress?: (posSec: number, durSec: number) => void;
@@ -53,9 +55,11 @@
     episodes = [],
     currentEpisodeUrl = '',
     immersive = true,
+    minimized = false,
     resolving = false,
     onCancelLoad,
     onClose,
+    onToggleMinimize,
     onSelectEpisode,
     onPlaybackStarted,
     onProgress,
@@ -194,6 +198,33 @@
   let showExtraControls = $state(false);
   let extSubPath = $state('');
   let prefsReady = $state(false);
+  // ADENDO 01 §05: Marathon countdown, PiP/always-on-top, time markers, per-work prefs, auto-quality, stall recovery
+  let prefMarathonMode = $state(true);
+  let prefAutoQuality = $state(true);
+  let marathonCountdown = $state<number | null>(null);
+  let marathonTimer: number | undefined;
+  let marathonCancelledForUrl = $state('');
+  let pipAlwaysOnTop = $state(false);
+  let allTimeMarkers = $state<Record<string, Array<{ id: string; sec: number; label: string; epName: string }>>>({});
+  let allWorkPrefs = $state<Record<string, { speed?: number; aid?: number; sid?: number }>>({});
+  let lastProgressPos = -1;
+  let lastProgressChangeMs = 0;
+  let stallRecoverCount = 0;
+  const workPrefKey = $derived((title || activeUrl || 'work').trim().toLowerCase().slice(0, 120));
+  const currentMarkers = $derived(allTimeMarkers[workPrefKey] ?? []);
+  const hoveredChapterLabel = $derived.by(() => {
+    if (hoverSeekSec === null) return '';
+    const chaps = status.chapters ?? [];
+    for (let i = chaps.length - 1; i >= 0; i--) {
+      if (hoverSeekSec >= chaps[i].timeSec) return chaps[i].title || '';
+    }
+    return '';
+  });
+  const hoveredMarkerLabel = $derived.by(() => {
+    if (hoverSeekSec === null || currentMarkers.length === 0) return '';
+    const hit = currentMarkers.find((m) => Math.abs(m.sec - hoverSeekSec!) <= Math.max(4, safeDurationSec * 0.015));
+    return hit ? hit.label : '';
+  });
 
   const hudBgAlpha = $derived(Math.max(0.28, Math.min(0.96, prefPanelOpacity / 100 + 0.25)));
   const safeDurationSec = $derived(Math.max(0, Number.isFinite(status.durationSec) ? status.durationSec : 0));
@@ -303,6 +334,12 @@
         if (g('player.skipFiltered') !== undefined) prefSkipFiltered = Boolean(g('player.skipFiltered'));
         if (g('player.gestureVolumeBrightness') !== undefined) prefGestureVolBright = Boolean(g('player.gestureVolumeBrightness'));
         if (g('player.autoplayEnabled') !== undefined) prefAutoplayEnabled = Boolean(g('player.autoplayEnabled'));
+        if (g('player.marathonMode') !== undefined) prefMarathonMode = Boolean(g('player.marathonMode'));
+        if (g('player.autoQuality') !== undefined) prefAutoQuality = Boolean(g('player.autoQuality'));
+        const tm = g('player.timeMarkers.v1');
+        if (tm && typeof tm === 'object' && !Array.isArray(tm)) allTimeMarkers = tm;
+        const wp = g('player.workPrefs.v1');
+        if (wp && typeof wp === 'object' && !Array.isArray(wp)) allWorkPrefs = wp;
         if (prefRememberVolume && g('player.lastVolume') !== undefined) {
           const lv = Number(g('player.lastVolume'));
           if (Number.isFinite(lv)) status = { ...status, volume: Math.max(0, Math.min(prefVolumeBoostCap, lv)) };
@@ -379,6 +416,10 @@
       frameActive = false;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; }
       if (frameTimer) { clearTimeout(frameTimer); frameTimer = undefined; }
+      if (marathonTimer) { clearInterval(marathonTimer); marathonTimer = undefined; }
+      if (pipAlwaysOnTop) {
+        invoke('player_set_always_on_top', { enabled: false }).catch(() => {});
+      }
       invoke('mpv_command_action', { action: 'stop', value: '' }).catch(() => {});
     };
   });
@@ -420,10 +461,69 @@
     const epKey = currentEpisodeUrl || activeUrl;
     if (!epKey || !onPreResolveNext) return;
     if (preResolvedForUrl === epKey) return;
-    if (durSec > 0 && posSec / durSec >= 0.7) {
+    if (durSec > 0 && posSec / durSec >= 0.75) {
       preResolvedForUrl = epKey;
       onPreResolveNext();
     }
+  }
+
+  function saveWorkPref(patch: { speed?: number; aid?: number; sid?: number }) {
+    const next = { ...allWorkPrefs, [workPrefKey]: { ...(allWorkPrefs[workPrefKey] ?? {}), ...patch } };
+    allWorkPrefs = next;
+    invoke('set_app_setting', { key: 'player.workPrefs.v1', valueJson: JSON.stringify(next) }).catch(() => {});
+  }
+
+  function addTimeMarker() {
+    if (safeDurationSec <= 0) return;
+    const sec = Math.max(0, Math.round(safePositionSec));
+    const list = allTimeMarkers[workPrefKey] ?? [];
+    const entry = { id: `m_${Date.now()}`, sec, label: `Marcador ${fmtTime(sec)}`, epName: episodeName || '' };
+    const next = { ...allTimeMarkers, [workPrefKey]: [...list.filter((m) => Math.abs(m.sec - sec) > 2), entry].sort((a, b) => a.sec - b.sec).slice(-40) };
+    allTimeMarkers = next;
+    invoke('set_app_setting', { key: 'player.timeMarkers.v1', valueJson: JSON.stringify(next) }).catch(() => {});
+  }
+
+  function cancelMarathon() {
+    if (marathonTimer) { clearInterval(marathonTimer); marathonTimer = undefined; }
+    marathonCountdown = null;
+    marathonCancelledForUrl = activeUrl;
+  }
+
+  function startMarathonCountdown() {
+    if (!hasNextEp || marathonTimer || marathonCancelledForUrl === activeUrl) return;
+    marathonCountdown = 5;
+    marathonTimer = window.setInterval(() => {
+      if (marathonCountdown === null) return;
+      if (marathonCountdown <= 1) {
+        if (marathonTimer) { clearInterval(marathonTimer); marathonTimer = undefined; }
+        marathonCountdown = null;
+        autoAdvancedForUrl = activeUrl;
+        const curNum = episodes[epIdx]?.episodeNumber;
+        let nextIdx = epIdx - 1;
+        if (prefSkipDupe && curNum !== undefined) {
+          while (nextIdx > 0 && episodes[nextIdx]?.episodeNumber === curNum) nextIdx--;
+        }
+        const nextEp = episodes[nextIdx];
+        if (nextEp) onSelectEpisode?.(nextEp);
+      } else {
+        marathonCountdown = marathonCountdown - 1;
+      }
+    }, 1000);
+  }
+
+  async function togglePipMode() {
+    if (useHtml5Fallback && videoEl && typeof (videoEl as any).requestPictureInPicture === 'function') {
+      try {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else await (videoEl as any).requestPictureInPicture();
+        return;
+      } catch {}
+    }
+    pipAlwaysOnTop = !pipAlwaysOnTop;
+    try {
+      await invoke('player_set_always_on_top', { enabled: pipAlwaysOnTop });
+      if (pipAlwaysOnTop && !minimized) onToggleMinimize?.();
+    } catch {}
   }
 
   function calcSeekFromClientX(clientX: number): { sec: number; pct: number } | null {
@@ -670,6 +770,10 @@
         // Re-apply persisted player.* settings once libmpv runtime exists.
         void invoke('mpv_apply_prefs').catch(() => {});
         void invoke('mpv_command_action', { action: 'set_quality_profile', value: prefQualityProfile }).catch(() => {});
+        const savedWp = allWorkPrefs[workPrefKey];
+        if (savedWp?.speed) void invoke('mpv_command_action', { action: 'set_speed', value: String(savedWp.speed) }).catch(() => {});
+        if (savedWp?.aid && savedWp.aid > 0) void invoke('mpv_command_action', { action: 'set_aid', value: String(savedWp.aid) }).catch(() => {});
+        if (savedWp?.sid !== undefined) void invoke('mpv_command_action', { action: 'set_sid', value: String(savedWp.sid) }).catch(() => {});
         void prefsReady;
         frameActive = true;
         forceFrameOnce = true;
@@ -717,6 +821,29 @@
                 onProgress?.(next.durationSec, next.durationSec);
               }
               maybeTriggerPreResolve(next.positionSec, next.durationSec);
+              // Stall recovery (up to 2 retries before falling back to next server/lower quality)
+              if (!next.paused && next.durationSec > 10) {
+                if (Math.abs(next.positionSec - lastProgressPos) > 0.15) {
+                  lastProgressPos = next.positionSec;
+                  lastProgressChangeMs = now;
+                  stallRecoverCount = 0;
+                } else if (lastProgressChangeMs > 0 && now - lastProgressChangeMs > 7000) {
+                  lastProgressChangeMs = now;
+                  if (stallRecoverCount < 2) {
+                    stallRecoverCount++;
+                    void openMedia(activeUrl, episodeName ? `${title} — ${episodeName}` : title, activeHeaders, next.positionSec);
+                    return;
+                  } else if (prefAutoQuality && videoOptions.length > 1) {
+                    const alt = videoOptions.find((v) => v.url !== activeUrl && /360|480|720/i.test(v.quality || ''))
+                      || videoOptions.find((v) => v.url !== activeUrl);
+                    if (alt) {
+                      stallRecoverCount = 0;
+                      switchQuality(alt.url);
+                      return;
+                    }
+                  }
+                }
+              }
               if (
                 prefAutoPlayNext &&
                 hasNextEp &&
@@ -724,14 +851,18 @@
                 next.positionSec >= next.durationSec - 1.2 &&
                 autoAdvancedForUrl !== activeUrl
               ) {
-                autoAdvancedForUrl = activeUrl;
-                const curNum = episodes[epIdx]?.episodeNumber;
-                let nextIdx = epIdx - 1;
-                if (prefSkipDupe && curNum !== undefined) {
-                  while (nextIdx > 0 && episodes[nextIdx]?.episodeNumber === curNum) nextIdx--;
+                if (prefMarathonMode) {
+                  startMarathonCountdown();
+                } else {
+                  autoAdvancedForUrl = activeUrl;
+                  const curNum = episodes[epIdx]?.episodeNumber;
+                  let nextIdx = epIdx - 1;
+                  if (prefSkipDupe && curNum !== undefined) {
+                    while (nextIdx > 0 && episodes[nextIdx]?.episodeNumber === curNum) nextIdx--;
+                  }
+                  const nextEp = episodes[nextIdx];
+                  if (nextEp) onSelectEpisode?.(nextEp);
                 }
-                const nextEp = episodes[nextIdx];
-                if (nextEp) onSelectEpisode?.(nextEp);
               }
             }
           } catch {}
@@ -807,6 +938,7 @@
   async function setSpeed(spd: number) {
     if (useHtml5Fallback && videoEl) videoEl.playbackRate = spd;
     else status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_speed', value: String(spd) });
+    saveWorkPref({ speed: spd });
   }
 
   async function setVolume(vol: number) {
@@ -825,10 +957,12 @@
 
   async function setAudioTrack(id: number) {
     status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_aid', value: String(id) });
+    saveWorkPref({ aid: id });
   }
 
   async function setSubTrack(id: number) {
     status = await invoke<PlayerStatus>('mpv_command_action', { action: 'set_sid', value: String(id) });
+    saveWorkPref({ sid: id });
   }
 
   async function setSecondarySubTrack(id: number) {
@@ -940,6 +1074,7 @@
     else if (e.key === ']') setSpeed(Math.min(3.0, +(status.speed + 0.25).toFixed(2)));
     else if (e.key === 'm' || e.key === 'M') toggleMute();
     else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+    else if (e.key === 'b' || e.key === 'B') addTimeMarker();
   }
 </script>
 
@@ -948,6 +1083,7 @@
 <div
   class="player-root"
   class:immersive
+  class:minimized
   bind:this={playerRoot}
   onclick={onViewportClick}
   ondblclick={onViewportDblClick}
@@ -1050,7 +1186,7 @@
           <span class="hud-sub">{episodeName}</span>
         {/if}
       </div>
-      {#if episodes.length > 0}
+      {#if episodes.length > 0 && !minimized}
         <button
           type="button"
           class="btn btn-ghost btn-sm"
@@ -1059,7 +1195,44 @@
           <Icon name="list" size={16} /> Episódios ({episodes.length})
         </button>
       {/if}
-      {#if activeSkipSegment}
+      {#if !minimized}
+        <button
+          type="button"
+          class="icon-btn"
+          data-testid="player-marker-btn"
+          onclick={(e) => { e.stopPropagation(); addTimeMarker(); }}
+          title="Adicionar marcador de tempo (B)"
+          aria-label="Adicionar marcador de tempo"
+        >
+          <Icon name="bookmark" size={17} />
+        </button>
+      {/if}
+      {#if prefEnablePip}
+        <button
+          type="button"
+          class="icon-btn"
+          class:active={pipAlwaysOnTop}
+          data-testid="player-pip-btn"
+          onclick={(e) => { e.stopPropagation(); void togglePipMode(); }}
+          title="Picture-in-Picture / Sempre no topo"
+          aria-label="Picture-in-Picture"
+        >
+          <Icon name="layers" size={17} />
+        </button>
+      {/if}
+      {#if onToggleMinimize}
+        <button
+          type="button"
+          class="icon-btn"
+          data-testid="player-mini-btn"
+          onclick={(e) => { e.stopPropagation(); onToggleMinimize(); }}
+          title={minimized ? 'Expandir player' : 'Minimizar para mini-player'}
+          aria-label={minimized ? 'Expandir player' : 'Minimizar para mini-player'}
+        >
+          <Icon name={minimized ? 'fullscreen' : 'arrowDown'} size={17} />
+        </button>
+      {/if}
+      {#if activeSkipSegment && !minimized}
         <button
           type="button"
           class="btn btn-tonal btn-sm"
@@ -1069,6 +1242,19 @@
         </button>
       {/if}
     </div>
+
+    {#if marathonCountdown !== null && hasNextEp}
+      <div class="marathon-banner" data-testid="player-next-countdown" onclick={(e) => e.stopPropagation()} role="status">
+        <span>Próximo episódio em <strong>{marathonCountdown}s</strong></span>
+        <button type="button" class="btn btn-primary btn-sm" onclick={() => {
+          cancelMarathon();
+          autoAdvancedForUrl = activeUrl;
+          const nextEp = episodes[epIdx - 1];
+          if (nextEp) onSelectEpisode?.(nextEp);
+        }}>Reproduzir agora</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={cancelMarathon}>Cancelar</button>
+      </div>
+    {/if}
 
     <!-- Episode Drawer -->
     {#if showEpisodes && episodes.length > 0}
@@ -1210,14 +1396,19 @@
           onkeydown={onSeekKeyDown}
         >
           {#if hoverSeekSec !== null && safeDurationSec > 0}
-            <div class="seek-tooltip" style:left="clamp(32px, {hoverSeekPct}%, calc(100% - 32px))">
-              {fmtTime(hoverSeekSec)}
+            <div class="seek-tooltip" style:left="clamp(44px, {hoverSeekPct}%, calc(100% - 44px))">
+              {fmtTime(hoverSeekSec)}{hoveredChapterLabel ? ` · ${hoveredChapterLabel}` : ''}{hoveredMarkerLabel ? ` · ★ ${hoveredMarkerLabel}` : ''}
             </div>
           {/if}
           <div class="seek-rail">
             <div class="seek-seg-unplayed"></div>
             <div class="seek-seg-buffer" style:width="{bufferedPct}%"></div>
             <div class="seek-seg-played" style:width="{playedPct}%"></div>
+            {#each currentMarkers as mk (mk.id)}
+              {#if safeDurationSec > 0}
+                <div class="seek-marker-tick" style:left="{Math.min(100, Math.max(0, (mk.sec / safeDurationSec) * 100))}%" title={mk.label}></div>
+              {/if}
+            {/each}
           </div>
           <div class="seek-thumb" style:left="{playedPct}%"></div>
         </div>
@@ -1364,6 +1555,41 @@
     position: fixed;
     inset: 0;
     z-index: 2000;
+  }
+  .player-root.minimized {
+    inset: auto 20px 20px auto;
+    width: 344px;
+    height: 194px;
+    border-radius: 14px;
+    border: 1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.45);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72);
+    z-index: 2100;
+  }
+  .seek-marker-tick {
+    position: absolute;
+    top: -1px;
+    bottom: -1px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--accent, #fbbf24);
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .marathon-banner {
+    position: absolute;
+    right: 20px;
+    bottom: 92px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 999px;
+    background: rgba(16, 9, 28, 0.94);
+    border: 1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.55);
+    color: #fff;
+    font-size: 0.84rem;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
   }
   .player-viewport {
     position: relative;

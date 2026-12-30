@@ -716,6 +716,31 @@ object SettingsAppearanceScreen : SearchableSettings {
                 ) {
                     EffectPicker(uiPreferences)
                 },
+                Preference.PreferenceItem.ListPreference(
+                    preference = uiPreferences.workDetailStyle,
+                    entries = persistentMapOf(
+                        "cinematic" to "Cinematográfico",
+                        "centered" to "Centralizado",
+                        "compact" to "Compacto",
+                    ),
+                    title = "Estilo da página da obra",
+                    subtitle = "Independente do tema geral do aplicativo",
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.noxAmbientEnabled,
+                    title = "Nox Ambient",
+                    subtitle = "Iluminação suave em dois tons extraída da capa com cache local",
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = uiPreferences.noxAmbientIntensity,
+                    entries = persistentMapOf(
+                        "low" to "Baixa",
+                        "medium" to "Média",
+                        "high" to "Alta",
+                    ),
+                    title = "Intensidade do Nox Ambient",
+                    enabled = uiPreferences.noxAmbientEnabled.collectAsState().value,
+                ),
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_restore_nox_defaults),
                     subtitle = stringResource(MR.strings.pref_restore_nox_defaults_summary),

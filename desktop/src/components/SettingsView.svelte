@@ -352,7 +352,7 @@
               else if (item.id === 'sync') onOpenSync();
               else onCategoryChange(item.id);
             }}>
-              <span class="pref-icon"><Icon name={item.icon as any} size={22} /></span>
+              <span class="pref-icon pref-icon-medallion" data-group={grp.id}><Icon name={item.icon as any} size={19} /></span>
               <span class="pref-copy">
                 <span class="pref-title">{item.title}</span>
                 <span class="pref-sub">{item.subtitle}</span>
@@ -678,6 +678,49 @@
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background: var(--surface-high);
+  }
+  .pref-icon-medallion {
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.16);
+    color: var(--primary-light, #c084fc);
+  }
+  .pref-icon-medallion[data-group="personalization"] {
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.18);
+    color: #d8b4fe;
+  }
+  .pref-icon-medallion[data-group="content"] {
+    background: rgba(56, 189, 248, 0.15);
+    color: #7dd3fc;
+  }
+  .pref-icon-medallion[data-group="services"] {
+    background: rgba(var(--accent-rgb, 251, 191, 36), 0.14);
+    color: var(--accent, #fcd34d);
+  }
+  .pref-icon-medallion[data-group="system"] {
+    background: rgba(148, 163, 184, 0.16);
+    color: #cbd5e1;
+  }
+  :global(.app.theme-light) .pref-icon-medallion[data-group="personalization"] {
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.12);
+    color: #6b21a8;
+  }
+  :global(.app.theme-light) .pref-icon-medallion[data-group="content"] {
+    background: rgba(2, 132, 199, 0.12);
+    color: #0369a1;
+  }
+  :global(.app.theme-light) .pref-icon-medallion[data-group="services"] {
+    background: rgba(217, 119, 6, 0.12);
+    color: #b45309;
+  }
+  :global(.app.theme-light) .pref-icon-medallion[data-group="system"] {
+    background: rgba(71, 85, 105, 0.12);
+    color: #334155;
   }
   .settings-sub-header {
     display: flex;

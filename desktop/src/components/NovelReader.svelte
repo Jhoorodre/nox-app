@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { DEFAULT_TELEMETRY, parseTelemetry, recordNovelReadingRate, estimateNovelRemainingMin } from '../lib/readingTelemetry';
   import Icon from './Icon.svelte';
   import NoxSelect from './ui/NoxSelect.svelte';
 
@@ -82,12 +83,25 @@
   let readerTheme = $state<'amoled' | 'obsidian' | 'sepia' | 'light'>('amoled');
   let controlsOpen = $state(false);
   let tocOpen = $state(false);
-  let tocTab = $state<'toc' | 'bookmarks'>('toc');
+  let tocTab = $state<'toc' | 'bookmarks' | 'notes'>('toc');
   let searchOpen = $state(false);
   let searchQuery = $state('');
   let searchBusy = $state(false);
   let searchHits = $state<SearchHit[]>([]);
   let allBookmarks = $state<Record<string, BookmarkEntry[]>>({});
+  // ADENDO 01 §07: WPM telemetry, annotations/highlights + Markdown export, selection translate, auto-scroll, focus mode
+  interface NoteEntry { id: string; chapterIndex: number; chapterTitle: string; quote: string; note: string; createdAt: string; }
+  let telemetry = $state(DEFAULT_TELEMETRY);
+  let allAnnotations = $state<Record<string, NoteEntry[]>>({});
+  let selectedText = $state('');
+  let selectionTranslateBusy = $state(false);
+  let selectionTranslateResult = $state('');
+  let autoScrolling = $state(false);
+  let autoScrollSpeed = $state(36);
+  let autoScrollRaf = 0;
+  let focusMode = $state(false);
+  let chapterOpenedAt = Date.now();
+  const bookNotes = $derived(allAnnotations[ebookPath || workTitle] ?? []);
   // R13-P2 §13.4: OS-native local TTS backend (espeak-ng/SAPI WAV) with Web Speech fallback
   let ttsActive = $state(false);
   let ttsPaused = $state(false);
@@ -366,7 +380,8 @@
       ? translatedParagraphs
       : sourceParagraphs
   );
-  const estMinutes = $derived(Math.max(1, Math.round(text.split(/\s+/).filter(Boolean).length / 220)));
+  const totalWords = $derived(text.split(/\s+/).filter(Boolean).length);
+  const estMinutes = $derived(estimateNovelRemainingMin(Math.round(totalWords * Math.max(0.05, 1 - progressPct / 100)), telemetry.novelWpm));
 
   function mapEngineOrdinalToProvider(engine: number): string {
     switch (engine) {
@@ -593,6 +608,13 @@
           const bm = JSON.parse(m['novel.bookmarks.v1']);
           if (bm && typeof bm === 'object' && !Array.isArray(bm)) allBookmarks = bm;
         }
+        if (m['novel.annotations.v1']) {
+          const an = JSON.parse(m['novel.annotations.v1']);
+          if (an && typeof an === 'object' && !Array.isArray(an)) allAnnotations = an;
+        }
+        if (m['novel.telemetry.v1']) telemetry = parseTelemetry(m['novel.telemetry.v1']);
+        if (m['novel.autoScrollSpeed']) autoScrollSpeed = Math.max(12, Math.min(180, Number(JSON.parse(m['novel.autoScrollSpeed'])) || 36));
+        if (m['novel.focusMode']) focusMode = Boolean(JSON.parse(m['novel.focusMode']));
         if (m['novel.theme']) readerTheme = JSON.parse(m['novel.theme']);
         if (m['reader.hideThreshold']) {
           const ht = String(JSON.parse(m['reader.hideThreshold']) || 'LOW').toUpperCase();
@@ -834,6 +856,113 @@
     if (now - lastSaved > 2000) {
       lastSaved = now;
       onProgress?.(ratio);
+      if (ratio >= 0.25 && totalWords >= 100) {
+        const mins = (now - chapterOpenedAt) / 60000;
+        const nextTel = recordNovelReadingRate(telemetry, totalWords * ratio, mins);
+        if (nextTel !== telemetry) {
+          telemetry = nextTel;
+          savePref('novel.telemetry.v1', nextTel);
+        }
+      }
+    }
+  }
+
+  $effect(() => {
+    if (!autoScrolling || readMode !== 'scroll' || !scrollEl) {
+      if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
+      return;
+    }
+    let lastTs = performance.now();
+    const step = (ts: number) => {
+      if (!autoScrolling || !scrollEl) { autoScrollRaf = 0; return; }
+      const dt = Math.min(0.1, (ts - lastTs) / 1000);
+      lastTs = ts;
+      scrollEl.scrollTop += autoScrollSpeed * dt;
+      if (scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 2) {
+        autoScrolling = false;
+        autoScrollRaf = 0;
+        return;
+      }
+      autoScrollRaf = requestAnimationFrame(step);
+    };
+    autoScrollRaf = requestAnimationFrame(step);
+    return () => { if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; } };
+  });
+
+  function captureSelection() {
+    const s = window.getSelection?.()?.toString().trim() || '';
+    selectedText = s.length >= 3 ? s.slice(0, 800) : '';
+    if (!selectedText) selectionTranslateResult = '';
+  }
+
+  function saveAnnotation() {
+    if (!selectedText) return;
+    const key = ebookPath || workTitle;
+    const entry: NoteEntry = {
+      id: `n_${Date.now()}`,
+      chapterIndex: currentChapterIndex,
+      chapterTitle,
+      quote: selectedText,
+      note: selectionTranslateResult || '',
+      createdAt: new Date().toISOString(),
+    };
+    const next = { ...allAnnotations, [key]: [entry, ...(allAnnotations[key] ?? [])].slice(0, 200) };
+    allAnnotations = next;
+    savePref('novel.annotations.v1', next);
+    selectedText = '';
+    selectionTranslateResult = '';
+    try { window.getSelection?.()?.removeAllRanges(); } catch {}
+  }
+
+  function removeAnnotation(id: string) {
+    const key = ebookPath || workTitle;
+    const next = { ...allAnnotations, [key]: (allAnnotations[key] ?? []).filter((n) => n.id !== id) };
+    allAnnotations = next;
+    savePref('novel.annotations.v1', next);
+  }
+
+  function exportNotesMarkdown() {
+    const lines = [
+      `# ${workTitle} — Anotações`,
+      '',
+      ...bookNotes.map((n) => `## ${n.chapterTitle}\n> ${n.quote.replace(/\n/g, '\n> ')}${n.note ? `\n\n${n.note}` : ''}\n\n_${n.createdAt.slice(0, 10)}_\n`),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(workTitle || 'notas').replace(/[^a-z0-9-_]+/gi, '_')}-notas.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function translateSelection() {
+    if (!selectedText || selectionTranslateBusy) return;
+    selectionTranslateBusy = true;
+    selectionTranslateResult = '';
+    try {
+      const glossary = trNovelAutoGlossary ? parseGlossaryJson(trGlossaryJson) : {};
+      const res = await invoke<{ providerUsed: string; translations: string[] }>('ocr_translate_batch', {
+        request: {
+          texts: [selectedText],
+          sourceLang: trNovelFromLang || 'auto',
+          targetLang: trNovelToLang || 'pt-BR',
+          providerId: mapEngineOrdinalToProvider(trNovelEngine),
+          glossary,
+        },
+        prefs: {
+          strictOfflineMode: trNovelStrictOffline,
+          preserveHtml: false,
+          glossary,
+        },
+      });
+      selectionTranslateResult = res?.translations?.[0] || '';
+    } catch {
+      selectionTranslateResult = 'Falha ao traduzir seleção. Verifique provedor ou conexão.';
+    } finally {
+      selectionTranslateBusy = false;
     }
   }
 
@@ -898,7 +1027,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="nr-root nr-{readerTheme}" class:hud-hidden={!hudVisible && !controlsOpen} role="region" aria-label="Leitor de Light Novel">
+<div class="nr-root nr-{readerTheme}" class:hud-hidden={(!hudVisible || focusMode) && !controlsOpen} role="region" aria-label="Leitor de Light Novel">
   <header class="nr-top">
     <button type="button" class="icon-btn" onclick={onBack} title="Voltar (Esc)">
       <Icon name="back" size={20} />
@@ -906,7 +1035,7 @@
     <div class="nr-titles">
       <div class="nr-work">{workTitle}</div>
       <div class="nr-ch">
-        {chapterTitle}{totalChapters > 1 ? ` (${currentChapterIndex + 1}/${totalChapters})` : ''} · ~{estMinutes} min{runtimeLabel ? ` · ${runtimeLabel}` : ''}{showTranslated ? ` · ${trNovelToLang}` : ''}{trAutoTranslateNovels && !showTranslated ? ' · Auto' : ''}
+        {chapterTitle}{totalChapters > 1 ? ` (${currentChapterIndex + 1}/${totalChapters})` : ''} · <span data-testid="novel-eta">~{estMinutes} min</span>{runtimeLabel ? ` · ${runtimeLabel}` : ''}{showTranslated ? ` · ${trNovelToLang}` : ''}{trAutoTranslateNovels && !showTranslated ? ' · Auto' : ''}
       </div>
     </div>
     {#if toc.length > 0 || bookBookmarks.length > 0}
@@ -1054,6 +1183,19 @@
           onchange={(v) => { readMode = v; savePref('novel.readMode', v); }}
         />
       </label>
+      <label class="nr-ctl">
+        <span>Auto-scroll ({autoScrollSpeed} px/s)</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button type="button" class="btn btn-sm {autoScrolling ? 'btn-accent' : 'btn-tonal'}" onclick={() => (autoScrolling = !autoScrolling)}>
+            {autoScrolling ? 'Pausar' : 'Iniciar'}
+          </button>
+          <input type="range" min="12" max="160" step="4" bind:value={autoScrollSpeed} oninput={() => savePref('novel.autoScrollSpeed', autoScrollSpeed)} />
+        </div>
+      </label>
+      <div class="nr-ctl" style="display:flex;align-items:center;justify-content:space-between">
+        <span>Modo foco</span>
+        <button type="button" aria-label="Modo foco" class="nox-switch" class:on={focusMode} onclick={() => { focusMode = !focusMode; savePref('novel.focusMode', focusMode); }}></button>
+      </div>
       {#if ttsSupported}
         <label class="nr-ctl">
           <span>Voz (TTS) {ttsRate.toFixed(2)}x</span>
@@ -1064,13 +1206,16 @@
   {/if}
 
   {#if tocOpen}
-    <aside class="nr-drawer" aria-label="Sumário e marcadores">
+    <aside class="nr-drawer" aria-label="Sumário, marcadores e notas">
       <div class="nr-drawer-tabs">
         <button type="button" class="btn btn-sm" class:btn-primary={tocTab === 'toc'} class:btn-tonal={tocTab !== 'toc'} onclick={() => (tocTab = 'toc')}>
           Sumário ({toc.length})
         </button>
         <button type="button" class="btn btn-sm" class:btn-primary={tocTab === 'bookmarks'} class:btn-tonal={tocTab !== 'bookmarks'} onclick={() => (tocTab = 'bookmarks')}>
           Marcadores ({bookBookmarks.length})
+        </button>
+        <button type="button" class="btn btn-sm" class:btn-primary={tocTab === 'notes'} class:btn-tonal={tocTab !== 'notes'} onclick={() => (tocTab = 'notes')}>
+          Notas ({bookNotes.length})
         </button>
         <button type="button" class="icon-btn" onclick={() => (tocOpen = false)} aria-label="Fechar">×</button>
       </div>
@@ -1087,6 +1232,26 @@
               <span>{entry.title}</span>
             </button>
           {/each}
+        {:else if tocTab === 'notes'}
+          {#if bookNotes.length > 0}
+            <button type="button" class="btn btn-tonal btn-sm" data-testid="novel-export-notes-btn" style="margin:6px 10px" onclick={exportNotesMarkdown}>
+              Exportar Markdown
+            </button>
+          {/if}
+          {#if bookNotes.length === 0}
+            <div class="nr-drawer-empty">Selecione qualquer trecho do capítulo para anotar ou traduzir.</div>
+          {:else}
+            {#each bookNotes as nt (nt.id)}
+              <div class="nr-bm-row" style="align-items:flex-start;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.08)">
+                <div style="flex:1;min-width:0;font-size:0.8rem">
+                  <strong style="display:block;color:var(--accent)">{nt.chapterTitle}</strong>
+                  <div style="opacity:0.9;margin-top:2px">"{nt.quote}"</div>
+                  {#if nt.note}<div style="opacity:0.75;margin-top:4px;font-style:italic">{nt.note}</div>{/if}
+                </div>
+                <button type="button" class="icon-btn" onclick={() => removeAnnotation(nt.id)} aria-label="Remover nota">×</button>
+              </div>
+            {/each}
+          {/if}
         {:else if bookBookmarks.length === 0}
           <div class="nr-drawer-empty">Nenhum marcador salvo neste livro.</div>
         {:else}
@@ -1137,6 +1302,21 @@
     {/if}
   {/if}
 
+  {#if selectedText}
+    <div style="position:fixed;left:50%;bottom:54px;transform:translateX(-50%);z-index:2020;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;background:rgba(16,9,28,0.95);border:1px solid rgba(var(--accent-rgb,251,191,36),0.5);box-shadow:0 12px 28px rgba(0,0,0,0.6)">
+      <button type="button" class="btn btn-accent btn-sm" onclick={saveAnnotation}>Anotar</button>
+      <button type="button" class="btn btn-tonal btn-sm" disabled={selectionTranslateBusy} onclick={translateSelection}>
+        {selectionTranslateBusy ? 'Traduzindo...' : 'Traduzir seleção'}
+      </button>
+      <button type="button" class="icon-btn" onclick={() => { selectedText = ''; selectionTranslateResult = ''; }} aria-label="Fechar">×</button>
+    </div>
+    {#if selectionTranslateResult}
+      <div style="position:fixed;left:50%;bottom:104px;transform:translateX(-50%);max-width:min(520px,90vw);z-index:2020;padding:10px 14px;border-radius:12px;background:rgba(16,9,28,0.96);border:1px solid rgba(var(--primary-rgb,147,51,234),0.5);color:#f1ecff;font-size:0.84rem">
+        {selectionTranslateResult}
+      </div>
+    {/if}
+  {/if}
+
   <main
     class="nr-scroll"
     class:nr-paged={readMode === 'paged'}
@@ -1144,6 +1324,7 @@
     bind:this={scrollEl}
     onscroll={onScroll}
     onpointerdown={onStagePointerDown}
+    onmouseup={captureSelection}
     onclick={onStageClick}
     role="presentation"
   >
@@ -1154,7 +1335,10 @@
       {#if loading}
         <p class="nr-loading">Carregando capítulo...</p>
       {:else if paragraphs.length === 0}
-        <p class="nr-loading">Nenhum texto encontrado para este capítulo.</p>
+        <div class="nr-loading">
+          <p>Nenhum texto legível encontrado para este capítulo (a fonte pode exigir WebView, JS ou estar com HTML vazio — compatibilidade LNReader #2443).</p>
+          <button type="button" class="btn btn-tonal btn-sm" onclick={onBack}>Voltar à obra</button>
+        </div>
       {:else}
         <h1 class="nr-h1">{chapterTitle}</h1>
         {#if documentPath}

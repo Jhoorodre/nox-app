@@ -109,6 +109,59 @@ impl RamLru {
         self.order.clear();
         self.total_bytes = 0;
     }
+
+    fn set_max_bytes(&mut self, max_bytes: usize) {
+        self.max_bytes = max_bytes.max(1024 * 1024);
+        while self.total_bytes > self.max_bytes {
+            let Some(evict_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.map.remove(&evict_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes.len());
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverPaletteDto {
+    pub primary_hex: String,
+    pub secondary_hex: String,
+    pub glow_rgb: String,
+    pub secondary_rgb: String,
+    pub contrast_safe: bool,
+    pub cached: bool,
+}
+
+impl Default for CoverPaletteDto {
+    fn default() -> Self {
+        Self {
+            primary_hex: "#9333EA".to_string(),
+            secondary_hex: "#FBBF24".to_string(),
+            glow_rgb: "147, 51, 234".to_string(),
+            secondary_rgb: "251, 191, 36".to_string(),
+            contrast_safe: true,
+            cached: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoxSmartCacheStatusDto {
+    pub mode: String,
+    pub effective_tier: String,
+    pub total_ram_mb: u64,
+    pub available_ram_mb: u64,
+    pub cpu_cores: usize,
+    pub data_saver: bool,
+    pub cover_ram_budget_mb: u64,
+    pub thumb_ram_budget_mb: u64,
+    pub page_ram_budget_mb: u64,
+    pub recommended_concurrency: usize,
+    pub recommended_prefetch_pages: usize,
+    pub recommended_effects_lite: bool,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -163,6 +216,7 @@ pub struct GlobalCacheManager {
     metrics: Mutex<CacheMetrics>,
     in_flight: Mutex<HashMap<String, Arc<Notify>>>,
     negative_cache: Mutex<HashMap<String, std::time::Instant>>,
+    palette_cache: Mutex<HashMap<String, CoverPaletteDto>>,
     fetch_sem: Arc<Semaphore>,
 }
 
@@ -187,6 +241,7 @@ impl GlobalCacheManager {
             }),
             in_flight: Mutex::new(HashMap::new()),
             negative_cache: Mutex::new(HashMap::new()),
+            palette_cache: Mutex::new(HashMap::new()),
             fetch_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
         }
     }
@@ -665,6 +720,234 @@ impl GlobalCacheManager {
         }
         freed
     }
+
+    pub fn apply_ram_budgets(&self, covers_mb: u64, thumbs_mb: u64, pages_mb: u64) {
+        if let Ok(mut g) = self.covers_lru.lock() {
+            g.set_max_bytes((covers_mb as usize) * 1024 * 1024);
+        }
+        if let Ok(mut g) = self.thumbs_lru.lock() {
+            g.set_max_bytes((thumbs_mb as usize) * 1024 * 1024);
+        }
+        if let Ok(mut g) = self.pages_lru.lock() {
+            g.set_max_bytes((pages_mb as usize) * 1024 * 1024);
+        }
+    }
+
+    pub fn extract_cover_palette(&self, key_or_url: &str) -> CoverPaletteDto {
+        let raw = key_or_url.trim();
+        if raw.is_empty() {
+            return CoverPaletteDto::default();
+        }
+        let key = extract_cache_key_from_ref(raw);
+        if let Ok(g) = self.palette_cache.lock() {
+            if let Some(hit) = g.get(&key) {
+                let mut out = hit.clone();
+                out.cached = true;
+                return out;
+            }
+        }
+        let blob = if Self::is_safe_key(&key) {
+            self.get_sync("covers", &key)
+                .or_else(|| self.get_sync("thumbs", &key))
+        } else {
+            None
+        };
+        let Some(blob) = blob else {
+            return CoverPaletteDto::default();
+        };
+        let dto = extract_palette_from_bytes(&blob.bytes).unwrap_or_default();
+        if let Ok(mut g) = self.palette_cache.lock() {
+            if g.len() >= 256 {
+                g.clear();
+            }
+            g.insert(key, dto.clone());
+        }
+        dto
+    }
+}
+
+fn extract_cache_key_from_ref(raw: &str) -> String {
+    let trimmed = raw.trim();
+    for prefix in ["noxcover://localhost/", "noxthumb://localhost/", "noxcover://", "noxthumb://"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.split(['?', '#']).next().unwrap_or(rest).to_string();
+        }
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let without_q = trimmed.split('#').next().unwrap_or(trimmed);
+        if let Some(pos) = without_q.rfind("/cover/") {
+            return without_q[pos + 7..].split('?').next().unwrap_or("").to_string();
+        }
+        if let Some(pos) = without_q.rfind("/thumb/") {
+            return without_q[pos + 7..].split('?').next().unwrap_or("").to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if (max - rf).abs() < 1e-5 {
+        ((gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }) / 6.0
+    } else if (max - gf).abs() < 1e-5 {
+        ((bf - rf) / d + 2.0) / 6.0
+    } else {
+        ((rf - gf) / d + 4.0) / 6.0
+    };
+    (h, s, l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    if s < 1e-5 {
+        let v = (l * 255.0).round().clamp(0.0, 255.0) as u8;
+        return (v, v, v);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let hue = |mut t: f32| {
+        if t < 0.0 { t += 1.0; }
+        if t > 1.0 { t -= 1.0; }
+        if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t }
+        else if t < 1.0 / 2.0 { q }
+        else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+        else { p }
+    };
+    (
+        (hue(h + 1.0 / 3.0) * 255.0).round().clamp(0.0, 255.0) as u8,
+        (hue(h) * 255.0).round().clamp(0.0, 255.0) as u8,
+        (hue(h - 1.0 / 3.0) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+pub fn extract_palette_from_bytes(bytes: &[u8]) -> Option<CoverPaletteDto> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let small = img.resize_exact(32, 48, FilterType::Triangle).to_rgba8();
+    let mut r_sum = 0.0f64;
+    let mut g_sum = 0.0f64;
+    let mut b_sum = 0.0f64;
+    let mut w_sum = 0.0f64;
+    let mut sec_r = 0.0f64;
+    let mut sec_g = 0.0f64;
+    let mut sec_b = 0.0f64;
+    let mut sec_w = 0.0f64;
+    for px in small.pixels() {
+        if px[3] < 128 {
+            continue;
+        }
+        let (_h, s, l) = rgb_to_hsl(px[0], px[1], px[2]);
+        let lum_w = if (0.14..=0.86).contains(&l) { 1.0 } else { 0.12 };
+        let w = (0.2 + s as f64 * 1.8) * lum_w;
+        r_sum += px[0] as f64 * w;
+        g_sum += px[1] as f64 * w;
+        b_sum += px[2] as f64 * w;
+        w_sum += w;
+        if s >= 0.35 && (0.25..=0.78).contains(&l) {
+            sec_r += px[0] as f64 * s as f64;
+            sec_g += px[1] as f64 * s as f64;
+            sec_b += px[2] as f64 * s as f64;
+            sec_w += s as f64;
+        }
+    }
+    if w_sum <= 0.0 {
+        return Some(CoverPaletteDto::default());
+    }
+    let avg_r = (r_sum / w_sum).round().clamp(0.0, 255.0) as u8;
+    let avg_g = (g_sum / w_sum).round().clamp(0.0, 255.0) as u8;
+    let avg_b = (b_sum / w_sum).round().clamp(0.0, 255.0) as u8;
+    let (h, s, l) = rgb_to_hsl(avg_r, avg_g, avg_b);
+    let (pr, pg, pb) = hsl_to_rgb(h, s.clamp(0.22, 0.72), l.clamp(0.42, 0.62));
+    let (sr, sg, sb) = if sec_w > 0.0 {
+        let (sh, ss, sl) = rgb_to_hsl(
+            (sec_r / sec_w).round().clamp(0.0, 255.0) as u8,
+            (sec_g / sec_w).round().clamp(0.0, 255.0) as u8,
+            (sec_b / sec_w).round().clamp(0.0, 255.0) as u8,
+        );
+        hsl_to_rgb((sh + 0.08).fract(), ss.clamp(0.35, 0.85), sl.clamp(0.52, 0.72))
+    } else {
+        (251, 191, 36)
+    };
+    Some(CoverPaletteDto {
+        primary_hex: format!("#{pr:02X}{pg:02X}{pb:02X}"),
+        secondary_hex: format!("#{sr:02X}{sg:02X}{sb:02X}"),
+        glow_rgb: format!("{pr}, {pg}, {pb}"),
+        secondary_rgb: format!("{sr}, {sg}, {sb}"),
+        contrast_safe: true,
+        cached: false,
+    })
+}
+
+pub fn read_system_ram_mb() -> (u64, u64) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(txt) = std::fs::read_to_string("/proc/meminfo") {
+            let mut total_kb = 0u64;
+            let mut avail_kb = 0u64;
+            for line in txt.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                    avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                }
+            }
+            if total_kb > 0 {
+                return (total_kb / 1024, avail_kb / 1024);
+            }
+        }
+    }
+    (8192, 4096)
+}
+
+pub fn compute_smart_cache_status(mode: &str, data_saver: bool, total_ram_mb: u64, avail_ram_mb: u64, cpu_cores: usize) -> NoxSmartCacheStatusDto {
+    let norm = match mode.trim().to_ascii_lowercase().as_str() {
+        "eco" | "lite" => "eco",
+        "balanced" => "balanced",
+        "performance" | "high" => "performance",
+        _ => "auto",
+    };
+    let effective_tier = if norm == "auto" {
+        if total_ram_mb <= 6144 || avail_ram_mb <= 1536 || cpu_cores <= 2 {
+            "eco"
+        } else if total_ram_mb >= 16384 && avail_ram_mb >= 5120 && cpu_cores >= 6 {
+            "performance"
+        } else {
+            "balanced"
+        }
+    } else {
+        norm
+    };
+    let (cov, thm, pg, mut conc, mut pref, lite) = match effective_tier {
+        "eco" => (24u64, 12u64, 48u64, 3usize, 2usize, true),
+        "performance" => (96, 48, 192, 10, 6, false),
+        _ => (64, 32, 128, 6, 4, false),
+    };
+    if data_saver {
+        conc = conc.min(3);
+        pref = pref.min(2);
+    }
+    NoxSmartCacheStatusDto {
+        mode: norm.to_string(),
+        effective_tier: effective_tier.to_string(),
+        total_ram_mb,
+        available_ram_mb: avail_ram_mb,
+        cpu_cores,
+        data_saver,
+        cover_ram_budget_mb: cov,
+        thumb_ram_budget_mb: thm,
+        page_ram_budget_mb: pg,
+        recommended_concurrency: conc,
+        recommended_prefetch_pages: pref,
+        recommended_effects_lite: lite,
+    }
 }
 
 fn make_thumbnail(bytes: &[u8], fallback_mime: &str, max_width: u32) -> (String, Vec<u8>) {
@@ -947,5 +1230,39 @@ mod tests {
         assert!(decoded.width() <= THUMB_MAX_WIDTH);
         assert!(mgr.has_key("thumbs", key));
         assert!(mgr.get_or_make_thumb_sync("../bad").is_none());
+    }
+
+    #[test]
+    fn extract_cover_palette_caches_and_guards_extremes() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mgr = GlobalCacheManager::new(tmp.path());
+        let img = image::RgbImage::from_fn(64, 96, |_x, _y| image::Rgb([20, 140, 220]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+            .unwrap();
+        mgr.put_sync("covers", "abcdef0123456789", "image/png", &buf).unwrap();
+        let p1 = mgr.extract_cover_palette("noxcover://localhost/abcdef0123456789");
+        assert!(!p1.cached);
+        assert!(p1.contrast_safe);
+        let p2 = mgr.extract_cover_palette("noxcover://localhost/abcdef0123456789");
+        assert!(p2.cached);
+        assert_eq!(p1.primary_hex, p2.primary_hex);
+        let white = image::RgbImage::from_fn(32, 32, |_, _| image::Rgb([255, 255, 255]));
+        let mut wbuf = Vec::new();
+        image::DynamicImage::ImageRgb8(white).write_to(&mut Cursor::new(&mut wbuf), ImageFormat::Png).unwrap();
+        let pw = extract_palette_from_bytes(&wbuf).unwrap();
+        assert_ne!(pw.primary_hex, "#FFFFFF");
+    }
+
+    #[test]
+    fn smart_cache_computes_tiers_and_respects_data_saver() {
+        let eco = compute_smart_cache_status("auto", false, 4096, 1200, 2);
+        assert_eq!(eco.effective_tier, "eco");
+        assert!(eco.recommended_effects_lite);
+        let perf = compute_smart_cache_status("auto", true, 32768, 16384, 12);
+        assert_eq!(perf.effective_tier, "performance");
+        assert_eq!(perf.recommended_prefetch_pages, 2);
+        assert_eq!(perf.recommended_concurrency, 3);
     }
 }

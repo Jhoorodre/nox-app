@@ -7043,6 +7043,59 @@ async fn tts_synthesize_wav(
 }
 
 #[tauri::command]
+fn extract_cover_palette(state: State<'_, AppState>, cover_url: String) -> crate::cache::CoverPaletteDto {
+    state.cache.extract_cover_palette(&cover_url)
+}
+
+#[tauri::command]
+fn smart_cache_status(state: State<'_, AppState>) -> crate::cache::NoxSmartCacheStatusDto {
+    let mode = state
+        .db
+        .get_setting("cache.smartMode")
+        .ok()
+        .flatten()
+        .map(|s| s.trim_matches('"').to_string())
+        .unwrap_or_else(|| "auto".to_string());
+    let data_saver = state
+        .db
+        .get_setting("cache.dataSaver")
+        .ok()
+        .flatten()
+        .map(|s| s.trim() == "true")
+        .unwrap_or(false);
+    let (total_mb, avail_mb) = crate::cache::read_system_ram_mb();
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    crate::cache::compute_smart_cache_status(&mode, data_saver, total_mb, avail_mb, cores)
+}
+
+#[tauri::command]
+fn smart_cache_configure(
+    state: State<'_, AppState>,
+    mode: String,
+    data_saver: bool,
+) -> Result<crate::cache::NoxSmartCacheStatusDto, String> {
+    let (total_mb, avail_mb) = crate::cache::read_system_ram_mb();
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let status = crate::cache::compute_smart_cache_status(&mode, data_saver, total_mb, avail_mb, cores);
+    let _ = state.db.set_setting("cache.smartMode", &serde_json::to_string(&status.mode).unwrap_or_else(|_| "\"auto\"".into()));
+    let _ = state.db.set_setting("cache.dataSaver", if data_saver { "true" } else { "false" });
+    state.cache.apply_ram_budgets(
+        status.cover_ram_budget_mb,
+        status.thumb_ram_budget_mb,
+        status.page_ram_budget_mb,
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+fn player_set_always_on_top(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    if let Some(win) = tauri::Manager::get_webview_window(&app, "main") {
+        win.set_always_on_top(enabled).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn storage_get_status(state: State<'_, AppState>) -> crate::storage::StorageStatusDto {
     crate::storage::get_status(&state.data_root)
 }
@@ -8453,6 +8506,10 @@ pub fn run() {
             tts_get_status,
             tts_list_voices,
             tts_synthesize_wav,
+            extract_cover_palette,
+            smart_cache_status,
+            smart_cache_configure,
+            player_set_always_on_top,
             bootstrap_app_state,
             cancel_bridge_request,
             storage_get_status,

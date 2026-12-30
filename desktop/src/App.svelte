@@ -68,6 +68,19 @@
   import AchievementUnlockBanner from './components/AchievementUnlockBanner.svelte';
   import { applyAccentColorsToDocument } from './lib/colorContrast';
   import { applyAdaptivePerfAttrs, computeEffectiveLite, type PerfModePref } from './lib/perfAdaptive';
+  import { fetchSmartCacheStatus } from './lib/smartCache';
+  import { startGamepadNavigation } from './lib/gamepadNav';
+  import { normalizeWorkDetailStyle, normalizeAmbientIntensity, type WorkDetailStyle, type NoxAmbientIntensity } from './lib/noxAmbient';
+  import { DEFAULT_TELEMETRY, parseTelemetry } from './lib/readingTelemetry';
+  import {
+    buildContinueHub,
+    classifySmartShelf,
+    findRelatedFranchiseWorks,
+    buildReleaseCalendar,
+    computeAdvancedStats,
+    type SmartShelfId,
+    type SavedLibraryFilter,
+  } from './lib/smartLibrary';
   import VirtualGrid from './components/VirtualGrid.svelte';
   import LibrarySettingsSheet, {
     type LibraryDisplayMode,
@@ -298,6 +311,17 @@
   let glassEnabled = $state(false);
   let ambientEffect = $state(0);
   let ambientIntensity = $state(2);
+  // ADENDO 01: WorkDetail style, Nox Ambient, Big Picture, Mini-Player, Smart Library, Telemetry
+  let workDetailStyle = $state<WorkDetailStyle>('cinematic');
+  let noxAmbientEnabled = $state(true);
+  let noxAmbientIntensity = $state<NoxAmbientIntensity>('medium');
+  let bigPictureMode = $state(false);
+  let playerMinimized = $state(false);
+  let smartShelf = $state<SmartShelfId>('all');
+  let savedLibFilters = $state<SavedLibraryFilter[]>([]);
+  let showReleaseCalendarModal = $state(false);
+  let newSavedFilterName = $state('');
+  let readingTelemetry = $state(DEFAULT_TELEMETRY);
   let profileEffects = $state(true);
   let downloadsAutoRemove = $state(true);
   let downloadsRecover = $state(true);
@@ -1090,9 +1114,10 @@
     const fCp = libFilters.completed;
     const catFilter = selectedLibCat;
     const q = libSearch.trim().toLowerCase();
+    const shelfSource = smartShelf === 'all' ? libraryItems : classifySmartShelf(libraryItems, historyItems, smartShelf);
     const out: LibraryItem[] = [];
-    for (let i = 0; i < libraryItems.length; i++) {
-      const it = libraryItems[i];
+    for (let i = 0; i < shelfSource.length; i++) {
+      const it = shelfSource[i];
       if (it.contentType !== mediaTab) continue;
       const isLocal = it.category === 'Local' || it.url.startsWith('local:') || it.url.startsWith('/') || /^[A-Za-z]:[\\/]/.test(it.url);
       if (downloadedOnly && !isLocal) continue;
@@ -1126,6 +1151,47 @@
   });
 
   const libraryUrlsSet = $derived(new Set(libraryItems.map((it) => it.url)));
+  const continueHubItems = $derived(buildContinueHub(historyItems, libraryItems, 8));
+  const releaseCalendarBuckets = $derived(buildReleaseCalendar(libraryItems, historyItems));
+  const advancedStats = $derived(computeAdvancedStats(libraryItems, historyItems, readingTelemetry));
+  const relatedFranchiseWorks = $derived(selectedWork ? findRelatedFranchiseWorks(selectedWork, libraryItems) : []);
+  const activeMangaNextChapter = $derived.by(() => {
+    if (!activeChapter || workChapters.length < 2) return null;
+    const idx = workChapters.findIndex((c: any) => c.url === activeChapter.url);
+    return idx > 0 ? workChapters[idx - 1] : null;
+  });
+
+  function saveCurrentLibraryFilter() {
+    const name = newSavedFilterName.trim() || `${smartShelf} · ${mediaTab}`;
+    const entry: SavedLibraryFilter = {
+      id: `sf_${Date.now()}`,
+      name,
+      mediaTab,
+      category: selectedLibCat,
+      shelf: smartShelf,
+      filters: { ...libFilters },
+    };
+    const next = [...savedLibFilters.filter((x) => x.name !== name), entry].slice(-20);
+    savedLibFilters = next;
+    newSavedFilterName = '';
+    saveSetting('library.savedFilters.v1', next);
+    notify(`Filtro "${name}" salvo.`);
+  }
+
+  function applySavedLibraryFilter(sf: SavedLibraryFilter) {
+    if (sf.mediaTab === 'manga' || sf.mediaTab === 'anime' || sf.mediaTab === 'novel' || sf.mediaTab === 'streaming') {
+      mediaTab = sf.mediaTab;
+    }
+    selectedLibCat = sf.category || 'ALL';
+    smartShelf = sf.shelf || 'all';
+    if (sf.filters) libFilters = { ...libFilters, ...(sf.filters as any) };
+  }
+
+  function removeSavedLibraryFilter(id: string) {
+    const next = savedLibFilters.filter((x) => x.id !== id);
+    savedLibFilters = next;
+    saveSetting('library.savedFilters.v1', next);
+  }
 
   interface SourceErrorState {
     consecutiveErrors: number;
@@ -2210,6 +2276,19 @@
       if (typeof vRedMot === 'boolean') perfReduceMotion = vRedMot;
       const vPerfMode = get('perf.visualMode');
       if (vPerfMode === 'auto' || vPerfMode === 'standard' || vPerfMode === 'lite') perfMode = vPerfMode;
+      const vWdStyle = get('ui.workDetailStyle');
+      if (vWdStyle !== undefined) workDetailStyle = normalizeWorkDetailStyle(String(vWdStyle));
+      const vNoxAmb = get('ui.noxAmbientEnabled');
+      if (typeof vNoxAmb === 'boolean') noxAmbientEnabled = vNoxAmb;
+      const vNoxAmbInt = get('ui.noxAmbientIntensity');
+      if (vNoxAmbInt !== undefined) noxAmbientIntensity = normalizeAmbientIntensity(String(vNoxAmbInt));
+      const vBigPic = get('ui.bigPictureMode');
+      if (typeof vBigPic === 'boolean') bigPictureMode = vBigPic;
+      const vSavedLib = get('library.savedFilters.v1');
+      if (Array.isArray(vSavedLib)) savedLibFilters = vSavedLib;
+      const vTel = get('reader.telemetry.v1');
+      if (vTel !== undefined) readingTelemetry = parseTelemetry(typeof vTel === 'string' ? vTel : JSON.stringify(vTel));
+      void fetchSmartCacheStatus();
       {
         const snap = computeEffectiveLite(perfMode, 16.6);
         applyAdaptivePerfAttrs(snap.liteActive, snap.reason);
@@ -2474,6 +2553,14 @@
       } else if (key === 'ui.accentSecondaryHex' || key === 'ui.customAccentHex') {
         accentSecondaryHex = String(value || '');
         applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+      } else if (key === 'ui.workDetailStyle') {
+        workDetailStyle = normalizeWorkDetailStyle(String(value));
+      } else if (key === 'ui.noxAmbientEnabled') {
+        noxAmbientEnabled = Boolean(value);
+      } else if (key === 'ui.noxAmbientIntensity') {
+        noxAmbientIntensity = normalizeAmbientIntensity(String(value));
+      } else if (key === 'ui.bigPictureMode') {
+        bigPictureMode = Boolean(value);
       }
     };
     const onBrowsePref = (e: Event) => {
@@ -2491,6 +2578,33 @@
     window.addEventListener('nox-discord-pref-changed', onDiscordPref);
     window.addEventListener('nox-appearance-pref-changed', onAppearancePref);
     window.addEventListener('nox-open-duplicates', onOpenDuplicates);
+    const onBigPicKey = (e: KeyboardEvent) => {
+      if (e.shiftKey && e.key === 'F11') {
+        e.preventDefault();
+        bigPictureMode = !bigPictureMode;
+        saveSetting('ui.bigPictureMode', bigPictureMode);
+        notify(bigPictureMode ? 'Modo Big Picture ativado (Shift+F11)' : 'Modo Big Picture desativado');
+      }
+    };
+    const stopGamepad = startGamepadNavigation({
+      onBack: () => {
+        if (playerModalOpen || playerOpenUrl) { playerOpenUrl = ''; playerModalOpen = false; playerMinimized = false; }
+        else if (activeChapter) { activeChapter = null; readerPages = []; }
+        else if (novelReaderOpen) { novelReaderOpen = false; }
+        else if (showWorkDetail) navigateBackContextual();
+      },
+      onToggleBigPicture: () => {
+        bigPictureMode = !bigPictureMode;
+        saveSetting('ui.bigPictureMode', bigPictureMode);
+      },
+      onSwitchTab: (delta) => {
+        const ids = visibleTabs.map((v) => v.id);
+        const cur = Math.max(0, ids.indexOf(activeTab));
+        activeTab = ids[(cur + delta + ids.length) % ids.length];
+      },
+      isPlayerOpen: () => Boolean(playerOpenUrl),
+    });
+    window.addEventListener('keydown', onBigPicKey);
     window.addEventListener('pointerdown', markActivity, { passive: true });
     window.addEventListener('keydown', markActivity, { passive: true });
 
@@ -2561,6 +2675,8 @@
       window.removeEventListener('nox-discord-pref-changed', onDiscordPref);
       window.removeEventListener('nox-appearance-pref-changed', onAppearancePref);
       window.removeEventListener('nox-open-duplicates', onOpenDuplicates);
+      stopGamepad();
+      window.removeEventListener('keydown', onBigPicKey);
       window.removeEventListener('pointerdown', markActivity);
       window.removeEventListener('keydown', markActivity);
     };
@@ -4943,12 +5059,12 @@
   });
 </script>
 
-<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:reduce-motion={perfReduceMotion} class:scrolling={isScrolling} data-glass-enabled={glassEnabled ? 'true' : 'false'} data-profile-effects={profileEffects ? 'true' : 'false'} data-reduce-motion={perfReduceMotion ? 'true' : 'false'} data-display-profile={displayProfile} data-feed-sections-len={feedRawSections.length} dir={isRtl ? 'rtl' : 'ltr'}>
-  <CosmicBackground {theme} paused={isScrolling || (perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
-  <AmbientOverlay effectId={ambientEffect} intensity={ambientIntensity} paused={isScrolling || (perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || playerModalOpen || Boolean(playerOpenUrl) || novelReaderOpen} />
+<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:big-picture-mode={bigPictureMode} class:reduce-motion={perfReduceMotion} class:scrolling={isScrolling} data-glass-enabled={glassEnabled ? 'true' : 'false'} data-profile-effects={profileEffects ? 'true' : 'false'} data-reduce-motion={perfReduceMotion ? 'true' : 'false'} data-display-profile={displayProfile} data-big-picture={bigPictureMode ? 'true' : 'false'} data-feed-sections-len={feedRawSections.length} dir={isRtl ? 'rtl' : 'ltr'}>
+  <CosmicBackground {theme} paused={isScrolling || (perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || ((playerModalOpen || Boolean(playerOpenUrl)) && !playerMinimized) || novelReaderOpen} />
+  <AmbientOverlay effectId={ambientEffect} intensity={ambientIntensity} paused={isScrolling || (perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || ((playerModalOpen || Boolean(playerOpenUrl)) && !playerMinimized) || novelReaderOpen} />
 
   <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
-  {#if !activeChapter && !playerModalOpen && !playerOpenUrl && !novelReaderOpen && !(activeTab === 'more' && (moreSection === 'settings' || moreSection === 'sync'))}
+  {#if !activeChapter && (!(playerModalOpen || playerOpenUrl) || playerMinimized) && !novelReaderOpen && !(activeTab === 'more' && (moreSection === 'settings' || moreSection === 'sync'))}
     <NavigationBar
       items={visibleTabs.map((v) => ({
         ...v,
@@ -5275,7 +5391,12 @@
           {chapterSortAsc}
           hideMissingChapters={libHideMissingChapters}
           lastReadChapterUrl={historyItems.find((h) => h.mangaUrl === selectedWork.url)?.chapterUrl || ''}
+          relatedWorks={relatedFranchiseWorks}
+          detailStyle={workDetailStyle}
+          {noxAmbientEnabled}
+          {noxAmbientIntensity}
           onBack={navigateBackContextual}
+          onSelectRecommendation={(rw) => void openLibraryWork(rw)}
           onToggleLibrary={() => toggleFavorite(selectedWork)}
           onOpenTracker={() => (showTrackerModal = true)}
           onOpenWebView={() => {
@@ -5365,6 +5486,9 @@
           <button type="button" class="icon-btn toolbar-icon-btn" onclick={() => refreshLibrary(false)} disabled={libRefreshing} title="Atualizar biblioteca" aria-label="Atualizar biblioteca">
             <Icon name="refresh" size={20} />
           </button>
+          <button type="button" class="icon-btn toolbar-icon-btn" data-testid="open-release-calendar-btn" onclick={() => (showReleaseCalendarModal = true)} title="Calendário local de lançamentos" aria-label="Calendário local de lançamentos">
+            <Icon name="clock" size={20} />
+          </button>
           {#if filteredLibrary.length > 0}
             <button type="button" class="btn btn-tonal toolbar-compact-btn" onclick={openDuplicatesScan} title="Buscar obras duplicadas na biblioteca" aria-label="Buscar obras duplicadas na biblioteca">
               <Icon name="search" size={16} /> <span class="toolbar-label">Duplicados</span>
@@ -5375,9 +5499,74 @@
           {/if}
         </div>
 
+        <!-- ADENDO 01 §08: Unified Continue Hub across Manga/Anime/Novel/Streaming -->
+        {#if continueHubItems.length > 0 && !libSearch.trim()}
+          <section class="nox-continue-hub" data-testid="nox-continue-hub" style="margin:2px 0 12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <strong style="font-size:0.86rem;color:var(--accent)">Continuar de onde parou</strong>
+              <span style="font-size:0.74rem;color:var(--text-dim)">{continueHubItems.length} recente(s)</span>
+            </div>
+            <div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:4px">
+              {#each continueHubItems as entry (entry.key)}
+                {@const cSrc = coverDisplaySrc(entry.coverUrl, true)}
+                <button
+                  type="button"
+                  class="surface-card"
+                  style="all:unset;cursor:pointer;display:flex;align-items:center;gap:10px;padding:8px 12px 8px 8px;border-radius:14px;background:rgba(255,255,255,0.045);border:1px solid rgba(255,255,255,0.09);min-width:220px;max-width:260px;flex-shrink:0"
+                  onclick={() => {
+                    if (entry.item) void openLibraryWork(entry.item);
+                  }}
+                >
+                  <div style="width:40px;height:54px;border-radius:8px;overflow:hidden;background:#160c26;flex-shrink:0;display:flex;align-items:center;justify-content:center">
+                    {#if cSrc}<img src={cSrc} alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy" />{:else}<span style="color:var(--accent);font-weight:700">{entry.title.slice(0, 1)}</span>{/if}
+                  </div>
+                  <div style="min-width:0;flex:1">
+                    <div style="font-size:0.8rem;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{entry.title}</div>
+                    <div style="font-size:0.72rem;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{entry.chapterName || entry.contentType}</div>
+                    {#if entry.progressPct > 0}
+                      <div style="margin-top:5px;height:3px;border-radius:99px;background:rgba(255,255,255,0.12);overflow:hidden">
+                        <div style="height:100%;width:{entry.progressPct}%;background:var(--accent)"></div>
+                      </div>
+                    {/if}
+                  </div>
+                </button>
+              {/each}
+            </div>
+          </section>
+        {/if}
+
+        <!-- ADENDO 01 §08: Smart Shelves & Saved Library Filters -->
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px" role="group" aria-label="Prateleiras inteligentes">
+          {#each [
+            { id: 'all', label: 'Todas' },
+            { id: 'in_progress', label: 'Em progresso' },
+            { id: 'unread', label: 'Não lidas' },
+            { id: 'completed', label: 'Concluídas' },
+            { id: 'abandoned_30d', label: 'Paradas +30d' },
+            { id: 'duplicates', label: 'Duplicadas' },
+          ] as sh}
+            <button
+              type="button"
+              class="chip"
+              data-testid={`smart-shelf-${sh.id}`}
+              class:active={smartShelf === sh.id}
+              onclick={() => (smartShelf = sh.id as SmartShelfId)}
+            >{sh.label}</button>
+          {/each}
+          {#each savedLibFilters as sf (sf.id)}
+            <span class="chip" style="display:inline-flex;align-items:center;gap:4px;padding-right:6px">
+              <button type="button" style="all:unset;cursor:pointer" onclick={() => applySavedLibraryFilter(sf)}>{sf.name}</button>
+              <button type="button" style="all:unset;cursor:pointer;opacity:0.7" aria-label={`Remover filtro ${sf.name}`} onclick={() => removeSavedLibraryFilter(sf.id)}>×</button>
+            </span>
+          {/each}
+          <button type="button" class="btn btn-ghost btn-sm" onclick={saveCurrentLibraryFilter} title="Salvar filtro atual da biblioteca">
+            <Icon name="plus" size={14} /> <span>Salvar filtro</span>
+          </button>
+        </div>
+
         {#if libShowCategoryTabs && visibleLibCategories.length > 0}
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-            <button type="button" class="chip" class:active={selectedLibCat === 'ALL'} onclick={() => (selectedLibCat = 'ALL')}>Todas</button>
+            <button type="button" class="chip" class:active={selectedLibCat === 'ALL'} onclick={() => (selectedLibCat = 'ALL')}>Todas categorias</button>
             {#each visibleLibCategories as cat}
               <button type="button" class="chip" class:active={selectedLibCat === cat} onclick={() => (selectedLibCat = cat)}>{cat}</button>
             {/each}
@@ -6546,6 +6735,8 @@
                 <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Capítulos/Ep. concluídos</div><div style="font-size:28px;font-weight:800;color:var(--ok)">{statsData?.db?.chaptersCompleted ?? 0}</div><div style="font-size:11px;color:var(--text-dim)">de {statsData?.db?.chaptersProgressTotal ?? 0} registrados</div></div>
                 <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Tempo assistido (Anime)</div><div style="font-size:28px;font-weight:800">{Math.floor((statsData?.db?.animeWatchSeconds ?? 0) / 3600)}h {Math.floor(((statsData?.db?.animeWatchSeconds ?? 0) % 3600) / 60)}m</div></div>
                 <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Extensões instaladas</div><div style="font-size:28px;font-weight:800">{statsData?.db?.extensions?.total ?? installed.length}</div><div style="font-size:11px;color:var(--text-dim)">{statsData?.db?.reposCount ?? savedRepos.length} repositório(s) • {statsData?.db?.trackedWorks ?? 0} obras rastreadas</div></div>
+                <div class="surface-card" style="padding:16px" data-testid="stats-streak-card"><div style="font-size:12px;color:var(--text-dim)">Sequência de leitura</div><div style="font-size:28px;font-weight:800;color:var(--accent)">{advancedStats.streakDays} dia(s)</div><div style="font-size:11px;color:var(--text-dim)">Em progresso: {advancedStats.inProgressCount} • Concluídas: {advancedStats.completedCount}</div></div>
+                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Tempo estimado total</div><div style="font-size:28px;font-weight:800">{advancedStats.estimatedHours}h</div><div style="font-size:11px;color:var(--text-dim)">Paradas +30d: {advancedStats.abandonedCount} • Ritmo: {readingTelemetry.mangaSecPerPage.toFixed(1)}s/pág</div></div>
               </div>
               {#if statsData?.cache?.metrics?.byCategory}
                 <div class="surface-card" style="padding:16px">
@@ -6904,6 +7095,8 @@
   {#if playerModalOpen || playerOpenUrl}
     <VideoPlayer
       immersive={true}
+      minimized={playerMinimized}
+      onToggleMinimize={() => (playerMinimized = !playerMinimized)}
       resolving={playerResolving}
       sourceUrl={playerOpenUrl}
       title={playerOpenTitle}
@@ -6977,6 +7170,7 @@
         retriedAnimeForceRefreshKey = '';
         playerModalOpen = false;
         playerResolving = false;
+        playerMinimized = false;
         playerOpenUrl = '';
         playerOpenTitle = '';
         syncDiscordPresence('nav');
@@ -7083,6 +7277,8 @@
         preloadPages={perfPreloadPages}
         initialFit={readerFit}
         initialWidthPct={readerWidthPct}
+        nextChapterName={activeMangaNextChapter?.name || ''}
+        onOpenNextChapter={activeMangaNextChapter ? () => void openChapter(activeMangaNextChapter) : undefined}
         onClose={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; syncDiscordPresence('nav'); }}
         onPageChange={(i) => {
           readerPageIdx = i;
@@ -7731,6 +7927,33 @@
       onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
       onCountChange={(count) => { workTrackerCount = count; }}
     />
+  {/if}
+
+  {#if showReleaseCalendarModal}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" data-testid="release-calendar-modal" onclick={() => (showReleaseCalendarModal = false)}>
+      <div class="modal-card" style="width:min(620px,94vw);max-height:82vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h2 style="margin:0;font-size:1.1rem">Calendário local de lançamentos</h2>
+          <button type="button" class="icon-btn" aria-label="Fechar" onclick={() => (showReleaseCalendarModal = false)}><Icon name="close" /></button>
+        </div>
+        <p style="margin:0;font-size:0.8rem;color:var(--text-dim)">Previsão local baseada na cadência de capítulos/episódios da sua biblioteca (zero telemetria externa).</p>
+        {#each releaseCalendarBuckets as bk (bk.id)}
+          {#if bk.items.length > 0}
+            <div>
+              <div style="font-size:0.78rem;font-weight:700;color:var(--accent);text-transform:uppercase;margin-bottom:6px">{bk.label} ({bk.items.length})</div>
+              <div style="display:flex;flex-direction:column;gap:6px">
+                {#each bk.items.slice(0, 8) as row (row.item.stableId)}
+                  <button type="button" class="pref-row" style="border-radius:10px" onclick={() => { showReleaseCalendarModal = false; void openLibraryWork(row.item); }}>
+                    <span class="pref-copy"><span class="pref-title">{row.item.title}</span><span class="pref-sub">{row.item.contentType.toUpperCase()}</span></span>
+                    <span class="chip">{row.nextLabel}</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        {/each}
+      </div>
+    </div>
   {/if}
 
   {#if showSavedSearchesModal}
