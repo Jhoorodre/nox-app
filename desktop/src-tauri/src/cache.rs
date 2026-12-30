@@ -768,7 +768,16 @@ impl GlobalCacheManager {
 
 fn extract_cache_key_from_ref(raw: &str) -> String {
     let trimmed = raw.trim();
-    for prefix in ["noxcover://localhost/", "noxthumb://localhost/", "noxcover://", "noxthumb://"] {
+    for prefix in [
+        "http://noxcover.localhost/",
+        "https://noxcover.localhost/",
+        "http://noxthumb.localhost/",
+        "https://noxthumb.localhost/",
+        "noxcover://localhost/",
+        "noxthumb://localhost/",
+        "noxcover://",
+        "noxthumb://",
+    ] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return rest.split(['?', '#']).next().unwrap_or(rest).to_string();
         }
@@ -1248,6 +1257,14 @@ mod tests {
         let p2 = mgr.extract_cover_palette("noxcover://localhost/abcdef0123456789");
         assert!(p2.cached);
         assert_eq!(p1.primary_hex, p2.primary_hex);
+        // Windows WebView2 custom protocol format (http://noxcover.localhost/<hash>)
+        let p3 = mgr.extract_cover_palette("http://noxcover.localhost/abcdef0123456789");
+        assert!(p3.cached);
+        assert_eq!(p1.primary_hex, p3.primary_hex);
+        assert_ne!(p3.primary_hex, "#9333EA");
+        let p4 = mgr.extract_cover_palette("https://noxthumb.localhost/abcdef0123456789?v=1");
+        assert!(p4.cached);
+        assert_eq!(p1.primary_hex, p4.primary_hex);
         let white = image::RgbImage::from_fn(32, 32, |_, _| image::Rgb([255, 255, 255]));
         let mut wbuf = Vec::new();
         image::DynamicImage::ImageRgb8(white).write_to(&mut Cursor::new(&mut wbuf), ImageFormat::Png).unwrap();
