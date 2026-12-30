@@ -51,6 +51,22 @@ class ExtensionsViewModel(
     private val _searchQuery = MutableStateFlow<String?>(null)
     val searchQuery: StateFlow<String?> = _searchQuery.asStateFlow()
 
+    private val _batchProgress = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?>(null)
+    val batchProgress: StateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?> = _batchProgress.asStateFlow()
+
+    private val _batchSummary = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?>(null)
+    val batchSummary: StateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?> = _batchSummary.asStateFlow()
+
+    private val _installedCategoryExtensions = MutableStateFlow<List<Extension>>(emptyList())
+    private val _installedCategoryCount = MutableStateFlow(0)
+    val installedCategoryCount: StateFlow<Int> = _installedCategoryCount.asStateFlow()
+
+    private val _selectionMode = MutableStateFlow(false)
+    val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
+
+    private val _selectedPkgNames = MutableStateFlow<Set<String>>(emptySet())
+    val selectedPkgNames: StateFlow<Set<String>> = _selectedPkgNames.asStateFlow()
+
     init {
         val context = Injekt.get<Application>()
 
@@ -129,22 +145,6 @@ class ExtensionsViewModel(
     fun toggleGroupByRepo() {
         mutableState.update { it.copy(groupByRepo = !it.groupByRepo) }
     }
-
-    private val _batchProgress = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?>(null)
-    val batchProgress: StateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?> = _batchProgress.asStateFlow()
-
-    private val _batchSummary = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?>(null)
-    val batchSummary: StateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?> = _batchSummary.asStateFlow()
-
-    private val _installedCategoryExtensions = MutableStateFlow<List<Extension>>(emptyList())
-    private val _installedCategoryCount = MutableStateFlow(0)
-    val installedCategoryCount: StateFlow<Int> = _installedCategoryCount.asStateFlow()
-
-    private val _selectionMode = MutableStateFlow(false)
-    val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
-
-    private val _selectedPkgNames = MutableStateFlow<Set<String>>(emptySet())
-    val selectedPkgNames: StateFlow<Set<String>> = _selectedPkgNames.asStateFlow()
 
     fun toggleSelectionMode() {
         val next = !_selectionMode.value

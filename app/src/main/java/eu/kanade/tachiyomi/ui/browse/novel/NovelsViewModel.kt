@@ -41,6 +41,30 @@ class NovelsViewModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    private val _batchProgress = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?>(null)
+    val batchProgress: StateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?> = _batchProgress.asStateFlow()
+
+    private val _batchSummary = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?>(null)
+    val batchSummary: StateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?> = _batchSummary.asStateFlow()
+
+    private val _installedCategoryExtensions = MutableStateFlow<List<NovelExtension.Installed>>(emptyList())
+    private val _installedCategoryCount = MutableStateFlow(0)
+    val installedCategoryCount: StateFlow<Int> = _installedCategoryCount.asStateFlow()
+
+    private var batchInstallJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var failedBatchTargets: List<NovelExtension.Available> = emptyList()
+    @Volatile
+    private var failedBatchUpdateTargets: List<NovelExtension.Installed> = emptyList()
+    @Volatile
+    private var lastBatchMode: String = "install"
+
+    private val _selectionMode = MutableStateFlow(false)
+    val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
+
+    private val _selectedPluginIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedPluginIds: StateFlow<Set<String>> = _selectedPluginIds.asStateFlow()
+
     init {
         // Recover/clear any stale interrupted batch queue persisted from a prior process kill.
         if (manager.loadPendingBatchQueue() != null) {
@@ -168,30 +192,6 @@ class NovelsViewModel(
     fun refresh() {
         manager.refreshAvailablePlugins()
     }
-
-    private val _batchProgress = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?>(null)
-    val batchProgress: StateFlow<eu.kanade.presentation.browse.components.BatchInstallProgress?> = _batchProgress.asStateFlow()
-
-    private val _batchSummary = MutableStateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?>(null)
-    val batchSummary: StateFlow<eu.kanade.presentation.browse.components.BatchInstallSummary?> = _batchSummary.asStateFlow()
-
-    private val _installedCategoryExtensions = MutableStateFlow<List<NovelExtension.Installed>>(emptyList())
-    private val _installedCategoryCount = MutableStateFlow(0)
-    val installedCategoryCount: StateFlow<Int> = _installedCategoryCount.asStateFlow()
-
-    private var batchInstallJob: kotlinx.coroutines.Job? = null
-    @Volatile
-    private var failedBatchTargets: List<NovelExtension.Available> = emptyList()
-    @Volatile
-    private var failedBatchUpdateTargets: List<NovelExtension.Installed> = emptyList()
-    @Volatile
-    private var lastBatchMode: String = "install"
-
-    private val _selectionMode = MutableStateFlow(false)
-    val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
-
-    private val _selectedPluginIds = MutableStateFlow<Set<String>>(emptySet())
-    val selectedPluginIds: StateFlow<Set<String>> = _selectedPluginIds.asStateFlow()
 
     fun toggleSelectionMode() {
         val next = !_selectionMode.value
