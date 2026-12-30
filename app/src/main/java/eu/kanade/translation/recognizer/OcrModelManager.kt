@@ -389,6 +389,30 @@ class OcrModelManager(private val context: Context) {
         _modelPackChanges.update { it + 1 }
     }
 
+    fun verifyAndCleanCorruptedModels(): Int {
+        var cleaned = 0
+        for (spec in specs) {
+            if (spec.bundled) continue
+            val dir = File(appContext.filesDir, spec.relativeDir)
+            if (!dir.isDirectory) continue
+            for (asset in spec.assets) {
+                val target = File(dir, asset.name)
+                if (target.isFile && (target.length() == 0L || (asset.size > 0L && target.length() != asset.size))) {
+                    if (target.delete()) cleaned++
+                }
+                val part = File(dir, "${asset.name}.part")
+                if (part.isFile && part.length() == 0L) {
+                    if (part.delete()) cleaned++
+                }
+            }
+        }
+        refreshStatus()
+        return cleaned
+    }
+
+    fun isPackInstalled(packId: String): Boolean =
+        _packs.value.firstOrNull { it.id == packId }?.state == ModelPackState.INSTALLED
+
     fun essentialLocalBundleTotalBytes(): Long = specs
         .filter { it.id in ESSENTIAL_LOCAL_BUNDLE_IDS }
         .sumOf { spec -> spec.assets.sumOf { it.size } }

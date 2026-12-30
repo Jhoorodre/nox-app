@@ -111,6 +111,7 @@ class ExtensionStoresViewModel(
                 repoOpMutex.withLock {
                     updateExtensionStores()
                     extensionManager.reloadUntrustedExtensions()
+                    extensionManager.findAvailableExtensions()
                     novelExtensionManager.refreshAvailablePlugins()
                 }
             }

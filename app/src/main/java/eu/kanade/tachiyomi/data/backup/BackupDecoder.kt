@@ -6,6 +6,8 @@ import eu.kanade.tachiyomi.data.backup.models.Backup
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
+import okio.Buffer
+import okio.ForwardingSource
 import okio.buffer
 import okio.gzip
 import okio.source
@@ -17,11 +19,118 @@ import tachiyomi.i18n.invalid_backup_file_unknown
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 
 class BackupDecoder(
     private val context: Context,
     private val parser: ProtoBuf = Injekt.get(),
 ) {
+    /**
+     * Fast streaming inspection for validation UI: reads aggregate counts, sources and tracker IDs
+     * without allocating chapters, history entries or embedded private extension APKs in RAM.
+     */
+    fun inspect(
+        uri: Uri,
+        onProgress: ((stage: String, fraction: Float?) -> Unit)? = null,
+    ): BackupInspectionSummary {
+        onProgress?.invoke("Abrindo arquivo de backup…", null)
+        val totalSize = queryUriSize(uri)
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: throw IOException(context.stringResource(MR.strings.invalid_backup_file_unknown))
+
+        return inputStream.use { stream ->
+            val rawBytesRead = AtomicLong(0L)
+            val countingSource = object : ForwardingSource(stream.source()) {
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    val r = super.read(sink, byteCount)
+                    if (r > 0L) rawBytesRead.addAndGet(r)
+                    return r
+                }
+            }
+            val rawBuffered = countingSource.buffer()
+            val isGzip = runCatching {
+                rawBuffered.peek().apply { require(2) }.readShort().toInt() == 0x1f8b
+            }.getOrDefault(false)
+            val payloadSource = (if (isGzip) rawBuffered.gzip() else rawBuffered).buffer()
+
+            val isJson = runCatching {
+                val peek = payloadSource.peek()
+                if (!peek.request(1)) return@runCatching false
+                val probe = peek.readByteArray(minOf(peek.buffer.size, 64L).coerceAtLeast(1L))
+                val start = stripUtf8BomAndLeadingWhitespace(probe)
+                start < probe.size && probe[start] == '{'.code.toByte()
+            }.getOrDefault(false)
+
+            if (isJson) {
+                onProgress?.invoke("Lendo estrutura do backup JSON…", null)
+                val bytes = readBoundedPayloadBytes(payloadSource)
+                val start = stripUtf8BomAndLeadingWhitespace(bytes)
+                val backup = try {
+                    requireKnownBackup(json.decodeFromString(Backup.serializer(), bytes.decodeToString(start)))
+                } catch (_: SerializationException) {
+                    if (bytes.firstOrNull() != 0x0a.toByte()) {
+                        throw IOException(context.stringResource(MR.strings.invalid_backup_file_json))
+                    }
+                    // Protobuf record beginning with tag 0x0a and length 123 ('{')
+                    val summary = TachibkWireDecoder(parser).inspectStream(
+                        Buffer().write(bytes),
+                        compressedBytes = totalSize,
+                    )
+                    if (!summary.hasAnyKnownData) {
+                        throw IOException(context.stringResource(MR.strings.invalid_backup_file_missing_manga))
+                    }
+                    return@use summary
+                }
+                return@use BackupInspectionSummary(
+                    totalEntries = backup.backupManga.size,
+                    categoriesCount = backup.backupCategories.size,
+                    sources = backup.backupSources,
+                    trackerIds = backup.backupManga.flatMap { it.tracking }.map { it.syncId }.distinct(),
+                    preferencesCount = backup.backupPreferences.size,
+                    sourcePreferencesCount = backup.backupSourcePreferences.size,
+                    extensionStoresCount = backup.backupExtensionStores.size,
+                    privateExtensionsCount = backup.backupPrivateExtensions.size,
+                    novelPluginsCount = backup.backupNovelPlugins.size,
+                    mergeGroupsCount = backup.backupMergeGroups.size,
+                    compressedBytes = totalSize,
+                )
+            }
+
+            onProgress?.invoke("Verificando integridade do backup…", if (totalSize > 0L) 0f else null)
+            val summary = try {
+                TachibkWireDecoder(parser).inspectStream(
+                    source = payloadSource,
+                    compressedBytes = totalSize,
+                    onBytesConsumed = {
+                        if (totalSize > 0L) {
+                            val frac = (rawBytesRead.get().toFloat() / totalSize.toFloat()).coerceIn(0f, 1f)
+                            onProgress?.invoke("Verificando integridade do backup…", frac)
+                        }
+                    },
+                )
+            } catch (e: IOException) {
+                throw e
+            } catch (_: Exception) {
+                throw IOException(context.stringResource(MR.strings.invalid_backup_file_unknown))
+            }
+            if (!summary.hasAnyKnownData) {
+                throw IOException(context.stringResource(MR.strings.invalid_backup_file_missing_manga))
+            }
+            onProgress?.invoke("Resumo pronto", 1f)
+            summary
+        }
+    }
+
+    private fun queryUriSize(uri: Uri): Long {
+        return runCatching {
+            if (uri.scheme == "file") {
+                uri.path?.let { java.io.File(it).takeIf { f -> f.isFile }?.length() } ?: -1L
+            } else {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            }
+        }.getOrDefault(-1L)
+    }
+
     /**
      * Decode a potentially-gzipped backup.
      */
@@ -77,8 +186,12 @@ class BackupDecoder(
             source.peek().apply { require(2) }.readShort().toInt() == 0x1f8b
         }.getOrDefault(false)
         val payloadSource = (if (isGzip) source.gzip() else source).buffer()
-        val out = java.io.ByteArrayOutputStream()
-        val chunk = ByteArray(16 * 1024)
+        return readBoundedPayloadBytes(payloadSource)
+    }
+
+    private fun readBoundedPayloadBytes(payloadSource: okio.BufferedSource): ByteArray {
+        val out = java.io.ByteArrayOutputStream(256 * 1024)
+        val chunk = ByteArray(64 * 1024)
         var total = 0L
         while (true) {
             val read = payloadSource.read(chunk)

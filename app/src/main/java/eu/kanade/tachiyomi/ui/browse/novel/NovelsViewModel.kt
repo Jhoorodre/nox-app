@@ -357,7 +357,25 @@ class NovelsViewModel(
                             semaphore.acquire()
                             try {
                                 _batchProgress.update { p -> p?.copy(currentName = ext.plugin.name) }
-                                val ok = manager.installPluginSuspend(ext.plugin, deferReload = true).isSuccess
+                                var ok = false
+                                var attempt = 0
+                                while (!ok && attempt < 2) {
+                                    if (attempt > 0) {
+                                        _batchProgress.update { p -> p?.copy(retryingName = ext.plugin.name) }
+                                        kotlinx.coroutines.delay(1_200L)
+                                    }
+                                    attempt++
+                                    ok = runCatching {
+                                        kotlinx.coroutines.withTimeout(45_000L) {
+                                            manager.installPluginSuspend(ext.plugin, deferReload = true).isSuccess
+                                        }
+                                    }.getOrElse { err ->
+                                        if (err is kotlinx.coroutines.CancellationException && err !is kotlinx.coroutines.TimeoutCancellationException) {
+                                            throw err
+                                        }
+                                        false
+                                    }
+                                }
                                 if (ok) {
                                     completed.incrementAndGet()
                                 } else {

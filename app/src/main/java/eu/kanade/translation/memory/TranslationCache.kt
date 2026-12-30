@@ -247,6 +247,13 @@ object TranslationCache {
         }
     }
 
+    fun invalidateInMemoryCache() {
+        flushJob?.cancel()
+        flushJob = null
+        dirtyScopes.clear()
+        cache.clear()
+    }
+
     fun clearForContext(
         context: ComicTranslationContext,
         preferenceStore: PreferenceStore = Injekt.get(),

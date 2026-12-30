@@ -10,12 +10,14 @@ import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.model.Extension
 import eu.kanade.tachiyomi.extension.model.InstallStep
+import eu.kanade.tachiyomi.extension.util.ExtensionInstaller
 import eu.kanade.tachiyomi.ui.browse.extension.ExtensionSearchHelper
 import eu.kanade.tachiyomi.ui.browse.extension.ExtensionsViewModel
 import eu.kanade.tachiyomi.ui.browse.source.SourceSearchMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -96,7 +98,9 @@ class AnimeExtensionsViewModel(
     }
 
     fun ensureCatalogLoaded() {
-        if (catalogLoadStarted.compareAndSet(false, true)) {
+        val shouldRetry = catalogLoadStarted.compareAndSet(false, true) ||
+            (extensionManager.availableExtensionsFlow.value.isEmpty() && !extensionManager.isRefreshingAvailableFlow.value)
+        if (shouldRetry) {
             findAvailableExtensions()
         }
     }
@@ -244,12 +248,24 @@ class AnimeExtensionsViewModel(
     }
 
     private var batchInstallJob: kotlinx.coroutines.Job? = null
+    private val batchCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingQueuePrefs by lazy {
+        Injekt.get<Application>().getSharedPreferences("nox_batch_ext_queue_anime", android.content.Context.MODE_PRIVATE)
+    }
     @Volatile
     private var failedBatchTargets: List<Extension.Available> = emptyList()
     @Volatile
     private var failedBatchUpdateTargets: List<Extension.Installed> = emptyList()
     @Volatile
     private var lastBatchMode: String = "install"
+
+    private fun savePendingBatchPackages(pkgs: List<String>) {
+        pendingQueuePrefs.edit().putStringSet("pending", pkgs.toSet()).apply()
+    }
+
+    private fun clearPendingBatchPackages() {
+        pendingQueuePrefs.edit().remove("pending").apply()
+    }
 
     fun updateAllExtensions(concurrencyLimit: Int = 2) {
         val targets = state.value.items.values.flatten()
@@ -261,9 +277,11 @@ class AnimeExtensionsViewModel(
     }
 
     private fun runBatchUpdate(targets: List<Extension.Installed>, concurrencyLimit: Int) {
-        if (batchInstallJob?.isActive == true || targets.isEmpty()) return
+        val deduped = targets.distinctBy { ExtensionInstaller.canonicalPackageKey(it.pkgName) }
+        if (batchInstallJob?.isActive == true || deduped.isEmpty()) return
         lastBatchMode = "update"
-        val total = targets.size
+        batchCancelled.set(false)
+        val total = deduped.size
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
         val failed = java.util.concurrent.atomic.AtomicInteger(0)
         val failedList = java.util.concurrent.ConcurrentLinkedQueue<Extension.Installed>()
@@ -275,23 +293,48 @@ class AnimeExtensionsViewModel(
             val semaphore = kotlinx.coroutines.sync.Semaphore(concurrencyLimit.coerceIn(1, 2))
             try {
                 kotlinx.coroutines.coroutineScope {
-                    targets.map { ext ->
+                    deduped.map { ext ->
                         async {
                             semaphore.acquire()
                             try {
-                                _batchProgress.update { p -> p?.copy(currentName = ext.name) }
-                                var lastStep: InstallStep = InstallStep.Pending
-                                extensionManager.updateExtension(ext)
-                                    .onEach { step ->
-                                        lastStep = step
-                                        addDownloadState(ext, step)
+                                if (batchCancelled.get()) return@async
+                                _batchProgress.update { p -> p?.copy(currentName = ext.name, retryingName = null) }
+                                var succeeded = false
+                                var attempt = 0
+                                while (!succeeded && attempt < 2 && !batchCancelled.get()) {
+                                    if (attempt > 0) {
+                                        _batchProgress.update { p -> p?.copy(retryingName = ext.name) }
+                                        delay(1_200L)
                                     }
-                                    .takeWhile { step -> step != InstallStep.Installed && step != InstallStep.Error }
-                                    .onCompletion { removeDownloadState(ext) }
-                                    .collect()
-                                if (lastStep == InstallStep.Installed) {
+                                    attempt++
+                                    var lastStep: InstallStep = InstallStep.Pending
+                                    val finishedInTime = runCatching {
+                                        withTimeout(55_000L) {
+                                            extensionManager.updateExtension(ext)
+                                                .onEach { step ->
+                                                    lastStep = step
+                                                    addDownloadState(ext, step)
+                                                }
+                                                .takeWhile { step -> !step.isCompleted() }
+                                                .onCompletion { removeDownloadState(ext) }
+                                                .collect()
+                                        }
+                                        true
+                                    }.getOrElse { err ->
+                                        if (err is kotlinx.coroutines.CancellationException && err !is kotlinx.coroutines.TimeoutCancellationException) {
+                                            runCatching { extensionManager.cancelInstallUpdateExtension(ext) }
+                                            removeDownloadState(ext)
+                                            throw err
+                                        }
+                                        runCatching { extensionManager.cancelInstallUpdateExtension(ext) }
+                                        removeDownloadState(ext)
+                                        false
+                                    }
+                                    succeeded = finishedInTime && lastStep == InstallStep.Installed
+                                }
+                                if (succeeded) {
                                     completed.incrementAndGet()
-                                } else {
+                                } else if (!batchCancelled.get()) {
                                     failed.incrementAndGet()
                                     failedList.add(ext)
                                 }
@@ -322,6 +365,7 @@ class AnimeExtensionsViewModel(
                     canRetry = failedBatchUpdateTargets.isNotEmpty(),
                     modeLabel = "Atualização",
                     failedNames = failedBatchUpdateTargets.map { it.name },
+                    cancelled = batchCancelled.get(),
                 )
             } finally {
                 _batchProgress.value = null
@@ -333,12 +377,12 @@ class AnimeExtensionsViewModel(
         state.value.items.values.flatten()
             .map { it.extension }
             .filterIsInstance<Extension.Available>()
-            .distinctBy { it.pkgName }
+            .distinctBy { ExtensionInstaller.canonicalPackageKey(it.pkgName) }
 
     fun availableLanguageGroups(context: android.content.Context): List<eu.kanade.presentation.browse.components.BatchInstallLanguageGroup> =
         eu.kanade.presentation.browse.components.buildBatchLanguageGroups(
             available = visibleAvailableExtensions(),
-            idSelector = { it.pkgName },
+            idSelector = { ExtensionInstaller.canonicalPackageKey(it.pkgName) },
             langSelector = { it.lang },
             displayNameProvider = { lang ->
                 eu.kanade.tachiyomi.util.system.LocaleHelper.getSourceDisplayName(lang, context)
@@ -369,39 +413,104 @@ class AnimeExtensionsViewModel(
 
     private fun runBatchInstall(targets: List<Extension.Available>, concurrencyLimit: Int) {
         if (batchInstallJob?.isActive == true) return
-        val uniqueTargets = targets.distinctBy { it.pkgName }
-            .filter { extensionManager.checkSignatureConflictForInstall(it) == null }
-        if (uniqueTargets.isEmpty()) return
+        val canonicalDeduped = targets.distinctBy { ExtensionInstaller.canonicalPackageKey(it.pkgName) }
+        if (canonicalDeduped.isEmpty()) return
+        val skippedNamesList = mutableListOf<String>()
+        val uniqueTargets = ArrayList<Extension.Available>(canonicalDeduped.size)
+        for (ext in canonicalDeduped) {
+            when {
+                extensionManager.isExtensionInstalled(ext.pkgName) -> skippedNamesList.add(ext.name)
+                extensionManager.checkSignatureConflictForInstall(ext) != null -> skippedNamesList.add("${ext.name} (conflito)")
+                else -> uniqueTargets.add(ext)
+            }
+        }
+        if (uniqueTargets.isEmpty()) {
+            _batchSummary.value = eu.kanade.presentation.browse.components.BatchInstallSummary(
+                installed = 0,
+                failed = 0,
+                canRetry = false,
+                modeLabel = "Instalação",
+                skipped = skippedNamesList.size,
+                skippedNames = skippedNamesList,
+            )
+            return
+        }
         lastBatchMode = "install"
-        val total = uniqueTargets.size
+        batchCancelled.set(false)
+        val total = canonicalDeduped.size
+        val skippedInitial = skippedNamesList.size
         val completed = java.util.concurrent.atomic.AtomicInteger(0)
         val failed = java.util.concurrent.atomic.AtomicInteger(0)
+        val skipped = java.util.concurrent.atomic.AtomicInteger(skippedInitial)
         val failedList = java.util.concurrent.ConcurrentLinkedQueue<Extension.Available>()
+        val remainingPkgs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        uniqueTargets.forEach { remainingPkgs.add(ExtensionInstaller.canonicalPackageKey(it.pkgName)) }
+        savePendingBatchPackages(remainingPkgs.toList())
         failedBatchTargets = emptyList()
         failedBatchUpdateTargets = emptyList()
         _batchSummary.value = null
-        _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(total, 0, 0, "")
+        _batchProgress.value = eu.kanade.presentation.browse.components.BatchInstallProgress(
+            total = total,
+            completed = 0,
+            failed = 0,
+            currentName = "",
+            skipped = skippedInitial,
+        )
         batchInstallJob = viewModelScope.launchIO {
             val semaphore = kotlinx.coroutines.sync.Semaphore(concurrencyLimit.coerceIn(1, 3))
             try {
                 kotlinx.coroutines.coroutineScope {
                     uniqueTargets.map { ext ->
+                        val canonical = ExtensionInstaller.canonicalPackageKey(ext.pkgName)
                         async {
                             semaphore.acquire()
                             try {
-                                _batchProgress.update { p -> p?.copy(currentName = ext.name) }
-                                var lastStep: InstallStep = InstallStep.Pending
-                                extensionManager.installExtension(ext)
-                                    .onEach { step ->
-                                        lastStep = step
-                                        addDownloadState(ext, step)
+                                if (batchCancelled.get()) return@async
+                                if (extensionManager.isExtensionInstalled(canonical)) {
+                                    skipped.incrementAndGet()
+                                    remainingPkgs.remove(canonical)
+                                    return@async
+                                }
+                                _batchProgress.update { p -> p?.copy(currentName = ext.name, retryingName = null) }
+                                var succeeded = false
+                                var attempt = 0
+                                val maxAttempts = 3
+                                while (!succeeded && attempt < maxAttempts && !batchCancelled.get()) {
+                                    if (attempt > 0) {
+                                        _batchProgress.update { p -> p?.copy(retryingName = ext.name) }
+                                        delay(1_200L)
                                     }
-                                    .takeWhile { step -> step != InstallStep.Installed && step != InstallStep.Error }
-                                    .onCompletion { removeDownloadState(ext) }
-                                    .collect()
-                                if (lastStep == InstallStep.Installed) {
+                                    attempt++
+                                    var lastStep: InstallStep = InstallStep.Pending
+                                    val finishedInTime = runCatching {
+                                        withTimeout(55_000L) {
+                                            extensionManager.installExtension(ext)
+                                                .onEach { step ->
+                                                    lastStep = step
+                                                    addDownloadState(ext, step)
+                                                }
+                                                .takeWhile { step -> !step.isCompleted() }
+                                                .onCompletion { removeDownloadState(ext) }
+                                                .collect()
+                                        }
+                                        true
+                                    }.getOrElse { err ->
+                                        if (err is kotlinx.coroutines.CancellationException && err !is kotlinx.coroutines.TimeoutCancellationException) {
+                                            runCatching { extensionManager.cancelInstallUpdateExtension(ext) }
+                                            removeDownloadState(ext)
+                                            throw err
+                                        }
+                                        runCatching { extensionManager.cancelInstallUpdateExtension(ext) }
+                                        removeDownloadState(ext)
+                                        false
+                                    }
+                                    succeeded = (finishedInTime && lastStep == InstallStep.Installed) ||
+                                        extensionManager.isExtensionInstalled(canonical)
+                                }
+                                remainingPkgs.remove(canonical)
+                                if (succeeded) {
                                     completed.incrementAndGet()
-                                } else {
+                                } else if (!batchCancelled.get()) {
                                     failed.incrementAndGet()
                                     failedList.add(ext)
                                 }
@@ -410,6 +519,7 @@ class AnimeExtensionsViewModel(
                                 removeDownloadState(ext)
                                 throw e
                             } catch (_: Throwable) {
+                                remainingPkgs.remove(canonical)
                                 failed.incrementAndGet()
                                 failedList.add(ext)
                             } finally {
@@ -418,12 +528,14 @@ class AnimeExtensionsViewModel(
                                     completed = completed.get(),
                                     failed = failed.get(),
                                     currentName = ext.name,
+                                    skipped = skipped.get(),
                                 )
                                 semaphore.release()
                             }
                         }
                     }.forEach { it.await() }
                 }
+                if (!batchCancelled.get()) clearPendingBatchPackages()
                 failedBatchTargets = failedList.toList()
                 _batchSummary.value = eu.kanade.presentation.browse.components.BatchInstallSummary(
                     installed = completed.get(),
@@ -431,16 +543,22 @@ class AnimeExtensionsViewModel(
                     canRetry = failedBatchTargets.isNotEmpty(),
                     modeLabel = "Instalação",
                     failedNames = failedBatchTargets.map { it.name },
+                    skipped = skipped.get(),
+                    cancelled = batchCancelled.get(),
+                    skippedNames = skippedNamesList,
                 )
             } finally {
+                if (batchCancelled.get()) clearPendingBatchPackages()
                 _batchProgress.value = null
             }
         }
     }
 
     fun cancelBatchInstall() {
+        batchCancelled.set(true)
         batchInstallJob?.cancel()
         batchInstallJob = null
+        clearPendingBatchPackages()
         _batchProgress.value = null
     }
 
@@ -487,7 +605,7 @@ class AnimeExtensionsViewModel(
     private suspend fun Flow<InstallStep>.collectToInstallUpdate(extension: Extension) =
         this
             .onEach { installStep -> addDownloadState(extension, installStep) }
-            .takeWhile { installStep -> installStep != InstallStep.Installed }
+            .takeWhile { installStep -> !installStep.isCompleted() }
             .onCompletion { removeDownloadState(extension) }
             .collect()
 

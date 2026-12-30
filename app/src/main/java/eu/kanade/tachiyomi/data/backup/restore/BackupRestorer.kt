@@ -141,10 +141,25 @@ class BackupRestorer(
             logcat(LogPriority.ERROR, e) { "Failed to invalidate anime download cache after restore" }
         }
         try {
+            eu.kanade.translation.memory.TranslationCache.invalidateInMemoryCache()
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Failed to invalidate translation cache after restore" }
+        }
+        try {
+            eu.kanade.translation.memory.TranslationMemory.invalidateInMemoryCache()
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Failed to invalidate translation memory cache after restore" }
+        }
+        try {
             val translationPrefs = Injekt.get<tachiyomi.domain.translation.TranslationPreferences>()
-            BackupPreferenceSanitizer.repairTranslationPreferences(translationPrefs)
+            BackupPreferenceSanitizer.repairTranslationPreferences(translationPrefs, context)
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Failed to repair translation preferences after restore" }
+        }
+        try {
+            eu.kanade.translation.recognizer.OcrModelManager.getInstance(context).refreshStatus()
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Failed to refresh OCR model manager after restore" }
         }
         try {
             val feedPrefs = Injekt.get<eu.kanade.domain.feed.FeedPreferences>()
@@ -197,9 +212,36 @@ class BackupRestorer(
                 restoreSourcePreferences(backup.backupSourcePreferences).join()
             }
             if (options.extensionStores) {
+                // Stores MUST be persisted before private extensions so signature checks can trust them.
+                restoreExtensionStores(backup.backupExtensionStores).join()
                 restorePrivateExtensions(backup.backupPrivateExtensions).join()
                 restoreNovelPlugins(backup.backupNovelPlugins).join()
-                restoreExtensionStores(backup.backupExtensionStores).join()
+                if (backup.backupExtensionStores.isNotEmpty()) {
+                    try {
+                        kotlinx.coroutines.withTimeoutOrNull(45_000L) {
+                            Injekt.get<mihon.domain.extension.repository.ExtensionStoreRepository>().refreshAll()
+                        }
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        logcat(LogPriority.WARN, e) { "Failed to refresh extension stores after restore" }
+                    }
+                }
+                try {
+                    kotlinx.coroutines.withTimeoutOrNull(45_000L) {
+                        Injekt.get<ExtensionManager>().reloadAfterBackupRestore()
+                    }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    logcat(LogPriority.WARN, e) { "Failed to reload extensions after restore" }
+                }
+                try {
+                    kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                        Injekt.get<NovelExtensionManager>().refreshAvailablePlugins()
+                    }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    logcat(LogPriority.WARN, e) { "Failed to refresh novel plugins after restore" }
+                }
             }
             if (options.libraryEntries) {
                 restoreManga(
@@ -430,10 +472,10 @@ class BackupRestorer(
                 val safeName = if (ext.name.endsWith(".ext", ignoreCase = true)) ext.name else "${ext.name}.ext"
                 val staging = resolveSafeRestoreFile(extsDir, ".restore_${System.nanoTime()}_$safeName")
                 staging.writeBytes(ext.data)
-                // Install through the loader so signature and version are validated: writing the
-                // bytes straight into files/exts made a crafted backup executable and trusted.
+                // Install through the loader so signature and version are validated without spamming
+                // 200+ individual broadcasts during restore; reloadAfterBackupRestore refreshes once.
                 val installed = eu.kanade.tachiyomi.extension.util.ExtensionLoader
-                    .installPrivateExtensionPackage(context, staging, notifyBroadcast = true)
+                    .installPrivateExtensionPackage(context, staging, notifyBroadcast = false)
                 staging.delete()
                 if (installed == null) {
                     throw IllegalStateException("Assinatura inválida ou versão incompatível")

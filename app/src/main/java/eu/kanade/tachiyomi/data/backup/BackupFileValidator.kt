@@ -15,18 +15,22 @@ class BackupFileValidator(
 ) {
 
     /**
-     * Checks for critical backup file data.
+     * Checks for critical backup file data using streaming inspection so large backups open fast
+     * without decompressing chapters, history or embedded APKs into memory.
      *
-     * @return List of missing sources or missing trackers.
+     * @return List of missing sources, missing trackers, and aggregate counts summary.
      */
-    fun validate(uri: Uri): Results {
-        val backup = try {
-            BackupDecoder(context).decode(uri)
+    fun validate(
+        uri: Uri,
+        onProgress: ((stage: String, fraction: Float?) -> Unit)? = null,
+    ): Results {
+        val summary = try {
+            BackupDecoder(context).inspect(uri, onProgress)
         } catch (e: Exception) {
             throw IllegalStateException(e)
         }
 
-        val sources = backup.backupSources.associate { it.sourceId to it.name }
+        val sources = summary.sources.associate { it.sourceId to it.name }
         val missingSources = sources
             .filter { sourceManager.get(it.key) == null }
             .values.map {
@@ -40,11 +44,8 @@ class BackupFileValidator(
             .distinct()
             .sorted()
 
-        val trackers = backup.backupManga
-            .flatMap { it.tracking }
-            .map { it.syncId }
+        val missingTrackers = summary.trackerIds
             .distinct()
-        val missingTrackers = trackers
             .mapNotNull { id ->
                 val tracker = trackerManager.get(id.toLong())
                 when {
@@ -56,11 +57,16 @@ class BackupFileValidator(
             .distinct()
             .sorted()
 
-        return Results(missingSources, missingTrackers)
+        return Results(
+            missingSources = missingSources,
+            missingTrackers = missingTrackers,
+            summary = summary,
+        )
     }
 
     data class Results(
         val missingSources: List<String>,
         val missingTrackers: List<String>,
+        val summary: BackupInspectionSummary? = null,
     )
 }

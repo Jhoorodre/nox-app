@@ -69,8 +69,10 @@ data class BatchInstallProgress(
     val failed: Int,
     val currentName: String,
     val modeLabel: String = "Instalação",
+    val skipped: Int = 0,
+    val retryingName: String? = null,
 ) {
-    val pending: Int get() = (total - completed - failed).coerceAtLeast(0)
+    val pending: Int get() = (total - completed - failed - skipped).coerceAtLeast(0)
 }
 
 data class BatchInstallSummary(
@@ -79,6 +81,9 @@ data class BatchInstallSummary(
     val canRetry: Boolean = false,
     val modeLabel: String = "Instalação",
     val failedNames: List<String> = emptyList(),
+    val skipped: Int = 0,
+    val cancelled: Boolean = false,
+    val skippedNames: List<String> = emptyList(),
 )
 
 data class BatchInstallLanguageGroup(
@@ -330,7 +335,7 @@ fun BatchInstallProgressBanner(
     modifier: Modifier = Modifier,
 ) {
     val secondaryAccent = LocalNoxSecondaryAccent.current
-    val fraction = (progress.completed + progress.failed).toFloat() / progress.total.coerceAtLeast(1)
+    val fraction = (progress.completed + progress.failed + progress.skipped).toFloat() / progress.total.coerceAtLeast(1)
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -351,15 +356,18 @@ fun BatchInstallProgressBanner(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val skippedPart = if (progress.skipped > 0) " · ${progress.skipped} pulada(s)" else ""
                     Text(
-                        text = "${progress.modeLabel} em lote · ${progress.completed}/${progress.total} ok · ${progress.failed} falha(s) · ${progress.pending} pendente(s)",
+                        text = "${progress.modeLabel} em lote · ${progress.completed}/${progress.total} ok · ${progress.failed} falha(s)$skippedPart · ${progress.pending} pendente(s)",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = secondaryAccent,
                     )
-                    if (progress.currentName.isNotBlank()) {
+                    val subtitle = progress.retryingName?.takeIf { it.isNotBlank() }?.let { "Tentando novamente: $it" }
+                        ?: progress.currentName
+                    if (subtitle.isNotBlank()) {
                         Text(
-                            text = progress.currentName,
+                            text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -393,12 +401,28 @@ fun BatchInstallSummaryDialog(
     val secondaryAccent = LocalNoxSecondaryAccent.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = "${summary.modeLabel} em lote concluída") },
+        title = {
+            Text(
+                text = if (summary.cancelled) {
+                    "${summary.modeLabel} em lote cancelada"
+                } else {
+                    "${summary.modeLabel} em lote concluída"
+                },
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val skippedPart = if (summary.skipped > 0) " · ${summary.skipped} pulada(s)" else ""
                 Text(
-                    text = "${summary.installed} concluída(s) · ${summary.failed} falha(s).",
+                    text = "${summary.installed} concluída(s) · ${summary.failed} falha(s)$skippedPart.",
                 )
+                if (summary.skippedNames.isNotEmpty()) {
+                    Text(
+                        text = "Puladas: ${summary.skippedNames.take(6).joinToString(", ")}${if (summary.skippedNames.size > 6) "…" else ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (summary.failedNames.isNotEmpty()) {
                     Text(
                         text = "Falhas: ${summary.failedNames.take(6).joinToString(", ")}${if (summary.failedNames.size > 6) "…" else ""}",

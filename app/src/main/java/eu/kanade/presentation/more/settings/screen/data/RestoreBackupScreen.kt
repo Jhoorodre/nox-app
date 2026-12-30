@@ -5,20 +5,27 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
@@ -31,6 +38,7 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.WarningBanner
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.backup.BackupFileValidator
+import eu.kanade.tachiyomi.data.backup.BackupInspectionSummary
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import eu.kanade.tachiyomi.data.backup.universal.BackupFormatDetector
@@ -87,15 +95,86 @@ class RestoreBackupScreen(
             LazyColumnWithAction(
                 contentPadding = contentPadding,
                 actionLabel = stringResource(MR.strings.action_restore),
-                actionEnabled = state.canRestore && state.options.canRestore(),
+                actionEnabled = !state.isValidating && !state.restoreStarted && state.canRestore && state.options.canRestore(),
                 onClickAction = {
-                    viewModel.startRestore()
-                    navigator.pop()
+                    if (viewModel.startRestore()) {
+                        navigator.pop()
+                    }
                 },
             ) {
                 if (DeviceUtil.isMiui && DeviceUtil.isMiuiOptimizationDisabled()) {
                     item {
                         WarningBanner(MR.strings.restore_miui_warning)
+                    }
+                }
+
+                if (state.isValidating) {
+                    item {
+                        SectionCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = MaterialTheme.padding.medium, vertical = MaterialTheme.padding.medium),
+                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.medium),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.5.dp,
+                                    )
+                                    Text(
+                                        text = state.validationStage,
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                }
+                                val fraction = state.validationProgress
+                                if (fraction != null) {
+                                    LinearProgressIndicator(
+                                        progress = { fraction.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                Text(
+                                    text = "Lendo cabeçalho e contagens sem carregar o arquivo inteiro na memória.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                state.summary?.let { summary ->
+                    item {
+                        SectionCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = MaterialTheme.padding.medium, vertical = MaterialTheme.padding.small),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "Resumo do backup",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "${summary.totalEntries} obras · ${summary.categoriesCount} categorias · ${summary.sources.size} fontes",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "${summary.extensionStoresCount} repositório(s) · ${summary.privateExtensionsCount} extensão(ões) privada(s) · ${summary.preferencesCount} preferências",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -244,17 +323,28 @@ class RestoreBackupViewModel(
         }
     }
 
-    fun startRestore() {
+    fun startRestore(): Boolean {
+        if (state.value.restoreStarted || !state.value.canRestore || state.value.isValidating) return false
+        mutableState.update { it.copy(restoreStarted = true) }
         BackupRestoreJob.start(
             context = context,
             uri = uri.toUri(),
             options = state.value.options,
         )
+        return true
     }
 
     private fun validate(uri: Uri) {
         val results = try {
-            BackupFileValidator(context).validate(uri)
+            BackupFileValidator(context).validate(uri) { stage, fraction ->
+                mutableState.update {
+                    it.copy(
+                        isValidating = true,
+                        validationStage = stage,
+                        validationProgress = fraction,
+                    )
+                }
+            }
         } catch (e: Exception) {
             val detected = runCatching { BackupFormatDetector.detect(context, uri) }.getOrNull()
             val externalFormat = detected?.format?.takeIf {
@@ -263,6 +353,7 @@ class RestoreBackupViewModel(
             setError(
                 error = InvalidRestore(uri, e.message.toString(), externalFormat),
                 canRestore = false,
+                summary = null,
             )
             return
         }
@@ -271,18 +362,22 @@ class RestoreBackupViewModel(
             setError(
                 error = MissingRestoreComponents(uri, results.missingSources, results.missingTrackers),
                 canRestore = true,
+                summary = results.summary,
             )
             return
         }
 
-        setError(error = null, canRestore = true)
+        setError(error = null, canRestore = true, summary = results.summary)
     }
 
-    private fun setError(error: Any?, canRestore: Boolean) {
+    private fun setError(error: Any?, canRestore: Boolean, summary: BackupInspectionSummary?) {
         mutableState.update {
             it.copy(
                 error = error,
                 canRestore = canRestore,
+                isValidating = false,
+                validationProgress = 1f,
+                summary = summary,
             )
         }
     }
@@ -291,6 +386,11 @@ class RestoreBackupViewModel(
     data class State(
         val error: Any? = null,
         val canRestore: Boolean = false,
+        val isValidating: Boolean = true,
+        val validationStage: String = "Abrindo arquivo de backup…",
+        val validationProgress: Float? = null,
+        val summary: BackupInspectionSummary? = null,
+        val restoreStarted: Boolean = false,
         val options: RestoreOptions = RestoreOptions(),
     )
 }

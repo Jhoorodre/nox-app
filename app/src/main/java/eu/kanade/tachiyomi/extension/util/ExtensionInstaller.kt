@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import logcat.LogPriority
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import tachiyomi.core.common.util.system.logcat
@@ -30,6 +31,8 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The installer which installs, updates and uninstalls the extensions.
@@ -43,15 +46,23 @@ internal class ExtensionInstaller(
 
     private val scope = CoroutineScope(Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val activeTokens = ConcurrentHashMap<String, Long>()
     private val activeSteps = ConcurrentHashMap<Long, MutableStateFlow<InstallStep>>()
     private val packageMutexes = ConcurrentHashMap<String, Mutex>()
+    private val tokenSeq = AtomicLong(0L)
     private val extensionInstaller = Injekt.get<BasePreferences>().extensionInstaller
 
     private val httpClient: OkHttpClient by lazy {
         val base = Injekt.get<NetworkHelper>().client
-        base.newBuilder().apply {
-            interceptors().removeAll { it.javaClass.name.contains("Cloudflare", ignoreCase = true) }
-        }.build()
+        base.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .apply {
+                interceptors().removeAll { it.javaClass.name.contains("Cloudflare", ignoreCase = true) }
+            }
+            .build()
     }
 
     /**
@@ -71,17 +82,28 @@ internal class ExtensionInstaller(
         val downloadId = positiveDownloadId(canonicalPkg)
         cancelInstall(canonicalPkg)
 
+        val token = tokenSeq.incrementAndGet()
         val step = MutableStateFlow(InstallStep.Pending)
+        activeTokens[canonicalPkg] = token
         activeSteps[downloadId] = step
         val pkgMutex = packageMutexes.getOrPut(canonicalPkg) { Mutex() }
 
-        val job = scope.launch {
-            pkgMutex.withLock {
-                val tmpFile = File(context.cacheDir, "extension_${canonicalPkg}_${System.nanoTime()}.apk")
-                try {
+        lateinit var launchedJob: Job
+        launchedJob = scope.launch {
+            var activeCall: Call? = null
+            val tmpFile = File(context.cacheDir, "extension_${canonicalPkg}_${System.nanoTime()}.apk")
+            try {
+                pkgMutex.withLock {
+                    if (activeTokens[canonicalPkg] != token) {
+                        if (!step.value.isCompleted()) step.value = InstallStep.Idle
+                        return@withLock
+                    }
                     step.value = InstallStep.Downloading
                     val request = Request.Builder().url(url).build()
-                    httpClient.newCall(request).execute().use { response ->
+                    val call = httpClient.newCall(request)
+                    activeCall = call
+                    activeCalls[canonicalPkg] = call
+                    call.execute().use { response ->
                         if (!response.isSuccessful) {
                             throw Exception("Failed to download extension (${response.code})")
                         }
@@ -92,30 +114,50 @@ internal class ExtensionInstaller(
                         }
                     }
 
-                    step.value = InstallStep.Installing
-                    installApk(downloadId, tmpFile, isUpdateForPrivatelyInstalled, isAnime = extension.isAnime)
-                } catch (e: CancellationException) {
-                    tmpFile.delete()
-                    throw e
-                } catch (e: Exception) {
-                    tmpFile.delete()
-                    if (e is InterruptedException) {
-                        // Canceled
-                    } else {
-                        logcat(LogPriority.ERROR, e)
-                        step.value = InstallStep.Error
+                    if (activeTokens[canonicalPkg] != token) {
+                        if (!step.value.isCompleted()) step.value = InstallStep.Idle
+                        return@withLock
                     }
+                    step.value = InstallStep.Installing
+                    installApk(
+                        downloadId = downloadId,
+                        tempFile = tmpFile,
+                        stepFlow = step,
+                        isUpdateForPrivatelyInstalled = isUpdateForPrivatelyInstalled,
+                        isAnime = extension.isAnime,
+                    )
                 }
+            } catch (e: CancellationException) {
+                if (!step.value.isCompleted()) step.value = InstallStep.Idle
+                throw e
+            } catch (e: Throwable) {
+                if (e is InterruptedException) {
+                    if (!step.value.isCompleted()) step.value = InstallStep.Idle
+                } else {
+                    logcat(LogPriority.ERROR, e)
+                    if (!step.value.isCompleted()) step.value = InstallStep.Error
+                }
+            } finally {
+                tmpFile.delete()
+                activeCall?.let { activeCalls.remove(canonicalPkg, it) }
+                activeTokens.remove(canonicalPkg, token)
+                activeJobs.remove(canonicalPkg, launchedJob)
+                activeSteps.remove(downloadId, step)
+                if (!step.value.isCompleted()) step.value = InstallStep.Error
             }
         }
 
-        activeJobs[canonicalPkg] = job
+        activeJobs[canonicalPkg] = launchedJob
 
         return step.asStateFlow()
             .onCompletion {
-                activeJobs.remove(canonicalPkg, job)
+                if (activeTokens[canonicalPkg] == token) {
+                    activeCalls.remove(canonicalPkg)?.cancel()
+                    activeTokens.remove(canonicalPkg, token)
+                }
+                activeJobs.remove(canonicalPkg, launchedJob)
                 activeSteps.remove(downloadId, step)
-                job.cancel()
+                launchedJob.cancel()
             }
     }
 
@@ -128,16 +170,21 @@ internal class ExtensionInstaller(
     private suspend fun installApk(
         downloadId: Long,
         tempFile: File,
+        stepFlow: MutableStateFlow<InstallStep>,
         isUpdateForPrivatelyInstalled: Boolean = false,
         isAnime: Boolean = false,
     ) {
         // 1-to-1 private extensions mode (Yomotsu v0.22.10+ / v0.23.0):
         // Every extension (Manga, Anime, Novel) installs atomically into app-private storage —
         // zero PackageInstaller, zero Play Protect prompts, instant 1-click install.
-        installApkPrivately(downloadId, tempFile)
+        installApkPrivately(downloadId, tempFile, stepFlow)
     }
 
-    private suspend fun installApkPrivately(downloadId: Long, tempFile: File) {
+    private suspend fun installApkPrivately(
+        downloadId: Long,
+        tempFile: File,
+        stepFlow: MutableStateFlow<InstallStep>,
+    ) {
         try {
             val pkgName = ExtensionLoader.installPrivateExtensionPackage(
                 context = context,
@@ -145,27 +192,36 @@ internal class ExtensionInstaller(
                 notifyBroadcast = false,
             )
             if (pkgName != null && onPrivateExtensionInstalled(pkgName)) {
-                updateInstallStep(downloadId, InstallStep.Installed)
+                stepFlow.value = InstallStep.Installed
             } else {
-                updateInstallStep(downloadId, InstallStep.Error)
+                stepFlow.value = InstallStep.Error
             }
         } catch (e: CancellationException) {
+            if (!stepFlow.value.isCompleted()) stepFlow.value = InstallStep.Idle
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e) { "Failed to read downloaded extension file." }
-            updateInstallStep(downloadId, InstallStep.Error)
+            stepFlow.value = InstallStep.Error
         } finally {
             tempFile.delete()
         }
     }
 
     /**
-     * Cancels extension install and remove from download manager and installer.
+     * Cancels extension install and emits a terminal Idle step so waiting collectors never hang.
      */
     fun cancelInstall(pkgName: String) {
         val canonicalPkg = canonicalPackageKey(pkgName)
+        val downloadId = positiveDownloadId(canonicalPkg)
+        activeTokens.remove(canonicalPkg)
+        activeCalls.remove(canonicalPkg)?.cancel()
         activeJobs.remove(canonicalPkg)?.cancel()
-        Installer.cancelInstallQueue(context, positiveDownloadId(canonicalPkg))
+        activeSteps.remove(downloadId)?.let { flow ->
+            if (!flow.value.isCompleted()) {
+                flow.value = InstallStep.Idle
+            }
+        }
+        Installer.cancelInstallQueue(context, downloadId)
     }
 
     /**

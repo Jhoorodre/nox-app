@@ -170,12 +170,36 @@ object BackupPreferenceSanitizer {
         value: Any?,
         origin: Origin,
         existingLocalValue: Any?,
+        context: android.content.Context? = null,
     ): Decision {
         if (key == SCHEMA_ORIGIN_KEY || key == SCHEMA_VERSION_KEY || key.startsWith("__APP_STATE_")) {
             return Decision.Reject("internal schema or app-state marker")
         }
         if (key == "__PRIVATE_nox_app_site_vault_v1") {
             return Decision.Reject("hardware-bound site account vault")
+        }
+        if (key.startsWith("translation_cache_y7_") || key == "translation_cache_scopes_y12") {
+            return Decision.Reject("obsolete translation cache bloat")
+        }
+        if (key == "base_storage_directory" || key == "storage_dir") {
+            val raw = (value as? String)?.trim().orEmpty()
+            if (raw.isNotEmpty()) {
+                if (raw.startsWith("content://")) {
+                    val hasPerm = context?.contentResolver?.persistedUriPermissions
+                        ?.any { it.uri.toString() == raw && it.isReadPermission } == true
+                    if (!hasPerm) {
+                        return Decision.Reject("inaccessible SAF storage URI from another device")
+                    }
+                } else if (raw.startsWith("/") && !java.io.File(raw).exists()) {
+                    return Decision.Reject("nonexistent local storage path from backup")
+                }
+            }
+        }
+        if (key == "pref_custom_background_gif_path" || key == "pref_custom_background_png_path") {
+            val raw = (value as? String)?.trim().orEmpty()
+            if (raw.isNotEmpty() && !java.io.File(raw).isFile) {
+                return Decision.Reject("nonexistent custom background file from backup")
+            }
         }
 
         // Never overwrite non-blank local credentials/secrets with empty values from a backup.
@@ -316,13 +340,13 @@ object BackupPreferenceSanitizer {
                     if (decoded != null) Decision.Accept(raw) else Decision.Reject("malformed pref_saved_searches")
                 }
             }
-            "source_languages" -> {
+            "source_languages", "anime_source_languages", "novel_source_languages" -> {
                 val incoming = (value as? Set<*>)?.filterIsInstance<String>()
-                    ?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
-                    ?: return Decision.Reject("non-set source_languages")
+                    ?.map(::normalizeLangCode)?.filter { it.isNotEmpty() }?.toSet()
+                    ?: return Decision.Reject("non-set $key")
                 val existing = (existingLocalValue as? Set<*>)?.filterIsInstance<String>().orEmpty()
                 if (incoming.isEmpty() && existing.isNotEmpty()) {
-                    Decision.Reject("prevent wiping source_languages with empty set")
+                    Decision.Reject("prevent wiping $key with empty set")
                 } else {
                     Decision.Accept(incoming)
                 }
@@ -347,18 +371,47 @@ object BackupPreferenceSanitizer {
     }
 
     /**
-     * Post-restore invariant repair for [TranslationPreferences] so any out-of-range or corrupted
-     * state in preferences is healed cleanly without touching valid user choices.
+     * Post-restore invariant repair for [TranslationPreferences] so any out-of-range, missing-key
+     * online engine, or corrupted state in preferences is healed cleanly without touching valid user choices.
      */
-    fun repairTranslationPreferences(prefs: TranslationPreferences) {
-        OcrEngineType.fromPref(prefs.ocrEngine())
+    fun repairTranslationPreferences(
+        prefs: TranslationPreferences,
+        context: android.content.Context? = null,
+    ) {
+        val modelManager = context?.let {
+            runCatching { eu.kanade.translation.recognizer.OcrModelManager.getInstance(it) }.getOrNull()
+        }
+        modelManager?.verifyAndCleanCorruptedModels()
+
+        val ocrType = OcrEngineType.fromPref(prefs.ocrEngine())
+        val ocrMissingPrereq = when (ocrType) {
+            OcrEngineType.OCR_SPACE -> prefs.ocrSpaceApiKey().get().isBlank()
+            OcrEngineType.GEMINI_VISION ->
+                prefs.ocrGeminiApiKey().get().isBlank() &&
+                    prefs.llmApiKey(tachiyomi.domain.translation.TranslationLlmProvider.GEMINI).get().isBlank()
+            OcrEngineType.GOOGLE_CLOUD_VISION -> prefs.ocrGoogleVisionApiKey().get().isBlank()
+            OcrEngineType.AZURE_AI_VISION -> prefs.ocrAzureVisionApiKey().get().isBlank()
+            OcrEngineType.CUSTOM_VISION_API -> prefs.ocrCustomApiKey().get().isBlank()
+            OcrEngineType.OPENROUTER_VISION -> prefs.openRouterApiKey().get().isBlank()
+            OcrEngineType.OPENAI_VISION -> prefs.openAiApiKey().get().isBlank()
+            OcrEngineType.PC_SERVER -> prefs.ocrPcServerUrl().get().isBlank()
+            OcrEngineType.DBNET_HYBRID -> modelManager != null && (
+                !eu.kanade.translation.recognizer.SmartOcrEngine.isArm64Device() ||
+                    !modelManager.isPackInstalled(eu.kanade.translation.recognizer.OcrModelManager.PACK_DBNET_V3)
+                )
+            else -> false
+        }
+        if (ocrMissingPrereq) {
+            prefs.ocrEngine().set(OcrEngineType.MEGA_OCR.preferenceValue)
+        }
+
         TranslationFont.fromPref(prefs.translationFont())
         val engIdx = prefs.translationEngine().get()
-        if (engIdx !in TextTranslators.entries.indices) {
+        if (engIdx !in TextTranslators.entries.indices || isTranslatorMissingPrereq(TextTranslators.entries[engIdx], prefs)) {
             prefs.translationEngine().set(TextTranslators.MEGA.ordinal)
         }
         val novelEngIdx = prefs.novelTranslationEngine().get()
-        if (novelEngIdx !in TextTranslators.entries.indices) {
+        if (novelEngIdx !in TextTranslators.entries.indices || isTranslatorMissingPrereq(TextTranslators.entries[novelEngIdx], prefs)) {
             prefs.novelTranslationEngine().set(TextTranslators.MEGA.ordinal)
         }
         val fbVal = prefs.translationFallbackEngine().get()
@@ -389,9 +442,39 @@ object BackupPreferenceSanitizer {
         ) {
             prefs.translateToLanguage().set(TranslationPreferences.defaultTargetLanguageFromLocale())
         }
+        if (modelManager != null && !modelManager.areEssentialLocalModelsInstalled()) {
+            prefs.localModelsPrompted().set(false)
+        }
         prefs.ensureNovelPreferencesMigrated()
         prefs.ensureRodada034DefaultsMigrated()
         prefs.ensureRodada050DefaultsMigrated()
+    }
+
+    private fun isTranslatorMissingPrereq(engine: TextTranslators, prefs: TranslationPreferences): Boolean =
+        when (engine) {
+            TextTranslators.GEMINI -> prefs.llmApiKey(tachiyomi.domain.translation.TranslationLlmProvider.GEMINI).get().isBlank()
+            TextTranslators.GROQ -> prefs.llmApiKey(tachiyomi.domain.translation.TranslationLlmProvider.GROQ).get().isBlank()
+            TextTranslators.GROK -> prefs.llmApiKey(tachiyomi.domain.translation.TranslationLlmProvider.GROK).get().isBlank()
+            TextTranslators.DEEPL -> prefs.deepLApiKey().get().isBlank()
+            TextTranslators.AZURE_TRANSLATOR -> prefs.azureTranslatorApiKey().get().isBlank()
+            TextTranslators.DEEPSEEK -> prefs.deepSeekApiKey().get().isBlank()
+            TextTranslators.OPENROUTER -> prefs.openRouterApiKey().get().isBlank()
+            TextTranslators.OPENAI -> prefs.openAiApiKey().get().isBlank()
+            TextTranslators.ANTHROPIC -> prefs.anthropicApiKey().get().isBlank()
+            TextTranslators.CUSTOM_OPENAI -> prefs.customOpenAiEndpoint().get().isBlank()
+            TextTranslators.LIBRE_TRANSLATE -> prefs.libreTranslateUrl().get().isBlank()
+            else -> false
+        }
+
+    private fun normalizeLangCode(raw: String): String {
+        val trimmed = raw.trim()
+        return when (trimmed.lowercase()) {
+            "pt-br", "pt_br" -> "pt-BR"
+            "zh-cn", "zh_cn", "zh-hans" -> "zh-CN"
+            "zh-tw", "zh_tw", "zh-hant" -> "zh-TW"
+            "es-419", "es_419" -> "es-419"
+            else -> trimmed
+        }
     }
 
     private fun TranslationPreferences.noxOcrPerformanceProfileSafe(): Int = ocrPerformanceProfile().get()

@@ -97,7 +97,7 @@ class PreferenceRestorer(
                     is StringSetPreferenceValue -> value.value
                 }
                 if (isAppPreferences) {
-                    when (val decision = BackupPreferenceSanitizer.evaluate(key, unpacked, origin, prefs[key])) {
+                    when (val decision = BackupPreferenceSanitizer.evaluate(key, unpacked, origin, prefs[key], context)) {
                         is BackupPreferenceSanitizer.Decision.Reject -> {
                             logcat(LogPriority.INFO) { "Skipped preference <$key>: ${decision.reason}" }
                             return@forEach

@@ -54,7 +54,9 @@ class PreferenceBackupCreator(
     @Suppress("UNCHECKED_CAST")
     private fun Map<String, *>.toBackupPreferences(): List<BackupPreference> {
         return this
-            .filterKeys { !Preference.isAppState(it) }
+            .filterKeys { key ->
+                !Preference.isAppState(key) && !shouldExcludeFromBackup(key)
+            }
             .mapNotNull { (key, value) ->
                 when (value) {
                     is Int -> BackupPreference(key, IntPreferenceValue(value))
@@ -76,4 +78,16 @@ class PreferenceBackupCreator(
         } else {
             this.filter { !Preference.isPrivate(it.key) }
         }
+
+    private fun shouldExcludeFromBackup(key: String): Boolean {
+        return key.startsWith("translation_cache_y7_") ||
+            key.startsWith("translation_cache_y8_") ||
+            key == "translation_cache_scopes_y12" ||
+            key == "translation_cache_scopes_y13" ||
+            key == "base_storage_directory" ||
+            key == "storage_dir" ||
+            key == "pref_custom_background_gif_path" ||
+            key == "pref_custom_background_png_path" ||
+            key == "nox_local_models_prompted_v1"
+    }
 }

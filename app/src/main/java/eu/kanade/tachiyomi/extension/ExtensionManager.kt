@@ -90,6 +90,15 @@ class ExtensionManager(
     @Volatile
     private var cachedConfiguredStores: List<ExtensionStore> = emptyList()
 
+    @Volatile
+    private var knownStoreUrls: Set<String> = emptySet()
+
+    private val _isRefreshingAvailable = MutableStateFlow(false)
+    val isRefreshingAvailableFlow: StateFlow<Boolean> = _isRefreshingAvailable.asStateFlow()
+
+    fun isExtensionInstalled(pkgName: String): Boolean =
+        installedExtensionMapFlow.value.containsKey(ExtensionInstaller.canonicalPackageKey(pkgName))
+
     private val installedExtensionMapFlow = MutableStateFlow(emptyMap<String, Extension.Installed>())
     val installedExtensionsFlow = installedExtensionMapFlow.mapExtensions(scope)
 
@@ -123,6 +132,15 @@ class ExtensionManager(
             runCatching {
                 extensionStoreRepository.getAllAsFlow().collect { stores ->
                     cachedConfiguredStores = stores
+                    val newUrls = stores.mapTo(HashSet()) { it.indexUrl }
+                    val addedNewStore = _isInitialized.value && newUrls.any { it !in knownStoreUrls }
+                    knownStoreUrls = newUrls
+                    if (addedNewStore) {
+                        scope.launch(Dispatchers.IO) {
+                            runCatching { reloadUntrustedExtensions() }
+                            runCatching { findAvailableExtensions() }
+                        }
+                    }
                 }
             }
         }
@@ -222,6 +240,7 @@ class ExtensionManager(
      */
     private suspend fun initExtensions() {
         cachedConfiguredStores = runCatching { extensionStoreRepository.getAll() }.getOrDefault(emptyList())
+        knownStoreUrls = cachedConfiguredStores.mapTo(HashSet()) { it.indexUrl }
         val extensions = try {
             ExtensionLoader.loadExtensions(context)
         } catch (e: Throwable) {
@@ -279,23 +298,40 @@ class ExtensionManager(
      * Coalesces concurrent callers so BrowseTab sub-tabs never fetch/parse catalogs twice in parallel.
      */
     suspend fun findAvailableExtensions() = availableRefreshMutex.withLock {
-        val extensions: List<Extension.Available> = try {
-            api.findExtensions()
-        } catch (e: Exception) {
-            logcat(LogPriority.ERROR, e)
-            withUIContext { context.toast(MR.strings.extension_api_error) }
-            return@withLock
+        _isRefreshingAvailable.value = true
+        try {
+            val extensions: List<Extension.Available> = try {
+                api.findExtensions()
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e)
+                withUIContext { context.toast(MR.strings.extension_api_error) }
+                return@withLock
+            }
+
+            val deduplicatedExtensions = deduplicateAvailableExtensionsByStore(extensions)
+
+            enableAdditionalSubLanguages(deduplicatedExtensions)
+
+            availableExtensionMapFlow.value = deduplicatedExtensions.associateBy {
+                availableExtensionKey(it.pkgName, it.store.indexUrl)
+            }
+            updatedInstalledExtensionsStatuses(deduplicatedExtensions)
+            setupAvailableExtensionsSourcesDataMap(deduplicatedExtensions)
+        } finally {
+            _isRefreshingAvailable.value = false
         }
+    }
 
-        val deduplicatedExtensions = deduplicateAvailableExtensionsByStore(extensions)
-
-        enableAdditionalSubLanguages(deduplicatedExtensions)
-
-        availableExtensionMapFlow.value = deduplicatedExtensions.associateBy {
-            availableExtensionKey(it.pkgName, it.store.indexUrl)
-        }
-        updatedInstalledExtensionsStatuses(deduplicatedExtensions)
-        setupAvailableExtensionsSourcesDataMap(deduplicatedExtensions)
+    /**
+     * Reloads configured stores, private extensions restored without individual broadcasts,
+     * promotes newly trusted extensions, and refreshes the remote extension catalog.
+     */
+    suspend fun reloadAfterBackupRestore() {
+        cachedConfiguredStores = runCatching { extensionStoreRepository.getAll() }.getOrDefault(emptyList())
+        knownStoreUrls = cachedConfiguredStores.mapTo(HashSet()) { it.indexUrl }
+        initExtensions()
+        runCatching { reloadUntrustedExtensions() }
+        runCatching { findAvailableExtensions() }
     }
 
     /**

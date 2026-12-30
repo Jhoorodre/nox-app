@@ -14,16 +14,19 @@ class ExtensionStoreRestorer(
     ) {
         val cleanUrl = backupStore.indexUrl.trim()
         if (cleanUrl.isBlank()) return
-        val cleanName = backupStore.name.ifBlank { cleanUrl }
+        val cleanName = backupStore.name.trim().ifBlank { cleanUrl }
+        val cleanListUrl = backupStore.extensionListUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedIsLegacy = backupStore.isLegacy
+            ?: (cleanUrl.endsWith("/repo.json", ignoreCase = true) && cleanListUrl == null)
         database.extension_storeQueries.upsert(
             indexUrl = cleanUrl,
             name = cleanName,
-            badgeLabel = backupStore.badgeLabel?.takeIf { it.isNotBlank() } ?: cleanName,
-            signingKey = backupStore.signingKey,
-            contactWebsite = backupStore.contactWebsite,
-            contactDiscord = backupStore.contactDiscord,
-            isLegacy = backupStore.isLegacy ?: true,
-            extensionListUrl = backupStore.extensionListUrl,
+            badgeLabel = backupStore.badgeLabel?.trim()?.takeIf { it.isNotBlank() } ?: cleanName,
+            signingKey = backupStore.signingKey.trim(),
+            contactWebsite = backupStore.contactWebsite.trim(),
+            contactDiscord = backupStore.contactDiscord?.trim()?.takeIf { it.isNotEmpty() },
+            isLegacy = resolvedIsLegacy,
+            extensionListUrl = cleanListUrl,
         )
     }
 }

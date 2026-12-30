@@ -22,9 +22,40 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.protobuf.ProtoBuf
 import kotlinx.serialization.protobuf.ProtoNumber
 import mihon.core.common.extensions.JsonObjectEmptyBytes
+import okio.BufferedSource
+import okio.buffer
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.merge.model.ContentType
 import java.io.EOFException
+
+/**
+ * Lightweight aggregate summary extracted via streaming protobuf inspection without allocating
+ * chapters, history entries, or embedded private extension APKs in memory.
+ */
+data class BackupInspectionSummary(
+    val totalEntries: Int = 0,
+    val categoriesCount: Int = 0,
+    val sources: List<BackupSource> = emptyList(),
+    val trackerIds: List<Int> = emptyList(),
+    val preferencesCount: Int = 0,
+    val sourcePreferencesCount: Int = 0,
+    val extensionStoresCount: Int = 0,
+    val privateExtensionsCount: Int = 0,
+    val novelPluginsCount: Int = 0,
+    val mergeGroupsCount: Int = 0,
+    val compressedBytes: Long = -1L,
+) {
+    val hasAnyKnownData: Boolean
+        get() = totalEntries > 0 ||
+            categoriesCount > 0 ||
+            sources.isNotEmpty() ||
+            preferencesCount > 0 ||
+            sourcePreferencesCount > 0 ||
+            extensionStoresCount > 0 ||
+            privateExtensionsCount > 0 ||
+            novelPluginsCount > 0 ||
+            mergeGroupsCount > 0
+}
 
 /**
  * Tolerant Protobuf wire-level decoder for Tachiyomi / Mihon / Sy / Aniyomi / Tadami `.tachibk`
@@ -49,6 +80,216 @@ internal class TachibkWireDecoder(
     private data class SingleSourcePreferenceEnvelope(
         @ProtoNumber(105) val prefs: List<BackupSourcePreferences> = emptyList(),
     )
+
+    fun inspectStream(
+        source: BufferedSource,
+        compressedBytes: Long = -1L,
+        onBytesConsumed: ((Long) -> Unit)? = null,
+    ): BackupInspectionSummary {
+        var totalEntries = 0
+        var categoriesCount = 0
+        val sources = ArrayList<BackupSource>(64)
+        val trackerIds = LinkedHashSet<Int>(16)
+        var preferencesCount = 0
+        var sourcePreferencesCount = 0
+        var extensionStoresCount = 0
+        var privateExtensionsCount = 0
+        var novelPluginsCount = 0
+        var mergeGroupsCount = 0
+
+        val stream = StreamWireReader(source, onBytesConsumed)
+        while (!source.exhausted()) {
+            val tag = stream.readVarint()
+            val fn = (tag ushr 3).toInt()
+            val wt = (tag and 0x7L).toInt()
+            if (wt != WT_LENGTH_DELIMITED) {
+                stream.skipField(wt)
+                continue
+            }
+            val len = stream.readLengthBounded(MAX_TOP_FIELD_BYTES)
+            when (fn) {
+                1, 501, 508 -> {
+                    totalEntries++
+                    val end = stream.bytesRead + len
+                    while (stream.bytesRead < end) {
+                        val subTag = stream.readVarint()
+                        val subFn = (subTag ushr 3).toInt()
+                        val subWt = (subTag and 0x7L).toInt()
+                        if (subFn == 18 && subWt == WT_LENGTH_DELIMITED) {
+                            val trackLen = stream.readLengthBounded(MAX_SUB_MSG_BYTES)
+                            val trackEnd = stream.bytesRead + trackLen
+                            while (stream.bytesRead < trackEnd) {
+                                val tTag = stream.readVarint()
+                                val tFn = (tTag ushr 3).toInt()
+                                val tWt = (tTag and 0x7L).toInt()
+                                if (tFn == 1 && tWt == WT_VARINT) {
+                                    trackerIds.add(stream.readVarint().toInt())
+                                } else {
+                                    stream.skipField(tWt)
+                                }
+                            }
+                            if (stream.bytesRead > trackEnd) {
+                                throw IllegalStateException("Malformed BackupTracking length")
+                            }
+                        } else {
+                            // Skip heavy chapters (f16), history (f104), memos, covers, etc.
+                            stream.skipField(subWt)
+                        }
+                    }
+                    if (stream.bytesRead > end) {
+                        throw IllegalStateException("Malformed BackupManga length")
+                    }
+                }
+                2, 502 -> {
+                    categoriesCount++
+                    stream.skipBytes(len)
+                }
+                101, 503, 510 -> {
+                    if (len <= MAX_SOURCE_MSG_BYTES) {
+                        val end = stream.bytesRead + len
+                        var name = ""
+                        var sourceId = 0L
+                        while (stream.bytesRead < end) {
+                            val sTag = stream.readVarint()
+                            val sFn = (sTag ushr 3).toInt()
+                            val sWt = (sTag and 0x7L).toInt()
+                            when {
+                                sFn == 1 && sWt == WT_LENGTH_DELIMITED -> {
+                                    val strLen = stream.readLengthBounded(MAX_SOURCE_MSG_BYTES)
+                                    name = stream.readUtf8(strLen)
+                                }
+                                sFn == 2 && sWt == WT_VARINT -> sourceId = stream.readVarint()
+                                else -> stream.skipField(sWt)
+                            }
+                        }
+                        if (stream.bytesRead > end) {
+                            throw IllegalStateException("Malformed BackupSource length")
+                        }
+                        if (sourceId != 0L || name.isNotEmpty()) {
+                            sources.add(BackupSource(name = name, sourceId = sourceId))
+                        }
+                    } else {
+                        stream.skipBytes(len)
+                    }
+                }
+                104 -> {
+                    preferencesCount++
+                    stream.skipBytes(len)
+                }
+                105 -> {
+                    sourcePreferencesCount++
+                    stream.skipBytes(len)
+                }
+                106 -> {
+                    extensionStoresCount++
+                    stream.skipBytes(len)
+                }
+                107 -> {
+                    privateExtensionsCount++
+                    stream.skipBytes(len)
+                }
+                108 -> {
+                    novelPluginsCount++
+                    stream.skipBytes(len)
+                }
+                109 -> {
+                    mergeGroupsCount++
+                    stream.skipBytes(len)
+                }
+                else -> stream.skipBytes(len)
+            }
+            stream.maybeReportProgress()
+        }
+
+        stream.flushProgress()
+        val dedupedSources = sources
+            .groupBy { it.sourceId }
+            .map { (_, group) -> group.firstOrNull { it.name.isNotBlank() } ?: group.first() }
+
+        return BackupInspectionSummary(
+            totalEntries = totalEntries,
+            categoriesCount = categoriesCount,
+            sources = dedupedSources,
+            trackerIds = trackerIds.toList(),
+            preferencesCount = preferencesCount,
+            sourcePreferencesCount = sourcePreferencesCount,
+            extensionStoresCount = extensionStoresCount,
+            privateExtensionsCount = privateExtensionsCount,
+            novelPluginsCount = novelPluginsCount,
+            mergeGroupsCount = mergeGroupsCount,
+            compressedBytes = compressedBytes,
+        )
+    }
+
+    private class StreamWireReader(
+        private val src: BufferedSource,
+        private val onBytesConsumed: ((Long) -> Unit)?,
+    ) {
+        var bytesRead: Long = 0L
+            private set
+        private var lastReported: Long = 0L
+
+        fun readVarint(): Long {
+            var result = 0L
+            var shift = 0
+            while (shift < 64) {
+                val b = (src.readByte().toInt() and 0xFF)
+                bytesRead++
+                result = result or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) return result
+                shift += 7
+            }
+            throw IllegalStateException("Malformed protobuf varint")
+        }
+
+        fun readLengthBounded(maxBytes: Long): Long {
+            val len = readVarint()
+            if (len < 0L || len > maxBytes) {
+                throw IllegalStateException("Invalid protobuf length $len")
+            }
+            return len
+        }
+
+        fun skipBytes(len: Long) {
+            if (len > 0L) {
+                src.skip(len)
+                bytesRead += len
+            }
+        }
+
+        fun readUtf8(len: Long): String {
+            if (len <= 0L) return ""
+            val str = src.readUtf8(len)
+            bytesRead += len
+            return str
+        }
+
+        fun skipField(wireType: Int) {
+            when (wireType) {
+                WT_VARINT -> readVarint()
+                WT_FIXED64 -> skipBytes(8L)
+                WT_LENGTH_DELIMITED -> skipBytes(readLengthBounded(MAX_TOP_FIELD_BYTES))
+                WT_FIXED32 -> skipBytes(4L)
+                else -> throw IllegalStateException("Unsupported protobuf wireType $wireType")
+            }
+        }
+
+        fun maybeReportProgress() {
+            val cb = onBytesConsumed ?: return
+            if (bytesRead - lastReported >= PROGRESS_STEP_BYTES) {
+                lastReported = bytesRead
+                cb(bytesRead)
+            }
+        }
+
+        fun flushProgress() {
+            val cb = onBytesConsumed ?: return
+            if (bytesRead != lastReported) {
+                lastReported = bytesRead
+                cb(bytesRead)
+            }
+        }
+    }
 
     fun needsExtendedDecode(bytes: ByteArray): Boolean {
         val reader = WireReader(bytes)
@@ -606,6 +847,11 @@ internal class TachibkWireDecoder(
         private const val WT_FIXED64 = 1
         private const val WT_LENGTH_DELIMITED = 2
         private const val WT_FIXED32 = 5
+
+        private const val MAX_TOP_FIELD_BYTES = 128L * 1024L * 1024L
+        private const val MAX_SUB_MSG_BYTES = 1024L * 1024L
+        private const val MAX_SOURCE_MSG_BYTES = 8L * 1024L
+        private const val PROGRESS_STEP_BYTES = 512L * 1024L
 
         private val TADAMI_EXTENDED_TOP_FIELDS = setOf(500, 501, 502, 503, 505, 506, 508, 510)
     }

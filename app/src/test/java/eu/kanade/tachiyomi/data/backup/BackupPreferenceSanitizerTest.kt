@@ -230,4 +230,56 @@ class BackupPreferenceSanitizerTest {
         assertEquals(TextTranslators.MEGA.ordinal, trans.translationEngine().get())
         assertEquals(TextTranslators.MEGA.ordinal, trans.novelTranslationEngine().get())
     }
+
+    @Test
+    fun `adendo04 rejects obsolete caches nonexistent paths normalizes languages and heals blank-key engines`() {
+        val origin = BackupPreferenceSanitizer.Origin.PROJECT_NOX
+        assertTrue(
+            BackupPreferenceSanitizer.evaluate("translation_cache_y7_old", setOf("x"), origin, null)
+                is BackupPreferenceSanitizer.Decision.Reject,
+        )
+        assertTrue(
+            BackupPreferenceSanitizer.evaluate("pref_custom_background_png_path", "/nonexistent/path/bg.png", origin, null)
+                is BackupPreferenceSanitizer.Decision.Reject,
+        )
+        assertTrue(
+            BackupPreferenceSanitizer.evaluate("base_storage_directory", "content://com.android.externalstorage/tree/missing", origin, null)
+                is BackupPreferenceSanitizer.Decision.Reject,
+        )
+        val langDecision = BackupPreferenceSanitizer.evaluate(
+            "source_languages",
+            setOf("pt-br", "zh-hans", "en"),
+            origin,
+            null,
+        )
+        assertEquals(
+            setOf("pt-BR", "zh-CN", "en"),
+            (langDecision as BackupPreferenceSanitizer.Decision.Accept).overrideValue,
+        )
+        val animeLangDecision = BackupPreferenceSanitizer.evaluate(
+            "anime_source_languages",
+            setOf("pt_br", "es_419"),
+            origin,
+            null,
+        )
+        assertEquals(
+            setOf("pt-BR", "es-419"),
+            (animeLangDecision as BackupPreferenceSanitizer.Decision.Accept).overrideValue,
+        )
+
+        val store = MutableTestPreferenceStore()
+        val trans = TranslationPreferences(store)
+        for (ocr in listOf(OcrEngineType.GEMINI_VISION, OcrEngineType.OCR_SPACE, OcrEngineType.PC_SERVER)) {
+            trans.ocrEngine().set(ocr.preferenceValue)
+            BackupPreferenceSanitizer.repairTranslationPreferences(trans)
+            assertEquals(OcrEngineType.MEGA_OCR.preferenceValue, trans.ocrEngine().get())
+        }
+        for (eng in listOf(TextTranslators.GEMINI, TextTranslators.DEEPL, TextTranslators.OPENAI)) {
+            trans.translationEngine().set(eng.ordinal)
+            trans.novelTranslationEngine().set(eng.ordinal)
+            BackupPreferenceSanitizer.repairTranslationPreferences(trans)
+            assertEquals(TextTranslators.MEGA.ordinal, trans.translationEngine().get())
+            assertEquals(TextTranslators.MEGA.ordinal, trans.novelTranslationEngine().get())
+        }
+    }
 }

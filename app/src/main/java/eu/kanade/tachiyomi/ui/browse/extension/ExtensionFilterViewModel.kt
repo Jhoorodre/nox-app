@@ -20,10 +20,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import mihon.core.viewmodel.StateViewModel
+import mihon.domain.extension.repository.ExtensionStoreRepository
 import tachiyomi.core.common.preference.getAndSet
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class ExtensionFilterType {
     MANGA,
@@ -36,6 +38,7 @@ class ExtensionFilterViewModel(
     private val preferences: SourcePreferences = Injekt.get(),
     private val extensionManager: ExtensionManager = Injekt.get(),
     private val novelExtensionManager: NovelExtensionManager = Injekt.get(),
+    private val extensionStoreRepository: ExtensionStoreRepository = Injekt.get(),
 ) : StateViewModel<ExtensionFilterState>(ExtensionFilterState.Loading) {
 
     companion object {
@@ -94,11 +97,22 @@ class ExtensionFilterViewModel(
             }
         }
 
+        val triggeredRefresh = AtomicBoolean(false)
         viewModelScope.launch {
+            val isRefreshingFlow = when (type) {
+                ExtensionFilterType.MANGA, ExtensionFilterType.ANIME -> extensionManager.isRefreshingAvailableFlow
+                ExtensionFilterType.NOVEL -> kotlinx.coroutines.flow.flowOf(false)
+            }
+            val storeCountFlow = when (type) {
+                ExtensionFilterType.MANGA, ExtensionFilterType.ANIME -> extensionStoreRepository.getCountAsFlow()
+                ExtensionFilterType.NOVEL -> kotlinx.coroutines.flow.flowOf(0L)
+            }
             combine(
                 availableLanguagesFlow,
                 langPref.changes(),
-            ) { availableLangs, enabledLanguages ->
+                isRefreshingFlow,
+                storeCountFlow,
+            ) { availableLangs, enabledLanguages, isRefreshing, storeCount ->
                 val enabledCanonical = enabledLanguages.map { LocaleHelper.canonicalizeLanguageCode(it) }.toSet()
                 val sortedLangs = availableLangs
                     .map { LocaleHelper.canonicalizeLanguageCode(it) }
@@ -106,22 +120,42 @@ class ExtensionFilterViewModel(
                     .sortedWith(
                         compareBy<String> { it !in enabledCanonical }.then(LocaleHelper.comparator),
                     )
-                sortedLangs to enabledLanguages
+                FilterSnapshot(sortedLangs, enabledLanguages, isRefreshing, storeCount)
             }
                 .catch { throwable ->
                     logcat(LogPriority.ERROR, throwable)
                     _events.send(ExtensionFilterEvent.FailedFetchingLanguages)
                 }
-                .collectLatest { (extensionLanguages, enabledLanguages) ->
+                .collectLatest { snap ->
+                    if (snap.languages.isEmpty() && snap.storeCount > 0L && type != ExtensionFilterType.NOVEL) {
+                        if (triggeredRefresh.compareAndSet(false, true)) {
+                            mutableState.value = ExtensionFilterState.Loading
+                            viewModelScope.launch {
+                                runCatching { extensionManager.findAvailableExtensions() }
+                            }
+                            return@collectLatest
+                        }
+                        if (snap.isRefreshing) {
+                            mutableState.value = ExtensionFilterState.Loading
+                            return@collectLatest
+                        }
+                    }
                     mutableState.update {
                         ExtensionFilterState.Success(
-                            languages = extensionLanguages,
-                            enabledLanguages = enabledLanguages,
+                            languages = snap.languages,
+                            enabledLanguages = snap.enabledLanguages,
                         )
                     }
                 }
         }
     }
+
+    private data class FilterSnapshot(
+        val languages: List<String>,
+        val enabledLanguages: Set<String>,
+        val isRefreshing: Boolean,
+        val storeCount: Long,
+    )
 
     fun toggle(language: String) {
         val pref = when (type) {

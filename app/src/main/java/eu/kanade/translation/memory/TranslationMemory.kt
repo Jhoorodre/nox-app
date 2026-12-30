@@ -147,6 +147,10 @@ object TranslationMemory {
         removeMatching(context, source, preferenceStore, TranslationMemoryEntry::isManualCorrection)
     }
 
+    fun invalidateInMemoryCache() {
+        cache.clear()
+    }
+
     /** Clears the user-managed glossary without discarding learned corrections. */
     fun clear(
         context: ComicTranslationContext,
