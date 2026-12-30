@@ -1,0 +1,8 @@
+CREATE TRIGGER IF NOT EXISTS insert_favorite_modified_at_mangas
+AFTER INSERT ON mangas
+WHEN new.favorite = 1 AND new.favorite_modified_at IS NULL
+BEGIN
+  UPDATE mangas
+  SET favorite_modified_at = min(new.date_added / 1000, strftime('%s', 'now'))
+  WHERE _id = new._id;
+END;
