@@ -6,6 +6,13 @@
   import ChapterDownloadButton from './ChapterDownloadButton.svelte';
   import { downloadStore } from '../lib/downloadStore.svelte';
   import { ensureStreamingImg, getStreamingImg, inferReferer, markStreamingImgFailed } from '../lib/streamingImages.svelte';
+  import {
+    applyAmbientCssVars,
+    DEFAULT_NOX_PALETTE,
+    normalizeWorkDetailStyle,
+    resolveAmbientPalette,
+    type WorkDetailStyle,
+  } from '../lib/noxAmbient';
   import type { ExternalRepo, LibraryItem } from '../lib/types';
 
   interface StremioCatalog {
@@ -14,6 +21,7 @@
     name: string;
     supports_search?: boolean;
     extra_supported?: string[];
+    extra_required?: string[];
   }
 
   interface MainPageSection {
@@ -61,6 +69,7 @@
     externalRepos,
     animeOnly = false,
     initialAddonId = '',
+    detailStyle = 'cinematic',
     filterLangs = ['*'],
     hiddenIds = [],
     sortMode = 'name_asc',
@@ -81,6 +90,7 @@
     externalRepos: ExternalRepo[];
     animeOnly?: boolean;
     initialAddonId?: string;
+    detailStyle?: WorkDetailStyle;
     filterLangs?: string[];
     hiddenIds?: string[];
     sortMode?: string;
@@ -225,6 +235,7 @@
   });
 
   let selectedProviderId = $state('');
+  let allStremioCatalogs = $state<StremioCatalog[]>([]);
   let catalogs = $state<StremioCatalog[]>([]);
   let selectedCatKey = $state('');
   let cs3MainPages = $state<MainPageSection[]>([]);
@@ -246,6 +257,19 @@
   let streams = $state<any[]>([]);
   let loadingStreams = $state(false);
   let debridProviders = $state<any[]>([]);
+  let localDetailStyle = $state<WorkDetailStyle | null>(null);
+  let sdHeroEl = $state<HTMLDivElement | null>(null);
+  const activeDetailStyle = $derived<WorkDetailStyle>(localDetailStyle ?? normalizeWorkDetailStyle(detailStyle));
+  const detailStyleLabel = $derived(
+    activeDetailStyle === 'cinematic' ? 'Cinematográfico' : activeDetailStyle === 'centered' ? 'Centralizado' : 'Compacto'
+  );
+  function cycleDetailStyle() {
+    const order: WorkDetailStyle[] = ['cinematic', 'centered', 'compact'];
+    const next = order[(order.indexOf(activeDetailStyle) + 1) % order.length];
+    localDetailStyle = next;
+    invoke('set_app_setting', { key: 'ui.workDetailStyle', valueJson: JSON.stringify(next) }).catch(() => {});
+    window.dispatchEvent(new CustomEvent('nox-appearance-pref-changed', { detail: { key: 'ui.workDetailStyle', value: next } }));
+  }
 
   function normalizeDubLabel(raw?: string | null): string {
     const s = String(raw || '').trim().toLowerCase();
@@ -305,6 +329,23 @@
     }
   });
 
+  $effect(() => {
+    const el = sdHeroEl;
+    const rawPoster = selectedMeta?.poster || '';
+    const src = rawPoster ? (getStreamingImg(rawPoster, activeProviderReferer, false) || rawPoster) : '';
+    if (!el) return;
+    let cancelled = false;
+    const isLite = typeof document !== 'undefined' && document.documentElement.dataset.noxPerfLite === 'true';
+    applyAmbientCssVars(el, DEFAULT_NOX_PALETTE, activeDetailStyle === 'cinematic', 0.24, isLite);
+    if (activeDetailStyle === 'cinematic' && src) {
+      resolveAmbientPalette(src).then((pal) => {
+        if (cancelled) return;
+        applyAmbientCssVars(el, pal, true, 0.24, isLite);
+      });
+    }
+    return () => { cancelled = true; };
+  });
+
   const activeProvider = $derived(navigableProviders.find((a) => a.id === selectedProviderId) || null);
   const catalogOptions = $derived(catalogs.map((c) => ({ value: `${c.type}::${c.id}`, label: `${c.name || c.id} (${c.type})` })));
 
@@ -354,9 +395,14 @@
       try {
         const m = await invoke<any>('stremio_manifest', { manifestUrl: prov.url });
         const rawCats: StremioCatalog[] = Array.isArray(m?.catalogs) ? m.catalogs : [];
-        catalogs = animeOnly
+        const scopedCats = animeOnly
           ? rawCats.filter((c) => /anime/i.test(c.type) || /anime/i.test(c.id) || /anime/i.test(c.name))
           : rawCats;
+        allStremioCatalogs = scopedCats;
+        const browsable = scopedCats.filter(
+          (c) => !(Array.isArray(c.extra_required) && c.extra_required.some((x) => String(x).toLowerCase() === 'search'))
+        );
+        catalogs = browsable.length > 0 ? browsable : scopedCats;
         if (catalogs.length > 0) {
           const first = catalogs[0];
           selectedCatKey = `${first.type}::${first.id}`;
@@ -454,6 +500,51 @@
     const prov = activeProvider;
     if (!prov) return;
     if (prov.format === 'Stremio' && prov.url) {
+      const q = searchQuery.trim();
+      if (q) {
+        const searchCats = allStremioCatalogs.filter(
+          (c) =>
+            (Array.isArray(c.extra_required) && c.extra_required.some((x) => String(x).toLowerCase() === 'search')) ||
+            Boolean(c.supports_search) ||
+            (Array.isArray(c.extra_supported) && c.extra_supported.some((x) => String(x).toLowerCase() === 'search'))
+        );
+        if (searchCats.length > 0) {
+          loading = true;
+          loadError = null;
+          showErrorDetails = false;
+          selectedMeta = null;
+          selectedVideo = null;
+          streams = [];
+          try {
+            const merged = new Map<string, any>();
+            for (const sc of searchCats) {
+              try {
+                const res = await invoke<any[]>('stremio_catalog', {
+                  manifestUrl: prov.url,
+                  contentType: sc.type,
+                  catalogId: sc.id,
+                  searchQuery: q,
+                  skip: null,
+                });
+                for (const entry of Array.isArray(res) ? res : []) {
+                  const key = `${entry.type || sc.type}:${entry.id}`;
+                  if (!merged.has(key)) merged.set(key, entry);
+                }
+              } catch {
+                // Keep searching other search-capable catalogs.
+              }
+            }
+            items = Array.from(merged.values());
+            catalogHasMore = false;
+          } catch (e) {
+            items = [];
+            loadError = friendlyError(e, 'Não foi possível pesquisar nesta fonte.');
+          } finally {
+            loading = false;
+          }
+          return;
+        }
+      }
       const [tp, cid] = selectedCatKey.split('::');
       if (tp && cid) await fetchStremioCatalog(prov.url, tp, cid, searchQuery, 0, false);
     } else if (prov.format === 'CloudStream' && prov.plugin) {
@@ -927,50 +1018,68 @@
     {#if loading}
       <div style="padding:36px;text-align:center;color:var(--text-dim);font-size:0.9rem">Carregando...</div>
     {:else if selectedMeta}
-      <!-- DETALHES DA OBRA (AD1-07) -->
-      <div class="surface-card" style="padding:18px;display:flex;flex-direction:column;gap:14px">
-        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
-          {#if selectedMeta.poster}
-            {@const detailPoster = getStreamingImg(selectedMeta.poster, activeProviderReferer, false)}
-            {#if detailPoster}
-              <img src={detailPoster} alt={selectedMeta.name} style="width:136px;aspect-ratio:2/3;border-radius:12px;object-fit:cover;flex-shrink:0" onerror={() => markStreamingImgFailed(selectedMeta.poster, activeProviderReferer, false)} />
-            {:else}
-              <div style="width:136px;aspect-ratio:2/3;border-radius:12px;background:rgba(139,92,246,0.14);display:flex;align-items:center;justify-content:center;flex-shrink:0">
-                <Icon name="streaming" size={32} />
-              </div>
-            {/if}
+      <!-- DETALHES DA OBRA (AD04-02: 3 distinct layouts matching WorkDetail.svelte & Android MangaInfoHeader 1:1) -->
+      <div class="surface-card" style="padding:0;overflow:hidden;display:flex;flex-direction:column;gap:0" data-testid="streaming-detail-card">
+        <div
+          bind:this={sdHeroEl}
+          class="sd-hero"
+          class:style-cinematic={activeDetailStyle === 'cinematic'}
+          class:style-centered={activeDetailStyle === 'centered'}
+          class:style-compact={activeDetailStyle === 'compact'}
+        >
+          {#if activeDetailStyle === 'cinematic'}
+            <div class="sd-ambient-canopy" aria-hidden="true"></div>
           {/if}
-          <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
-              <div>
-                <h2 style="margin:0;font-size:1.25rem;line-height:1.25">{selectedMeta.name}</h2>
-                <div style="font-size:0.8rem;color:var(--text-dim);margin-top:3px">
-                  {[
-                    activeProvider.name,
-                    selectedMeta.year ? String(selectedMeta.year) : null,
-                    selectedMeta.duration ? `${selectedMeta.duration} min` : null,
-                    selectedMeta.score ? `★ ${Number(selectedMeta.score).toFixed(1)}` : null,
-                    selectedMeta.showStatus === 'Ongoing' ? 'Em andamento' : selectedMeta.showStatus === 'Completed' ? 'Concluído' : (selectedMeta.showStatus || null),
-                  ].filter(Boolean).join(' · ')}
+          <div class="sd-hero-inner">
+            {#if selectedMeta.poster}
+              {@const detailPoster = getStreamingImg(selectedMeta.poster, activeProviderReferer, false)}
+              {#if detailPoster}
+                <img class="sd-cover" src={detailPoster} alt={selectedMeta.name} onerror={() => markStreamingImgFailed(selectedMeta.poster, activeProviderReferer, false)} />
+              {:else}
+                <div class="sd-cover sd-cover-fallback">
+                  <Icon name="streaming" size={32} />
+                </div>
+              {/if}
+            {/if}
+            <div class="sd-info">
+              <div class="sd-head">
+                <div>
+                  <h2 class="sd-title">{selectedMeta.name}</h2>
+                  <div class="sd-byline">
+                    {[
+                      activeProvider.name,
+                      selectedMeta.year ? String(selectedMeta.year) : null,
+                      selectedMeta.duration ? `${selectedMeta.duration} min` : null,
+                      selectedMeta.score ? `★ ${Number(selectedMeta.score).toFixed(1)}` : null,
+                      selectedMeta.showStatus === 'Ongoing' ? 'Em andamento' : selectedMeta.showStatus === 'Completed' ? 'Concluído' : (selectedMeta.showStatus || null),
+                    ].filter(Boolean).join(' · ')}
+                  </div>
                 </div>
               </div>
-              <button type="button" class="btn btn-primary btn-sm" onclick={saveToLibrary}>
-                <Icon name="bookmark" size={15} />
-                <span>Adicionar à Biblioteca</span>
-              </button>
-            </div>
-            {#if selectedMeta.tags?.length}
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
-                {#each selectedMeta.tags.slice(0, 8) as tag}
-                  <span class="chip" style="pointer-events:none;font-size:0.74rem;padding:2px 9px">{tag}</span>
-                {/each}
+              {#if selectedMeta.tags?.length}
+                <div class="sd-tags">
+                  {#each selectedMeta.tags.slice(0, 8) as tag}
+                    <span class="chip" style="pointer-events:none;font-size:0.74rem;padding:2px 9px">{tag}</span>
+                  {/each}
+                </div>
+              {/if}
+              {#if selectedMeta.description}
+                <p class="sd-desc">{selectedMeta.description}</p>
+              {/if}
+              <div class="sd-actions">
+                <button type="button" class="btn btn-primary btn-sm" onclick={saveToLibrary}>
+                  <Icon name="bookmark" size={15} />
+                  <span>Adicionar à Biblioteca</span>
+                </button>
+                <button type="button" class="chip" data-testid="sd-layout-cycle-btn" onclick={cycleDetailStyle}>
+                  <Icon name="layers" size={14} />
+                  <span>{detailStyleLabel}</span>
+                </button>
               </div>
-            {/if}
-            {#if selectedMeta.description}
-              <p style="margin:0;font-size:0.87rem;color:var(--text-muted);line-height:1.5">{selectedMeta.description}</p>
-            {/if}
+            </div>
           </div>
         </div>
+        <div style="padding:14px 18px 18px;display:flex;flex-direction:column;gap:12px">
 
         {#if selectedMeta.videos?.length}
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -1060,6 +1169,7 @@
             {/each}
           </div>
         {/if}
+        </div>
       </div>
     {:else if items.length > 0}
       <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">
@@ -1142,4 +1252,85 @@
     width: 100%;
     padding-bottom: 128px;
   }
+  .sd-hero {
+    position: relative;
+    overflow: hidden;
+    background: rgba(18, 11, 29, 0.72);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .sd-hero.style-cinematic {
+    background: linear-gradient(165deg, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.24) * 0.7)) 0%, rgba(13, 8, 22, 0.96) 58%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.24) * 0.28)) 100%);
+  }
+  .sd-ambient-canopy {
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 190px;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 75% 90% at 18% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.24) * 1.55)), transparent 68%),
+      radial-gradient(ellipse 65% 85% at 88% 8%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.24) * 0.72)), transparent 62%);
+  }
+  .sd-hero-inner {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    gap: 18px;
+    padding: 18px 20px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .sd-hero.style-cinematic .sd-hero-inner {
+    padding-top: 52px;
+  }
+  .sd-hero.style-centered .sd-hero-inner {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 18px 22px;
+    gap: 12px;
+  }
+  .sd-hero.style-compact .sd-hero-inner {
+    padding: 12px 16px;
+    gap: 12px;
+  }
+  .sd-cover {
+    width: 136px;
+    aspect-ratio: 2/3;
+    border-radius: 14px;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 14px 28px -8px rgba(0, 0, 0, 0.65);
+  }
+  .sd-hero.style-centered .sd-cover { width: 132px; }
+  .sd-hero.style-compact .sd-cover { width: 96px; border-radius: 10px; }
+  .sd-cover-fallback {
+    background: rgba(139, 92, 246, 0.14);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .sd-info {
+    flex: 1;
+    min-width: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sd-hero.style-centered .sd-info { align-items: center; }
+  .sd-title { margin: 0; font-size: 1.45rem; font-weight: 800; line-height: 1.22; }
+  .sd-hero.style-centered .sd-title { font-size: 1.55rem; }
+  .sd-hero.style-compact .sd-title { font-size: 1.18rem; }
+  .sd-byline { font-size: 0.82rem; color: var(--text-dim); margin-top: 3px; }
+  .sd-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sd-hero.style-centered .sd-tags { justify-content: center; }
+  .sd-desc { margin: 0; font-size: 0.87rem; color: var(--text-muted); line-height: 1.5; }
+  .sd-hero.style-compact .sd-desc {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .sd-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+  .sd-hero.style-centered .sd-actions { justify-content: center; }
 </style>

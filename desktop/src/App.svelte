@@ -6187,6 +6187,7 @@
           <StreamingView
             {externalRepos}
             initialAddonId={initialStreamingAddonId}
+            detailStyle={workDetailStyle}
             filterLangs={srcFilterLangsByMedia.streaming || ['*']}
             hiddenIds={srcHiddenByMedia.streaming || []}
             sortMode={srcSortByMedia.streaming || 'name_asc'}

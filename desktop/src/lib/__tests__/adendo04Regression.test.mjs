@@ -36,6 +36,14 @@ assert.ok(addonsStore.includes('data-testid="streaming-ext-section-updates"'), '
 assert.ok(addonsStore.includes('data-testid="streaming-ext-section-installed"'), 'AddonsStoreView must have Installed section');
 assert.ok(addonsStore.includes('data-testid="streaming-ext-section-available"'), 'AddonsStoreView must have Available section');
 
+// AD04-02: Streaming detail parity (cinematic/centered/compact) & search-only catalogs
+assert.ok(streamingView.includes('style-cinematic'), 'StreamingView must support cinematic layout');
+assert.ok(streamingView.includes('style-centered'), 'StreamingView must support centered layout');
+assert.ok(streamingView.includes('style-compact'), 'StreamingView must support compact layout');
+assert.ok(streamingView.includes('ui.workDetailStyle'), 'StreamingView must persist ui.workDetailStyle');
+assert.ok(streamingView.includes('extra_required'), 'StreamingView must handle Stremio search-only catalogs');
+assert.ok(!addonsStore.includes('let storeTab'), 'AddonsStoreView must have zero dead storeTab state');
+
 // AD04-04: Standardized search bar width & real Streaming Feed
 assert.ok(stylesCss.includes('.nox-browse-search-box'), 'Shared .nox-browse-search-box style must exist');
 assert.ok(appSvelte.includes('nox-browse-search-box'), 'App.svelte must use standardized search box');

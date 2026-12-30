@@ -58,4 +58,17 @@ class Adendo04RegressionTest {
             assertTrue(txt.contains("MPV.mpvEvent.MPV_EVENT_FILE_LOADED"), "Must use MPV.mpvEvent enum")
         }
     }
+
+    @Test
+    fun `AddonsStoreTab supports 3 streaming detail layouts and StreamingLibraryStore`() {
+        val file = findRepoFile("app/src/main/java/eu/kanade/tachiyomi/ui/browse/external/AddonsStoreTab.kt")
+        if (file != null) {
+            val txt = file.readText()
+            assertTrue(txt.contains("uiPreferences.workDetailStyle"), "Must observe UiPreferences.workDetailStyle")
+            assertTrue(txt.contains("val isCinematic = workDetailStyle == \"cinematic\""), "Must support cinematic layout")
+            assertTrue(txt.contains("val isCentered = workDetailStyle == \"centered\""), "Must support centered layout")
+            assertTrue(txt.contains("val isCompact = workDetailStyle == \"compact\""), "Must support compact layout")
+            assertTrue(txt.contains("StreamingLibraryStore.save("), "Must persist Streaming items for Migrate tab")
+        }
+    }
 }

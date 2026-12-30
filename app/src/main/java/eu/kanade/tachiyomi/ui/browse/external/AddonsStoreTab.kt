@@ -26,7 +26,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.SortByAlpha
@@ -35,6 +38,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -66,6 +71,8 @@ import coil3.request.ImageRequest
 import eu.kanade.domain.source.interactor.SourceLanguageMatcher
 import eu.kanade.domain.source.model.SourceFilterCategory
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.domain.ui.UiPreferences
+import tachiyomi.presentation.core.util.collectAsState as collectPrefAsState
 import eu.kanade.presentation.browse.components.BatchInstallProgress
 import eu.kanade.presentation.browse.components.BatchInstallProgressBanner
 import eu.kanade.presentation.browse.components.BatchInstallSummary
@@ -1186,6 +1193,9 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val revision by ExternalAddonsStore.revision.collectAsState()
+    val uiPreferences = remember { Injekt.get<UiPreferences>() }
+    val workDetailStyle by uiPreferences.workDetailStyle.collectPrefAsState()
+    var savedStreamingIds by remember { mutableStateOf(StreamingLibraryStore.load(context).map { it.itemId }.toSet()) }
     val sourcePrefs = remember { Injekt.get<SourcePreferences>() }
     val enabledStreamingLangs by sourcePrefs.installedSourceLanguages(SourceFilterCategory.STREAMING).changes().collectAsState(
         initial = sourcePrefs.installedSourceLanguages(SourceFilterCategory.STREAMING).get(),
@@ -1717,30 +1727,124 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 )
                             }
                             item {
-                                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                            Text(meta.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                            TextButton(onClick = { stremioMeta = null; stremioStreams = emptyList(); stremioVideo = null }) { Text("Voltar") }
+                                val streamLibKey = "${activeManifest.id}:${meta.type}:${meta.id}"
+                                val isSavedInLib = streamLibKey in savedStreamingIds
+                                val detailCover = meta.poster.ifBlank { meta.background }
+                                val isCinematic = workDetailStyle == "cinematic"
+                                val isCentered = workDetailStyle == "centered"
+                                val isCompact = workDetailStyle == "compact"
+                                val styleLabel = when (workDetailStyle) {
+                                    "centered" -> "Centralizado"
+                                    "compact" -> "Compacto"
+                                    else -> "Cinematográfico"
+                                }
+                                val cycleStyle: () -> Unit = {
+                                    val next = when (workDetailStyle) {
+                                        "cinematic" -> "centered"
+                                        "centered" -> "compact"
+                                        else -> "cinematic"
+                                    }
+                                    uiPreferences.workDetailStyle.set(next)
+                                }
+                                val toggleLibrary: () -> Unit = {
+                                    val current = StreamingLibraryStore.load(context).toMutableList()
+                                    if (current.any { it.itemId == streamLibKey }) {
+                                        current.removeAll { it.itemId == streamLibKey }
+                                    } else {
+                                        current.add(
+                                            StreamingMigrationRecord(
+                                                itemId = streamLibKey,
+                                                sourceId = activeManifest.id,
+                                                sourceName = activeManifest.name,
+                                                sourceFormat = "Stremio",
+                                                title = meta.name,
+                                                mediaType = meta.type.ifBlank { "movie" },
+                                                posterUrl = detailCover,
+                                                favorite = true,
+                                                watchedEpisodes = 0,
+                                            ),
+                                        )
+                                    }
+                                    StreamingLibraryStore.save(context, current)
+                                    savedStreamingIds = current.map { it.itemId }.toSet()
+                                }
+                                val actionRow: @Composable (Boolean) -> Unit = { centeredRow ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = if (centeredRow) Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally) else Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = toggleLibrary,
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = if (isSavedInLib) BorderStroke(1.dp, MaterialTheme.colorScheme.secondary) else null,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isSavedInLib) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                                tint = if (isSavedInLib) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (isSavedInLib) "Na biblioteca" else "Biblioteca", maxLines = 1, softWrap = false)
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                                            val detailCover = meta.poster.ifBlank { meta.background }
-                                            if (detailCover.isNotBlank()) {
-                                                AsyncImage(
-                                                    model = ImageRequest.Builder(context).data(detailCover).build(),
-                                                    contentDescription = meta.name,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier
-                                                        .size(width = 96.dp, height = 144.dp)
-                                                        .clip(RoundedCornerShape(12.dp)),
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = cycleStyle,
+                                            label = { Text(styleLabel, maxLines = 1, softWrap = false) },
+                                        )
+                                        TextButton(onClick = { stremioMeta = null; stremioStreams = emptyList(); stremioVideo = null }) {
+                                            Text("Voltar")
+                                        }
+                                    }
+                                }
+                                val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                val canopyBrush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                                        baseColor,
+                                    ),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(if (isCompact) 14.dp else 20.dp),
+                                    color = baseColor,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(if (isCinematic) Modifier.background(canopyBrush) else Modifier),
+                                    ) {
+                                        if (isCentered) {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                if (detailCover.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = ImageRequest.Builder(context).data(detailCover).build(),
+                                                        contentDescription = meta.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .size(width = 124.dp, height = 186.dp)
+                                                            .clip(RoundedCornerShape(14.dp)),
+                                                    )
+                                                }
+                                                Text(
+                                                    meta.name,
+                                                    style = MaterialTheme.typography.titleLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    textAlign = TextAlign.Center,
                                                 )
-                                            }
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 if (meta.genres.isNotEmpty()) {
                                                     Text(
-                                                        meta.genres.take(4).joinToString(" • "),
+                                                        meta.genres.take(5).joinToString(" • "),
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.primary,
+                                                        textAlign = TextAlign.Center,
                                                     )
                                                 }
                                                 if (meta.description.isNotBlank()) {
@@ -1748,11 +1852,67 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                         meta.description,
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        textAlign = TextAlign.Center,
                                                     )
                                                 }
                                                 stremioVideo?.let {
-                                                    Text("Selecionado: ${it.title}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                                                    Text("Selecionado: ${it.title}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
                                                 }
+                                                actionRow(true)
+                                            }
+                                        } else {
+                                            val coverW = if (isCompact) 84.dp else 112.dp
+                                            val coverH = if (isCompact) 126.dp else 168.dp
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(
+                                                        start = if (isCompact) 12.dp else 16.dp,
+                                                        end = if (isCompact) 12.dp else 16.dp,
+                                                        top = if (isCinematic) 28.dp else 12.dp,
+                                                        bottom = if (isCompact) 12.dp else 16.dp,
+                                                    ),
+                                                verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
+                                            ) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 14.dp), modifier = Modifier.fillMaxWidth()) {
+                                                    if (detailCover.isNotBlank()) {
+                                                        AsyncImage(
+                                                            model = ImageRequest.Builder(context).data(detailCover).build(),
+                                                            contentDescription = meta.name,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier
+                                                                .size(width = coverW, height = coverH)
+                                                                .clip(RoundedCornerShape(if (isCompact) 10.dp else 14.dp)),
+                                                        )
+                                                    }
+                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 6.dp)) {
+                                                        Text(
+                                                            meta.name,
+                                                            style = if (isCompact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                        )
+                                                        if (meta.genres.isNotEmpty()) {
+                                                            Text(
+                                                                meta.genres.take(if (isCompact) 3 else 5).joinToString(" • "),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                            )
+                                                        }
+                                                        if (meta.description.isNotBlank()) {
+                                                            Text(
+                                                                meta.description,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = if (isCompact) 3 else 8,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                        stremioVideo?.let {
+                                                            Text("Selecionado: ${it.title}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                                                        }
+                                                    }
+                                                }
+                                                actionRow(false)
                                             }
                                         }
                                     }

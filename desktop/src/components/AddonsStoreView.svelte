@@ -62,7 +62,6 @@
     onStateChange?: (info: { installedCount: number; availableCount: number; batchBusy: boolean }) => void;
   } = $props();
 
-  let storeTab = $state<'available' | 'installed' | 'updates'>('available');
   let showAddRepoModal = $state(false);
   let showReposModal = $state(false);
   let showFilterModal = $state(false);
@@ -232,11 +231,7 @@
   }
 
   onMount(() => {
-    void refreshAll().then(() => {
-      if (allCachedPlugins.length === 0 && (installedPlugins.length > 0 || externalRepos.some((r) => r.format === 'Stremio'))) {
-        storeTab = 'installed';
-      }
-    });
+    void refreshAll();
   });
 
   async function addRepository() {
@@ -253,11 +248,9 @@
       await refreshAll();
       if (added.format === 'CloudStream' || added.format === 'Nuvio JS') {
         openRepo = added;
-        storeTab = 'available';
         await loadRepoDrilldown(added, false);
         onNotify(`${added.name}: ${pluralize(added.itemCount, 'extensão disponível', 'extensões disponíveis')}.`);
       } else {
-        storeTab = 'installed';
         onNotify(`Extensão adicionada: ${added.name}.`);
       }
     } catch (e) {
@@ -269,7 +262,6 @@
 
   async function loadRepoDrilldown(repo: ExternalRepo, forceRefresh: boolean) {
     openRepo = repo;
-    storeTab = 'available';
     loadingPlugins = true;
     try {
       const list = await invoke<RepoPluginItem[]>('list_external_repo_plugins', {
@@ -302,7 +294,6 @@
         }
       }
       await refreshAll();
-      if (updatesList.length > 0) storeTab = 'updates';
       onNotify(updatesList.length > 0
         ? pluralize(updatesList.length, 'atualização encontrada', 'atualizações encontradas') + '.'
         : 'Tudo atualizado.');
