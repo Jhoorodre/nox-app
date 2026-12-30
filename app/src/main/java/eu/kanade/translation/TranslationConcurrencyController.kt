@@ -34,7 +34,22 @@ internal object TranslationConcurrencyController {
         val cpuCores: Int,
         val thermalStatus: Int,
         val lastTrimLevel: Int,
+        val isPowerSaveMode: Boolean = false,
+        val isMeteredNetwork: Boolean = false,
+        val activeReaderOrPlayback: Boolean = false,
     )
+
+    private val activeForegroundMedia = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun setActiveReaderOrPlayback(active: Boolean) {
+        if (active) {
+            activeForegroundMedia.incrementAndGet()
+        } else {
+            activeForegroundMedia.updateAndGet { (it - 1).coerceAtLeast(0) }
+        }
+    }
+
+    fun isReaderOrPlaybackActive(): Boolean = activeForegroundMedia.get() > 0
 
     @Volatile
     private var lastTrimLevel: Int = 0
@@ -111,13 +126,19 @@ internal object TranslationConcurrencyController {
         val usedHeap = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
         val heapRatio = (usedHeap.toFloat() / maxHeap.toFloat()).coerceIn(0f, 1f)
 
+        val powerManager = runCatching {
+            context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        }.getOrNull()
         val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.currentThermalStatus ?: 0
-            }.getOrDefault(0)
+            runCatching { powerManager?.currentThermalStatus ?: 0 }.getOrDefault(0)
         } else {
             0
         }
+        val powerSave = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
+        val metered = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            cm?.isActiveNetworkMetered == true
+        }.getOrDefault(false)
 
         return DevicePressureSnapshot(
             totalMemBytes = if (hasMem) info.totalMem else 4_096L * 1024L * 1024L,
@@ -128,6 +149,9 @@ internal object TranslationConcurrencyController {
             cpuCores = runtime.availableProcessors().coerceAtLeast(1),
             thermalStatus = thermal,
             lastTrimLevel = activeTrimLevel(),
+            isPowerSaveMode = powerSave,
+            isMeteredNetwork = metered,
+            activeReaderOrPlayback = isReaderOrPlaybackActive(),
         )
     }
 
@@ -181,7 +205,12 @@ internal object TranslationConcurrencyController {
             }
         }
 
-        return minOf(baseTarget, cpuCap, memCap, thermalCap).coerceIn(MIN_PARALLEL_PAGES, MAX_PARALLEL_PAGES)
+        val fgCap = when {
+            snapshot.activeReaderOrPlayback -> 1
+            snapshot.isPowerSaveMode -> 2
+            else -> MAX_PARALLEL_PAGES
+        }
+        return minOf(baseTarget, cpuCap, memCap, thermalCap, fgCap).coerceIn(MIN_PARALLEL_PAGES, MAX_PARALLEL_PAGES)
     }
 
     fun thermalCooldownMs(thermalStatus: Int): Long = when {

@@ -27,12 +27,14 @@ enum class TelegramCloudMediaType(val disambiguationLabel: String) {
     MANGA("Mangá"),
     ANIME("Anime"),
     NOVEL("Light Novel"),
+    STREAMING("Streaming"),
     ;
 
     companion object {
         fun fromRaw(raw: String?): TelegramCloudMediaType = when (raw?.trim()?.uppercase(Locale.ROOT)) {
             "ANIME" -> ANIME
             "NOVEL", "LIGHT_NOVEL", "LIGHT NOVEL" -> NOVEL
+            "STREAMING", "STREAM", "CLOUDSTREAM", "NUVIO", "STREMIO" -> STREAMING
             else -> MANGA
         }
     }

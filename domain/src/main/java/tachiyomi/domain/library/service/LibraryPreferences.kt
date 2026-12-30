@@ -107,6 +107,22 @@ class LibraryPreferences(
         TriState.DISABLED,
     )
 
+    // Issue #111 §22.5: Offline translation filters (independent of language by default)
+    val filterTranslated: Preference<TriState> = preferenceStore.getEnum(
+        "pref_filter_library_translated_v1",
+        TriState.DISABLED,
+    )
+
+    val filterTranslationState: Preference<String> = preferenceStore.getString(
+        "pref_filter_library_translation_state_v1",
+        "ANY",
+    )
+
+    val filterTranslationLanguage: Preference<String> = preferenceStore.getString(
+        "pref_filter_library_translation_lang_v1",
+        "",
+    )
+
     fun filterTracking(id: Int): Preference<TriState> = preferenceStore.getEnum(
         "pref_filter_library_tracked_${id}_v2",
         TriState.DISABLED,

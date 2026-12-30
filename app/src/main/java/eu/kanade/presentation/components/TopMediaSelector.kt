@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Movie
@@ -65,14 +66,18 @@ fun TopMediaSelector(
     selectedMedia: String,
     onSelectMedia: (String) -> Unit,
     modifier: Modifier = Modifier,
+    showAll: Boolean = false,
     showMangas: Boolean = true,
     showAnimes: Boolean = true,
     showNovels: Boolean = true,
     showStreaming: Boolean = true,
 ) {
     val layoutStyle = LocalAppLayoutStyle.current
-    val items = remember(showMangas, showAnimes, showNovels, showStreaming) {
+    val items = remember(showAll, showMangas, showAnimes, showNovels, showStreaming) {
         buildList {
+            if (showAll) {
+                add(MediaItem("All", MR.strings.browse_media_manga, Icons.Outlined.Layers, labelText = "Todos"))
+            }
             if (showMangas) {
                 add(MediaItem("Manga", MR.strings.browse_media_manga, Icons.Outlined.MenuBook))
             }

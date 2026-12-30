@@ -503,6 +503,8 @@ class MangaScreen(
                 onResetToDefault = viewModel::resetToDefaultSettings,
                 scanlatorFilterActive = successState.scanlatorFilterActive,
                 onScanlatorFilterClicked = { showScanlatorsDialog = true },
+                translationFilter = successState.translationFilter,
+                onTranslationFilterChanged = viewModel::setTranslationFilter,
             )
             MangaViewModel.Dialog.TrackSheet -> {
                 NavigatorAdaptiveSheet(

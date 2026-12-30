@@ -474,6 +474,24 @@
     <input type="range" min="1" max="24" value={prefs['tr.autoTranslateMaxParallelPages']} oninput={(e) => save('tr.autoTranslateMaxParallelPages', Number((e.currentTarget as HTMLInputElement).value))} />
   </div>
 
+  <div class="pref-row">
+    <div class="pref-copy">
+      <span class="pref-title">Concorrência segura da fila de tradução</span>
+      <span class="setting-sub">Reduz automaticamente para 1 durante leitura ou reprodução de vídeo</span>
+    </div>
+    <NoxSelect
+      value={Number(prefs['tr.queueConcurrency'] ?? 0)}
+      options={[
+        { value: 0, label: 'Automático (Recomendado)' },
+        { value: 1, label: '1 capítulo por vez' },
+        { value: 2, label: '2 capítulos simultâneos' },
+        { value: 3, label: '3 capítulos simultâneos' },
+        { value: 4, label: '4 capítulos simultâneos' },
+      ]}
+      onchange={(v) => save('tr.queueConcurrency', Number(v))}
+    />
+  </div>
+
   <!-- Regras de tradução automática (Expander) -->
   <details class="nox-expander">
     <summary>Regras de tradução automática e idiomas de origem</summary>

@@ -286,12 +286,42 @@ private fun Particles(effect: Int, level: Int, clock: State<Float>, preview: Boo
                     drawLine(ink, Offset(left, top), Offset(left - unit, top + 12 * unit), unit, alpha = alpha)
                 }
                 6 -> {
-                    drawCircle(ink, r * 0.6f, Offset(a * w, b * h), alpha)
-                    if (i < 2) {
-                        val f = (t * 0.21f + i * 0.5f) % 1f
-                        if (f < 0.22f) {
-                            val head = Offset(w * (1f - f * 5f), h * (b * 0.6f + f))
-                            drawLine(ink, head, head + Offset(22 * unit, -12 * unit), unit, alpha = opacity)
+                    // Estrelas Cadentes (Desktop parity: twinkling starfield + intensity-scaled glowing gradient meteors)
+                    val twinkle = (0.45f + 0.55f * sin(t * (1.1f + c * 1.3f) + phase)).coerceIn(0f, 1f)
+                    drawCircle(Color.White, r * 0.65f, Offset(a * w, b * h), alpha * twinkle)
+                    val meteorCount = if (preview) 2 else (2 + intensity).coerceAtMost(5)
+                    if (i < meteorCount) {
+                        val cycle = (t * 0.32f + i * 0.37f) % 1f
+                        if (cycle < 0.48f) {
+                            val prog = cycle / 0.48f
+                            val headX = w * (0.12f + (i * 0.19f) % 0.58f + prog * 0.46f)
+                            val headY = h * (0.06f + (i % 3) * 0.16f + prog * 0.34f)
+                            val tailLen = (if (preview) 42f else 110f) * unit * (1f - prog * 0.3f)
+                            val tailEnd = Offset(headX - tailLen, headY - tailLen * 0.62f)
+                            val head = Offset(headX, headY)
+                            val fade = ((1f - prog) * if (prog < 0.12f) prog / 0.12f else 1f).coerceIn(0f, 1f)
+                            val meteorColor = if (i % 3 == 2) secondaryAccent else Color.White
+                            val trailBrush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    meteorColor.copy(alpha = fade * opacity * 0.6f),
+                                    Color.White.copy(alpha = fade * opacity.coerceAtLeast(0.75f)),
+                                ),
+                                start = tailEnd,
+                                end = head,
+                            )
+                            drawLine(
+                                brush = trailBrush,
+                                start = tailEnd,
+                                end = head,
+                                strokeWidth = (if (preview) 1.6f else 2.4f) * unit,
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = (if (preview) 2.2f else 3.4f) * unit,
+                                center = head,
+                                alpha = fade * (opacity * 1.4f).coerceAtMost(1f),
+                            )
                         }
                     }
                 }

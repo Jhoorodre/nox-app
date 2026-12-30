@@ -22,6 +22,12 @@ class PlayerPreferences(
         PlayerOrientation.SensorLandscape,
     )
 
+    // AD04-01: Unified default "bottom_centered" (Alternative B) or "center_overlay" (Alternative A)
+    fun playerControlsLayout() = preferenceStore.getString(
+        "pref_player_controls_layout",
+        "bottom_centered",
+    )
+
     // KMK -->
     fun folderPerAnime() = preferenceStore.getBoolean("create_folder_per_anime", false)
 

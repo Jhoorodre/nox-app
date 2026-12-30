@@ -1,6 +1,17 @@
 package eu.kanade.tachiyomi.ui.browse.external
 
 import android.content.Context
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.background
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import eu.kanade.tachiyomi.extension.external.StremioCatalogSpec
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1216,6 +1227,9 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
 
     var selectedSourceKey by remember { mutableStateOf<String?>(null) }
     var selectedManifest by remember { mutableStateOf<StremioManifest?>(null) }
+    var selectedCatalog by remember { mutableStateOf<StremioCatalogSpec?>(null) }
+    var stremioSkip by remember { mutableStateOf(0) }
+    var stremioHasMore by remember { mutableStateOf(false) }
     var selectedPlugin by remember { mutableStateOf<InstalledExternalPlugin?>(null) }
     var stremioItems by remember { mutableStateOf<List<StremioMetaPreview>>(emptyList()) }
     var stremioMeta by remember { mutableStateOf<StremioMetaDetail?>(null) }
@@ -1237,7 +1251,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
 
     return TabContent(
         titleRes = MR.strings.label_extensions,
-        titleOverride = "Streaming",
+        titleOverride = "Fontes",
         actions = listOf(
             AppBar.Action(
                 title = stringResource(MR.strings.action_global_search),
@@ -1386,24 +1400,6 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (selectedManifest == null && selectedPlugin == null) {
-                    item(key = "streaming-permanent-local-tg") {
-                        eu.kanade.presentation.browse.PermanentLocalAndTelegramRow(
-                            localSubtitle = "Vídeos locais",
-                            telegramConnected = false,
-                            onOpenLocal = {
-                                navigator.push(
-                                    eu.kanade.tachiyomi.ui.setting.SettingsScreen(
-                                        eu.kanade.tachiyomi.ui.setting.SettingsScreen.Destination.DataAndStorage,
-                                    ),
-                                )
-                            },
-                            onOpenTelegram = {
-                                navigator.push(eu.kanade.presentation.more.settings.screen.TelegramExtensionScreen())
-                            },
-                        )
-                    }
-                }
                 if (!hasAnySource && hasAnyInstalled) {
                     item {
                         Surface(
@@ -1467,14 +1463,24 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                         val res = withContext(Dispatchers.IO) {
                                             runCatching {
                                                 val m = stremioClient.fetchManifest(entry.url)
-                                                val cat = m.catalogs.firstOrNull()
-                                                val list = if (cat != null) stremioClient.fetchCatalog(m, cat.type, cat.id) else emptyList()
-                                                m to list
+                                                val browsable = m.browsableCatalogs()
+                                                val cat = browsable.firstOrNull() ?: m.catalogs.firstOrNull()
+                                                val list = if (cat != null && !cat.requiresSearch) {
+                                                    stremioClient.fetchCatalog(m, cat.type, cat.id)
+                                                } else {
+                                                    emptyList()
+                                                }
+                                                Triple(m, cat, list)
                                             }
                                         }
                                         loading = false
-                                        res.onSuccess { (m, list) -> selectedManifest = m; stremioItems = list }
-                                            .onFailure { statusMsg = "Não foi possível iniciar esta fonte." }
+                                        res.onSuccess { (m, cat, list) ->
+                                            selectedManifest = m
+                                            selectedCatalog = cat
+                                            stremioItems = list
+                                            stremioSkip = list.size
+                                            stremioHasMore = cat?.supportsSkip == true && list.size >= 15
+                                        }.onFailure { statusMsg = "Não foi possível iniciar esta fonte." }
                                     }
                                 },
                             ) {
@@ -1574,6 +1580,9 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 TextButton(onClick = {
                                     selectedSourceKey = null
                                     selectedManifest = null
+                                    selectedCatalog = null
+                                    stremioSkip = 0
+                                    stremioHasMore = false
                                     selectedPlugin = null
                                     stremioItems = emptyList(); stremioMeta = null; stremioStreams = emptyList()
                                     cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
@@ -1615,10 +1624,26 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                             val res = withContext(Dispatchers.IO) {
                                                 runCatching {
                                                     if (manifest != null) {
-                                                        val firstCat = manifest.catalogs.firstOrNull()
-                                                            ?: error("Addon sem catálogo disponível.")
                                                         stremioMeta = null; stremioStreams = emptyList()
-                                                        stremioItems = stremioClient.fetchCatalog(manifest, firstCat.type, firstCat.id, q.ifBlank { null })
+                                                        if (q.isNotBlank()) {
+                                                            val searchCats = manifest.searchCatalogs()
+                                                            val targetCats = if (searchCats.isNotEmpty()) searchCats else listOfNotNull(selectedCatalog ?: manifest.browsableCatalogs().firstOrNull())
+                                                            val merged = linkedMapOf<String, StremioMetaPreview>()
+                                                            targetCats.forEach { sc ->
+                                                                runCatching { stremioClient.fetchCatalog(manifest, sc.type, sc.id, q) }
+                                                                    .getOrDefault(emptyList())
+                                                                    .forEach { merged.putIfAbsent("${it.type}:${it.id}", it) }
+                                                            }
+                                                            stremioItems = merged.values.toList()
+                                                            stremioHasMore = false
+                                                        } else {
+                                                            val cat = selectedCatalog ?: manifest.browsableCatalogs().firstOrNull()
+                                                                ?: error("Addon sem catálogo disponível.")
+                                                            val fetched = stremioClient.fetchCatalog(manifest, cat.type, cat.id)
+                                                            stremioItems = fetched
+                                                            stremioSkip = fetched.size
+                                                            stremioHasMore = cat.supportsSkip && fetched.size >= 15
+                                                        }
                                                     } else if (plugin != null && plugin.format == "CloudStream") {
                                                         val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
                                                             context = context,
@@ -1645,7 +1670,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                         }
                                     },
                                 ) {
-                                    Text("Ir")
+                                    Text("Buscar")
                                 }
                             }
                         }
@@ -1660,21 +1685,91 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                     }
 
                     if (selectedManifest != null) {
+                        val activeManifest = selectedManifest!!
                         val meta = stremioMeta
                         if (meta != null) {
+                            val streamCandidates = stremioStreams.filter { it.url.isNotBlank() }.map { cand ->
+                                StreamCandidate(
+                                    url = cand.url,
+                                    label = buildString {
+                                        if (cand.name.isNotBlank()) append(cand.name)
+                                        if (cand.qualityLabel.isNotBlank() && !cand.name.contains(cand.qualityLabel, ignoreCase = true)) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append(cand.qualityLabel)
+                                        }
+                                        val cleanTitle = cand.title.replace("\n", " • ").trim()
+                                        if (cleanTitle.isNotBlank() && cleanTitle != cand.name) {
+                                            if (isNotEmpty()) append(" — ")
+                                            append(cleanTitle.take(64))
+                                        }
+                                    }.ifBlank { cand.title },
+                                    headers = cand.headers,
+                                    subtitles = cand.subtitles.map { it.url },
+                                )
+                            }
                             item {
                                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Text(meta.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                            TextButton(onClick = { stremioMeta = null; stremioStreams = emptyList() }) { Text("Voltar") }
+                                            TextButton(onClick = { stremioMeta = null; stremioStreams = emptyList(); stremioVideo = null }) { Text("Voltar") }
                                         }
-                                        if (meta.description.isNotBlank()) Text(meta.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        stremioVideo?.let { Text("Selecionado: ${it.title}", style = MaterialTheme.typography.labelMedium) }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                            val detailCover = meta.poster.ifBlank { meta.background }
+                                            if (detailCover.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = ImageRequest.Builder(context).data(detailCover).build(),
+                                                    contentDescription = meta.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(width = 96.dp, height = 144.dp)
+                                                        .clip(RoundedCornerShape(12.dp)),
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (meta.genres.isNotEmpty()) {
+                                                    Text(
+                                                        meta.genres.take(4).joinToString(" • "),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                                if (meta.description.isNotBlank()) {
+                                                    Text(
+                                                        meta.description,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                stremioVideo?.let {
+                                                    Text("Selecionado: ${it.title}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            if (streamCandidates.isNotEmpty() || stremioStreams.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        "Fontes e qualidades (${stremioStreams.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                            }
                             items(stremioStreams) { s ->
+                                val displayLabel = buildString {
+                                    if (s.name.isNotBlank()) append(s.name)
+                                    if (s.qualityLabel.isNotBlank() && !s.name.contains(s.qualityLabel, ignoreCase = true)) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append(s.qualityLabel)
+                                    }
+                                    if (s.audioLanguages.isNotEmpty()) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append(s.audioLanguages.joinToString("/"))
+                                    }
+                                }.ifBlank { s.title.lineSequence().firstOrNull().orEmpty().ifBlank { "Stream" } }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1684,8 +1779,11 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                 ExternalStreamPlayerActivity.newIntent(
                                                     context = context,
                                                     url = s.url,
-                                                    title = "${meta.name} — ${s.title}",
+                                                    title = meta.name + (stremioVideo?.let { " — ${it.title}" } ?: ""),
                                                     headers = s.headers,
+                                                    subtitles = s.subtitles.map { it.url },
+                                                    candidates = streamCandidates,
+                                                    streamKey = "${activeManifest.id}:${meta.id}:${stremioVideo?.id ?: "movie"}",
                                                 ),
                                             )
                                         } else {
@@ -1693,10 +1791,24 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                         }
                                     },
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text(s.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                        if (s.isTorrentInfoHash) {
-                                            Text("Magnet/P2P (requer Debrid ou consentimento P2P)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        androidx.compose.material3.Icon(
+                                            Icons.Outlined.PlayArrow,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(displayLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (s.title.isNotBlank()) {
+                                                Text(s.title.replace("\n", " • "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            if (s.isTorrentInfoHash) {
+                                                Text("Magnet/P2P (requer Debrid ou consentimento P2P)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
                                         }
                                     }
                                 }
@@ -1706,11 +1818,10 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     modifier = Modifier.fillMaxWidth().clickable {
-                                        val m = selectedManifest ?: return@clickable
                                         stremioVideo = v
                                         loading = true
                                         scope.launch {
-                                            val res = withContext(Dispatchers.IO) { runCatching { stremioClient.fetchStreams(m, meta.type, v.id) } }
+                                            val res = withContext(Dispatchers.IO) { runCatching { stremioClient.fetchStreams(activeManifest, meta.type, v.id) } }
                                             loading = false
                                             res.onSuccess { stremioStreams = it }.onFailure { statusMsg = it.message }
                                         }
@@ -1720,32 +1831,150 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 }
                             }
                         } else {
-                            itemsIndexed(stremioItems, key = { idx, preview -> "stremio_item_${idx}_${preview.id}" }) { _, preview ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        val m = selectedManifest ?: return@clickable
-                                        loading = true
-                                        scope.launch {
-                                            val res = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val d = stremioClient.fetchMeta(m, preview.type, preview.id)
-                                                    val direct = if (d.videos.isEmpty()) stremioClient.fetchStreams(m, d.type, d.id) else emptyList()
-                                                    d to direct
+                            // AD03-02: Catalog / category selector chips matching Desktop StreamingView
+                            val browsableCats = activeManifest.browsableCatalogs()
+                            if (browsableCats.size > 1) {
+                                item(key = "stremio-catalog-chips") {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        itemsIndexed(browsableCats, key = { idx, c -> "cat_${idx}_${c.type}_${c.id}" }) { _, cat ->
+                                            val sel = selectedCatalog?.id == cat.id && selectedCatalog?.type == cat.type
+                                            val catLabel = cat.name.ifBlank { "${cat.id} (${cat.type})" }
+                                            FilterChip(
+                                                selected = sel,
+                                                onClick = {
+                                                    selectedCatalog = cat
+                                                    loading = true
+                                                    statusMsg = null
+                                                    scope.launch {
+                                                        val res = withContext(Dispatchers.IO) {
+                                                            runCatching { stremioClient.fetchCatalog(activeManifest, cat.type, cat.id) }
+                                                        }
+                                                        loading = false
+                                                        res.onSuccess { list ->
+                                                            stremioItems = list
+                                                            stremioSkip = list.size
+                                                            stremioHasMore = cat.supportsSkip && list.size >= 15
+                                                        }.onFailure { statusMsg = it.message ?: "Falha carregando catálogo." }
+                                                    }
+                                                },
+                                                label = { Text(catLabel, maxLines = 1, softWrap = false) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            // AD03-02: Responsive Poster Cover Grid (3 cols phone / 5 cols tablet) matching Anime & Desktop!
+                            val isWide = context.resources.configuration.screenWidthDp >= 600
+                            val cols = if (isWide) 5 else 3
+                            val rows = stremioItems.chunked(cols)
+                            itemsIndexed(rows, key = { rIdx, row -> "stremio_row_${rIdx}_${row.firstOrNull()?.id}" }) { _, rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    rowItems.forEach { preview ->
+                                        val coverUrl = preview.bestPosterUrl()
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    loading = true
+                                                    statusMsg = null
+                                                    scope.launch {
+                                                        val res = withContext(Dispatchers.IO) {
+                                                            runCatching {
+                                                                val d = stremioClient.fetchMeta(activeManifest, preview.type, preview.id)
+                                                                val direct = if (d.videos.isEmpty()) stremioClient.fetchStreams(activeManifest, d.type, d.id) else emptyList()
+                                                                d to direct
+                                                            }
+                                                        }
+                                                        loading = false
+                                                        res.onSuccess { (d, direct) -> stremioMeta = d; stremioStreams = direct }
+                                                            .onFailure { statusMsg = it.message }
+                                                    }
+                                                },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(2f / 3f)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                            ) {
+                                                if (coverUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = ImageRequest.Builder(context)
+                                                            .data(coverUrl)
+                                                            .build(),
+                                                        contentDescription = preview.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                } else {
+                                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                        androidx.compose.material3.Icon(
+                                                            Icons.Outlined.Movie,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(32.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .fillMaxWidth()
+                                                        .background(
+                                                            Brush.verticalGradient(
+                                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)),
+                                                            ),
+                                                        )
+                                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = preview.name,
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
                                                 }
                                             }
-                                            loading = false
-                                            res.onSuccess { (d, direct) -> stremioMeta = d; stremioStreams = direct }
-                                                .onFailure { statusMsg = it.message }
+                                            Spacer(Modifier.height(2.dp))
                                         }
-                                    },
-                                ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text(preview.name, fontWeight = FontWeight.Medium)
-                                        if (preview.description.isNotBlank()) {
-                                            Text(preview.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        }
+                                    }
+                                    repeat(cols - rowItems.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                            if (stremioHasMore && selectedCatalog != null && !loading) {
+                                item(key = "stremio-load-more") {
+                                    OutlinedButton(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            val cat = selectedCatalog ?: return@OutlinedButton
+                                            loading = true
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    runCatching { stremioClient.fetchCatalog(activeManifest, cat.type, cat.id, skip = stremioSkip) }
+                                                }
+                                                loading = false
+                                                res.onSuccess { more ->
+                                                    val existingIds = stremioItems.map { "${it.type}:${it.id}" }.toSet()
+                                                    val fresh = more.filterNot { "${it.type}:${it.id}" in existingIds }
+                                                    stremioItems = stremioItems + fresh
+                                                    stremioSkip += more.size
+                                                    stremioHasMore = fresh.isNotEmpty() && more.size >= 10
+                                                }.onFailure { statusMsg = it.message }
+                                            }
+                                        },
+                                    ) {
+                                        Text("Carregar mais")
                                     }
                                 }
                             }

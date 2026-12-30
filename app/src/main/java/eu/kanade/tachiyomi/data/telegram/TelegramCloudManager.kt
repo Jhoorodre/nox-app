@@ -1989,6 +1989,7 @@ class TelegramCloudManager(
             }
             TelegramTopicOrganizeMode.AUTO_BY_MEDIA -> when (mediaType) {
                 TelegramCloudMediaType.ANIME -> "Animes"
+                TelegramCloudMediaType.STREAMING -> "Streaming"
                 TelegramCloudMediaType.NOVEL -> if (isTranslated) "Light Novels Traduzidas" else "Light Novels"
                 TelegramCloudMediaType.MANGA -> TelegramCloudDestination.mediaTopicName(
                     isNovel = isNovel,

@@ -50,29 +50,29 @@ const LANG_NAMES: Record<string, string> = {
 
 const LANG_CODES_BADGE: Record<string, string> = {
   all: 'MULTI',
-  'pt-BR': 'BR',
-  'pt-PT': 'PT',
+  'pt-BR': 'PT-BR',
+  'pt-PT': 'PT-PT',
   pt: 'PT',
   en: 'EN',
   es: 'ES',
-  'es-419': 'LA',
+  'es-419': 'ES-419',
   fr: 'FR',
   de: 'DE',
   it: 'IT',
-  ja: 'JP',
-  ko: 'KR',
-  'zh-CN': 'CN',
-  'zh-TW': 'TW',
+  ja: 'JA',
+  ko: 'KO',
+  'zh-CN': 'ZH-CN',
+  'zh-TW': 'ZH-TW',
   ru: 'RU',
-  uk: 'UA',
+  uk: 'UK',
   ar: 'AR',
-  fa: 'IR',
+  fa: 'FA',
   tr: 'TR',
   pl: 'PL',
   id: 'ID',
   vi: 'VI',
   th: 'TH',
-  hi: 'IN',
+  hi: 'HI',
   bg: 'BG',
   nl: 'NL',
   cs: 'CS',
@@ -88,7 +88,25 @@ export function langDisplayName(code: string): string {
 
 export function langBadge(code: string): string {
   const c = canonicalizeLang(code);
-  return LANG_CODES_BADGE[c] ?? c.slice(0, 3).toUpperCase();
+  return LANG_CODES_BADGE[c] ?? c.toUpperCase();
+}
+
+/**
+ * Formats selected extension language chips using standard ISO/BCP-47 language codes
+ * (never country codes like BR/JP/KR/UA). Deduplicates redundant 'pt' when 'pt-BR' is already selected.
+ */
+export function formatSelectedLangsBadge(enabledLangs: string[]): string {
+  const normalized = Array.from(new Set(enabledLangs.map(canonicalizeLang).filter(Boolean)));
+  if (normalized.length === 0) return 'MULTI';
+  const hasPtBr = normalized.includes('pt-BR');
+  const hasPtPt = normalized.includes('pt-PT');
+  const deduped = normalized.filter((c) => {
+    if (c === 'pt' && hasPtBr && !hasPtPt) return false;
+    return true;
+  });
+  const badges = deduped.map(langBadge);
+  if (badges.length <= 3) return badges.join(' · ');
+  return `${badges.slice(0, 2).join(' · ')} +${badges.length - 2}`;
 }
 
 /**
@@ -97,12 +115,12 @@ export function langBadge(code: string): string {
  */
 export function defaultEnabledExtLangs(appLocale: string): string[] {
   const c = canonicalizeLang(appLocale);
-  if (c === 'pt-BR') return ['pt-BR', 'pt', 'all'];
-  if (c === 'pt' || c === 'pt-PT') return ['pt', 'pt-PT', 'pt-BR', 'all'];
-  if (c === 'es') return ['es', 'es-419', 'all'];
-  if (c === 'zh-CN') return ['zh-CN', 'all'];
-  if (c === 'zh-TW') return ['zh-TW', 'all'];
-  return [c, 'all'];
+  if (c === 'pt-BR') return ['pt-BR'];
+  if (c === 'pt' || c === 'pt-PT') return ['pt-PT'];
+  if (c === 'es') return ['es'];
+  if (c === 'zh-CN') return ['zh-CN'];
+  if (c === 'zh-TW') return ['zh-TW'];
+  return [c];
 }
 
 /**
@@ -112,7 +130,7 @@ export function extMatchesEnabledLangs(extLang: string, enabledLangs: string[]):
   if (enabledLangs.length === 0) return true;
   const norm = canonicalizeLang(extLang);
   if (enabledLangs.includes(norm)) return true;
-  // Alias handling: pt-BR matches pt and vice-versa when user explicitly enabled Brazilian Portuguese
+  // Alias handling: pt-BR matches generic pt and all/multi when user explicitly enabled Brazilian Portuguese
   if ((norm === 'pt' || norm === 'pt-BR') && (enabledLangs.includes('pt-BR') || enabledLangs.includes('pt'))) {
     return true;
   }

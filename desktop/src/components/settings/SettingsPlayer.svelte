@@ -32,6 +32,7 @@
     'player.preservePosition': true,
     'player.switchOnFailure': true,
     'player.autoPlayNext': true,
+    'player.controlsLayout': 'bottom_centered',
     'player.fullscreen': false,
     'player.hideControls': false,
     'player.timeToDisappear': 4000,
@@ -307,6 +308,20 @@
             { value: 1, label: '100%' },
           ]}
           onchange={(v) => save('player.progressThreshold', Number(v))}
+        />
+      </div>
+      <div class="pref-row">
+        <div class="pref-copy">
+          <span class="pref-title">Layout dos controles do player</span>
+          <span class="pref-sub">Escolha entre controles centralizados na parte inferior (padrão) ou no centro da tela</span>
+        </div>
+        <NoxSelect
+          value={prefs['player.controlsLayout']}
+          options={[
+            { value: 'bottom_centered', label: 'Inferior centralizado (Padrão)' },
+            { value: 'center_overlay', label: 'Centralizado no meio da tela' },
+          ]}
+          onchange={(v) => save('player.controlsLayout', String(v))}
         />
       </div>
       <div class="pref-row"><div class="pref-copy"><span class="pref-title">Retomar posição de reprodução</span></div><button class="nox-switch" class:on={prefs['player.preservePosition']} onclick={() => save('player.preservePosition', !prefs['player.preservePosition'])}></button></div>

@@ -64,6 +64,25 @@ class NotificationReceiver : BroadcastReceiver() {
             ACTION_PAUSE_DOWNLOADS -> downloadManager.pauseDownloads()
             // Clear the download queue
             ACTION_CLEAR_DOWNLOADS -> downloadManager.clearQueue()
+            // Issue #111 §22.10: Translation Queue controls from notification
+            ACTION_PAUSE_TRANSLATIONS -> runCatching {
+                Injekt.get<eu.kanade.translation.TranslationManager>().pauseTranslation()
+                eu.kanade.translation.TranslationQueueStore(
+                    java.io.File(context.filesDir, "translation_queue.json"),
+                ).pauseAll()
+            }
+            ACTION_RESUME_TRANSLATIONS -> runCatching {
+                eu.kanade.translation.TranslationQueueStore(
+                    java.io.File(context.filesDir, "translation_queue.json"),
+                ).resumeIncomplete()
+                Injekt.get<eu.kanade.translation.TranslationManager>().startTranslation()
+            }
+            ACTION_CANCEL_TRANSLATIONS -> runCatching {
+                Injekt.get<eu.kanade.translation.TranslationManager>().clearQueue()
+                eu.kanade.translation.TranslationQueueStore(
+                    java.io.File(context.filesDir, "translation_queue.json"),
+                ).cancelAllActive()
+            }
             // Anime downloads
             ACTION_RESUME_ANIME_DOWNLOADS -> animeDownloadManager.startDownloads()
             ACTION_PAUSE_ANIME_DOWNLOADS -> animeDownloadManager.pauseDownloads()
@@ -257,6 +276,38 @@ class NotificationReceiver : BroadcastReceiver() {
         private const val ACTION_RESUME_DOWNLOADS = "$ID.$NAME.ACTION_RESUME_DOWNLOADS"
         private const val ACTION_PAUSE_DOWNLOADS = "$ID.$NAME.ACTION_PAUSE_DOWNLOADS"
         private const val ACTION_CLEAR_DOWNLOADS = "$ID.$NAME.ACTION_CLEAR_DOWNLOADS"
+        const val ACTION_RESUME_TRANSLATIONS = "$ID.$NAME.ACTION_RESUME_TRANSLATIONS"
+        const val ACTION_PAUSE_TRANSLATIONS = "$ID.$NAME.ACTION_PAUSE_TRANSLATIONS"
+        const val ACTION_CANCEL_TRANSLATIONS = "$ID.$NAME.ACTION_CANCEL_TRANSLATIONS"
+
+        internal fun pauseTranslationsPendingBroadcast(context: Context): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = ACTION_PAUSE_TRANSLATIONS
+            }
+            return PendingIntent.getBroadcast(context, 41, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
+        internal fun resumeTranslationsPendingBroadcast(context: Context): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = ACTION_RESUME_TRANSLATIONS
+            }
+            return PendingIntent.getBroadcast(context, 42, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
+        internal fun cancelTranslationsPendingBroadcast(context: Context): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = ACTION_CANCEL_TRANSLATIONS
+            }
+            return PendingIntent.getBroadcast(context, 43, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
+        internal fun openTranslationQueuePendingActivity(context: Context): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_TRANSLATION_QUEUE
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            return PendingIntent.getActivity(context, 44, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
 
         private const val ACTION_RESUME_ANIME_DOWNLOADS = "$ID.$NAME.ACTION_RESUME_ANIME_DOWNLOADS"
         private const val ACTION_PAUSE_ANIME_DOWNLOADS = "$ID.$NAME.ACTION_PAUSE_ANIME_DOWNLOADS"

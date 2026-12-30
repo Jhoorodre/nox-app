@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const DB_SCHEMA_VERSION: i64 = 5;
+pub(crate) const DB_SCHEMA_VERSION: i64 = 6;
 
 pub const PATH_SETTING_KEYS: &[&str] = &[
     "storage.rootDir",
@@ -307,6 +307,9 @@ pub struct AppDb {
 }
 
 impl AppDb {
+    pub fn shared_conn(&self) -> std::sync::Arc<Mutex<Connection>> {
+        self.conn.clone()
+    }
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Erro criando diretório DB: {e}"))?;
@@ -639,6 +642,27 @@ impl AppDb {
                     params![nr_url],
                 );
             }
+            // V02 / R14-P2: Repair historical Telegram Cloud Streaming entries misclassified as MANGA
+            // when explicit Streaming markers are present (never touches genuine Manga or Anime records).
+            let _ = conn.execute(
+                "UPDATE telegram_cloud_items SET media_type = 'STREAMING'
+                 WHERE upper(media_type) = 'MANGA' AND (
+                     lower(id) LIKE '%-streaming-%' OR
+                     lower(id) LIKE 'tgjob-streaming-%' OR
+                     lower(file_name) LIKE '%(streaming)%' OR
+                     lower(work_title) LIKE '%(streaming)%'
+                 )",
+                [],
+            );
+            let _ = conn.execute(
+                "UPDATE telegram_cloud_queue SET media_type = 'STREAMING'
+                 WHERE upper(media_type) = 'MANGA' AND (
+                     lower(id) LIKE '%-streaming-%' OR
+                     lower(id) LIKE 'tgjob-streaming-%' OR
+                     lower(work_title) LIKE '%(streaming)%'
+                 )",
+                [],
+            );
             let _ = conn.execute_batch(&format!("PRAGMA user_version = {DB_SCHEMA_VERSION};"));
         }
         Ok(Self {

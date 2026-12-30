@@ -78,8 +78,20 @@
     const onDocClick = (ev: MouseEvent) => {
       if (rootEl && !rootEl.contains(ev.target as Node)) open = false;
     };
+    const onEscCapture = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        open = false;
+        rootEl?.querySelector<HTMLButtonElement>('.nox-dd-trigger')?.focus();
+      }
+    };
     window.addEventListener('mousedown', onDocClick);
-    return () => window.removeEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onEscCapture, true);
+    return () => {
+      window.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onEscCapture, true);
+    };
   });
 </script>
 

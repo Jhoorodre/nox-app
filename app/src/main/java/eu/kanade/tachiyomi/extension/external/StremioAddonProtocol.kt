@@ -29,6 +29,10 @@ data class StremioCatalogSpec(
     val id: String,
     val name: String = "",
     val supportsSearch: Boolean = false,
+    val requiresSearch: Boolean = false,
+    val supportsSkip: Boolean = false,
+    val extraSupported: List<String> = emptyList(),
+    val extraRequired: List<String> = emptyList(),
 )
 
 @Serializable
@@ -48,6 +52,13 @@ data class StremioManifest(
 ) {
     fun supportsResource(name: String): Boolean =
         resources.any { it.name.equals(name, ignoreCase = true) }
+
+    /** Returns browsable catalogs (excluding search-only catalogs like FenixFlix `busca_fenix`). */
+    fun browsableCatalogs(): List<StremioCatalogSpec> = catalogs.filterNot { it.requiresSearch }
+
+    /** Returns search-capable catalogs (preferring dedicated search catalogs first). */
+    fun searchCatalogs(): List<StremioCatalogSpec> =
+        catalogs.filter { it.supportsSearch }.sortedByDescending { it.requiresSearch }
 }
 
 @Serializable
@@ -56,8 +67,16 @@ data class StremioMetaPreview(
     val type: String,
     val name: String,
     val poster: String = "",
+    val background: String = "",
+    val logo: String = "",
+    val posterShape: String = "poster",
+    val releaseInfo: String = "",
+    val imdbRating: String = "",
     val description: String = "",
-)
+) {
+    fun bestPosterUrl(): String =
+        poster.trim().ifBlank { background.trim() }.ifBlank { logo.trim() }
+}
 
 @Serializable
 data class StremioVideoItem(
@@ -88,6 +107,12 @@ data class StremioStreamItem(
     val isTorrentInfoHash: Boolean = false,
     val infoHash: String = "",
     val unsupportedReason: String? = null,
+    val name: String = "",
+    val qualityLabel: String = "",
+    val audioLanguages: List<String> = emptyList(),
+    val externalUrl: String = "",
+    val filename: String = "",
+    val subtitles: List<StremioSubtitleItem> = emptyList(),
 )
 
 @Serializable
@@ -149,10 +174,29 @@ class StremioAddonClient(
             val cType = co["type"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val cId = co["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val cName = co["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val supportsSearch = (co["extra"] as? JsonArray)?.any { extra ->
-                (extra as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull.equals("search", ignoreCase = true)
-            } ?: false
-            StremioCatalogSpec(type = cType, id = cId, name = cName, supportsSearch = supportsSearch)
+            val extraArr = co["extra"] as? JsonArray
+            val extraSupported = extraArr?.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }.orEmpty()
+            val extraRequired = extraArr?.mapNotNull { extra ->
+                val eo = extra as? JsonObject ?: return@mapNotNull null
+                val req = eo["isRequired"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+                if (req) eo["name"]?.jsonPrimitive?.contentOrNull else null
+            }.orEmpty()
+            val supportsSearch = extraSupported.any { it.equals("search", ignoreCase = true) } ||
+                (co["extraSupported"] as? JsonArray)?.any { it.jsonPrimitive.contentOrNull.equals("search", ignoreCase = true) } == true
+            val requiresSearch = extraRequired.any { it.equals("search", ignoreCase = true) } ||
+                (co["extraRequired"] as? JsonArray)?.any { it.jsonPrimitive.contentOrNull.equals("search", ignoreCase = true) } == true
+            val supportsSkip = extraSupported.any { it.equals("skip", ignoreCase = true) } ||
+                (co["extraSupported"] as? JsonArray)?.any { it.jsonPrimitive.contentOrNull.equals("skip", ignoreCase = true) } == true
+            StremioCatalogSpec(
+                type = cType,
+                id = cId,
+                name = cName,
+                supportsSearch = supportsSearch,
+                requiresSearch = requiresSearch,
+                supportsSkip = supportsSkip,
+                extraSupported = extraSupported,
+                extraRequired = extraRequired,
+            )
         }.orEmpty()
 
         return StremioManifest(
@@ -197,6 +241,11 @@ class StremioAddonClient(
                 type = m["type"]?.jsonPrimitive?.contentOrNull ?: type,
                 name = name,
                 poster = m["poster"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                background = m["background"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                logo = m["logo"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                posterShape = m["posterShape"]?.jsonPrimitive?.contentOrNull ?: "poster",
+                releaseInfo = m["releaseInfo"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                imdbRating = m["imdbRating"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 description = m["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
         }.orEmpty()
@@ -232,32 +281,76 @@ class StremioAddonClient(
     fun fetchStreams(manifest: StremioManifest, type: String, videoId: String): List<StremioStreamItem> {
         val url = "${manifest.baseUrl}/stream/${encodeSegment(type)}/${encodeSegment(videoId)}.json"
         val obj = json.parseToJsonElement(getBounded(url)).jsonObject
+        return parseStreamsResponse(obj)
+    }
+
+    fun parseStreamsBody(body: String): List<StremioStreamItem> {
+        val obj = json.parseToJsonElement(body).jsonObject
+        return parseStreamsResponse(obj)
+    }
+
+    private fun parseStreamsResponse(obj: JsonObject): List<StremioStreamItem> {
         return (obj["streams"] as? JsonArray)?.mapNotNull { el ->
             val so = el as? JsonObject ?: return@mapNotNull null
-            val title = so["title"]?.jsonPrimitive?.contentOrNull
-                ?: so["name"]?.jsonPrimitive?.contentOrNull
-                ?: "Stream"
-            val streamUrl = so["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val infoHash = so["infoHash"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val headers = (so["behaviorHints"] as? JsonObject)
+            val name = so["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val rawTitle = so["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: so["description"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: ""
+            val title = rawTitle.ifBlank { name }.ifBlank { "Stream" }
+            val streamUrl = so["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val externalUrl = so["externalUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val infoHash = so["infoHash"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val hints = so["behaviorHints"] as? JsonObject
+            val filename = hints?.get("filename")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val resolution = so["resolution"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val qualityLabel = resolution.ifBlank {
+                filename.ifBlank {
+                    Regex("""\b(2160p|4K|1440p|1080p|720p|480p|360p)\b""", RegexOption.IGNORE_CASE)
+                        .find("$name $title")?.value.orEmpty()
+                }
+            }
+            val audioLanguages = (so["audioLanguages"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotBlank) }
+                .orEmpty()
+            val headers = hints
                 ?.get("proxyHeaders")?.let { it as? JsonObject }
                 ?.get("request")?.let { it as? JsonObject }
                 ?.entries
                 ?.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }
                 ?.toMap()
                 .orEmpty()
+            val inlineSubs = (so["subtitles"] as? JsonArray)?.mapNotNull { subEl ->
+                val subObj = subEl as? JsonObject ?: return@mapNotNull null
+                val sUrl = subObj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (sUrl.isBlank()) return@mapNotNull null
+                StremioSubtitleItem(
+                    id = subObj["id"]?.jsonPrimitive?.contentOrNull ?: sUrl,
+                    url = sUrl,
+                    lang = subObj["lang"]?.jsonPrimitive?.contentOrNull ?: "und",
+                )
+            }.orEmpty()
 
             when {
                 streamUrl.startsWith("https://") || streamUrl.startsWith("http://") -> StremioStreamItem(
                     title = title,
                     url = streamUrl,
                     headers = headers,
+                    name = name,
+                    qualityLabel = qualityLabel,
+                    audioLanguages = audioLanguages,
+                    externalUrl = externalUrl,
+                    filename = filename,
+                    subtitles = inlineSubs,
                 )
                 infoHash.isNotBlank() -> StremioStreamItem(
                     title = title,
                     isTorrentInfoHash = true,
                     infoHash = infoHash,
                     unsupportedReason = "Torrent infoHash requires an external/P2P engine not enabled in this build",
+                    name = name,
+                    qualityLabel = qualityLabel,
+                    audioLanguages = audioLanguages,
+                    filename = filename,
                 )
                 else -> null
             }
@@ -278,7 +371,12 @@ class StremioAddonClient(
 
     private fun getBounded(url: String): String {
         val safeUrl = ExternalUrlGuard.normalizeAndValidate(url)
-        val req = Request.Builder().url(safeUrl).header("Accept", "application/json").get().build()
+        val req = Request.Builder()
+            .url(safeUrl)
+            .header("Accept", "application/json")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) ProjectNox/0.4.1 Mobile Safari/537.36")
+            .get()
+            .build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code} fetching $safeUrl")

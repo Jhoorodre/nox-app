@@ -10,6 +10,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.browse.ExtensionFilterScreen
+import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
 import eu.kanade.presentation.util.Screen
 import kotlinx.coroutines.flow.collectLatest
 import tachiyomi.core.common.i18n.stringResource
@@ -36,23 +37,19 @@ data class ExtensionFilterScreen(
         )
         val state by viewModel.state.collectAsState()
 
-        if (state is ExtensionFilterState.Loading) {
-            LoadingScreen()
-            return
-        }
-
-        val successState = state as ExtensionFilterState.Success
-
         val titleRes = when (type) {
             ExtensionFilterType.MANGA -> MR.strings.label_extensions
             ExtensionFilterType.ANIME -> MR.strings.label_animeextensions
             ExtensionFilterType.NOVEL -> MR.strings.label_novels
+            ExtensionFilterType.STREAMING -> MR.strings.label_extensions
         }
 
         ExtensionFilterScreen(
             navigateUp = navigator::pop,
-            state = successState,
+            state = state,
             onClickToggle = viewModel::toggle,
+            onAddRepository = { navigator.push(ExtensionStoresScreen()) },
+            onRefresh = viewModel::refresh,
             titleRes = titleRes,
         )
 

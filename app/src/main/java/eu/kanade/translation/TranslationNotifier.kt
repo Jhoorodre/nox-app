@@ -251,7 +251,18 @@ internal class TranslationNotifier(private val context: Context) {
             chapterTotal.coerceAtLeast(1),
         )
         with(progressBuilder) {
-            setContentIntent(NotificationReceiver.openEntryPendingActivity(context, manga.id))
+            clearActions()
+            setContentIntent(NotificationReceiver.openTranslationQueuePendingActivity(context))
+            addAction(
+                R.drawable.ic_pause_24dp,
+                "Pausar",
+                NotificationReceiver.pauseTranslationsPendingBroadcast(context),
+            )
+            addAction(
+                R.drawable.ic_close_24dp,
+                "Cancelar",
+                NotificationReceiver.cancelTranslationsPendingBroadcast(context),
+            )
             if (securityPreferences.hideNotificationContent.get()) {
                 setContentTitle(progressText)
                 setContentText(chapterProgress)

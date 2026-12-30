@@ -38,6 +38,7 @@ pub enum CloudMediaType {
     Manga,
     Anime,
     Novel,
+    Streaming,
 }
 
 impl CloudMediaType {
@@ -46,6 +47,7 @@ impl CloudMediaType {
             CloudMediaType::Manga => "MANGA",
             CloudMediaType::Anime => "ANIME",
             CloudMediaType::Novel => "NOVEL",
+            CloudMediaType::Streaming => "STREAMING",
         }
     }
 
@@ -53,6 +55,7 @@ impl CloudMediaType {
         match raw.trim().to_ascii_uppercase().as_str() {
             "ANIME" => CloudMediaType::Anime,
             "NOVEL" | "LIGHT_NOVEL" | "LIGHT NOVEL" => CloudMediaType::Novel,
+            "STREAMING" | "STREAM" | "CLOUDSTREAM" | "NUVIO" | "STREMIO" => CloudMediaType::Streaming,
             _ => CloudMediaType::Manga,
         }
     }
@@ -62,6 +65,7 @@ impl CloudMediaType {
             CloudMediaType::Manga => "Mangá",
             CloudMediaType::Anime => "Anime",
             CloudMediaType::Novel => "Light Novel",
+            CloudMediaType::Streaming => "Streaming",
         }
     }
 
@@ -72,6 +76,7 @@ impl CloudMediaType {
             (CloudMediaType::Anime, _) => "Animes",
             (CloudMediaType::Novel, false) => "Novels",
             (CloudMediaType::Novel, true) => "Novels Traduzidas",
+            (CloudMediaType::Streaming, _) => "Streaming",
         }
     }
 }
@@ -530,7 +535,7 @@ fn parse_item(media: CloudMediaType, clean_title: &str, raw_item: &str, is_trans
         }
     }
     s = collapse_spaces(&s);
-    let eff_tr = (is_translated || had_tr) && media != CloudMediaType::Anime;
+    let eff_tr = (is_translated || had_tr) && !matches!(media, CloudMediaType::Anime | CloudMediaType::Streaming);
 
     // 1a. Compact S02E05
     if s.starts_with(['S', 's']) {
@@ -639,7 +644,7 @@ fn parse_item(media: CloudMediaType, clean_title: &str, raw_item: &str, is_trans
         let rest_t = rest.trim_start();
         if rest_t.is_empty() || rest_t.starts_with(['-', '—', '–', ':', '|']) {
             let num = pad2(n_raw);
-            let unit = if media == CloudMediaType::Anime {
+            let unit = if matches!(media, CloudMediaType::Anime | CloudMediaType::Streaming) {
                 format!("Episódio {num}")
             } else {
                 format!("Capítulo {num}")
@@ -660,7 +665,7 @@ fn parse_item(media: CloudMediaType, clean_title: &str, raw_item: &str, is_trans
     }
 
     // 7. Named / unnumbered item
-    let fallback = if media == CloudMediaType::Anime { "Episódio" } else { "Capítulo" };
+    let fallback = if matches!(media, CloudMediaType::Anime | CloudMediaType::Streaming) { "Episódio" } else { "Capítulo" };
     let named = if s.is_empty() { fallback } else { s.as_str() };
     let cap_named = collapse_spaces(&named.replace(" - ", " — ").replace(" – ", " — "));
     let mut file_named = collapse_spaces(&named.replace(" — ", " - ").replace(" – ", " - "));
@@ -737,7 +742,7 @@ pub fn format_upload_filename(
     let clean_title = clean_work_title(work_title);
     let parsed = parse_item(media, &clean_title, raw_item, is_translated);
     let default_ext = match media {
-        CloudMediaType::Anime => "mp4",
+        CloudMediaType::Anime | CloudMediaType::Streaming => "mp4",
         CloudMediaType::Novel => "html",
         CloudMediaType::Manga => "cbz",
     };
@@ -754,7 +759,7 @@ pub fn format_upload_filename(
     let safe_unit = {
         let u = fs_safe_component(&parsed.file_unit);
         if u.is_empty() {
-            if media == CloudMediaType::Anime { "Episódio".into() } else { "Capítulo".into() }
+            if matches!(media, CloudMediaType::Anime | CloudMediaType::Streaming) { "Episódio".into() } else { "Capítulo".into() }
         } else {
             u
         }
@@ -886,7 +891,7 @@ pub fn validate_single_file_upload(
         return Err("O arquivo está vazio (0 bytes).".into());
     }
     let ext = match media {
-        CloudMediaType::Anime => validate_anime_video_file(path)?,
+        CloudMediaType::Anime | CloudMediaType::Streaming => validate_anime_video_file(path)?,
         CloudMediaType::Manga => {
             let e = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
             match e.as_str() {
@@ -1313,20 +1318,32 @@ mod tests {
         let m = work_topic_title(CloudMediaType::Manga, "One Piece");
         let a = work_topic_title(CloudMediaType::Anime, "One Piece");
         let n = work_topic_title(CloudMediaType::Novel, "One Piece");
+        let s = work_topic_title(CloudMediaType::Streaming, "One Piece");
         assert_eq!(m, "One Piece");
         assert_eq!(a, "One Piece");
         assert_eq!(n, "One Piece");
+        assert_eq!(s, "One Piece");
         assert!(!m.contains('['));
 
         let hm = homonymous_topic_title(CloudMediaType::Manga, "One Piece");
         let ha = homonymous_topic_title(CloudMediaType::Anime, "One Piece");
         let hn = homonymous_topic_title(CloudMediaType::Novel, "One Piece");
+        let hs = homonymous_topic_title(CloudMediaType::Streaming, "One Piece");
         assert_eq!(hm, "One Piece (Mangá)");
         assert_eq!(ha, "One Piece (Anime)");
         assert_eq!(hn, "One Piece (Light Novel)");
+        assert_eq!(hs, "One Piece (Streaming)");
         assert_ne!(hm, ha);
         assert_ne!(ha, hn);
         assert_ne!(hm, hn);
+        assert_ne!(hm, hs);
+        assert_ne!(ha, hs);
+        assert_ne!(hn, hs);
+        assert_eq!(CloudMediaType::from_str_lossy("STREAMING"), CloudMediaType::Streaming);
+        assert_eq!(CloudMediaType::from_str_lossy("cloudstream"), CloudMediaType::Streaming);
+        assert_eq!(CloudMediaType::from_str_lossy("nuvio"), CloudMediaType::Streaming);
+        assert_eq!(CloudMediaType::from_str_lossy("stremio"), CloudMediaType::Streaming);
+        assert_eq!(CloudMediaType::Streaming.as_str(), "STREAMING");
     }
 
     #[test]

@@ -344,9 +344,12 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                 prefs.filterBookmarked,
                 prefs.filterCompleted,
                 prefs.filterIntervalCustom,
+                prefs.filterTranslated,
                 *trackFilters.values.toTypedArray(),
             )
-                .any { it != TriState.DISABLED }
+                .any { it != TriState.DISABLED } ||
+                prefs.filterTranslationState != "ANY" ||
+                prefs.filterTranslationLanguage.isNotBlank()
         }
             .distinctUntilChanged()
             .flowOn(kotlinx.coroutines.Dispatchers.IO)
@@ -372,6 +375,46 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
         val filterBookmarked = preferences.filterBookmarked
         val filterCompleted = preferences.filterCompleted
         val filterIntervalCustom = preferences.filterIntervalCustom
+        val filterTranslated = preferences.filterTranslated
+        val filterTrState = preferences.filterTranslationState
+        val filterTrLang = preferences.filterTranslationLanguage.trim().lowercase()
+        val appCtx = runCatching { Injekt.get<android.app.Application>() }.getOrNull()
+
+        val filterFnTranslated: (LibraryItem) -> Boolean = tr@{ item ->
+            val needAny = filterTranslated != TriState.DISABLED ||
+                filterTrState != "ANY" ||
+                filterTrLang.isNotBlank()
+            if (!needAny) return@tr true
+            val cached = eu.kanade.translation.TranslatedChapterIndex.getCached(item.id)
+                ?: if (appCtx != null) {
+                    eu.kanade.translation.TranslatedChapterIndex.scanManga(
+                        context = appCtx,
+                        mangaId = item.id,
+                        mangaTitle = item.libraryManga.manga.title,
+                        sourceId = item.libraryManga.manga.source,
+                        totalChapters = item.libraryManga.totalChapters.toInt(),
+                    )
+                } else {
+                    null
+                }
+            val hasAny = cached?.hasAnyValidTranslation == true
+            if (filterTranslated != TriState.DISABLED && !applyFilter(filterTranslated) { hasAny }) {
+                return@tr false
+            }
+            if (filterTrLang.isNotBlank() && cached != null) {
+                if (cached.availableLanguages.none { it.equals(filterTrLang, ignoreCase = true) || it.startsWith(filterTrLang) }) {
+                    return@tr false
+                }
+            }
+            when (filterTrState) {
+                "FULL" -> cached?.status == eu.kanade.translation.WorkTranslationStatus.FULL
+                "PARTIAL" -> cached?.status == eu.kanade.translation.WorkTranslationStatus.PARTIAL
+                "PENDING" -> cached?.hasPendingJob == true
+                "FAILED" -> cached?.hasFailedJob == true
+                "NONE" -> !hasAny
+                else -> true
+            }
+        }
 
         val isNotLoggedInAnyTrack = trackingFilter.isEmpty()
 
@@ -428,6 +471,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                 filterFnBookmarked(it) &&
                 filterFnCompleted(it) &&
                 filterFnIntervalCustom(it) &&
+                filterFnTranslated(it) &&
                 filterFnTracking(it)
         }
     }
@@ -598,6 +642,10 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
             libraryPreferences.filterBookmarked.changes(),
             libraryPreferences.filterCompleted.changes(),
             libraryPreferences.filterIntervalCustom.changes(),
+            libraryPreferences.filterTranslated.changes(),
+            libraryPreferences.filterTranslationState.changes(),
+            libraryPreferences.filterTranslationLanguage.changes(),
+            eu.kanade.translation.TranslatedChapterIndex.revision,
         ) {
             ItemPreferences(
                 downloadBadge = it[0] as Boolean,
@@ -613,6 +661,9 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                 filterBookmarked = it[10] as TriState,
                 filterCompleted = it[11] as TriState,
                 filterIntervalCustom = it[12] as TriState,
+                filterTranslated = it[13] as TriState,
+                filterTranslationState = it[14] as String,
+                filterTranslationLanguage = it[15] as String,
             )
         }
     }
@@ -1340,6 +1391,9 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
         val filterBookmarked: TriState,
         val filterCompleted: TriState,
         val filterIntervalCustom: TriState,
+        val filterTranslated: TriState = TriState.DISABLED,
+        val filterTranslationState: String = "ANY",
+        val filterTranslationLanguage: String = "",
     )
 
     @Immutable

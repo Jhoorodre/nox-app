@@ -6,23 +6,6 @@ import type { ReadingTelemetry } from './readingTelemetry';
 
 export type SmartShelfId = 'all' | 'in_progress' | 'unread' | 'completed' | 'abandoned_30d' | 'duplicates';
 
-export interface ContinueEntry {
-  key: string;
-  contentType: string;
-  title: string;
-  chapterName: string;
-  chapterUrl: string;
-  mangaUrl: string;
-  sourceId: number | string;
-  coverUrl: string | null;
-  progressPct: number;
-  chaptersRead: number;
-  chaptersTotal: number;
-  readAt: string;
-  item: LibraryItem | null;
-  history: HistoryEntry;
-}
-
 export interface SavedLibraryFilter {
   id: string;
   name: string;
@@ -58,44 +41,6 @@ function normTitleBase(raw: string): string {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-export function buildContinueHub(historyItems: HistoryEntry[], libraryItems: LibraryItem[], maxItems = 10): ContinueEntry[] {
-  const libByUrl = new Map<string, LibraryItem>();
-  for (const li of libraryItems) {
-    libByUrl.set(`${li.contentType}:${li.url}`, li);
-  }
-  const seen = new Set<string>();
-  const out: ContinueEntry[] = [];
-  const sorted = [...historyItems].sort((a, b) => String(b.readAt || '').localeCompare(String(a.readAt || '')));
-  for (const h of sorted) {
-    const key = `${h.contentType}:${h.mangaUrl || h.mangaTitle}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const li = libByUrl.get(`${h.contentType}:${h.mangaUrl}`) ?? null;
-    const total = Math.max(0, Number(li?.chaptersTotal ?? 0));
-    const read = Math.max(0, Number(li?.chaptersRead ?? 0));
-    const pct = total > 0 ? Math.min(100, Math.round((read / total) * 100)) : 0;
-    if (total > 0 && read >= total) continue;
-    out.push({
-      key,
-      contentType: h.contentType,
-      title: h.mangaTitle || li?.title || 'Obra',
-      chapterName: h.chapterName || '',
-      chapterUrl: h.chapterUrl || '',
-      mangaUrl: h.mangaUrl || '',
-      sourceId: li?.sourceId ?? h.sourceId ?? 0,
-      coverUrl: li?.coverUrl ?? h.coverUrl ?? null,
-      progressPct: pct,
-      chaptersRead: read,
-      chaptersTotal: total,
-      readAt: h.readAt || '',
-      item: li,
-      history: h,
-    });
-    if (out.length >= maxItems) break;
-  }
-  return out;
 }
 
 export function computeDuplicateKeys(items: LibraryItem[]): Set<string> {

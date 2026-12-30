@@ -26,17 +26,21 @@
   });
 
   $effect(() => {
-    invoke<Record<string, string>>('get_all_app_settings').then(async (all) => {
-      try { if (all['ui.backgroundStyle']) bgStyle = JSON.parse(all['ui.backgroundStyle']); } catch {}
-      try { if (all['ui.backgroundAnimationsEnabled'] !== undefined) animEnabled = Boolean(JSON.parse(all['ui.backgroundAnimationsEnabled'])); } catch {}
-      try { if (all['perf.particleDensity'] !== undefined) particleDensity = Number(JSON.parse(all['perf.particleDensity'])); } catch {}
-      try {
-        const rawPrimary = all['ui.customBgPath'] ? JSON.parse(all['ui.customBgPath']) : '';
-        const rawAlt = !rawPrimary && all['appearance.customBackground'] ? JSON.parse(all['appearance.customBackground']) : '';
-        const p = String(rawPrimary || rawAlt || '');
-        if (p) customDataUrl = await invoke<string>('load_local_image_data_url', { path: p }).catch(() => '');
-      } catch {}
-    }).catch(() => {});
+    const reloadBgSettings = () => {
+      invoke<Record<string, string>>('get_all_app_settings').then(async (all) => {
+        try { if (all['ui.backgroundStyle']) bgStyle = JSON.parse(all['ui.backgroundStyle']); } catch {}
+        try { if (all['ui.backgroundAnimationsEnabled'] !== undefined) animEnabled = Boolean(JSON.parse(all['ui.backgroundAnimationsEnabled'])); } catch {}
+        try { if (all['perf.particleDensity'] !== undefined) particleDensity = Number(JSON.parse(all['perf.particleDensity'])); } catch {}
+        try {
+          const rawPrimary = all['ui.customBgPath'] ? JSON.parse(all['ui.customBgPath']) : '';
+          const rawAlt = !rawPrimary && all['appearance.customBackground'] ? JSON.parse(all['appearance.customBackground']) : '';
+          const p = String(rawPrimary || rawAlt || '');
+          if (p) customDataUrl = await invoke<string>('load_local_image_data_url', { path: p }).catch(() => '');
+          else customDataUrl = '';
+        } catch {}
+      }).catch(() => {});
+    };
+    reloadBgSettings();
 
     const onBg = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
@@ -49,6 +53,7 @@
       if (d.key === 'perf.particleDensity') particleDensity = Number(d.value);
       if (d.key === 'perf.bgAnimMode') animEnabled = d.value !== 'DISABLED';
     };
+    const onSyncApplied = () => { reloadBgSettings(); };
     const onThemeMutate = () => { accentTick++; };
     const observer = typeof MutationObserver !== 'undefined'
       ? new MutationObserver(onThemeMutate)
@@ -57,10 +62,12 @@
 
     window.addEventListener('nox-bg-changed', onBg);
     window.addEventListener('nox-perf-changed', onPerf);
+    window.addEventListener('nox-sync-applied', onSyncApplied);
     return () => {
       observer?.disconnect();
       window.removeEventListener('nox-bg-changed', onBg);
       window.removeEventListener('nox-perf-changed', onPerf);
+      window.removeEventListener('nox-sync-applied', onSyncApplied);
     };
   });
 
@@ -238,10 +245,11 @@
     const isDark = themeMode !== 'light';
     const isAmoled = themeMode === 'amoled';
 
-    // Exact Project Nox v0.4.0 NoxAppBackground.kt color stops
+    // Exact Project Nox v0.4.0 NoxAppBackground.kt color stops (AD03-01: keep rich purple nebula luminosity
+    // in obsidian and subtle purple nebula depth in amoled; solid NONE stays pure black for AMOLED users)
     const base = isDark
       ? isAmoled
-        ? [0, 0, 0, 8, 3, 18, 2, 0, 5]       // #000000 -> #080312 -> #020005
+        ? [6, 3, 14, 14, 6, 28, 7, 3, 16]    // #06030E -> #0E061C -> #070310
         : [8, 4, 18, 16, 7, 32, 9, 4, 20]    // #080412 -> #100720 -> #090414
       : [250, 248, 255, 243, 236, 255, 250, 248, 255]; // #FAF8FF -> #F3ECFF -> #FAF8FF
 
@@ -263,9 +271,9 @@
 
     if (isDark) {
       if (isAmoled) {
-        gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, maxDim * 0.56, 88, 28, 135, 40 / 255, 59, 7, 100, 20 / 255);
-        gRight = makeThreeStopRadial(pw * 0.94, ph * 0.42, minDim * 0.62, 107, 33, 168, 34 / 255, 59, 7, 100, 16 / 255);
-        gBot = makeThreeStopRadial(pw * 0.08, ph * 0.88, minDim * 0.62, 88, 28, 135, 34 / 255, 46, 16, 101, 16 / 255);
+        gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, maxDim * 0.56, 124, 58, 237, 56 / 255, 76, 29, 149, 26 / 255);
+        gRight = makeThreeStopRadial(pw * 0.94, ph * 0.42, minDim * 0.62, 147, 51, 234, 50 / 255, 88, 28, 135, 22 / 255);
+        gBot = makeThreeStopRadial(pw * 0.08, ph * 0.88, minDim * 0.62, 124, 58, 237, 46 / 255, 59, 7, 100, 20 / 255);
       } else {
         gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, maxDim * 0.56, 124, 58, 237, 62 / 255, 76, 29, 149, 28 / 255);
         gRight = makeThreeStopRadial(pw * 0.94, ph * 0.42, minDim * 0.62, 147, 51, 234, 54 / 255, 88, 28, 135, 24 / 255);
@@ -472,10 +480,40 @@
     AURORA_AMBIENT: 'linear-gradient(135deg,#064e3b,#3b0764,#000)',
     PETAL_STORM: 'linear-gradient(135deg,#4a044e,#1f0a1a,#000)',
     NEON_ORBIT: 'linear-gradient(135deg,#0c4a6e,#4c1d95,#000)',
+    TRINITY_CONSTELLATION: 'radial-gradient(circle at 25% 28%,#4c1d95 0%,#0f172a 46%,#02030a 100%)',
+    DEEP_SPACE_ARCHIVE: 'radial-gradient(circle at 72% 18%,#1e1b4b 0%,#09091a 52%,#000005 100%)',
+    SHADOW_REALM: 'radial-gradient(circle at 50% 20%,#2e1065 0%,#090510 58%,#000 100%)',
     EVENT_HORIZON: 'radial-gradient(circle at 50% 50%,#7e22ce,#1e0a3c 45%,#000)',
     VOID_WEEPING_RED: 'radial-gradient(circle at 50% 35%,#7f1d1d,#090304 75%)',
     INK_WATER: 'linear-gradient(135deg,#1e293b,#020617)',
   };
+
+  // ADENDO 02 §01: Hoist cosmic particle clock outside $effect so pausing/resuming
+  // never resets particle positions or triggers a visual jump during scroll or navigation.
+  let cosmicElapsed = 8.5;
+  let cosmicFrames = 0;
+  let cosmicResetCount = 0;
+  let cosmicBgStyleKey = '';
+  let cosmicIsPaused = false;
+  let cosmicResumeFn: (() => void) | null = null;
+  let cosmicStopFn: (() => void) | null = null;
+
+  function updateCosmicTelemetry(styleKey: string, sampleX: number, sampleY: number) {
+    if (typeof window === 'undefined') return;
+    const w = window as any;
+    const prev = w.__noxAnimTelemetry || {};
+    w.__noxAnimTelemetry = {
+      ...prev,
+      bgStyle: styleKey,
+      cosmicElapsed,
+      cosmicFrames,
+      cosmicResetCount,
+      cosmicPaused: cosmicIsPaused,
+      cosmicSampleX: Number(sampleX.toFixed(2)),
+      cosmicSampleY: Number(sampleY.toFixed(2)),
+      cosmicLastTs: performance.now(),
+    };
+  }
 
   const isCustom = $derived((bgStyle === 'CUSTOM_PNG' || bgStyle === 'CUSTOM_GIF') && Boolean(customDataUrl));
   const useStaticCanvas = $derived(!isCustom && !STATIC_GRAD[bgStyle]);
@@ -484,7 +522,15 @@
       ? 0
       : Math.max(0, Math.min(90, particleDensity)),
   );
-  const useParticles = $derived(animEnabled && !paused && !systemReduceMotion && particleCount > 0);
+  const useParticles = $derived(animEnabled && !systemReduceMotion && particleCount > 0);
+  const pauseParticles = $derived(paused || !useParticles);
+
+  $effect(() => {
+    const p = pauseParticles;
+    cosmicIsPaused = p;
+    if (p) cosmicStopFn?.();
+    else cosmicResumeFn?.();
+  });
 
   // Layer 1 (static): analytical v0.4.0 gradient + 1-LSB IGN dithering at native DPR (1..3).
   // Redraws strictly on resize, theme change, or light-mode --accent change.
@@ -537,18 +583,26 @@
   $effect(() => {
     const el = particleCanvas;
     const count = particleCount;
-    const animate = useParticles;
     const isDark = theme !== 'light';
-    if (!el || count <= 0) return;
+    const styleKey = bgStyle;
+    if (!el || count <= 0) {
+      cosmicResumeFn = null;
+      cosmicStopFn = null;
+      return;
+    }
 
     const ctx = el.getContext('2d', { alpha: true });
     if (!ctx) return;
+
+    if (cosmicBgStyleKey && cosmicBgStyleKey !== styleKey) {
+      cosmicResetCount += 1;
+    }
+    cosmicBgStyleKey = styleKey;
 
     let raf = 0;
     let disposed = false;
     let width = 1;
     let height = 1;
-    let elapsed = 8.5;
     let lastMs = performance.now();
 
     const rgb = isDark ? '255,255,255' : '107,33,168';
@@ -592,6 +646,13 @@
         ctx.drawImage(coreSprite, x - coreHalf, y - coreHalf, coreSize, coreSize);
       }
       ctx.globalAlpha = 1;
+      if (count > 0) {
+        const p0 = maxParticles[0];
+        const y0 = (((p0.sy + tSec * p0.spY) % 1.06) - 0.03) * height;
+        let rx0 = (p0.sx + tSec * p0.driftX) % 1;
+        if (rx0 < 0) rx0 += 1;
+        updateCosmicTelemetry(styleKey, rx0 * width + Math.sin(tSec * p0.ang + p0.phase) * p0.sway, y0);
+      }
     };
 
     const stopRaf = () => {
@@ -603,19 +664,23 @@
 
     const tick = (now: number) => {
       raf = 0;
-      if (disposed || !animate || document.hidden) return;
+      if (disposed || cosmicIsPaused || document.hidden) return;
       const dt = Math.min(0.1, Math.max(0, (now - lastMs) * 0.001));
       lastMs = now;
-      elapsed += dt;
-      drawFrame(elapsed);
+      cosmicElapsed += dt;
+      cosmicFrames += 1;
+      drawFrame(cosmicElapsed);
       raf = requestAnimationFrame(tick);
     };
 
     const scheduleTick = () => {
-      if (disposed || !animate || document.hidden || raf !== 0) return;
+      if (disposed || cosmicIsPaused || document.hidden || raf !== 0) return;
       lastMs = performance.now();
       raf = requestAnimationFrame(tick);
     };
+
+    cosmicResumeFn = scheduleTick;
+    cosmicStopFn = stopRaf;
 
     const onVisibility = () => {
       if (document.hidden) stopRaf();
@@ -624,17 +689,19 @@
 
     const onResize = () => {
       resize();
-      drawFrame(elapsed);
+      drawFrame(cosmicElapsed);
     };
 
     resize();
-    drawFrame(elapsed);
+    drawFrame(cosmicElapsed);
     scheduleTick();
 
     window.addEventListener('resize', onResize, { passive: true });
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       disposed = true;
+      cosmicResumeFn = null;
+      cosmicStopFn = null;
       stopRaf();
       window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onVisibility);

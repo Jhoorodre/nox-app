@@ -22,6 +22,33 @@
   const density = $derived(intensity <= 1 ? 0.5 : intensity >= 3 ? 1.55 : 1.0);
   const strength = $derived(intensity <= 1 ? 0.65 : intensity >= 3 ? 1.25 : 1.0);
 
+  // ADENDO 02 §01: Keep animation clock & playback controller independent of scroll/pause toggles
+  // so scroll never resets particles and intentional pauses (reader/player) resume seamlessly.
+  let ambientElapsed = 0;
+  let ambientFrames = 0;
+  let ambientResetCount = 0;
+  let ambientSeedKey = '';
+  let ambientIsPaused = false;
+  let ambientResumeFn: (() => void) | null = null;
+  let ambientStopFn: (() => void) | null = null;
+
+  function updateAmbientTelemetry(effId: number, sampleX: number, sampleY: number) {
+    if (preview || typeof window === 'undefined') return;
+    const w = window as any;
+    const prev = w.__noxAnimTelemetry || {};
+    w.__noxAnimTelemetry = {
+      ...prev,
+      ambientEffectId: effId,
+      ambientElapsed,
+      ambientFrames,
+      ambientResetCount,
+      ambientPaused: ambientIsPaused,
+      ambientSampleX: Number(sampleX.toFixed(2)),
+      ambientSampleY: Number(sampleY.toFixed(2)),
+      ambientLastTs: performance.now(),
+    };
+  }
+
   function parseAccentRgb(el: HTMLElement): [number, number, number] {
     const styles = getComputedStyle(el);
     const raw = (styles.getPropertyValue('--accent') || styles.getPropertyValue('--primary')).trim();
@@ -46,15 +73,33 @@
   }
 
   $effect(() => {
+    const nextPaused = paused;
+    ambientIsPaused = nextPaused;
+    if (nextPaused) ambientStopFn?.();
+    else ambientResumeFn?.();
+  });
+
+  $effect(() => {
     const el = canvas;
-    if (!el || effectId === 0 || effectId < 0) return;
+    if (!el || effectId === 0 || effectId < 0) {
+      ambientResumeFn = null;
+      ambientStopFn = null;
+      return;
+    }
 
     const ctx = el.getContext('2d');
     if (!ctx) return;
 
+    const nextKey = `${effectId}:${preview ? 'p' : 'm'}:${density}`;
+    if (ambientSeedKey && ambientSeedKey !== nextKey) {
+      ambientResetCount += 1;
+      ambientElapsed = 0;
+    }
+    ambientSeedKey = nextKey;
+
     let raf = 0;
+    let disposed = false;
     let last = performance.now();
-    let elapsed = 0;
     let width = 0;
     let height = 0;
     let hidden = typeof document !== 'undefined' && document.hidden;
@@ -239,36 +284,58 @@
           }
         }
       }
+      if (!preview && seed.length > 0) {
+        const sp = seed[0];
+        const sy = ((sp.y + t * (0.045 + sp.s * 0.04)) % 1) * height;
+        const sx = (sp.x * width + Math.sin(t * 1.1 + sp.p) * 22 + width) % width;
+        updateAmbientTelemetry(effectId, sx, sy);
+      }
+    };
+
+    const stopLoop = () => {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
     };
 
     const tick = (now: number) => {
-      if (paused || hidden) {
-        raf = 0;
-        return;
-      }
-      const dt = Math.min(0.05, (now - last) / 1000);
+      raf = 0;
+      if (disposed || ambientIsPaused || hidden) return;
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
-      elapsed += dt;
-      drawFrame(elapsed);
+      ambientElapsed += dt;
+      ambientFrames += 1;
+      drawFrame(ambientElapsed);
       raf = requestAnimationFrame(tick);
     };
 
-    const onVis = () => {
-      hidden = document.hidden;
-      if (!paused && !hidden && !raf) {
-        last = performance.now();
-        raf = requestAnimationFrame(tick);
-      }
+    const startLoop = () => {
+      if (disposed || ambientIsPaused || hidden || raf) return;
+      last = performance.now();
+      raf = requestAnimationFrame(tick);
     };
 
-    drawFrame(elapsed);
-    if (!paused && !hidden) raf = requestAnimationFrame(tick);
+    ambientResumeFn = startLoop;
+    ambientStopFn = stopLoop;
+
+    const onVis = () => {
+      hidden = document.hidden;
+      if (hidden) stopLoop();
+      else startLoop();
+    };
+
+    drawFrame(ambientElapsed);
+    startLoop();
 
     window.addEventListener('resize', resize);
     document.addEventListener('visibilitychange', onVis);
     return () => {
+      disposed = true;
+      ambientResumeFn = null;
+      ambientStopFn = null;
       observer?.disconnect();
-      if (raf) cancelAnimationFrame(raf);
+      stopLoop();
       window.removeEventListener('resize', resize);
       document.removeEventListener('visibilitychange', onVis);
     };

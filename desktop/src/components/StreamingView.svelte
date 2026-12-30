@@ -732,8 +732,8 @@
   {#if !activeProvider}
     <!-- ABA FONTES: Grade de cartões idêntica à aba Mangá -> Fontes (AD1-05) -->
     {#if !animeOnly}
-      <div class="toolbar-row" style="flex-wrap:nowrap">
-        <div class="search-box" style="flex:1;min-width:180px">
+      <div class="nox-browse-search-wrap">
+        <div class="search-box nox-browse-search-box">
           <Icon name="search" size={18} />
           <input type="text" placeholder="Pesquisar fontes" bind:value={sourceSearch} />
         </div>

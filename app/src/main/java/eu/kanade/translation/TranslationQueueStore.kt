@@ -10,17 +10,36 @@ import java.nio.file.StandardCopyOption
 @Serializable
 enum class PersistedTranslationState {
     PENDING,
+    PREPARING,
     EXTRACTING_OCR,
     TRANSLATING,
     RENDERING,
     FINALIZING,
     WAITING_NETWORK,
     WAITING_TRANSLATOR,
+    WAITING_MODELS,
     PAUSED,
+    PARTIALLY_COMPLETED,
     COMPLETED,
     SKIPPED_SAME_LANGUAGE,
     FAILED,
     CANCELLED,
+    ;
+
+    fun displayLabelPtBr(): String = when (this) {
+        PENDING -> "Aguardando"
+        PREPARING -> "Preparando"
+        EXTRACTING_OCR -> "Reconhecendo texto"
+        TRANSLATING -> "Traduzindo"
+        RENDERING, FINALIZING -> "Renderizando"
+        PAUSED -> "Pausado"
+        WAITING_NETWORK -> "Aguardando conexão"
+        WAITING_TRANSLATOR, WAITING_MODELS -> "Aguardando modelos"
+        PARTIALLY_COMPLETED -> "Parcialmente concluído"
+        COMPLETED, SKIPPED_SAME_LANGUAGE -> "Concluído"
+        FAILED -> "Falhou"
+        CANCELLED -> "Cancelado"
+    }
 }
 
 @Serializable
@@ -42,6 +61,13 @@ data class PersistedTranslationJob(
     val completedStagePages: Int = 0,
     val errorMessage: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val engineName: String = "",
+    val priority: Int = 0,
+    val orderIndex: Int = 0,
+    val startedAtMs: Long? = null,
+    val coverUrl: String? = null,
+    val mangaUrl: String = "",
+    val chapterNumber: Float = -1f,
 )
 
 /**
@@ -197,14 +223,147 @@ class TranslationQueueStore(private val queueFile: File) {
         const val PAGE_CHECKPOINT_BATCH_SIZE = 4
     }
 
+    fun clearCompleted() = synchronized(lock) {
+        val list = ensureLoadedLocked()
+        if (list.removeAll { it.state == PersistedTranslationState.COMPLETED || it.state == PersistedTranslationState.SKIPPED_SAME_LANGUAGE }) {
+            val byId = HashMap<Long, PersistedTranslationJob>(list.size.coerceAtLeast(16))
+            list.forEach { byId[it.chapterId] = it }
+            cachedJobsById = byId
+            writeAtomic(list)
+        }
+    }
+
+    fun moveJob(chapterId: Long, delta: Int) = synchronized(lock) {
+        val list = ensureLoadedLocked()
+        val idx = list.indexOfFirst { it.chapterId == chapterId }
+        if (idx < 0) return@synchronized
+        val target = (idx + delta).coerceIn(0, list.lastIndex)
+        if (target == idx) return@synchronized
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        list.forEachIndexed { i, job -> list[i] = job.copy(orderIndex = i) }
+        val byId = HashMap<Long, PersistedTranslationJob>(list.size.coerceAtLeast(16))
+        list.forEach { byId[it.chapterId] = it }
+        cachedJobsById = byId
+        writeAtomic(list)
+    }
+
+    fun moveToTop(chapterId: Long) = synchronized(lock) {
+        val list = ensureLoadedLocked()
+        val idx = list.indexOfFirst { it.chapterId == chapterId }
+        if (idx <= 0) return@synchronized
+        val item = list.removeAt(idx).copy(priority = (list.maxOfOrNull { it.priority } ?: 0) + 1)
+        list.add(0, item)
+        list.forEachIndexed { i, job -> list[i] = job.copy(orderIndex = i) }
+        val byId = HashMap<Long, PersistedTranslationJob>(list.size.coerceAtLeast(16))
+        list.forEach { byId[it.chapterId] = it }
+        cachedJobsById = byId
+        writeAtomic(list)
+    }
+
+    fun reorderBy(comparator: Comparator<PersistedTranslationJob>) = synchronized(lock) {
+        val list = ensureLoadedLocked()
+        list.sortWith(comparator)
+        list.forEachIndexed { i, job -> list[i] = job.copy(orderIndex = i) }
+        val byId = HashMap<Long, PersistedTranslationJob>(list.size.coerceAtLeast(16))
+        list.forEach { byId[it.chapterId] = it }
+        cachedJobsById = byId
+        writeAtomic(list)
+    }
+
+    fun retryFailed(): Int = synchronized(lock) {
+        val list = ensureLoadedLocked()
+        var count = 0
+        for (i in list.indices) {
+            if (list[i].state == PersistedTranslationState.FAILED || list[i].state == PersistedTranslationState.CANCELLED) {
+                val updated = list[i].copy(
+                    state = PersistedTranslationState.PENDING,
+                    errorMessage = null,
+                    resumeAtMs = null,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                list[i] = updated
+                cachedJobsById?.put(updated.chapterId, updated)
+                count++
+            }
+        }
+        if (count > 0) writeAtomic(list)
+        count
+    }
+
+    fun resumeIncomplete(): Int = synchronized(lock) {
+        val list = ensureLoadedLocked()
+        var count = 0
+        for (i in list.indices) {
+            if (list[i].state == PersistedTranslationState.PARTIALLY_COMPLETED ||
+                list[i].state == PersistedTranslationState.PAUSED ||
+                list[i].state == PersistedTranslationState.WAITING_MODELS
+            ) {
+                val updated = list[i].copy(
+                    state = PersistedTranslationState.PENDING,
+                    resumeAtMs = null,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                list[i] = updated
+                cachedJobsById?.put(updated.chapterId, updated)
+                count++
+            }
+        }
+        if (count > 0) writeAtomic(list)
+        count
+    }
+
+    fun pauseAll(): Int = synchronized(lock) {
+        val list = ensureLoadedLocked()
+        var count = 0
+        for (i in list.indices) {
+            val st = list[i].state
+            if (st == PersistedTranslationState.PENDING ||
+                st == PersistedTranslationState.PREPARING ||
+                st == PersistedTranslationState.EXTRACTING_OCR ||
+                st == PersistedTranslationState.TRANSLATING ||
+                st == PersistedTranslationState.RENDERING ||
+                st == PersistedTranslationState.WAITING_NETWORK
+            ) {
+                val updated = list[i].copy(state = PersistedTranslationState.PAUSED, updatedAtMs = System.currentTimeMillis())
+                list[i] = updated
+                cachedJobsById?.put(updated.chapterId, updated)
+                count++
+            }
+        }
+        if (count > 0) writeAtomic(list)
+        count
+    }
+
+    fun cancelAllActive(): Int = synchronized(lock) {
+        val list = ensureLoadedLocked()
+        var count = 0
+        for (i in list.indices) {
+            if (list[i].state != PersistedTranslationState.COMPLETED &&
+                list[i].state != PersistedTranslationState.SKIPPED_SAME_LANGUAGE &&
+                list[i].state != PersistedTranslationState.CANCELLED
+            ) {
+                val updated = list[i].copy(state = PersistedTranslationState.CANCELLED, updatedAtMs = System.currentTimeMillis())
+                list[i] = updated
+                cachedJobsById?.put(updated.chapterId, updated)
+                count++
+            }
+        }
+        if (count > 0) writeAtomic(list)
+        count
+    }
+
     fun resumableJobs(): List<PersistedTranslationJob> = loadAll().filter {
         it.state == PersistedTranslationState.PENDING ||
+            it.state == PersistedTranslationState.PREPARING ||
             it.state == PersistedTranslationState.EXTRACTING_OCR ||
             it.state == PersistedTranslationState.TRANSLATING ||
             it.state == PersistedTranslationState.RENDERING ||
             it.state == PersistedTranslationState.FINALIZING ||
             it.state == PersistedTranslationState.WAITING_NETWORK ||
             it.state == PersistedTranslationState.WAITING_TRANSLATOR ||
+            it.state == PersistedTranslationState.WAITING_MODELS ||
+            it.state == PersistedTranslationState.PARTIALLY_COMPLETED ||
             it.state == PersistedTranslationState.PAUSED
     }
 

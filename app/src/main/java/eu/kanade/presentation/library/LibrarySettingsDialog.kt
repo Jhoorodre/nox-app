@@ -3,7 +3,9 @@ package eu.kanade.presentation.library
 import android.content.res.Configuration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -153,6 +155,59 @@ private fun ColumnScope.FilterPage(
         state = filterCompleted,
         onClick = { viewModel.toggleFilter(LibraryPreferences::filterCompleted) },
     )
+    // Issue #111 §22.5: Offline translation filter (independent of language by default)
+    val filterTranslated by viewModel.libraryPreferences.filterTranslated.collectAsState()
+    TriStateItem(
+        label = "Somente traduzidos (qualquer idioma)",
+        state = filterTranslated,
+        onClick = { viewModel.toggleFilter(LibraryPreferences::filterTranslated) },
+    )
+    val filterTranslationState by viewModel.libraryPreferences.filterTranslationState.collectAsState()
+    val filterTranslationLang by viewModel.libraryPreferences.filterTranslationLanguage.collectAsState()
+    if (filterTranslated == TriState.ENABLED_IS || filterTranslationState != "ANY" || filterTranslationLang.isNotBlank()) {
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 4.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                "ANY" to "Todos",
+                "FULL" to "Completos",
+                "PARTIAL" to "Parciais",
+                "PENDING" to "Pendentes",
+                "FAILED" to "Falhou",
+            ).forEach { (code, lbl) ->
+                androidx.compose.material3.FilterChip(
+                    selected = filterTranslationState == code,
+                    onClick = { viewModel.setTranslationState(code) },
+                    label = { androidx.compose.material3.Text(lbl) },
+                    colors = noxFilterChipColors(),
+                )
+            }
+        }
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 4.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                "" to "Todos idiomas",
+                "pt-br" to "PT-BR",
+                "en" to "EN",
+                "es" to "ES",
+                "ja" to "JA",
+            ).forEach { (code, lbl) ->
+                androidx.compose.material3.FilterChip(
+                    selected = filterTranslationLang.equals(code, ignoreCase = true),
+                    onClick = { viewModel.setTranslationLanguage(code) },
+                    label = { androidx.compose.material3.Text(lbl) },
+                    colors = noxFilterChipColors(),
+                )
+            }
+        }
+    }
     // Note: custom intervals active for preview builds
     if ((!isReleaseBuildType) && LibraryPreferences.MANGA_OUTSIDE_RELEASE_PERIOD in autoUpdateMangaRestrictions) {
         val filterIntervalCustom by viewModel.libraryPreferences.filterIntervalCustom.collectAsState()

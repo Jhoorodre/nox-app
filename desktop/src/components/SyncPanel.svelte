@@ -50,6 +50,13 @@
     trackers: true,
     downloads: false,
   });
+  // ADENDO 02 §03.2: Explicit individual opt-in toggles for account/integration sync (all OFF by default!)
+  let optInAccounts = $state({
+    anilist: false,
+    mal: false,
+    discord: false,
+    telegram: false,
+  });
   let connectedServicesHint = $state<string[]>([]);
   let firstSyncBusy = $state(false);
   let firstSyncStatus = $state('');
@@ -69,7 +76,7 @@
     { key: 'novelProgress', label: 'Progresso de light novels' },
     { key: 'history', label: 'Histórico de leitura e reprodução' },
     { key: 'profileShowcase', label: 'Perfil, avatar e banner' },
-    { key: 'achievementsXp', label: '116 conquistas, XP e ofensiva' },
+    { key: 'achievementsXp', label: '176 conquistas, XP e ofensiva' },
     { key: 'appearanceTheme', label: 'Aparência e fundo cósmico' },
     { key: 'accentColors', label: 'Cor principal e secundária' },
     { key: 'readerPrefs', label: 'Preferências do leitor' },
@@ -312,6 +319,7 @@
               selection: buildSelectionPayload(),
             });
             extra = ` (${exec.sentWorks ?? 0} obras enviadas, ${exec.receivedApplied ?? 0} recebidas)`;
+            window.dispatchEvent(new CustomEvent('nox-sync-applied'));
           } catch {}
         }
         firstSyncStatus = `Tudo pronto! Cópia de segurança criada automaticamente antes de sincronizar (${label})${extra}.`;
@@ -498,6 +506,7 @@
                       peerId: peer.deviceId,
                       selection: buildSelectionPayload(),
                     });
+                    window.dispatchEvent(new CustomEvent('nox-sync-applied'));
                     await onRefresh();
                     onNotify(`Sincronizado! ${exec.sentWorks ?? 0} enviadas, ${exec.receivedApplied ?? 0} recebidas, ${exec.mediaTransferred ?? 0} mídias.`, 'ok');
                   } catch (e) {
@@ -560,6 +569,14 @@
               <span>Sincronizar ao concluir capítulo/episódio</span>
               <input type="checkbox" checked={syncOnChapterRead} onchange={(e) => { syncOnChapterRead = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.onChapterRead', syncOnChapterRead); }} />
             </label>
+            <div style="margin-top:8px;padding:10px;border-radius:10px;border:1px solid rgba(168,85,247,0.28);background:rgba(168,85,247,0.06);display:flex;flex-direction:column;gap:6px">
+              <strong style="font-size:12px">Sincronização opcional de contas e integrações (consentimento explícito)</strong>
+              <span class="sync-muted" style="font-size:11px">Desativada por padrão. Senhas em texto puro e sessões TDLib vinculadas ao dispositivo nunca são transferidas — apenas preferências permitidas e atalho de reautorização oficial.</span>
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>AniList (preferências e status)</span><input type="checkbox" checked={optInAccounts.anilist} onchange={(e) => { optInAccounts.anilist = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.optInAccount.anilist', optInAccounts.anilist); }} /></label>
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>MyAnimeList (preferências e status)</span><input type="checkbox" checked={optInAccounts.mal} onchange={(e) => { optInAccounts.mal = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.optInAccount.mal', optInAccounts.mal); }} /></label>
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>Discord RPC (configurações seguras)</span><input type="checkbox" checked={optInAccounts.discord} onchange={(e) => { optInAccounts.discord = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.optInAccount.discord', optInAccounts.discord); }} /></label>
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>Telegram Cloud (somente preferências, sem sessão TDLib)</span><input type="checkbox" checked={optInAccounts.telegram} onchange={(e) => { optInAccounts.telegram = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.optInAccount.telegram', optInAccounts.telegram); }} /></label>
+            </div>
             <div class="sync-pair-form">
               <NoxSelect
                 minWidth="210px"

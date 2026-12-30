@@ -739,6 +739,11 @@ class MainActivity : BaseActivity() {
                 navigator.popUntilRoot()
                 HomeScreen.Tab.More(toDownloads = true)
             }
+            ACTION_OPEN_TRANSLATION_QUEUE -> {
+                navigator.popUntilRoot()
+                navigator.push(eu.kanade.tachiyomi.ui.translation.TranslationQueueScreen)
+                null
+            }
             INTENT_OPEN_URL -> {
                 val url = intent.getStringExtra(INTENT_OPEN_URL_VALUE)
                 if (isSafeHttpUrl(url)) {
@@ -1109,6 +1114,7 @@ class MainActivity : BaseActivity() {
         const val INTENT_SEARCH = "eu.kanade.tachiyomi.SEARCH"
         const val INTENT_SEARCH_QUERY = "query"
         const val INTENT_SEARCH_FILTER = "filter"
+        const val ACTION_OPEN_TRANSLATION_QUEUE = "org.projectnox.nox.ACTION_OPEN_TRANSLATION_QUEUE"
         const val INTENT_OPEN_URL = "eu.kanade.tachiyomi.OPEN_URL"
         const val INTENT_OPEN_URL_VALUE = "url"
         const val INTENT_OPEN_ERROR_LOG = "eu.kanade.tachiyomi.OPEN_ERROR_LOG"

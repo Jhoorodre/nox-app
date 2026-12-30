@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dirname, '../../..');
+const videoPlayer = fs.readFileSync(path.join(root, 'src/components/VideoPlayer.svelte'), 'utf8');
+const settingsPlayer = fs.readFileSync(path.join(root, 'src/components/settings/SettingsPlayer.svelte'), 'utf8');
+const iconsTs = fs.readFileSync(path.join(root, 'src/lib/icons.ts'), 'utf8');
+const appSvelte = fs.readFileSync(path.join(root, 'src/App.svelte'), 'utf8');
+const addonsStore = fs.readFileSync(path.join(root, 'src/components/AddonsStoreView.svelte'), 'utf8');
+const streamingView = fs.readFileSync(path.join(root, 'src/components/StreamingView.svelte'), 'utf8');
+const streamingFeed = fs.readFileSync(path.join(root, 'src/components/StreamingFeedView.svelte'), 'utf8');
+const stylesCss = fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8');
+
+// AD04-01: Player controls centered (Alternative B default + Alternative A configurable)
+assert.ok(iconsTs.includes('rewind10:'), 'rewind10 SVG icon must exist');
+assert.ok(iconsTs.includes('forward10:'), 'forward10 SVG icon must exist');
+assert.ok(videoPlayer.includes("'bottom_centered'"), 'bottom_centered default must exist');
+assert.ok(videoPlayer.includes("'center_overlay'"), 'center_overlay configurable option must exist');
+assert.ok(videoPlayer.includes('data-testid="player-bottom-centered-controls"'), 'bottom centered controls testid must exist');
+assert.ok(videoPlayer.includes('data-testid="player-center-overlay-controls"'), 'center overlay controls testid must exist');
+assert.ok(videoPlayer.includes('class="btn-play-hero"'), 'large hero play button must exist');
+assert.ok(settingsPlayer.includes("'player.controlsLayout': 'bottom_centered'"), 'SettingsPlayer must default controlsLayout to bottom_centered');
+
+// AD04-03: Unified continuous extensions list — NO Disponíveis/Instaladas/Atualizações buttons
+assert.ok(!appSvelte.includes("onclick={() => (extSubTab = 'available')}"), 'App.svelte must not render Disponíveis tab button');
+assert.ok(!appSvelte.includes("onclick={() => (extSubTab = 'installed')}"), 'App.svelte must not render Instaladas tab button');
+assert.ok(!appSvelte.includes("onclick={() => (extSubTab = 'updates')}"), 'App.svelte must not render Atualizações tab button');
+assert.ok(!addonsStore.includes("onclick={() => (storeTab = 'available')}"), 'AddonsStoreView must not render Disponíveis tab button');
+assert.ok(!addonsStore.includes("storeTab === 'installed'"), 'AddonsStoreView must not switch on Instaladas tab');
+assert.ok(!addonsStore.includes("storeTab === 'updates'"), 'AddonsStoreView must not switch on Atualizações tab');
+assert.ok(appSvelte.includes('data-testid="ext-section-updates"'), 'App.svelte must have Updates section');
+assert.ok(appSvelte.includes('data-testid="ext-section-installed"'), 'App.svelte must have Installed section');
+assert.ok(appSvelte.includes('data-testid="ext-section-available"'), 'App.svelte must have Available section');
+assert.ok(addonsStore.includes('data-testid="streaming-ext-section-updates"'), 'AddonsStoreView must have Updates section');
+assert.ok(addonsStore.includes('data-testid="streaming-ext-section-installed"'), 'AddonsStoreView must have Installed section');
+assert.ok(addonsStore.includes('data-testid="streaming-ext-section-available"'), 'AddonsStoreView must have Available section');
+
+// AD04-04: Standardized search bar width & real Streaming Feed
+assert.ok(stylesCss.includes('.nox-browse-search-box'), 'Shared .nox-browse-search-box style must exist');
+assert.ok(appSvelte.includes('nox-browse-search-box'), 'App.svelte must use standardized search box');
+assert.ok(addonsStore.includes('nox-browse-search-box'), 'AddonsStoreView must use standardized search box');
+assert.ok(streamingView.includes('nox-browse-search-box'), 'StreamingView must use standardized search box');
+assert.ok(streamingFeed.includes('data-testid="streaming-feed-panel"'), 'StreamingFeedView must render real catalog panel');
+assert.ok(streamingFeed.includes('stremio_catalog'), 'StreamingFeedView must fetch real Stremio catalogs');
+
+console.log('ADENDO04_DESKTOP_REGRESSION=PASS');

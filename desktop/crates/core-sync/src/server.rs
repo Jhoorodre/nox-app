@@ -625,8 +625,40 @@ pub async fn recv_media_resumable(
         Err(e) => return Err(e),
     };
     let target = safe_join_media_path(media_root, &relative_path)?;
+    if total_size > 16 * 1024 * 1024 {
+        return Err(SyncError::Protocol("Media asset exceeds 16 MiB safety limit".into()));
+    }
     if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent).await?;
+    }
+    // ADENDO 02 §03.1: Content deduplication — skip transfer if identical SHA-256 already exists on disk.
+    if target.is_file() {
+        if let Ok(existing_bytes) = tokio::fs::read(&target).await {
+            if existing_bytes.len() as u64 == total_size {
+                let got_hex = hex::encode(Sha256::digest(&existing_bytes));
+                if got_hex.eq_ignore_ascii_case(&sha256_hex) {
+                    send_encrypted(
+                        stream,
+                        channel,
+                        &SyncPayload::MediaResumeRequest {
+                            transfer_id: transfer_id.clone(),
+                            offset: total_size,
+                        },
+                    )
+                    .await?;
+                    send_encrypted(
+                        stream,
+                        channel,
+                        &SyncPayload::MediaComplete {
+                            transfer_id,
+                            verified_sha256: true,
+                        },
+                    )
+                    .await?;
+                    return Ok(target);
+                }
+            }
+        }
     }
     let part_path = target.with_extension("noxpart");
     let existing_len = tokio::fs::metadata(&part_path).await.map(|m| m.len()).unwrap_or(0);

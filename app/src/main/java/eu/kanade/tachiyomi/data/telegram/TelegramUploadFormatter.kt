@@ -110,6 +110,7 @@ object TelegramUploadFormatter {
             TelegramCloudMediaType.MANGA -> " (Mangá)"
             TelegramCloudMediaType.ANIME -> " (Anime)"
             TelegramCloudMediaType.NOVEL -> " (Light Novel)"
+            TelegramCloudMediaType.STREAMING -> " (Streaming)"
         }
         val baseMax = (MAX_TOPIC_CHARS - suffix.length).coerceAtLeast(16)
         return clean.take(baseMax).trimEnd() + suffix
@@ -170,7 +171,9 @@ object TelegramUploadFormatter {
             s = s.trim()
         } while (s != prev)
         s = collapseSpaces(s)
-        val effTranslated = (isTranslated || hadTranslated) && mediaType != TelegramCloudMediaType.ANIME
+        val effTranslated = (isTranslated || hadTranslated) &&
+            mediaType != TelegramCloudMediaType.ANIME &&
+            mediaType != TelegramCloudMediaType.STREAMING
 
         // 1. Season + Episode
         SEASON_EP_COMPACT.matchEntire(s)?.let { m ->
@@ -221,13 +224,13 @@ object TelegramUploadFormatter {
         // 6. Bare number
         BARE_NUM.matchEntire(s)?.let { m ->
             val num = pad2(m.groupValues[1])
-            val unit = if (mediaType == TelegramCloudMediaType.ANIME) "Episódio $num" else "Capítulo $num"
+            val unit = if (mediaType == TelegramCloudMediaType.ANIME || mediaType == TelegramCloudMediaType.STREAMING) "Episódio $num" else "Capítulo $num"
             val rem = m.groupValues[2]
             return ParsedItem(unit, unit, cleanSubtitle(rem, cleanTitle, unit), effTranslated)
         }
 
         // 7. Named / unnumbered item (e.g. Prólogo - ..., Epílogo, OVA)
-        val fallback = if (mediaType == TelegramCloudMediaType.ANIME) "Episódio" else "Capítulo"
+        val fallback = if (mediaType == TelegramCloudMediaType.ANIME || mediaType == TelegramCloudMediaType.STREAMING) "Episódio" else "Capítulo"
         val named = s.ifBlank { fallback }
         val capNamed = collapseSpaces(named.replace(" - ", " — ").replace(" – ", " — "))
         var fileNamed = collapseSpaces(named.replace(" — ", " - ").replace(" – ", " - "))
@@ -283,7 +286,7 @@ object TelegramUploadFormatter {
         val cleanTitle = cleanWorkTitle(workTitle)
         val parsed = parseItem(mediaType, cleanTitle, rawItem, isTranslated)
         val defaultExt = when (mediaType) {
-            TelegramCloudMediaType.ANIME -> "mp4"
+            TelegramCloudMediaType.ANIME, TelegramCloudMediaType.STREAMING -> "mp4"
             TelegramCloudMediaType.NOVEL -> "html"
             TelegramCloudMediaType.MANGA -> "cbz"
         }
@@ -292,7 +295,7 @@ object TelegramUploadFormatter {
             ?: defaultExt
         val safeTitle = fsSafe(cleanTitle).ifBlank { "Obra" }
         val safeUnit = fsSafe(parsed.fileUnit).ifBlank {
-            if (mediaType == TelegramCloudMediaType.ANIME) "Episódio" else "Capítulo"
+            if (mediaType == TelegramCloudMediaType.ANIME || mediaType == TelegramCloudMediaType.STREAMING) "Episódio" else "Capítulo"
         }
         val trSuffix = if (parsed.effectiveTranslated) " - Traduzido" else ""
         val stemRaw = "$safeTitle - $safeUnit$trSuffix"

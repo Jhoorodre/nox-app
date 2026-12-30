@@ -2133,6 +2133,12 @@ class MangaViewModel(
         }
     }
 
+    fun setTranslationFilter(state: TriState) {
+        mutableState.update { cur ->
+            if (cur is State.Success) cur.copy(translationFilter = state) else cur
+        }
+    }
+
     /**
      * Sets the bookmark filter and requests an UI update.
      * @param state whether to display only bookmarked chapters or all chapters.
@@ -2612,6 +2618,7 @@ class MangaViewModel(
             val recommendations: List<Manga> = emptyList(),
             val externalRecommendations: List<eu.kanade.tachiyomi.data.recommendations.RecommendationItem> = emptyList(),
             val isLoadingRecommendations: Boolean = false,
+            val translationFilter: TriState = TriState.DISABLED,
         ) : State {
             val isMerged: Boolean get() = mergeSources.size > 1
 
@@ -2658,7 +2665,7 @@ class MangaViewModel(
                 get() = excludedScanlators.intersect(availableScanlators).isNotEmpty()
 
             val filterActive: Boolean
-                get() = scanlatorFilterActive || manga.chaptersFiltered()
+                get() = scanlatorFilterActive || manga.chaptersFiltered() || translationFilter != TriState.DISABLED
 
             val isAnime: Boolean
                 get() = (source is eu.kanade.tachiyomi.animesource.AnimeSource) ||
@@ -2682,6 +2689,7 @@ class MangaViewModel(
                     .filter { (chapter) -> applyFilter(unreadFilter) { !chapter.read } }
                     .filter { (chapter) -> applyFilter(bookmarkedFilter) { chapter.bookmark } }
                     .filter { applyFilter(downloadedFilter) { it.isDownloaded || isLocalManga } }
+                    .filter { applyFilter(translationFilter) { it.translationState == Translation.State.TRANSLATED } }
                     .sortedWith { (chapter1), (chapter2) -> getChapterSort(manga).invoke(chapter1, chapter2) }
             }
         }

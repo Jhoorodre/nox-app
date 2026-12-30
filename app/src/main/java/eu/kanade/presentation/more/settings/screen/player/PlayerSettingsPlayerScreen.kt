@@ -130,6 +130,14 @@ object PlayerSettingsPlayerScreen : SearchableSettings {
                 }.toPersistentMap(),
                 title = stringResource(AYMR.strings.pref_category_player_orientation),
             ),
+            Preference.PreferenceItem.ListPreference(
+                preference = playerPreferences.playerControlsLayout(),
+                entries = persistentMapOf(
+                    "bottom_centered" to "Inferior centralizado (Padrão)",
+                    "center_overlay" to "Centralizado no meio da tela",
+                ),
+                title = "Layout dos controles do player",
+            ),
             getControlsGroup(playerPreferences = playerPreferences),
             getHosterGroup(playerPreferences = playerPreferences),
             getDisplayGroup(playerPreferences = playerPreferences),

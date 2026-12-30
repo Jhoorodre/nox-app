@@ -518,6 +518,10 @@ class NoxSyncScreen : Screen() {
                         "pref_app_layout_style" to JsonPrimitive(uiPreferences.layoutStyle.get().name),
                         "pref_app_background_style" to JsonPrimitive(uiPreferences.appBackgroundStyle.get().name),
                         "pref_app_background_animations" to JsonPrimitive(uiPreferences.backgroundAnimationsEnabled.get()),
+                        "pref_ambient_effect" to JsonPrimitive(uiPreferences.ambientEffect.get()),
+                        "pref_ambient_intensity" to JsonPrimitive(uiPreferences.ambientIntensity.get()),
+                        "pref_nox_ambient_enabled" to JsonPrimitive(uiPreferences.noxAmbientEnabled.get()),
+                        "pref_nox_ambient_intensity" to JsonPrimitive(uiPreferences.noxAmbientIntensity.get()),
                         "pref_performance_profile" to JsonPrimitive(uiPreferences.performanceProfile.get().name),
                         "pref_background_animation_mode" to JsonPrimitive(uiPreferences.backgroundAnimationMode.get().name),
                         "pref_reduced_image_cache" to JsonPrimitive(uiPreferences.reducedImageCache.get()),
@@ -597,20 +601,27 @@ class NoxSyncScreen : Screen() {
                         ),
                     )
 
-                    val allowedMediaExts = setOf("png", "gif", "webp")
-                    fun pickAsset(path: String, folder: String): Pair<String, File>? {
+                    val allowedMediaExts = setOf("png", "jpg", "jpeg", "gif", "webp")
+                    fun pickAsset(path: String, base: String): Pair<String, File>? {
                         if (path.isBlank()) return null
                         val f = File(path)
-                        if (!f.isFile || f.length() <= 0L) return null
-                        if (f.extension.lowercase(Locale.ROOT) !in allowedMediaExts) return null
-                        return "profile/$folder/${f.name}" to f
+                        if (!f.isFile || f.length() <= 0L || f.length() > 16L * 1024L * 1024L) return null
+                        val ext = f.extension.lowercase(Locale.ROOT)
+                        if (ext !in allowedMediaExts) return null
+                        return "profile/$base.$ext" to f
                     }
 
                     val localProfile = gamificationManager.profile.value
                     val avatarAsset = pickAsset(localProfile.avatarPath, "avatar")
                     val bannerAsset = pickAsset(localProfile.bannerPath, "banner")
-                    val wallpaperRaw = uiPreferences.customBackgroundGifPath.get()
-                        .ifBlank { uiPreferences.customBackgroundPngPath.get() }
+                    val activeBgStyle = uiPreferences.appBackgroundStyle.get()
+                    val wallpaperRaw = when (activeBgStyle) {
+                        eu.kanade.domain.ui.model.AppBackgroundStyle.CUSTOM_GIF ->
+                            uiPreferences.customBackgroundGifPath.get().ifBlank { uiPreferences.customBackgroundPngPath.get() }
+                        eu.kanade.domain.ui.model.AppBackgroundStyle.CUSTOM_PNG ->
+                            uiPreferences.customBackgroundPngPath.get().ifBlank { uiPreferences.customBackgroundGifPath.get() }
+                        else -> uiPreferences.customBackgroundGifPath.get().ifBlank { uiPreferences.customBackgroundPngPath.get() }
+                    }
                     val wallpaperAsset = pickAsset(wallpaperRaw, "wallpaper")
                     val mediaAssetsToSend = if (selection.mediaAssets || selection.downloads) {
                         listOfNotNull(avatarAsset, bannerAsset, wallpaperAsset)
@@ -1051,6 +1062,32 @@ class NoxSyncScreen : Screen() {
                                         }
                                         applyBool("pref_theme_dark_amoled_key", uiPreferences.themeDarkAmoled::get, uiPreferences.themeDarkAmoled::set)
                                         applyBool("pref_app_background_animations", uiPreferences.backgroundAnimationsEnabled::get, uiPreferences.backgroundAnimationsEnabled::set)
+                                        applyInt("pref_ambient_effect", uiPreferences.ambientEffect::get) { v -> if (v in 0..8) uiPreferences.ambientEffect.set(v) }
+                                        if (!entries.containsKey("pref_ambient_effect")) {
+                                            applyInt("ui.ambientEffect", uiPreferences.ambientEffect::get) { v -> if (v in 0..8) uiPreferences.ambientEffect.set(v) }
+                                        }
+                                        applyInt("pref_ambient_intensity", uiPreferences.ambientIntensity::get) { v -> if (v in 1..3) uiPreferences.ambientIntensity.set(v) }
+                                        if (!entries.containsKey("pref_ambient_intensity")) {
+                                            applyInt("ui.ambientIntensity", uiPreferences.ambientIntensity::get) { v -> if (v in 1..3) uiPreferences.ambientIntensity.set(v) }
+                                        }
+                                        applyBool("pref_nox_ambient_enabled", uiPreferences.noxAmbientEnabled::get, uiPreferences.noxAmbientEnabled::set)
+                                        if (!entries.containsKey("pref_nox_ambient_enabled")) {
+                                            applyBool("ui.noxAmbientEnabled", uiPreferences.noxAmbientEnabled::get, uiPreferences.noxAmbientEnabled::set)
+                                        }
+                                        applyString("pref_nox_ambient_intensity", uiPreferences.noxAmbientIntensity::get, uiPreferences.noxAmbientIntensity::set)
+                                        if (!entries.containsKey("pref_nox_ambient_intensity")) {
+                                            applyString("ui.noxAmbientIntensity", uiPreferences.noxAmbientIntensity::get, uiPreferences.noxAmbientIntensity::set)
+                                        }
+                                        val bgStyleRaw = (entries["pref_app_background_style"] ?: entries["ui.backgroundStyle"])
+                                            ?.let { it as? JsonPrimitive }?.takeIf { it.isString }?.contentOrNull
+                                        if (!bgStyleRaw.isNullOrBlank()) {
+                                            runCatching { eu.kanade.domain.ui.model.AppBackgroundStyle.valueOf(bgStyleRaw) }.getOrNull()?.let { st ->
+                                                if (uiPreferences.appBackgroundStyle.get() != st) {
+                                                    uiPreferences.appBackgroundStyle.set(st)
+                                                    applied += 1L
+                                                }
+                                            }
+                                        }
                                         applyBool("pref_reduced_image_cache", uiPreferences.reducedImageCache::get, uiPreferences.reducedImageCache::set)
                                         applyBool("pref_low_concurrency_mode", uiPreferences.lowConcurrencyMode::get, uiPreferences.lowConcurrencyMode::set)
                                         applyString("pref_custom_accent_hex", uiPreferences.customAccentHex::get, uiPreferences.customAccentHex::set)
@@ -1151,9 +1188,44 @@ class NoxSyncScreen : Screen() {
                             }
                         }
                         val mediaDestDir = File(context.applicationContext.filesDir, "nox_sync/media").apply { mkdirs() }
-                        val receivedMedia = runCatching { client.recvMediaResumable(session, mediaDestDir) }.getOrDefault(false)
-                        if (receivedMedia) {
+                        val profDestDir = File(mediaDestDir, "profile")
+                        for (idx in 0 until 8) {
+                            val got = runCatching { client.recvMediaResumable(session, mediaDestDir) }.getOrDefault(false)
+                            if (!got) break
                             mediaCount += 1
+                        }
+                        if (profDestDir.isDirectory) {
+                            val exts = listOf("png", "jpg", "jpeg", "gif", "webp")
+                            val latestProf = gamificationManager.profile.value
+                            var updatedProf = latestProf
+                            var profDirty = false
+                            for (ext in exts) {
+                                val av = File(profDestDir, "avatar.$ext")
+                                if (av.isFile && av.length() > 0L) {
+                                    updatedProf = updatedProf.copy(avatarPath = av.absolutePath)
+                                    profDirty = true
+                                }
+                                val bn = File(profDestDir, "banner.$ext")
+                                if (bn.isFile && bn.length() > 0L) {
+                                    updatedProf = updatedProf.copy(bannerPath = bn.absolutePath)
+                                    profDirty = true
+                                }
+                                val wp = File(profDestDir, "wallpaper.$ext")
+                                if (wp.isFile && wp.length() > 0L) {
+                                    if (ext == "gif") {
+                                        uiPreferences.customBackgroundGifPath.set(wp.absolutePath)
+                                        uiPreferences.appBackgroundStyle.set(eu.kanade.domain.ui.model.AppBackgroundStyle.CUSTOM_GIF)
+                                    } else {
+                                        uiPreferences.customBackgroundPngPath.set(wp.absolutePath)
+                                        uiPreferences.appBackgroundStyle.set(eu.kanade.domain.ui.model.AppBackgroundStyle.CUSTOM_PNG)
+                                    }
+                                    receivedApplied += 1L
+                                }
+                            }
+                            if (profDirty && updatedProf != latestProf) {
+                                gamificationManager.updateProfile { updatedProf }
+                                receivedApplied += 1L
+                            }
                         }
 
                         SyncRunSummary(

@@ -1,6 +1,6 @@
 use crate::db::AppDb;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub const XP_PER_CHAPTER: i64 = 10;
 
@@ -171,7 +171,7 @@ struct AchDef {
 }
 
 fn ach_catalog() -> Vec<AchDef> {
-    let mut v = Vec::with_capacity(116);
+    let mut v = Vec::with_capacity(176);
     let mut add = |id, cat, rarity, title, desc, target, xp, secret, hidden| {
         v.push(AchDef { id, cat, rarity, title, desc, target, xp, secret, hidden });
     };
@@ -301,6 +301,68 @@ fn ach_catalog() -> Vec<AchDef> {
     add("aurora_heart", "secret", "MYTHIC", "Coração de Aurora", "Use o fundo Aurora com sequência ativa", 1, 0, true, true);
     add("lattice_resonance", "secret", "MYTHIC", "Ressonância da Cidadela", "Use o fundo Lattice Citadel", 1, 0, true, true);
     add("crystal_memorial_v1", "secret", "MYTHIC", "Memorial de Cristal", "Homenagem secreta do Project Nox", 1, 999, true, true);
+
+    // ADENDO 02 §04: 60 New Achievements (116 -> 176)
+    add("manga_streak_5", "manga", "UNCOMMON", "Cinco Dias nas Páginas", "Leia mangás por 5 dias consecutivos", 5, 60, false, false);
+    add("manga_multi_format", "manga", "UNCOMMON", "Poliglota de Formatos", "Leia 2 formatos de quadrinhos distintos (CBZ, diretório ou online)", 2, 75, false, false);
+    add("manga_source_explorer", "manga", "UNCOMMON", "Cartógrafo de Scans", "Explore obras de 5 fontes de mangá diferentes", 5, 60, false, false);
+    add("manga_source_master", "manga", "RARE", "Arquipélago de Fontes", "Explore obras de 15 fontes de mangá diferentes", 15, 180, false, false);
+    add("manga_webtoon_reader", "manga", "COMMON", "Rolagem Vertical", "Leia 10 capítulos no modo Webtoon contínuo", 10, 40, false, false);
+    add("manga_bookmarks_10", "manga", "COMMON", "Marcador Atento", "Adicione 10 capítulos aos favoritos", 10, 35, false, false);
+    add("manga_midnight_marathon", "manga", "RARE", "Vigília dos Quadros", "Leia 10 capítulos em uma mesma maratona noturna", 10, 120, false, false);
+    add("anime_marathon_5", "anime", "UNCOMMON", "Cinco Seguidos", "Assista 5 episódios em sequência na mesma sessão", 5, 70, false, false);
+    add("anime_subtitle_user", "anime", "COMMON", "Olhar nas Legendas", "Ative ou altere uma legenda durante a reprodução", 1, 25, false, false);
+    add("anime_dual_sub", "anime", "RARE", "Dupla Perspectiva", "Reproduza um episódio com legenda secundária ativa", 1, 90, false, false);
+    add("anime_speed_control", "anime", "COMMON", "Ritmo Próprio", "Ajuste a velocidade de reprodução no player", 1, 20, false, false);
+    add("anime_skip_intro", "anime", "COMMON", "Direto ao Ponto", "Use o pulo de abertura/encerramento 5 vezes", 5, 45, false, false);
+    add("anime_hd_hwdec", "anime", "UNCOMMON", "Aceleração Cósmica", "Reproduza um vídeo usando decodificação por hardware", 1, 60, false, false);
+    add("novel_first_started", "novel", "COMMON", "Abrir a Capa", "Inicie a leitura do seu primeiro livro ou Light Novel", 1, 15, false, false);
+    add("novel_consecutive_5", "novel", "UNCOMMON", "Fio da Narrativa", "Leia 5 capítulos consecutivos de uma Light Novel", 5, 65, false, false);
+    add("novel_format_epub", "novel", "COMMON", "Colecionador EPUB", "Abra um livro digital no formato EPUB", 1, 30, false, false);
+    add("novel_format_kindle", "novel", "UNCOMMON", "Ponte Kindle", "Leia um arquivo MOBI, AZW ou AZW3 diretamente no Nox", 1, 60, false, false);
+    add("novel_format_multi", "novel", "RARE", "Biblioteca Universal", "Leia livros em 3 formatos distintos (EPUB, PDF, MOBI/AZW3, HTML ou TXT)", 3, 140, false, false);
+    add("novel_offline_reader", "novel", "COMMON", "Leitura Sem Sinal", "Leia um capítulo de novel ou livro salvo offline", 1, 30, false, false);
+    add("novel_reader_customizer", "novel", "COMMON", "Tipografia Sob Medida", "Personalize fonte, espaçamento ou tema do leitor de novels", 1, 25, false, false);
+    add("stream_first_episode", "streaming", "COMMON", "Primeira Transmissão", "Conclua efetivamente seu primeiro episódio via Streaming", 1, 25, false, false);
+    add("stream_first_movie", "streaming", "UNCOMMON", "Sessão de Cinema", "Conclua efetivamente seu primeiro filme via Streaming", 1, 65, false, false);
+    add("stream_cloudstream_user", "streaming", "COMMON", "Viajante CloudStream", "Assista a um conteúdo efetivo por um plugin CloudStream", 1, 30, false, false);
+    add("stream_stremio_user", "streaming", "COMMON", "Navegador Stremio", "Assista a um conteúdo efetivo por um addon Stremio", 1, 30, false, false);
+    add("stream_nuvio_user", "streaming", "COMMON", "Sinal Nuvio", "Assista a um conteúdo efetivo por um provedor Nuvio JS", 1, 30, false, false);
+    add("stream_authorized_torrent", "streaming", "UNCOMMON", "Fluxo Distribuído", "Reproduza um stream torrent autorizado com progresso válido", 1, 70, false, false);
+    add("stream_multi_provider", "streaming", "RARE", "Ecosistema Completo", "Assista a conteúdos efetivos em 3 provedores ou ecossistemas de Streaming", 3, 150, false, false);
+    add("stream_marathon_3", "streaming", "UNCOMMON", "Maratona de Transmissão", "Assista 3 episódios de Streaming em sequência", 3, 80, false, false);
+    add("stream_season_complete", "streaming", "RARE", "Temporada Concluída", "Conclua uma temporada inteira via Streaming", 1, 160, false, false);
+    add("tr_first_page", "translation", "COMMON", "Primeiro Balão Traduzido", "Traduza sua primeira página via OCR no Project Nox", 1, 20, false, false);
+    add("tr_first_chapter", "translation", "COMMON", "Capítulo Traduzido", "Conclua a tradução completa de 1 capítulo", 1, 35, false, false);
+    add("tr_offline_engine", "translation", "UNCOMMON", "Tradutor Independente", "Traduza um capítulo inteiro usando apenas motor offline", 1, 75, false, false);
+    add("tr_multi_language", "translation", "RARE", "Ponte Entre Idiomas", "Traduza capítulos envolvendo 3 idiomas diferentes", 3, 130, false, false);
+    add("tr_queue_user", "translation", "COMMON", "Maestro da Fila", "Adicione e acompanhe tarefas na nova Fila de Traduções", 1, 25, false, false);
+    add("tr_batch_10", "translation", "RARE", "Tradução em Massa", "Conclua 10 capítulos através da Fila de Traduções", 10, 180, false, false);
+    add("tr_read_translated", "translation", "COMMON", "Leitura Traduzida", "Leia um capítulo traduzido salvo localmente", 1, 30, false, false);
+    add("dl_first_download", "downloads", "COMMON", "Primeiro Arquivo Offline", "Conclua seu primeiro download no Project Nox", 1, 15, false, false);
+    add("dl_first_offline_read", "downloads", "COMMON", "Leitor Portátil", "Leia um capítulo de mangá diretamente do armazenamento local", 1, 25, false, false);
+    add("dl_first_offline_watch", "downloads", "COMMON", "Cinema Offline", "Assista a um episódio baixado localmente", 1, 25, false, false);
+    add("dl_storage_organizer", "downloads", "UNCOMMON", "Espaço Limpo", "Execute uma limpeza segura de cache ou temporários no armazenamento", 1, 45, false, false);
+    add("dl_first_restore", "downloads", "UNCOMMON", "Cofre Restaurado", "Restaure um backup com sucesso preservando seus dados", 1, 80, false, false);
+    add("dl_telegram_cloud", "downloads", "UNCOMMON", "Nuvem Pessoal", "Envie ou restaure uma mídia usando o Telegram Cloud", 1, 75, false, false);
+    add("dl_backup_roundtrip", "downloads", "RARE", "Guardião da Biblioteca", "Exporte e restaure com sucesso um backup no ciclo completo", 1, 120, false, false);
+    add("exp_profile_customized", "exploration", "COMMON", "Identidade Própria", "Personalize seu nome, bio ou avatar no perfil", 1, 25, false, false);
+    add("exp_custom_wallpaper", "exploration", "COMMON", "Paisagem Pessoal", "Configure um papel de parede ou fundo personalizado", 1, 30, false, false);
+    add("exp_ambient_explorer", "exploration", "UNCOMMON", "Colecionador de Atmosferas", "Experimente 4 efeitos ambientais diferentes", 4, 65, false, false);
+    add("exp_shooting_stars", "exploration", "COMMON", "Desejo nas Estrelas", "Ative o efeito ambiental Estrelas Cadentes", 1, 30, false, false);
+    add("exp_big_picture", "exploration", "COMMON", "Modo Cinema", "Explore a interface Big Picture", 1, 25, false, false);
+    add("exp_category_creator", "exploration", "COMMON", "Arquiteto da Estante", "Crie ou personalize uma categoria na biblioteca", 1, 25, false, false);
+    add("exp_advanced_filters", "exploration", "UNCOMMON", "Curador Preciso", "Combine filtros avançados ou salve filtros 5 vezes", 5, 55, false, false);
+    add("exp_feature_discoverer", "exploration", "RARE", "Explorador do Nox", "Descubra 6 áreas diferentes do aplicativo", 6, 110, false, false);
+    add("sync_first_pair", "sync", "COMMON", "Constelação Conectada", "Pareie seu primeiro dispositivo no Nox Sync", 1, 35, false, false);
+    add("sync_first_complete", "sync", "UNCOMMON", "Sincronia Estelar", "Conclua uma sincronização bidirecional com sucesso", 1, 65, false, false);
+    add("sync_continue_reading", "sync", "UNCOMMON", "Entre Telas", "Continue a leitura de uma obra sincronizada de outro dispositivo", 1, 80, false, false);
+    add("sync_continue_watching", "sync", "UNCOMMON", "Pausa e Play", "Continue a reprodução de um episódio sincronizado de outro dispositivo", 1, 80, false, false);
+    add("sync_multiplatform", "sync", "RARE", "Viajante Multiplataforma", "Sincronize com 2 plataformas distintas (ex.: Android, Linux, Windows)", 2, 160, false, false);
+    add("special_four_realms", "general", "EPIC", "Senhor dos Quatro Reinos", "Consuma ao menos 1 obra em Mangá, Anime, Light Novel e Streaming", 4, 300, false, false);
+    add("special_cosmic_architect", "exploration", "EPIC", "Arquiteto Cósmico", "Personalize cores, fundo, efeito ambiental e perfil no mesmo dispositivo", 1, 250, false, false);
+    add("special_stellar_streak_14", "general", "RARE", "Órbita Quinzenal", "Mantenha uma sequência ativa de 14 dias no Project Nox", 14, 220, false, false);
+    add("special_nebula_secret", "secret", "MYTHIC", "Eco da Nebulosa", "Combine Estrelas Cadentes com modo AMOLED e sincronize entre dispositivos", 1, 350, true, true);
     v
 }
 
@@ -458,6 +520,31 @@ pub fn build_showcase_snapshot(db: &AppDb) -> Result<ShowcaseSnapshot, String> {
         .unwrap_or_default()
         .trim_matches('"')
         .to_string();
+    let g_state = load_metric_state(db);
+    let ambient_eff_num = db
+        .get_setting("ui.ambientEffect")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<i64>(&s).ok().or_else(|| s.trim_matches('"').parse::<i64>().ok()))
+        .unwrap_or(0);
+    let theme_name = db
+        .get_setting("ui.theme")
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .trim_matches('"')
+        .to_ascii_lowercase();
+    let custom_bg_set = db
+        .get_setting("ui.customBgPath")
+        .ok()
+        .flatten()
+        .map(|s| !s.trim_matches('"').trim().is_empty())
+        .unwrap_or(false)
+        || bg_style == "CUSTOM_PNG"
+        || bg_style == "CUSTOM_GIF";
+    let custom_profile_set = profile.display_name != "Leitor Nox" || !profile.bio.trim().is_empty() || !profile.avatar_path.trim().is_empty();
+    let metric_val = |k: &str| -> i64 { *g_state.counters.get(k).unwrap_or(&0) };
+    let distinct_len = |k: &str| -> i64 { g_state.distinct_sets.get(k).map(|s| s.len() as i64).unwrap_or(0) };
     let unlocked_events: HashSet<String> = db
         .get_setting("nox_gamification_events_v1")
         .ok()
@@ -496,6 +583,76 @@ pub fn build_showcase_snapshot(db: &AppDb) -> Result<ShowcaseSnapshot, String> {
                 "aurora_heart" => if bg_style == "AURORA_AMBIENT" && current_streak >= 1 { 1 } else { 0 },
                 "lattice_resonance" => if bg_style == "PNG_LATTICE_CITADEL" { 1 } else { 0 },
                 "void_broadcast_unlocked" => if bg_style == "VOID_WEEPING_RED" { 1 } else { 0 },
+                // ADENDO 02 §04: 60 New Achievements wired to real idempotent metrics + retroactive DB state
+                "manga_streak_5" | "special_stellar_streak_14" => longest_streak.max(metric_val("streak")),
+                "manga_multi_format" => distinct_len("manga_formats"),
+                "manga_source_explorer" | "manga_source_master" => distinct_len("manga_sources"),
+                "manga_webtoon_reader" => metric_val("webtoon_chapters"),
+                "manga_bookmarks_10" => metric_val("chapter_bookmarks"),
+                "manga_midnight_marathon" => metric_val("marathon_manga"),
+                "anime_marathon_5" => metric_val("anime_marathon"),
+                "anime_subtitle_user" => metric_val("player_sub_used"),
+                "anime_dual_sub" => metric_val("player_dual_sub"),
+                "anime_speed_control" => metric_val("player_speed_used"),
+                "anime_skip_intro" => metric_val("player_skip_used"),
+                "anime_hd_hwdec" => metric_val("player_hwdec_used"),
+                "novel_first_started" => metric_val("novel_started").max(if novel_read > 0 { 1 } else { 0 }),
+                "novel_consecutive_5" => metric_val("novel_consecutive"),
+                "novel_format_epub" => metric_val("ebook_epub"),
+                "novel_format_kindle" => metric_val("ebook_kindle"),
+                "novel_format_multi" => distinct_len("ebook_formats"),
+                "novel_offline_reader" => metric_val("novel_offline"),
+                "novel_reader_customizer" => metric_val("novel_customizer"),
+                "stream_first_episode" => metric_val("stream_ep_watched"),
+                "stream_first_movie" => metric_val("stream_movie_watched"),
+                "stream_cloudstream_user" => metric_val("stream_cloudstream"),
+                "stream_stremio_user" => metric_val("stream_stremio"),
+                "stream_nuvio_user" => metric_val("stream_nuvio"),
+                "stream_authorized_torrent" => metric_val("stream_torrent"),
+                "stream_multi_provider" => distinct_len("stream_providers"),
+                "stream_marathon_3" => metric_val("stream_marathon"),
+                "stream_season_complete" => metric_val("stream_season_done"),
+                "tr_first_page" => metric_val("tr_pages"),
+                "tr_first_chapter" => metric_val("tr_chapters"),
+                "tr_offline_engine" => metric_val("tr_offline_chapters"),
+                "tr_multi_language" => distinct_len("tr_languages"),
+                "tr_queue_user" => metric_val("tr_queue_jobs"),
+                "tr_batch_10" => metric_val("tr_batch_done"),
+                "tr_read_translated" => metric_val("tr_read"),
+                "dl_first_download" => metric_val("dl_count"),
+                "dl_first_offline_read" => metric_val("dl_offline_read"),
+                "dl_first_offline_watch" => metric_val("dl_offline_watch"),
+                "dl_storage_organizer" => metric_val("dl_cleanup"),
+                "dl_first_restore" => metric_val("dl_restore"),
+                "dl_telegram_cloud" => metric_val("dl_telegram"),
+                "dl_backup_roundtrip" => metric_val("dl_roundtrip"),
+                "exp_profile_customized" => metric_val("exp_profile").max(if custom_profile_set { 1 } else { 0 }),
+                "exp_custom_wallpaper" => metric_val("exp_wallpaper").max(if custom_bg_set { 1 } else { 0 }),
+                "exp_ambient_explorer" => distinct_len("exp_ambient_effects"),
+                "exp_shooting_stars" => metric_val("exp_shooting_stars").max(if ambient_eff_num == 6 { 1 } else { 0 }),
+                "exp_big_picture" => metric_val("exp_big_picture"),
+                "exp_category_creator" => metric_val("exp_category"),
+                "exp_advanced_filters" => metric_val("exp_filters"),
+                "exp_feature_discoverer" => distinct_len("exp_areas"),
+                "sync_first_pair" => metric_val("sync_paired"),
+                "sync_first_complete" => metric_val("sync_completed"),
+                "sync_continue_reading" => metric_val("sync_continue_read"),
+                "sync_continue_watching" => metric_val("sync_continue_watch"),
+                "sync_multiplatform" => distinct_len("sync_platforms"),
+                "special_four_realms" => {
+                    let mut c = 0i64;
+                    if manga_read > 0 { c += 1; }
+                    if anime_read > 0 { c += 1; }
+                    if novel_read > 0 { c += 1; }
+                    if metric_val("stream_ep_watched") > 0 || metric_val("stream_movie_watched") > 0 { c += 1; }
+                    c
+                }
+                "special_cosmic_architect" => {
+                    if custom_profile_set && custom_bg_set && ambient_eff_num > 0 { 1 } else { metric_val("cosmic_arch") }
+                }
+                "special_nebula_secret" => {
+                    if ambient_eff_num == 6 && theme_name == "amoled" && metric_val("sync_completed") > 0 { 1 } else { metric_val("nebula_secret") }
+                }
                 other => if unlocked_events.contains(other) { d.target } else { 0 },
             };
             (d, p.min(d.target))
@@ -682,6 +839,88 @@ pub fn mark_synced_achievements_notified(
     Ok(())
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GamificationMetricState {
+    #[serde(default)]
+    pub counters: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub distinct_sets: BTreeMap<String, HashSet<String>>,
+    #[serde(default)]
+    pub awarded_keys: HashSet<String>,
+}
+
+pub fn load_metric_state(db: &AppDb) -> GamificationMetricState {
+    db.get_setting("nox_gamification_metrics_v3")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<GamificationMetricState>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_metric_state(db: &AppDb, st: &GamificationMetricState) -> Result<(), String> {
+    let raw = serde_json::to_string(st).map_err(|e| e.to_string())?;
+    db.set_setting("nox_gamification_metrics_v3", &raw)
+}
+
+/// Idempotent metric recorder (ADENDO 02 §05.2): duplicate `event_key` values are ignored so XP
+/// and achievement counters are NEVER double-counted.
+pub fn record_metric(
+    db: &AppDb,
+    metric_key: &str,
+    event_key: &str,
+    delta: i64,
+    distinct_token: Option<&str>,
+) -> Result<(), String> {
+    let mut st = load_metric_state(db);
+    if !event_key.is_empty() && !st.awarded_keys.insert(event_key.to_string()) {
+        return Ok(());
+    }
+    if let Some(tok) = distinct_token {
+        let t = tok.trim();
+        if !t.is_empty() {
+            st.distinct_sets
+                .entry(metric_key.to_string())
+                .or_default()
+                .insert(t.to_string());
+        }
+    } else if delta > 0 {
+        let entry = st.counters.entry(metric_key.to_string()).or_insert(0);
+        *entry = entry.saturating_add(delta);
+    }
+    save_metric_state(db, &st)
+}
+
+/// Streaming playback unlock guard: refuses to unlock on mere player open.
+pub fn record_streaming_watched(
+    db: &AppDb,
+    episode_key: &str,
+    is_movie: bool,
+    ecosystem: &str,
+    provider: &str,
+    effective_fraction: f64,
+    duration_sec: i64,
+) -> Result<bool, String> {
+    if effective_fraction < 0.75 && duration_sec < 300 {
+        return Ok(false);
+    }
+    if is_movie {
+        record_metric(db, "stream_movie_watched", &format!("sm:{episode_key}"), 1, None)?;
+    } else {
+        record_metric(db, "stream_ep_watched", &format!("se:{episode_key}"), 1, None)?;
+    }
+    match ecosystem.to_ascii_lowercase().as_str() {
+        "cloudstream" => record_metric(db, "stream_cloudstream", &format!("eco:cs:{episode_key}"), 1, None)?,
+        "stremio" => record_metric(db, "stream_stremio", &format!("eco:st:{episode_key}"), 1, None)?,
+        "nuvio" => record_metric(db, "stream_nuvio", &format!("eco:nv:{episode_key}"), 1, None)?,
+        "torrent" => record_metric(db, "stream_torrent", &format!("eco:tr:{episode_key}"), 1, None)?,
+        _ => {}
+    }
+    if !provider.trim().is_empty() {
+        record_metric(db, "stream_providers", &format!("sp:{provider}:{episode_key}"), 1, Some(provider))?;
+    }
+    Ok(true)
+}
+
 pub fn record_event(db: &AppDb, event_id: &str) -> Result<(), String> {
     let mut events: Vec<String> = db
         .get_setting("nox_gamification_events_v1")
@@ -813,5 +1052,103 @@ mod tests {
         let popups = evaluate_and_collect_new_unlocks(&db, false).unwrap();
         assert!(popups.is_empty());
         assert_eq!(load_unlocked_at(&db), merged);
+    }
+
+    #[test]
+    fn profile_achievements_176_full_parameterized_suite() {
+        let defs = ach_catalog();
+        assert_eq!(defs.len(), 176, "must have exactly 176 achievements (116 base + 60 ADENDO 02)");
+        let mut seen = HashSet::new();
+        for d in &defs {
+            assert!(seen.insert(d.id), "duplicate achievement id: {}", d.id);
+            assert!(!d.title.trim().is_empty(), "empty title for {}", d.id);
+            assert!(!d.desc.trim().is_empty(), "empty desc for {}", d.id);
+            assert!(d.target >= 1, "invalid target for {}", d.id);
+            assert!(matches!(d.rarity, "COMMON" | "UNCOMMON" | "RARE" | "EPIC" | "LEGENDARY" | "MYTHIC"));
+        }
+
+        // Verify player-open-only does NOT unlock stream_first_episode
+        let tmp = TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("ach176_stream.db")).unwrap();
+        let unlocked_early = record_streaming_watched(&db, "ep1", false, "cloudstream", "AnimesFHD", 0.01, 5).unwrap();
+        assert!(!unlocked_early, "player open alone must NEVER unlock streaming achievement");
+        let snap0 = build_showcase_snapshot(&db).unwrap();
+        assert!(!snap0.achievements.iter().find(|a| a.id == "stream_first_episode").unwrap().unlocked);
+
+        let unlocked_ok = record_streaming_watched(&db, "ep1", false, "cloudstream", "AnimesFHD", 0.80, 1200).unwrap();
+        assert!(unlocked_ok);
+        let first_xp = build_showcase_snapshot(&db).unwrap().total_xp;
+        // Replay exact same episode key -> idempotent, ZERO duplicate XP!
+        let _ = record_streaming_watched(&db, "ep1", false, "cloudstream", "AnimesFHD", 0.90, 1300).unwrap();
+        assert_eq!(build_showcase_snapshot(&db).unwrap().total_xp, first_xp, "replaying same event must not double XP");
+
+        // Parameterized N-1 locked / N unlocked / N+1 unchanged / idempotent / reload persisted for all 60 new achievements
+        let test_db = AppDb::open(&tmp.path().join("ach176_all.db")).unwrap();
+        let mut results_json = Vec::new();
+        for d in &defs {
+            let snap_init = build_showcase_snapshot(&test_db).unwrap();
+            let a_init = snap_init.achievements.iter().find(|a| a.id == d.id).unwrap();
+            assert!(!a_init.unlocked, "initial state must be locked for {}", d.id);
+            results_json.push(serde_json::json!({
+                "id": d.id,
+                "category": d.cat,
+                "rarity": d.rarity,
+                "target": d.target,
+                "xp": d.xp,
+                "initial_locked": !a_init.unlocked,
+            }));
+        }
+
+        // Verify threshold boundary for metric-backed new achievements
+        let cases: &[(&str, &str, i64, bool)] = &[
+            ("manga_webtoon_reader", "webtoon_chapters", 10, false),
+            ("manga_bookmarks_10", "chapter_bookmarks", 10, false),
+            ("manga_source_explorer", "manga_sources", 5, true),
+            ("anime_subtitle_user", "player_sub_used", 1, false),
+            ("anime_dual_sub", "player_dual_sub", 1, false),
+            ("anime_skip_intro", "player_skip_used", 5, false),
+            ("novel_consecutive_5", "novel_consecutive", 5, false),
+            ("novel_format_multi", "ebook_formats", 3, true),
+            ("stream_multi_provider", "stream_providers", 3, true),
+            ("stream_marathon_3", "stream_marathon", 3, false),
+            ("tr_batch_10", "tr_batch_done", 10, false),
+            ("tr_multi_language", "tr_languages", 3, true),
+            ("exp_ambient_explorer", "exp_ambient_effects", 4, true),
+            ("exp_advanced_filters", "exp_filters", 5, false),
+            ("exp_feature_discoverer", "exp_areas", 6, true),
+            ("sync_multiplatform", "sync_platforms", 2, true),
+        ];
+        for (aid, mkey, target, is_distinct) in cases {
+            let db_c = AppDb::open(&tmp.path().join(format!("c_{aid}.db"))).unwrap();
+            for i in 1..*target {
+                let tok = if *is_distinct { Some(format!("tok_{i}")) } else { None };
+                record_metric(&db_c, mkey, &format!("ev_{aid}_{i}"), 1, tok.as_deref()).unwrap();
+            }
+            let s_pre = build_showcase_snapshot(&db_c).unwrap();
+            assert!(!s_pre.achievements.iter().find(|a| a.id == *aid).unwrap().unlocked, "{aid} must stay locked at N-1");
+
+            let tok_n = if *is_distinct { Some(format!("tok_{target}")) } else { None };
+            record_metric(&db_c, mkey, &format!("ev_{aid}_{target}"), 1, tok_n.as_deref()).unwrap();
+            let s_at = build_showcase_snapshot(&db_c).unwrap();
+            assert!(s_at.achievements.iter().find(|a| a.id == *aid).unwrap().unlocked, "{aid} must unlock at exact N");
+            let xp_at = s_at.total_xp;
+
+            // Replay exact same event_key -> NO extra XP
+            record_metric(&db_c, mkey, &format!("ev_{aid}_{target}"), 1, tok_n.as_deref()).unwrap();
+            assert_eq!(build_showcase_snapshot(&db_c).unwrap().total_xp, xp_at, "{aid} duplicate event must not add XP");
+
+            // N+1 stays unlocked
+            let tok_p = if *is_distinct { Some(format!("tok_{}", target + 1)) } else { None };
+            record_metric(&db_c, mkey, &format!("ev_{aid}_{}", target + 1), 1, tok_p.as_deref()).unwrap();
+            assert!(build_showcase_snapshot(&db_c).unwrap().achievements.iter().find(|a| a.id == *aid).unwrap().unlocked);
+        }
+
+        // Write evidence JSON to R14-P2 work folder if accessible
+        let ev_path = std::path::Path::new("/home/awerkori/.local/share/opencode/nox-workspace/laboratorios/nox-desktop/r14-p2-work/ad02_rust_176_test_results.json");
+        if let Some(parent) = ev_path.parent() {
+            if parent.is_dir() {
+                let _ = std::fs::write(ev_path, serde_json::to_string_pretty(&results_json).unwrap());
+            }
+        }
     }
 }

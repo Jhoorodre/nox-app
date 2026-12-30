@@ -313,6 +313,7 @@
   let prefFilterRead = $state<ChReadFilter>('all');
   let prefFilterDl = $state<ChDlFilter>('all');
   let prefFilterBm = $state<ChBmFilter>('all');
+  let prefFilterTr = $state<'all' | 'translated' | 'not_translated'>('all');
   let prefFilterScanlator = $state<string>('all');
   let prefSortMode = $state<ChSortMode>('source');
   let prefDisplayMode = $state<ChDisplayMode>('name');
@@ -338,6 +339,7 @@
     (prefFilterRead !== 'all' ? 1 : 0) +
     (prefFilterDl !== 'all' ? 1 : 0) +
     (prefFilterBm !== 'all' ? 1 : 0) +
+    (prefFilterTr !== 'all' ? 1 : 0) +
     (prefFilterScanlator !== 'all' ? 1 : 0) +
     (prefSortMode !== 'source' ? 1 : 0) +
     (prefDisplayMode !== 'name' ? 1 : 0)
@@ -351,6 +353,7 @@
     prefFilterRead = 'all';
     prefFilterDl = 'all';
     prefFilterBm = 'all';
+    prefFilterTr = 'all';
     prefFilterScanlator = 'all';
     prefSortMode = 'source';
     prefDisplayMode = 'name';
@@ -677,6 +680,8 @@
       if (prefFilterDl === 'not_downloaded' && isChapterDownloaded(c)) return false;
       if (prefFilterBm === 'bookmarked' && !isChapterBookmarked(c)) return false;
       if (prefFilterBm === 'not_bookmarked' && isChapterBookmarked(c)) return false;
+      if (prefFilterTr === 'translated' && !translatedInfo[String(c?.name || '')]) return false;
+      if (prefFilterTr === 'not_translated' && translatedInfo[String(c?.name || '')]) return false;
       if (prefFilterScanlator !== 'all' && String(c?.scanlator || '').trim() !== prefFilterScanlator) return false;
       if (hideDuplicateChapters && duplicateChapterKeys.has(String(c?.url || c?.name))) return false;
       return true;
@@ -1076,6 +1081,16 @@
                 {/each}
               </div>
             </div>
+            {#if mediaType !== 'anime'}
+              <div style="margin-top:8px">
+                <div style="font-size:0.8rem;font-weight:600;color:var(--text-dim);margin-bottom:6px">Tradução offline</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  {#each [['all', 'Todos'], ['translated', 'Traduzidos'], ['not_translated', 'Não traduzidos']] as [val, lbl]}
+                    <button type="button" class="chip" class:active={prefFilterTr === val} onclick={() => { prefFilterTr = val as 'all' | 'translated' | 'not_translated'; }}>{lbl}</button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
             {#if availableScanlators.length > 0}
               <div>
                 <div style="font-size:0.8rem;font-weight:600;color:var(--text-dim);margin-bottom:6px">Scanlator</div>

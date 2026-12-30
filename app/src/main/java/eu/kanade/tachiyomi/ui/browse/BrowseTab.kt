@@ -176,13 +176,9 @@ data object BrowseTab : Tab {
         }
 
         val scope = rememberCoroutineScope()
-        val tabsCount = when {
-            isStreaming -> 2
-            hideFeedTab -> 3
-            else -> 4
-        }
+        val tabsCount = if (hideFeedTab) 3 else 4
         val addonsPageIndex = if (isStreaming) 1 else -1
-        val feedPageIndex = if (isStreaming || hideFeedTab) -1 else 3
+        val feedPageIndex = if (hideFeedTab) -1 else 3
         val lastPageByMedia = remember { mutableMapOf<String, Int>() }
         val state = rememberPagerState(initialPage = (lastPageByMedia[selectedMedia] ?: 0).coerceIn(0, tabsCount - 1)) { tabsCount }
         LaunchedEffect(selectedMedia, hideFeedTab, tabsCount) {
@@ -198,14 +194,32 @@ data object BrowseTab : Tab {
         }
 
         val tabs = if (isStreaming) {
-            listOf(
-                eu.kanade.tachiyomi.ui.browse.external.streamingSourcesTab(
-                    onOpenAddonsStore = {
-                        scope.launch { state.animateScrollToPage(addonsPageIndex) }
-                    },
-                ),
-                eu.kanade.tachiyomi.ui.browse.external.addonsStoreTab(),
-            )
+            buildList {
+                add(
+                    eu.kanade.tachiyomi.ui.browse.external.streamingSourcesTab(
+                        onOpenAddonsStore = {
+                            scope.launch { state.animateScrollToPage(addonsPageIndex) }
+                        },
+                    ),
+                )
+                add(eu.kanade.tachiyomi.ui.browse.external.addonsStoreTab())
+                add(
+                    eu.kanade.tachiyomi.ui.browse.external.streamingMigrateTab(
+                        onOpenAddonsStore = {
+                            scope.launch { state.animateScrollToPage(addonsPageIndex) }
+                        },
+                    ),
+                )
+                if (!hideFeedTab) {
+                    add(
+                        eu.kanade.tachiyomi.ui.browse.external.streamingFeedTab(
+                            onOpenAddonsStore = {
+                                scope.launch { state.animateScrollToPage(addonsPageIndex) }
+                            },
+                        ),
+                    )
+                }
+            }
         } else {
             val activeSourcesTab = when (selectedMedia) {
                 "Anime" -> animeSourcesTab(animeSourcesViewModel!!)
@@ -320,6 +334,7 @@ data object BrowseTab : Tab {
                 TopMediaSelector(
                     selectedMedia = selectedMedia,
                     onSelectMedia = { uiPreferences.lastUsedBrowseMedia.set(it) },
+                    showAll = true,
                     showMangas = !hideMangas,
                     showAnimes = !hideAnimes,
                     showNovels = !hideNovels,

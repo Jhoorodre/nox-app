@@ -280,6 +280,7 @@ class NoxSyncClient(
         var offset = req.offset.coerceIn(0L, bytes.size.toLong()).toInt()
         val chunkSize = 256 * 1024
         while (offset < bytes.size || bytes.isEmpty()) {
+            if (bytes.isNotEmpty() && offset >= bytes.size) break
             val end = (offset + chunkSize).coerceAtMost(bytes.size)
             val slice = if (bytes.isEmpty()) ByteArray(0) else bytes.copyOfRange(offset, end)
             val isLast = end >= bytes.size
@@ -316,10 +317,20 @@ class NoxSyncClient(
         }
         val manifest = noxSyncJson.decodeFromString<MediaManifestPayload>(manifestRaw)
         require(manifest.totalSize >= 0L) { "Negative media total_size" }
+        require(manifest.totalSize <= 16L * 1024L * 1024L) { "Media asset exceeds 16 MiB safety limit" }
 
         val target = safeJoinMediaPath(destDir, manifest.relativePath)
         val parentDir = target.parentFile ?: throw SecurityException("Unsafe media target parent")
         parentDir.mkdirs()
+        // ADENDO 02 §03.1: Content deduplication — skip transfer if identical SHA-256 already exists locally.
+        if (target.isFile && target.length() == manifest.totalSize) {
+            val existingSha = NoxSyncCrypto.bytesToHex(NoxSyncCrypto.sha256(target.readBytes()))
+            if (existingSha.equals(manifest.sha256Hex, ignoreCase = true)) {
+                sendEncrypted(session.output, session.channel, noxSyncJson.encodeToString(MediaResumeRequestPayload(transferId = manifest.transferId, offset = manifest.totalSize)))
+                sendEncrypted(session.output, session.channel, noxSyncJson.encodeToString(MediaCompletePayload(transferId = manifest.transferId, verifiedSha256 = true)))
+                return true
+            }
+        }
         val partFile = File(parentDir, "${target.name}.noxpart")
         if (Files.isSymbolicLink(partFile.toPath())) {
             throw SecurityException("Symlink rejected for media part file: ${manifest.relativePath}")

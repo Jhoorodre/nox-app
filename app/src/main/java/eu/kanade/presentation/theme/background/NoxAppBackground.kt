@@ -380,8 +380,9 @@ private fun buildCosmicBackdropBitmap(
 
     val baseColors = if (isDark) {
         if (isAmoled) {
-            // Deep near-black obsidian AMOLED: unmistakably dark with subtle cosmic purple depth.
-            intArrayOf(0xFF000000.toInt(), 0xFF080312.toInt(), 0xFF020005.toInt())
+            // Preserve true AMOLED only when user selects solid NONE; for NOX_COSMIC keep the
+            // approved v0.4.0 deep obsidian-purple nebula luminosity so the backdrop never crushes to pure black.
+            intArrayOf(0xFF06030E.toInt(), 0xFF0E061C.toInt(), 0xFF070310.toInt())
         } else {
             intArrayOf(0xFF080412.toInt(), 0xFF100720.toInt(), 0xFF090414.toInt())
         }
@@ -399,12 +400,12 @@ private fun buildCosmicBackdropBitmap(
     val maxDim = h.toFloat()
     val minDim = w.toFloat()
 
-    // Top cosmic purple nebula (restrained in AMOLED so screen stays uniformly near-black)
+    // Top cosmic purple nebula (restore approved v0.4.0 vibrant obsidian-purple glow)
     paint.shader = android.graphics.RadialGradient(
         w * 0.5f, h * 0.04f, maxDim * 0.56f,
         if (isDark) {
             if (isAmoled) {
-                intArrayOf(0x28581C87.toInt(), 0x143B0764.toInt(), 0x00000000)
+                intArrayOf(0x387C3AED.toInt(), 0x1A4C1D95.toInt(), 0x00000000)
             } else {
                 intArrayOf(0x3E7C3AED.toInt(), 0x1C4C1D95.toInt(), 0x00000000)
             }
@@ -421,7 +422,7 @@ private fun buildCosmicBackdropBitmap(
         w * 0.94f, h * 0.42f, minDim * 0.62f,
         if (isDark) {
             if (isAmoled) {
-                intArrayOf(0x226B21A8.toInt(), 0x103B0764.toInt(), 0x00000000)
+                intArrayOf(0x329333EA.toInt(), 0x16581C87.toInt(), 0x00000000)
             } else {
                 intArrayOf(0x369333EA.toInt(), 0x18581C87.toInt(), 0x00000000)
             }
@@ -438,7 +439,7 @@ private fun buildCosmicBackdropBitmap(
         w * 0.08f, h * 0.88f, minDim * 0.62f,
         if (isDark) {
             if (isAmoled) {
-                intArrayOf(0x22581C87.toInt(), 0x102E1065.toInt(), 0x00000000)
+                intArrayOf(0x2E7C3AED.toInt(), 0x143B0764.toInt(), 0x00000000)
             } else {
                 intArrayOf(0x327C3AED.toInt(), 0x163B0764.toInt(), 0x00000000)
             }
@@ -472,7 +473,9 @@ private fun NoxCosmicParticlesLayer(
     // Run particle ticks on native VSync cadence (0L) so slow-drifting flakes stay locked to
     // 60/90/120/144 Hz panels without artificial 16 ms frame skipping (0-alloc, leaf graphicsLayer).
     val timeMillisState = rememberBackgroundClockState(animate, intervalMs = 0L)
-    val particleCount = if (reduced) 28 else 42
+    // Preserve full v0.4.0 particle density (42 particles + glowing halos) for NOX_COSMIC so
+    // reduced power/background mode doesn't wash out the signature starfield presence.
+    val particleCount = if (reduced) 36 else 42
     val field = remember(isDark, particleCount) {
         val key = (particleCount shl 1) or (if (isDark) 1 else 0)
         cosmicParticleFieldCache.getOrPut(key) {

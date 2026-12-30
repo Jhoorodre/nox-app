@@ -82,6 +82,7 @@ data object MoreTab : Tab {
         val moveHistoryToMore by uiPreferences.moveHistoryToMore.changes().collectAsState(
             initial = uiPreferences.moveHistoryToMore.get(),
         )
+        val translationQueueSize by viewModel.translationQueuePending.collectAsState()
 
         MoreScreen(
             downloadQueueStateProvider = { downloadQueueState },
@@ -93,6 +94,8 @@ data object MoreTab : Tab {
             showHistoryEntry = moveHistoryToMore,
             onClickHistory = { navigator.push(HistoryRouteScreen) },
             onClickDownloadQueue = { navigator.push(DownloadQueueScreen) },
+            onClickTranslationQueue = { navigator.push(eu.kanade.tachiyomi.ui.translation.TranslationQueueScreen) },
+            translationQueueSubtitle = if (translationQueueSize > 0) "$translationQueueSize pendente(s)" else null,
             onClickAnimeDownloadQueue = { navigator.push(AnimeDownloadQueueScreen) },
             onClickCategories = { navigator.push(CategoryScreen()) },
             onClickStats = { navigator.push(StatsScreen()) },
@@ -121,7 +124,18 @@ class MoreViewModel(
         MutableStateFlow(DownloadQueueState.Stopped)
     val animeDownloadQueueState: StateFlow<DownloadQueueState> = _animeDownloadQueueState.asStateFlow()
 
+    private val _translationQueuePending = MutableStateFlow(0)
+    val translationQueuePending: StateFlow<Int> = _translationQueuePending.asStateFlow()
+
     init {
+        viewModelScope.launchIO {
+            val tm = runCatching { Injekt.get<eu.kanade.translation.TranslationManager>() }.getOrNull()
+            tm?.queueState?.collectLatest { list ->
+                _translationQueuePending.value = list.count {
+                    it.status != eu.kanade.translation.model.Translation.State.TRANSLATED
+                }
+            }
+        }
         // Anime Handle running/paused status change and queue progress updating
         viewModelScope.launchIO {
             combine(

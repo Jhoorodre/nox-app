@@ -1178,8 +1178,20 @@ pub fn probe_gpu_hwdec_profile() -> GpuHwdecProfile {
     }
     #[cfg(target_os = "linux")]
     {
-        if Path::new("/run/opengl-driver/lib/dri").is_dir() && std::env::var_os("LIBVA_DRIVERS_PATH").is_none() {
-            std::env::set_var("LIBVA_DRIVERS_PATH", "/run/opengl-driver/lib/dri");
+        if std::env::var_os("LIBVA_DRIVERS_PATH").is_none() {
+            for candidate in [
+                "/run/opengl-driver/lib/dri",
+                "/usr/lib/dri",
+                "/usr/lib64/dri",
+                "/usr/lib/x86_64-linux-gnu/dri",
+            ] {
+                if Path::new(candidate).join("radeonsi_drv_video.so").exists()
+                    || Path::new(candidate).join("iHD_drv_video.so").exists()
+                {
+                    std::env::set_var("LIBVA_DRIVERS_PATH", candidate);
+                    break;
+                }
+            }
         }
         let libva = std::env::var("LIBVA_DRIVER_NAME").unwrap_or_default();
         let dri_prime = std::env::var("DRI_PRIME").unwrap_or_default();
@@ -1727,6 +1739,17 @@ impl EmbeddedMpvController {
             set_opt("vo", "libmpv");
             set_opt("hwdec", default_hwdec);
             set_opt("hwdec-codecs", "h264,hevc,vp9,av1");
+            if let Some(node) = gpu_profile
+                .detected_gpus
+                .iter()
+                .find_map(|g| g.render_node.as_deref())
+                .filter(|n| !n.is_empty())
+            {
+                let dev_path = format!("/dev/dri/{node}");
+                if Path::new(&dev_path).exists() && !gpu_profile.is_software_fallback {
+                    set_opt("vaapi-device", &dev_path);
+                }
+            }
             set_opt("vd-lavc-dr", "no");
             set_opt("ao", default_ao);
             set_opt("audio-display", "no");

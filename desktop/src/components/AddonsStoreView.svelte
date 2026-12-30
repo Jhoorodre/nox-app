@@ -475,22 +475,18 @@
 
   function selectAllFiltered() {
     const next: Record<string, boolean> = {};
-    if (storeTab === 'available') {
-      for (const p of filteredAvailablePlugins) next[p.id] = true;
-    } else if (storeTab === 'installed') {
-      for (const r of stremioInstalled) next[r.id] = true;
-      for (const p of filteredInstalledPlugins) next[p.id] = true;
-    } else if (storeTab === 'updates') {
-      for (const u of filteredUpdates) next[u.id] = true;
-    }
+    for (const p of filteredAvailablePlugins) next[p.id] = true;
+    for (const r of stremioInstalled) next[r.id] = true;
+    for (const p of filteredInstalledPlugins) next[p.id] = true;
+    for (const u of filteredUpdates) next[u.id] = true;
     selectedIds = next;
   }
 </script>
 
 <div class="addons-store" data-testid="addons-plugins-store">
-  <!-- Barra de pesquisa enxuta (ações centralizadas no menu ⋮) -->
-  <div class="toolbar-row" style="flex-wrap:nowrap">
-    <div class="search-box" style="flex:1;min-width:180px">
+  <!-- AD04-03 + AD04-04: Standardized centered search bar + unified continuous list (NO Disponíveis/Instaladas/Atualizações tabs!) -->
+  <div class="nox-browse-search-wrap">
+    <div class="search-box nox-browse-search-box">
       <Icon name="search" size={18} />
       <input type="text" placeholder="Pesquisar extensões..." bind:value={searchQuery} />
       {#if searchQuery}
@@ -501,30 +497,19 @@
     </div>
   </div>
 
-  <!-- Sub-navegação enxuta + filtros ativos discretos -->
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-    <div style="display:flex;gap:6px;flex-wrap:wrap">
-      <button type="button" class="chip" class:active={storeTab === 'available'} onclick={() => (storeTab = 'available')}>
-        Disponíveis ({filteredAvailablePlugins.length})
+  <!-- Filtros ativos discretos centralizados -->
+  <div style="display:flex;justify-content:center;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px" data-testid="streaming-ext-centered-filters">
+    {#if openRepo}
+      <button type="button" class="chip active" onclick={() => { openRepo = null; repoPlugins = []; }}>
+        {openRepo.name} ×
       </button>
-      <button type="button" class="chip" class:active={storeTab === 'installed'} onclick={() => { openRepo = null; storeTab = 'installed'; }}>
-        Instaladas ({stremioInstalled.length + filteredInstalledPlugins.length})
-      </button>
-      <button type="button" class="chip" class:active={storeTab === 'updates'} onclick={() => { openRepo = null; storeTab = 'updates'; }}>
-        Atualizações ({updatesList.length})
-      </button>
-      {#if openRepo && storeTab === 'available'}
-        <button type="button" class="chip active" onclick={() => { openRepo = null; repoPlugins = []; }}>
-          {openRepo.name} ×
-        </button>
-      {/if}
-      {#if filterFormat !== 'all'}
-        <button type="button" class="chip active" onclick={() => (filterFormat = 'all')}>{filterFormat} ×</button>
-      {/if}
-      {#if filterLang !== 'all'}
-        <button type="button" class="chip active" onclick={() => (filterLang = 'all')}>{langLabel(filterLang)} ×</button>
-      {/if}
-    </div>
+    {/if}
+    {#if filterFormat !== 'all'}
+      <button type="button" class="chip active" onclick={() => (filterFormat = 'all')}>{filterFormat} ×</button>
+    {/if}
+    {#if filterLang !== 'all'}
+      <button type="button" class="chip active" onclick={() => (filterLang = 'all')}>{langLabel(filterLang)} ×</button>
+    {/if}
   </div>
 
   <!-- Barra contextual de lote / progresso -->
@@ -538,27 +523,31 @@
       <button type="button" class="btn btn-ghost btn-sm" onclick={() => (cancelBatch = true)} data-testid="streaming-cancel-update-all-btn">Cancelar</button>
     </div>
   {:else if selectMode}
-    <div class="surface-card" data-testid="streaming-multiselect-bar" style="padding:10px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <strong style="font-size:0.86rem;flex:1">{pluralize(selectedCount, 'selecionada', 'selecionadas')}</strong>
-      <button type="button" class="btn btn-ghost btn-sm" onclick={selectAllFiltered}>Selecionar todas as filtradas</button>
-      {#if storeTab === 'available'}
-        {@const selInstall = filteredAvailablePlugins.filter((p) => selectedIds[p.id] && !isPluginInstalled(p.id))}
-        <button type="button" class="btn btn-primary btn-sm" disabled={selInstall.length === 0} onclick={() => void runBatchPlugins(selInstall, 'Instalando')}>
-          Instalar selecionadas ({selInstall.length})
-        </button>
-      {:else if storeTab === 'installed'}
-        {@const selRem = filteredInstalledPlugins.filter((p) => selectedIds[p.id]).length + stremioInstalled.filter((r) => selectedIds[r.id]).length}
-        <button type="button" class="btn btn-danger btn-sm" disabled={selRem === 0} onclick={() => { uninstallConfirmMode = 'selected'; showUninstallConfirm = true; }}>
-          Desinstalar selecionadas ({selRem})
-        </button>
-      {:else if storeTab === 'updates'}
-        {@const selUpd = filteredUpdates.filter((u) => selectedIds[u.id]).map((u) => allCachedPlugins.find((x) => x.id === u.id)).filter((x): x is RepoPluginItem => Boolean(x))}
-        <button type="button" class="btn btn-accent btn-sm" disabled={selUpd.length === 0} onclick={() => void runBatchPlugins(selUpd, 'Atualizando')}>
-          Atualizar selecionadas ({selUpd.length})
-        </button>
-      {/if}
-      <button type="button" class="btn btn-ghost btn-sm" onclick={() => { selectedIds = {}; selectMode = false; }}>Limpar</button>
-    </div>
+      <div class="surface-card" data-testid="streaming-multiselect-bar" style="padding:10px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <strong style="font-size:0.86rem;flex:1">{pluralize(selectedCount, 'selecionada', 'selecionadas')}</strong>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={selectAllFiltered}>Selecionar todas as filtradas</button>
+        {#if true}
+          {@const selInstall = filteredAvailablePlugins.filter((p) => selectedIds[p.id] && !isPluginInstalled(p.id))}
+          {@const selRem = filteredInstalledPlugins.filter((p) => selectedIds[p.id]).length + stremioInstalled.filter((r) => selectedIds[r.id]).length}
+          {@const selUpd = filteredUpdates.filter((u) => selectedIds[u.id]).map((u) => allCachedPlugins.find((x) => x.id === u.id)).filter((x): x is RepoPluginItem => Boolean(x))}
+          {#if selInstall.length > 0}
+            <button type="button" class="btn btn-primary btn-sm" onclick={() => void runBatchPlugins(selInstall, 'Instalando')}>
+              Instalar selecionadas ({selInstall.length})
+            </button>
+          {/if}
+          {#if selUpd.length > 0}
+            <button type="button" class="btn btn-accent btn-sm" onclick={() => void runBatchPlugins(selUpd, 'Atualizando')}>
+              Atualizar selecionadas ({selUpd.length})
+            </button>
+          {/if}
+          {#if selRem > 0}
+            <button type="button" class="btn btn-danger btn-sm" onclick={() => { uninstallConfirmMode = 'selected'; showUninstallConfirm = true; }}>
+              Desinstalar selecionadas ({selRem})
+            </button>
+          {/if}
+        {/if}
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => { selectedIds = {}; selectMode = false; }}>Limpar</button>
+      </div>
   {/if}
 
   {#if lastFailedPlugins.length > 0 && !batchRunning}
@@ -571,149 +560,134 @@
     </div>
   {/if}
 
-  <!-- LISTAGEM PRINCIPAL -->
-  {#if storeTab === 'available'}
-    {#if loadingPlugins}
-      <div style="padding:36px;text-align:center;color:var(--text-dim);font-size:0.9rem">Carregando extensões disponíveis...</div>
-    {:else if filteredAvailablePlugins.length === 0}
-      <div class="empty-state" style="min-height:175px;padding:18px 20px">
-        <div class="empty-icon-ring"><Icon name="ext" size={32} /></div>
-        <h3>Nenhuma extensão disponível</h3>
-        <p style="max-width:460px">Abra o menu <strong>⋮</strong> no canto superior direito e selecione <strong>Loja de extensões</strong> para adicionar repositórios e instalar extensões de Streaming.</p>
-      </div>
-    {:else}
-      <div class="ext-grid" data-testid="streaming-extensions-available-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
-        {#each filteredAvailablePlugins as p (p.id)}
-          {@const inst = isPluginInstalled(p.id)}
-          {@const upd = hasUpdateFor(p.id)}
-          <div class="surface-card ext-compact-card">
-            {#if selectMode}
-              <input type="checkbox" aria-label={`Selecionar ${p.name}`} checked={!!selectedIds[p.id]} onchange={() => toggleSelect(p.id)} />
-            {/if}
-            <button type="button" class="ext-card-main" onclick={() => (detailPlugin = p)}>
-              <div class="ext-icon-box">
-                {#if getStreamingImg(p.iconUrl, '', true)}
-                  <img src={getStreamingImg(p.iconUrl, '', true)} alt="" loading="lazy" onerror={() => markStreamingImgFailed(p.iconUrl, '', true)} />
-                {:else}
-                  <span>{(p.name || '?').slice(0, 1).toUpperCase()}</span>
-                {/if}
-              </div>
-              <div class="ext-card-text">
-                <div class="ext-card-title">{p.name}</div>
-                <div class="ext-card-sub">{langLabel(p.language)} · {p.format} · v{p.version}</div>
-              </div>
-            </button>
-            <div class="ext-card-action">
-              {#if upd}
-                <button type="button" class="btn btn-accent btn-sm" disabled={installingId === p.id || batchRunning} onclick={() => installPlugin(p)}>
-                  {installingId === p.id ? '...' : 'Atualizar'}
-                </button>
-              {:else if inst}
-                <span class="chip" style="pointer-events:none;font-size:0.74rem">Instalada</span>
-              {:else}
-                <button type="button" class="btn btn-primary btn-sm" disabled={installingId === p.id || batchRunning} onclick={() => installPlugin(p)}>
-                  {installingId === p.id ? 'Instalando...' : 'Instalar'}
-                </button>
-              {/if}
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
+  <!-- AD04-03 LISTAGEM CONTÍNUA UNIFICADA: 1) Atualizações (se >0) 2) Instaladas 3) Disponíveis -->
+  {#if true}
+  {@const updateIdsSet = new Set(filteredUpdates.map((u) => u.id))}
+  {@const installedUpToDatePlugins = filteredInstalledPlugins.filter((p) => !updateIdsSet.has(p.id))}
+  {@const availableNotInstalled = filteredAvailablePlugins.filter((p) => !isPluginInstalled(p.id) && !updateIdsSet.has(p.id))}
 
-  {:else if storeTab === 'installed'}
-    {#if stremioInstalled.length === 0 && filteredInstalledPlugins.length === 0}
-      <div class="empty-state" style="min-height:240px">
-        <div class="empty-icon-ring"><Icon name="ext" size={32} /></div>
-        <h3>Nenhuma extensão instalada</h3>
-        <p style="max-width:460px">Abra o menu <strong>⋮</strong> no canto superior direito e selecione <strong>Loja de extensões</strong> para instalar extensões de Streaming.</p>
-      </div>
-    {:else}
-      <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
-        {#each stremioInstalled as repo (repo.id)}
-          <div class="surface-card ext-compact-card">
-            {#if selectMode}
-              <input type="checkbox" aria-label={`Selecionar ${repo.name}`} checked={!!selectedIds[repo.id]} onchange={() => toggleSelect(repo.id)} />
-            {/if}
-            <div class="ext-icon-box"><Icon name="streaming" size={22} /></div>
-            <div class="ext-card-text">
-              <div class="ext-card-title">{repo.name}</div>
-              <div class="ext-card-sub">Multilíngue · {repo.format}</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:6px">
-              <button type="button" class="nox-switch" class:on={repo.enabled} aria-label={`Ativar ou desativar ${repo.name}`} onclick={() => toggleAddon(repo)}></button>
-              {#if repo.enabled}
-                <button type="button" class="btn btn-tonal btn-sm" onclick={() => onExploreAddon(repo)}>Abrir</button>
-              {/if}
-              <button type="button" class="icon-btn" title="Remover" aria-label={`Remover ${repo.name}`} onclick={() => removeAddon(repo)}>
-                <Icon name="trash" size={16} />
-              </button>
-            </div>
-          </div>
-        {/each}
-        {#each filteredInstalledPlugins as p (p.id)}
-          <div class="surface-card ext-compact-card">
-            {#if selectMode}
-              <input type="checkbox" aria-label={`Selecionar ${p.name}`} checked={!!selectedIds[p.id]} onchange={() => toggleSelect(p.id)} />
-            {/if}
-            <button type="button" class="ext-card-main" onclick={() => (detailPlugin = p)}>
-              <div class="ext-icon-box">
-                {#if getStreamingImg(p.iconUrl, '', true)}
-                  <img src={getStreamingImg(p.iconUrl, '', true)} alt="" loading="lazy" onerror={() => markStreamingImgFailed(p.iconUrl, '', true)} />
-                {:else}
-                  <span>{(p.name || '?').slice(0, 1).toUpperCase()}</span>
-                {/if}
-              </div>
-              <div class="ext-card-text">
-                <div class="ext-card-title">{p.name}</div>
-                <div class="ext-card-sub">{langLabel(p.language)} · {p.format} · v{p.version}</div>
-              </div>
-            </button>
-            <div style="display:flex;align-items:center;gap:6px">
-              <button type="button" class="nox-switch" class:on={p.enabled} aria-label={`Ativar ou desativar ${p.name}`} onclick={() => togglePlugin(p)}></button>
-              <button type="button" class="icon-btn" title="Desinstalar" aria-label={`Desinstalar ${p.name}`} onclick={() => uninstallPlugin(p.id, p.name)}>
-                <Icon name="trash" size={16} />
-              </button>
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-
-  {:else if storeTab === 'updates'}
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-      <div style="font-size:0.86rem;color:var(--text-dim)">
-        {pluralize(filteredUpdates.length, 'atualização disponível', 'atualizações disponíveis')}
-      </div>
-      <button type="button" class="btn btn-primary btn-sm" disabled={batchRunning || checkingUpdates || (updatesList.length === 0 && externalRepos.length === 0)} onclick={updateAllStreaming} data-testid="streaming-update-all-btn">
+  {#if filteredUpdates.length > 0}
+    <div class="section-heading" style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px" data-testid="streaming-ext-section-updates">
+      <span>Atualizações disponíveis ({filteredUpdates.length})</span>
+      <button type="button" class="btn btn-primary btn-sm" disabled={batchRunning || checkingUpdates} onclick={updateAllStreaming} data-testid="streaming-update-all-btn">
         <Icon name="refresh" size={14} />
-        <span>Atualizar todas{updatesList.length > 0 ? ` (${updatesList.length})` : ''}</span>
+        <span>Atualizar todas ({filteredUpdates.length})</span>
       </button>
     </div>
-    {#if filteredUpdates.length === 0}
-      <div class="empty-state" style="min-height:220px">
-        <h3>Tudo atualizado</h3>
-        <p>Todas as extensões instaladas estão na versão mais recente.</p>
-      </div>
-    {:else}
-      <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
-        {#each filteredUpdates as u (u.id)}
-          <div class="surface-card ext-compact-card">
-            {#if selectMode}
-              <input type="checkbox" aria-label={`Selecionar ${u.name}`} checked={!!selectedIds[u.id]} onchange={() => toggleSelect(u.id)} />
-            {/if}
-            <div class="ext-card-text">
-              <div class="ext-card-title">{u.name}</div>
-              <div class="ext-card-sub">{u.format} · v{u.installedVersion} → v{u.availableVersion}</div>
-            </div>
-            <button type="button" class="btn btn-accent btn-sm" disabled={batchRunning || installingId === u.id} onclick={() => {
-              const found = allCachedPlugins.find((x) => x.id === u.id);
-              if (found) void installPlugin(found);
-            }}>Atualizar</button>
+    <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
+      {#each filteredUpdates as u (u.id)}
+        <div class="surface-card ext-compact-card">
+          {#if selectMode}
+            <input type="checkbox" aria-label={`Selecionar ${u.name}`} checked={!!selectedIds[u.id]} onchange={() => toggleSelect(u.id)} />
+          {/if}
+          <div class="ext-card-text">
+            <div class="ext-card-title">{u.name}</div>
+            <div class="ext-card-sub">{u.format} · v{u.installedVersion} → v{u.availableVersion}</div>
           </div>
-        {/each}
-      </div>
-    {/if}
+          <button type="button" class="btn btn-accent btn-sm" disabled={batchRunning || installingId === u.id} onclick={() => {
+            const found = allCachedPlugins.find((x) => x.id === u.id);
+            if (found) void installPlugin(found);
+          }}>Atualizar</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if stremioInstalled.length > 0 || installedUpToDatePlugins.length > 0}
+    <div class="section-heading" style="margin-top:10px" data-testid="streaming-ext-section-installed">
+      <span>Instaladas ({stremioInstalled.length + installedUpToDatePlugins.length})</span>
+    </div>
+    <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
+      {#each stremioInstalled as repo (repo.id)}
+        <div class="surface-card ext-compact-card">
+          {#if selectMode}
+            <input type="checkbox" aria-label={`Selecionar ${repo.name}`} checked={!!selectedIds[repo.id]} onchange={() => toggleSelect(repo.id)} />
+          {/if}
+          <div class="ext-icon-box"><Icon name="streaming" size={22} /></div>
+          <div class="ext-card-text">
+            <div class="ext-card-title">{repo.name}</div>
+            <div class="ext-card-sub">Multilíngue · {repo.format}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button type="button" class="nox-switch" class:on={repo.enabled} aria-label={`Ativar ou desativar ${repo.name}`} onclick={() => toggleAddon(repo)}></button>
+            {#if repo.enabled}
+              <button type="button" class="btn btn-tonal btn-sm" onclick={() => onExploreAddon(repo)}>Abrir</button>
+            {/if}
+            <button type="button" class="icon-btn" title="Remover" aria-label={`Remover ${repo.name}`} onclick={() => removeAddon(repo)}>
+              <Icon name="trash" size={16} />
+            </button>
+          </div>
+        </div>
+      {/each}
+      {#each installedUpToDatePlugins as p (p.id)}
+        <div class="surface-card ext-compact-card">
+          {#if selectMode}
+            <input type="checkbox" aria-label={`Selecionar ${p.name}`} checked={!!selectedIds[p.id]} onchange={() => toggleSelect(p.id)} />
+          {/if}
+          <button type="button" class="ext-card-main" onclick={() => (detailPlugin = p)}>
+            <div class="ext-icon-box">
+              {#if getStreamingImg(p.iconUrl, '', true)}
+                <img src={getStreamingImg(p.iconUrl, '', true)} alt="" loading="lazy" onerror={() => markStreamingImgFailed(p.iconUrl, '', true)} />
+              {:else}
+                <span>{(p.name || '?').slice(0, 1).toUpperCase()}</span>
+              {/if}
+            </div>
+            <div class="ext-card-text">
+              <div class="ext-card-title">{p.name}</div>
+              <div class="ext-card-sub">{langLabel(p.language)} · {p.format} · v{p.version}</div>
+            </div>
+          </button>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button type="button" class="nox-switch" class:on={p.enabled} aria-label={`Ativar ou desativar ${p.name}`} onclick={() => togglePlugin(p)}></button>
+            <button type="button" class="icon-btn" title="Desinstalar" aria-label={`Desinstalar ${p.name}`} onclick={() => uninstallPlugin(p.id, p.name)}>
+              <Icon name="trash" size={16} />
+            </button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if loadingPlugins}
+    <div style="padding:24px;text-align:center;color:var(--text-dim);font-size:0.9rem">Carregando extensões disponíveis...</div>
+  {:else if availableNotInstalled.length > 0}
+    <div class="section-heading" style="margin-top:10px" data-testid="streaming-ext-section-available">
+      <span>Disponíveis para instalação ({availableNotInstalled.length})</span>
+    </div>
+    <div class="ext-grid" data-testid="streaming-extensions-available-grid" style="grid-template-columns:repeat(auto-fill,minmax(440px,1fr))">
+      {#each availableNotInstalled as p (p.id)}
+        <div class="surface-card ext-compact-card">
+          {#if selectMode}
+            <input type="checkbox" aria-label={`Selecionar ${p.name}`} checked={!!selectedIds[p.id]} onchange={() => toggleSelect(p.id)} />
+          {/if}
+          <button type="button" class="ext-card-main" onclick={() => (detailPlugin = p)}>
+            <div class="ext-icon-box">
+              {#if getStreamingImg(p.iconUrl, '', true)}
+                <img src={getStreamingImg(p.iconUrl, '', true)} alt="" loading="lazy" onerror={() => markStreamingImgFailed(p.iconUrl, '', true)} />
+              {:else}
+                <span>{(p.name || '?').slice(0, 1).toUpperCase()}</span>
+              {/if}
+            </div>
+            <div class="ext-card-text">
+              <div class="ext-card-title">{p.name}</div>
+              <div class="ext-card-sub">{langLabel(p.language)} · {p.format} · v{p.version}</div>
+            </div>
+          </button>
+          <div class="ext-card-action">
+            <button type="button" class="btn btn-primary btn-sm" disabled={installingId === p.id || batchRunning} onclick={() => installPlugin(p)}>
+              {installingId === p.id ? 'Instalando...' : 'Instalar'}
+            </button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {:else if filteredUpdates.length === 0 && stremioInstalled.length === 0 && installedUpToDatePlugins.length === 0}
+    <div class="empty-state" style="min-height:175px;padding:18px 20px">
+      <div class="empty-icon-ring"><Icon name="ext" size={32} /></div>
+      <h3>Nenhuma extensão disponível</h3>
+      <p style="max-width:460px">Abra o menu <strong>⋮</strong> no canto superior direito e selecione <strong>Loja de extensões</strong> para adicionar repositórios e instalar extensões de Streaming.</p>
+    </div>
+  {/if}
   {/if}
 
   <!-- Modal: + Adicionar repositório -->

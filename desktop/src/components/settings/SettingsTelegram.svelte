@@ -26,6 +26,7 @@
   let mangaChatId = $state('');
   let animeChatId = $state('');
   let novelChatId = $state('');
+  let streamingChatId = $state('');
   let cloudStorageMode = $state('BOT');
   let cloudPersonalChatId = $state('');
   let cloudChatIsForum = $state(false);
@@ -119,6 +120,7 @@
         if (typeof g('tg.mangaChatId') === 'string') mangaChatId = g('tg.mangaChatId');
         if (typeof g('tg.animeChatId') === 'string') animeChatId = g('tg.animeChatId');
         if (typeof g('tg.novelChatId') === 'string') novelChatId = g('tg.novelChatId');
+        if (typeof g('tg.streamingChatId') === 'string') streamingChatId = g('tg.streamingChatId');
         if (typeof g('tg.cloudStorageMode') === 'string') cloudStorageMode = g('tg.cloudStorageMode');
         if (typeof g('tg.cloudPersonalChatId') === 'string') cloudPersonalChatId = g('tg.cloudPersonalChatId');
         if (g('tg.cloudChatIsForum') !== undefined) cloudChatIsForum = Boolean(g('tg.cloudChatIsForum'));
@@ -382,6 +384,10 @@
         <div class="pref-row" style="flex-wrap:wrap;gap:10px">
           <div class="pref-copy"><span class="pref-title">Destino específico — Light Novels</span><span class="pref-sub">Opcional (vazio usa o grupo padrão)</span></div>
           <input class="nox-input" style="max-width:260px" placeholder="ID opcional" bind:value={novelChatId} onblur={() => save('tg.novelChatId', novelChatId)} />
+        </div>
+        <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+          <div class="pref-copy"><span class="pref-title">Destino específico — Streaming</span><span class="pref-sub">Opcional (vazio usa o grupo padrão)</span></div>
+          <input class="nox-input" style="max-width:260px" placeholder="ID opcional" bind:value={streamingChatId} onblur={() => save('tg.streamingChatId', streamingChatId)} />
         </div>
         <div class="pref-row" style="flex-wrap:wrap;gap:10px">
           <div class="pref-copy"><span class="pref-title">Modo de armazenamento</span></div>

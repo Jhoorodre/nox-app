@@ -1,12 +1,15 @@
 package eu.kanade.presentation.more.settings.screen
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -183,11 +186,13 @@ object SettingsMainScreen : Screen() {
                 val indexSelected = if (twoPane) {
                     items.indexOfFirst { it.screen::class == navigator.items.first()::class }
                         .also {
-                            LaunchedEffect(Unit) {
-                                state.animateScrollToItem(it)
-                                if (it > 0) {
-                                    // Lift scroll
-                                    topBarState.contentOffset = topBarState.heightOffsetLimit
+                            LaunchedEffect(it) {
+                                if (it >= 0) {
+                                    state.animateScrollToItem(it)
+                                    if (it > 0) {
+                                        // Lift scroll
+                                        topBarState.contentOffset = topBarState.heightOffsetLimit
+                                    }
                                 }
                             }
                         }
@@ -226,12 +231,19 @@ object SettingsMainScreen : Screen() {
                             bottomStart = botR,
                             bottomEnd = botR,
                         )
+                        val isDarkSurface = isSystemInDarkTheme() || MaterialTheme.colorScheme.surface.red < 0.35f
+                        val isHighlighted = twoPane && selected
                         val rowBg = when {
-                            twoPane && selected -> MaterialTheme.colorScheme.surfaceVariant
+                            isHighlighted -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDarkSurface) 0.24f else 0.16f)
                             else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
                         }
-                        val contentColor = if (twoPane && selected) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        val rowBorderColor = if (isHighlighted) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                        } else {
+                            Color.Transparent
+                        }
+                        val contentColor = if (isHighlighted) {
+                            if (isDarkSurface) Color(0xFFF3E8FF) else MaterialTheme.colorScheme.primary
                         } else {
                             LocalContentColor.current
                         }
@@ -248,7 +260,6 @@ object SettingsMainScreen : Screen() {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            val isDarkSurface = isSystemInDarkTheme() || MaterialTheme.colorScheme.surface.red < 0.35f
                             val secondaryAccent = eu.kanade.presentation.theme.LocalNoxSecondaryAccent.current
                             val (medallionBg, medallionTint) = when (item.section) {
                                 Section.PERSONALIZATION -> {
@@ -267,19 +278,45 @@ object SettingsMainScreen : Screen() {
                                     c.copy(alpha = if (isDarkSurface) 0.17f else 0.11f) to (if (isDarkSurface) Color(0xFFCBD5E1) else Color(0xFF334155))
                                 }
                             }
+                            val indicatorColor = MaterialTheme.colorScheme.primary
                             CompositionLocalProvider(LocalContentColor provides contentColor) {
-                                TextPreferenceWidget(
+                                androidx.compose.foundation.layout.Box(
                                     modifier = Modifier
                                         .padding(vertical = 1.5.dp)
                                         .clip(cardShape)
-                                        .background(rowBg),
-                                    title = item.titleOverride ?: stringResource(item.titleRes),
-                                    subtitle = item.subtitleOverride ?: item.formatSubtitle(),
-                                    icon = item.icon,
-                                    iconTint = medallionTint,
-                                    iconContainerColor = medallionBg,
-                                    onPreferenceClick = { navigator.navigate(item.screen, twoPane) },
-                                )
+                                        .background(rowBg)
+                                        .then(
+                                            if (isHighlighted) {
+                                                Modifier.border(
+                                                    width = 1.dp,
+                                                    color = rowBorderColor,
+                                                    shape = cardShape,
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
+                                ) {
+                                    TextPreferenceWidget(
+                                        title = item.titleOverride ?: stringResource(item.titleRes),
+                                        subtitle = item.subtitleOverride ?: item.formatSubtitle(),
+                                        icon = item.icon,
+                                        iconTint = medallionTint,
+                                        iconContainerColor = medallionBg,
+                                        onPreferenceClick = { navigator.navigate(item.screen, twoPane) },
+                                    )
+                                    if (isHighlighted) {
+                                        androidx.compose.foundation.layout.Box(
+                                            modifier = Modifier
+                                                .align(androidx.compose.ui.Alignment.CenterStart)
+                                                .padding(vertical = 10.dp)
+                                                .width(3.dp)
+                                                .height(28.dp)
+                                                .clip(RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp))
+                                                .background(indicatorColor),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

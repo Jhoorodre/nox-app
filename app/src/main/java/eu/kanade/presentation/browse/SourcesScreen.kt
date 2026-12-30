@@ -92,18 +92,6 @@ fun SourcesScreen(
                 end = contentPadding.calculateEndPadding(layoutDirection),
             ),
     ) {
-        if (onOpenLocal != null || onOpenTelegram != null) {
-            PermanentLocalAndTelegramRow(
-                localSubtitle = localSubtitle,
-                telegramConnected = telegramConnected,
-                onOpenLocal = onOpenLocal,
-                onOpenTelegram = onOpenTelegram,
-                modifier = Modifier.padding(
-                    horizontal = MaterialTheme.padding.medium,
-                    vertical = MaterialTheme.padding.small,
-                ),
-            )
-        }
         when {
             state.isLoading -> LoadingScreen(
                 Modifier

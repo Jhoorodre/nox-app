@@ -51,13 +51,13 @@
     onNotify: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   } = $props();
 
-  let activeTab = $state<'ALL' | 'MANGA' | 'ANIME' | 'NOVEL'>('ALL');
+  let activeTab = $state<'ALL' | 'MANGA' | 'ANIME' | 'NOVEL' | 'STREAMING'>('ALL');
   let items = $state<CloudItem[]>([]);
   let jobs = $state<CloudJob[]>([]);
   let limits = $state<AccountLimits | null>(null);
   let loading = $state(true);
 
-  let uploadMedia = $state<'MANGA' | 'ANIME' | 'NOVEL'>('MANGA');
+  let uploadMedia = $state<'MANGA' | 'ANIME' | 'NOVEL' | 'STREAMING'>('MANGA');
   let uploadWorkTitle = $state('');
   let uploadItemName = $state('');
   let uploadVariant = $state<'ORIGINAL' | 'TRANSLATED'>('ORIGINAL');
@@ -82,6 +82,7 @@
     const u = mt.toUpperCase();
     if (u === 'ANIME') return 'Anime';
     if (u === 'NOVEL') return 'Light Novel';
+    if (u === 'STREAMING') return 'Streaming';
     return 'Mangá';
   }
 
@@ -131,7 +132,7 @@
         mediaType: uploadMedia,
         workTitle: uploadWorkTitle.trim(),
         itemName: uploadItemName.trim(),
-        variant: uploadMedia === 'ANIME' ? 'ORIGINAL' : uploadVariant,
+        variant: uploadMedia === 'ANIME' || uploadMedia === 'STREAMING' ? 'ORIGINAL' : uploadVariant,
         localPath: uploadPath.trim(),
         chatId: null,
         topicId: null,
@@ -202,7 +203,7 @@
 
     <div class="tgc-toolbar">
       <div class="tgc-tabs" role="tablist">
-        {#each [['ALL','Todos'],['MANGA','Mangás'],['ANIME','Animes'],['NOVEL','Light Novels']] as [val, label]}
+        {#each [['ALL','Todos'],['MANGA','Mangás'],['ANIME','Animes'],['NOVEL','Light Novels'],['STREAMING','Streaming']] as [val, label]}
           <button
             type="button"
             role="tab"
@@ -226,13 +227,14 @@
           <button type="button" class={['chip', uploadMedia === 'MANGA' && 'active']} onclick={() => (uploadMedia = 'MANGA')}>Mangá</button>
           <button type="button" class={['chip', uploadMedia === 'ANIME' && 'active']} onclick={() => { uploadMedia = 'ANIME'; uploadVariant = 'ORIGINAL'; }}>Anime</button>
           <button type="button" class={['chip', uploadMedia === 'NOVEL' && 'active']} onclick={() => (uploadMedia = 'NOVEL')}>Light Novel</button>
+          <button type="button" class={['chip', uploadMedia === 'STREAMING' && 'active']} onclick={() => { uploadMedia = 'STREAMING'; uploadVariant = 'ORIGINAL'; }}>Streaming</button>
         </div>
         <div class="tgc-inputs">
           <input class="nox-input" placeholder="Título da obra (ex.: One Piece)" bind:value={uploadWorkTitle} />
-          <input class="nox-input" placeholder={uploadMedia === 'ANIME' ? 'Episódio (ex.: Episódio 1)' : 'Capítulo (ex.: Cap. 12)'} bind:value={uploadItemName} />
+          <input class="nox-input" placeholder={uploadMedia === 'ANIME' || uploadMedia === 'STREAMING' ? 'Episódio (ex.: Episódio 1)' : 'Capítulo (ex.: Cap. 12)'} bind:value={uploadItemName} />
           <input class="nox-input" placeholder="Caminho completo do arquivo local (.cbz, .mp4, .mkv, .epub, .html...)" bind:value={uploadPath} />
         </div>
-        {#if uploadMedia !== 'ANIME'}
+        {#if uploadMedia !== 'ANIME' && uploadMedia !== 'STREAMING'}
           <div class="tgc-grid">
             <button type="button" class={['chip', uploadVariant === 'ORIGINAL' && 'active']} onclick={() => (uploadVariant = 'ORIGINAL')}>Original</button>
             <button type="button" class={['chip', uploadVariant === 'TRANSLATED' && 'active']} onclick={() => (uploadVariant = 'TRANSLATED')}>Traduzido</button>

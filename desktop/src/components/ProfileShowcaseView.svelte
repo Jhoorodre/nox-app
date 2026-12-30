@@ -1,6 +1,8 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import Icon from './Icon.svelte';
+  import { getAchievementText, getCategoryLabel, getRarityLabel } from '../lib/achievementsI18n';
+  const activeLocale = typeof localStorage !== 'undefined' ? (localStorage.getItem('nox_locale') || 'pt-BR') : 'pt-BR';
 
   interface Props {
     onBack: () => void;
@@ -13,7 +15,7 @@
   let loading = $state(true);
   let avatarData = $state('');
   let bannerData = $state('');
-  let achTab = $state<'all' | 'manga' | 'anime' | 'novel' | 'secret'>('all');
+  let achTab = $state<'all' | 'manga' | 'anime' | 'novel' | 'streaming' | 'translation' | 'downloads' | 'exploration' | 'sync' | 'general' | 'secret'>('all');
   let showEdit = $state(false);
   let showPrivacy = $state(false);
   let xpClicks = $state(0);
@@ -256,13 +258,7 @@
     <!-- Achievements with 5 filter tabs -->
     {#if snap.profile.showAchievements}
       <div class="ach-tabs">
-        {#each [
-          { id: 'all', label: 'Todas' },
-          { id: 'manga', label: 'Mangá' },
-          { id: 'anime', label: 'Anime' },
-          { id: 'novel', label: 'Novels' },
-          { id: 'secret', label: 'Secretas' },
-        ] as tab (tab.id)}
+        {#each ['all', 'manga', 'anime', 'novel', 'streaming', 'translation', 'downloads', 'exploration', 'sync', 'general', 'secret'].map((id) => ({ id, label: getCategoryLabel(id, activeLocale) })) as tab (tab.id)}
           <button class="chip" class:active={achTab === tab.id} onclick={() => selectAchTab(tab.id as any)}>
             {tab.label}
           </button>
@@ -272,12 +268,13 @@
       <div class="ach-grid">
         {#each visibleAchievements as a (a.id)}
           {@const pct = a.target > 0 ? Math.min(100, Math.round((a.progress / a.target) * 100)) : 0}
+          {@const tr = getAchievementText(a.id, activeLocale, a.title, a.description)}
           <div class="ach-card" class:unlocked={a.unlocked} style={a.unlocked ? `--rarity-tint:${RARITY_COLOR[a.rarity] || '#fbbf24'}` : ''}>
             <div class="ach-head">
-              <span class="ach-title">{a.isHidden ? 'Conquista secreta' : a.title}</span>
-              <span class="ach-rarity" style={`color:${RARITY_COLOR[a.rarity] || '#cbd5e1'}`}>{RARITY_LABEL[a.rarity] || a.rarity}</span>
+              <span class="ach-title">{a.isHidden ? 'Conquista secreta' : tr.title}</span>
+              <span class="ach-rarity" style={`color:${RARITY_COLOR[a.rarity] || '#cbd5e1'}`}>{getRarityLabel(a.rarity, activeLocale)}</span>
             </div>
-            <div class="ach-desc">{a.isHidden ? 'Continue explorando o Project Nox para revelar.' : a.description}</div>
+            <div class="ach-desc">{a.isHidden ? 'Continue explorando o Project Nox para revelar.' : tr.description}</div>
             <div class="ach-bar-row">
               <div class="xp-track" style="height:6px;flex:1">
                 <div class="xp-fill" style={`width:${pct}%;background:${RARITY_COLOR[a.rarity] || 'var(--accent)'}`}></div>

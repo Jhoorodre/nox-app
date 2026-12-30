@@ -78,6 +78,8 @@ fun ChapterSettingsDialog(
     onBookmarkedFilterChanged: (TriState) -> Unit,
     scanlatorFilterActive: Boolean,
     onScanlatorFilterClicked: (() -> Unit),
+    translationFilter: TriState = TriState.DISABLED,
+    onTranslationFilterChanged: ((TriState) -> Unit)? = null,
     onSortModeChanged: (Long) -> Unit,
     onDisplayModeChanged: (Long) -> Unit,
     onSetAsDefault: (applyToExistingManga: Boolean) -> Unit,
@@ -145,6 +147,8 @@ fun ChapterSettingsDialog(
                         onBookmarkedFilterChanged = onBookmarkedFilterChanged,
                         scanlatorFilterActive = scanlatorFilterActive,
                         onScanlatorFilterClicked = onScanlatorFilterClicked,
+                        translationFilter = translationFilter,
+                        onTranslationFilterChanged = onTranslationFilterChanged,
                     )
                 }
                 1 -> {
@@ -176,12 +180,21 @@ private fun ColumnScope.FilterPage(
     onBookmarkedFilterChanged: (TriState) -> Unit,
     scanlatorFilterActive: Boolean,
     onScanlatorFilterClicked: (() -> Unit),
+    translationFilter: TriState = TriState.DISABLED,
+    onTranslationFilterChanged: ((TriState) -> Unit)? = null,
 ) {
     TriStateItem(
         label = stringResource(MR.strings.label_downloaded),
         state = downloadFilter,
         onClick = onDownloadFilterChanged,
     )
+    if (onTranslationFilterChanged != null) {
+        TriStateItem(
+            label = "Somente traduzidos (qualquer idioma)",
+            state = translationFilter,
+            onClick = onTranslationFilterChanged,
+        )
+    }
     TriStateItem(
         label = stringResource(MR.strings.action_filter_unread),
         state = unreadFilter,

@@ -45,6 +45,14 @@ class LibrarySettingsViewModel(
         toggleFilter { libraryPreferences.filterTracking(id) }
     }
 
+    fun setTranslationState(state: String) {
+        libraryPreferences.filterTranslationState.set(state)
+    }
+
+    fun setTranslationLanguage(lang: String) {
+        libraryPreferences.filterTranslationLanguage.set(lang.trim().lowercase())
+    }
+
     fun setDisplayMode(mode: LibraryDisplayMode) {
         setDisplayMode.await(mode)
     }

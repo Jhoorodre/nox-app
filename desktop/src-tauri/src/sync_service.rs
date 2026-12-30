@@ -35,7 +35,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 
 const PROFILE_ASSET_BASES: &[&str] = &["avatar", "banner", "wallpaper"];
-const PROFILE_ASSET_EXTS: &[&str] = &["png", "gif", "webp"];
+const PROFILE_ASSET_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 const MAX_MEDIA_FILES_PER_SYNC: usize = 8;
 const MAX_PROFILE_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 const EXT_REPO_PREFIX: &str = "ext::";
@@ -122,9 +122,14 @@ fn is_sync_internal_key(key: &str) -> bool {
     key.starts_with("sync.last_outbound_")
         || key == "sync.lastSyncTimestamp"
         || key == "sync.pending_extensions"
+        || key == "sync.remote_connected_services_hint"
         || key == "extensions.reinstall_queue"
         || key == "nox_showcase_profile_v1"
         || key == "library.categories"
+        || key == "tr.ocrPcServerUrl"
+        || key == "tr.localModelsPath"
+        || key == "ui.customBgPath"
+        || key == "appearance.customBackground"
 }
 
 fn pref_matches_selection(key: &str, sel: &SyncCategorySelection) -> bool {
@@ -182,10 +187,16 @@ fn progress_matches_selection(ct: ContentType, sel: &SyncCategorySelection) -> b
 
 fn map_incoming_pref_key(key: &str) -> String {
     match key {
-        "theme_mode" | "app_theme" => "ui.theme".to_string(),
+        "theme_mode" | "app_theme" | "pref_theme_mode_key" => "ui.theme".to_string(),
+        "pref_app_theme" => "ui.themePreset".to_string(),
+        "pref_app_layout_style" => "ui.layout".to_string(),
+        "pref_app_background_style" => "ui.backgroundStyle".to_string(),
+        "pref_app_background_animations" => "ui.backgroundAnimationsEnabled".to_string(),
         "glass_enabled" => "ui.glassEnabled".to_string(),
-        "ambient_effect" => "ui.ambientEffect".to_string(),
-        "ambient_intensity" => "ui.ambientIntensity".to_string(),
+        "ambient_effect" | "pref_ambient_effect" => "ui.ambientEffect".to_string(),
+        "ambient_intensity" | "pref_ambient_intensity" => "ui.ambientIntensity".to_string(),
+        "pref_nox_ambient_enabled" => "ui.noxAmbientEnabled".to_string(),
+        "pref_nox_ambient_intensity" => "ui.noxAmbientIntensity".to_string(),
         "profile_effects" => "ui.profileEffects".to_string(),
         "pref_custom_accent_hex" => "ui.accentPrimaryHex".to_string(),
         "pref_custom_secondary_accent_hex" => "ui.accentSecondaryHex".to_string(),
@@ -198,10 +209,56 @@ fn map_incoming_pref_key(key: &str) -> String {
         "auto_translate_after_download" => "tr.autoTranslateAfterDownload".to_string(),
         "nox_live_translate_online" => "tr.liveTranslateOnline".to_string(),
         "auto_translate_novels" => "tr.autoTranslateNovels".to_string(),
+        "pref_filter_translated" => "lib.filterTranslated".to_string(),
         "downloads_dir" => "storage.downloadsDir".to_string(),
         "base_dir" | "storage_root" => "storage.rootDir".to_string(),
         "custom_background" => "appearance.customBackground".to_string(),
         other => other.to_string(),
+    }
+}
+
+fn stage_desktop_wallpaper_for_sync(db: &AppDb, data_root: &Path) {
+    let raw = db
+        .get_setting("ui.customBgPath")
+        .ok()
+        .flatten()
+        .or_else(|| db.get_setting("appearance.customBackground").ok().flatten())
+        .and_then(|s| serde_json::from_str::<String>(&s).ok().or(Some(s.trim_matches('"').to_string())))
+        .unwrap_or_default();
+    let prof_dir = data_root.join("profile");
+    if raw.trim().is_empty() {
+        return;
+    }
+    let src = Path::new(raw.trim());
+    if !src.is_file() {
+        return;
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !PROFILE_ASSET_EXTS.contains(&ext.as_str()) {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(src) else {
+        return;
+    };
+    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_PROFILE_ASSET_BYTES {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&prof_dir);
+    let dst = prof_dir.join(format!("wallpaper.{ext}"));
+    if src != dst {
+        for old_ext in PROFILE_ASSET_EXTS {
+            if *old_ext != ext.as_str() {
+                let _ = std::fs::remove_file(prof_dir.join(format!("wallpaper.{old_ext}")));
+            }
+        }
+        let same = sha256_file_bytes(src) == sha256_file_bytes(&dst);
+        if !same {
+            let _ = std::fs::copy(src, &dst);
+        }
     }
 }
 
@@ -904,6 +961,8 @@ pub fn export_app_db_delta_with_store(
     }
 
     if selection.profile_xp {
+        // Stage active desktop custom wallpaper (PNG/JPG/JPEG/GIF/WebP) into profile/wallpaper.<ext>
+        stage_desktop_wallpaper_for_sync(db, data_root);
         // Pure read-only load (`build_showcase_snapshot` mutates `nox_gamification_longest_streak` as a side effect!)
         let prof = crate::profile::load_profile(db);
         let avatar_rel = find_profile_asset(data_root, "avatar");
@@ -1702,6 +1761,15 @@ async fn recv_media_batch(
                 } else if rel.starts_with("profile/banner.") && prof.banner_path != *rel {
                     prof.banner_path = rel.clone();
                     changed = true;
+                } else if rel.starts_with("profile/wallpaper.") {
+                    let abs = data_root.join(rel);
+                    if abs.is_file() {
+                        let abs_str = abs.to_string_lossy().to_string();
+                        if let Ok(json_path) = serde_json::to_string(&abs_str) {
+                            let _ = app_db.set_setting("ui.customBgPath", &json_path);
+                            let _ = app_db.set_setting("appearance.customBackground", &json_path);
+                        }
+                    }
                 }
             }
             if changed {

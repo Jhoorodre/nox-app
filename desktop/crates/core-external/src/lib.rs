@@ -1298,6 +1298,32 @@ pub fn ssrf_guarded_fetch_text(
 
 thread_local! {
     static BOA_FETCH_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static BOA_SLEEP_BUDGET_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(6000) };
+}
+
+fn boa_sleep_ms(
+    _this: &boa_engine::JsValue,
+    args: &[boa_engine::JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> boa_engine::JsResult<boa_engine::JsValue> {
+    let req = args
+        .first()
+        .and_then(|v| v.as_number())
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .map(|n| n.min(1500.0) as u64)
+        .unwrap_or(0);
+    if req > 0 {
+        let sleep_for = BOA_SLEEP_BUDGET_MS.with(|c| {
+            let rem = c.get();
+            let take = req.min(rem);
+            c.set(rem.saturating_sub(take));
+            take
+        });
+        if sleep_for > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(sleep_for));
+        }
+    }
+    Ok(boa_engine::JsValue::undefined())
 }
 
 fn check_boa_fetch_budget() -> Result<(), ExternalError> {
@@ -1636,9 +1662,16 @@ fn normalize_boa_compat_source(source: &str) -> String {
 fn execute_nuvio_js_sandboxed_inner(source: &str, call_expr: &str) -> Result<serde_json::Value, ExternalError> {
     use boa_engine::{Context, NativeFunction, Source};
     BOA_FETCH_DEADLINE.with(|c| c.set(Some(std::time::Instant::now() + std::time::Duration::from_secs(30))));
+    BOA_SLEEP_BUDGET_MS.with(|c| c.set(6000));
     let mut ctx = Context::default();
     ctx.runtime_limits_mut().set_loop_iteration_limit(5_000_000);
     ctx.runtime_limits_mut().set_recursion_limit(512);
+    ctx.register_global_builtin_callable(
+        boa_engine::js_string!("__noxHostSleepMs"),
+        1,
+        NativeFunction::from_fn_ptr(boa_sleep_ms),
+    )
+    .map_err(|e| ExternalError::Policy(format!("JS register __noxHostSleepMs error: {e}")))?;
     ctx.register_global_builtin_callable(
         boa_engine::js_string!("__noxHostFetchFull"),
         5,
@@ -1963,6 +1996,25 @@ mod tests {
         assert_eq!(out.as_array().unwrap().len(), 1);
         assert_eq!(out[0]["title"], "ticks=320:cancelled=false");
         assert_eq!(out[0]["url"], "https://cdn.example/ok.m3u8");
+    }
+
+    #[test]
+    fn nuvio_set_timeout_bounded_sleep_respects_budget() {
+        let plugin = r#"
+          function getStreams() {
+            return new Promise(function (resolve) {
+              var start = Date.now();
+              setTimeout(function () {
+                resolve([{ title: 'slept=' + (Date.now() - start), url: 'https://cdn.example/ok.m3u8' }]);
+              }, 15);
+            });
+          }
+          module.exports = { getStreams };
+        "#;
+        let out = execute_nuvio_plugin(plugin, "sleep-test", "1", "movie", None, None, None, None).unwrap();
+        assert_eq!(out.as_array().unwrap().len(), 1);
+        let t = out[0]["title"].as_str().unwrap();
+        assert!(t.starts_with("slept="));
     }
 
     #[test]

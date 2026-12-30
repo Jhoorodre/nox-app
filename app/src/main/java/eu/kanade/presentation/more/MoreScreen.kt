@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -91,6 +92,8 @@ fun MoreScreen(
     showHistoryEntry: Boolean = false,
     onClickHistory: () -> Unit = {},
     onClickDownloadQueue: () -> Unit,
+    onClickTranslationQueue: () -> Unit = {},
+    translationQueueSubtitle: String? = null,
     animeDownloadQueueStateProvider: () -> DownloadQueueState,
     onClickAnimeDownloadQueue: () -> Unit,
     onClickCategories: () -> Unit,
@@ -195,6 +198,12 @@ fun MoreScreen(
                                 onPreferenceClick = onClickDownloadQueue,
                             )
                             TextPreferenceWidget(
+                                title = "Fila de traduções",
+                                subtitle = translationQueueSubtitle,
+                                icon = Icons.Outlined.Translate,
+                                onPreferenceClick = onClickTranslationQueue,
+                            )
+                            TextPreferenceWidget(
                                 title = stringResource(MR.strings.categories),
                                 icon = Icons.AutoMirrored.Outlined.Label,
                                 onPreferenceClick = onClickCategories,
@@ -280,6 +289,14 @@ fun MoreScreen(
                             subtitle = downloadQueueSubtitle,
                             icon = Icons.Outlined.GetApp,
                             onPreferenceClick = onClickDownloadQueue,
+                        )
+                    }
+                    item {
+                        TextPreferenceWidget(
+                            title = "Fila de traduções",
+                            subtitle = translationQueueSubtitle,
+                            icon = Icons.Outlined.Translate,
+                            onPreferenceClick = onClickTranslationQueue,
                         )
                     }
                     item {

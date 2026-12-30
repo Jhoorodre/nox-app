@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import mihon.core.viewmodel.StateViewModel
+import mihon.data.extension.service.NovelCatalogParser
 import mihon.domain.extension.repository.ExtensionStoreRepository
 import tachiyomi.core.common.preference.getAndSet
 import tachiyomi.core.common.util.system.logcat
@@ -31,6 +32,7 @@ enum class ExtensionFilterType {
     MANGA,
     ANIME,
     NOVEL,
+    STREAMING,
 }
 
 class ExtensionFilterViewModel(
@@ -95,17 +97,26 @@ class ExtensionFilterViewModel(
                         .distinct()
                 }
             }
+            ExtensionFilterType.STREAMING -> {
+                preferences.enabledAnimeLanguages to kotlinx.coroutines.flow.flowOf(emptyList())
+            }
         }
 
         val triggeredRefresh = AtomicBoolean(false)
         viewModelScope.launch {
             val isRefreshingFlow = when (type) {
                 ExtensionFilterType.MANGA, ExtensionFilterType.ANIME -> extensionManager.isRefreshingAvailableFlow
-                ExtensionFilterType.NOVEL -> kotlinx.coroutines.flow.flowOf(false)
+                ExtensionFilterType.NOVEL -> novelExtensionManager.isRefreshing
+                ExtensionFilterType.STREAMING -> kotlinx.coroutines.flow.flowOf(false)
             }
             val storeCountFlow = when (type) {
-                ExtensionFilterType.MANGA, ExtensionFilterType.ANIME -> extensionStoreRepository.getCountAsFlow()
-                ExtensionFilterType.NOVEL -> kotlinx.coroutines.flow.flowOf(0L)
+                ExtensionFilterType.MANGA, ExtensionFilterType.ANIME -> extensionStoreRepository.getAllAsFlow().map { stores ->
+                    stores.count { !NovelCatalogParser.isNovelExtensionStore(it) }.toLong()
+                }
+                ExtensionFilterType.NOVEL -> extensionStoreRepository.getAllAsFlow().map { stores ->
+                    stores.count { NovelCatalogParser.isNovelExtensionStore(it) }.toLong()
+                }
+                ExtensionFilterType.STREAMING -> kotlinx.coroutines.flow.flowOf(0L)
             }
             combine(
                 availableLanguagesFlow,
@@ -124,21 +135,37 @@ class ExtensionFilterViewModel(
             }
                 .catch { throwable ->
                     logcat(LogPriority.ERROR, throwable)
+                    mutableState.value = ExtensionFilterState.Error(
+                        type = type,
+                        message = throwable.message ?: "Falha ao carregar idiomas disponíveis.",
+                    )
                     _events.send(ExtensionFilterEvent.FailedFetchingLanguages)
                 }
                 .collectLatest { snap ->
-                    if (snap.languages.isEmpty() && snap.storeCount > 0L && type != ExtensionFilterType.NOVEL) {
-                        if (triggeredRefresh.compareAndSet(false, true)) {
-                            mutableState.value = ExtensionFilterState.Loading
-                            viewModelScope.launch {
-                                runCatching { extensionManager.findAvailableExtensions() }
+                    if (snap.languages.isEmpty()) {
+                        if (snap.storeCount > 0L) {
+                            if (triggeredRefresh.compareAndSet(false, true)) {
+                                mutableState.value = ExtensionFilterState.Loading
+                                viewModelScope.launch {
+                                    runCatching {
+                                        if (type == ExtensionFilterType.NOVEL) {
+                                            novelExtensionManager.refreshAvailablePlugins()
+                                        } else if (type != ExtensionFilterType.STREAMING) {
+                                            extensionManager.findAvailableExtensions()
+                                        }
+                                    }
+                                }
+                                return@collectLatest
                             }
+                            if (snap.isRefreshing) {
+                                mutableState.value = ExtensionFilterState.Loading
+                                return@collectLatest
+                            }
+                            mutableState.value = ExtensionFilterState.EmptyCatalog(type = type)
                             return@collectLatest
                         }
-                        if (snap.isRefreshing) {
-                            mutableState.value = ExtensionFilterState.Loading
-                            return@collectLatest
-                        }
+                        mutableState.value = ExtensionFilterState.NoRepositories(type = type)
+                        return@collectLatest
                     }
                     mutableState.update {
                         ExtensionFilterState.Success(
@@ -147,6 +174,24 @@ class ExtensionFilterViewModel(
                         )
                     }
                 }
+        }
+    }
+
+    fun refresh() {
+        mutableState.value = ExtensionFilterState.Loading
+        viewModelScope.launch {
+            runCatching {
+                when (type) {
+                    ExtensionFilterType.NOVEL -> novelExtensionManager.refreshAvailablePlugins()
+                    ExtensionFilterType.MANGA, ExtensionFilterType.ANIME -> extensionManager.findAvailableExtensions()
+                    ExtensionFilterType.STREAMING -> Unit
+                }
+            }.onFailure { err ->
+                mutableState.value = ExtensionFilterState.Error(
+                    type = type,
+                    message = err.message ?: "Falha ao atualizar catálogo.",
+                )
+            }
         }
     }
 
@@ -160,7 +205,7 @@ class ExtensionFilterViewModel(
     fun toggle(language: String) {
         val pref = when (type) {
             ExtensionFilterType.MANGA -> preferences.enabledLanguages
-            ExtensionFilterType.ANIME -> preferences.enabledAnimeLanguages
+            ExtensionFilterType.ANIME, ExtensionFilterType.STREAMING -> preferences.enabledAnimeLanguages
             ExtensionFilterType.NOVEL -> preferences.enabledNovelLanguages
         }
         val canonical = LocaleHelper.canonicalizeLanguageCode(language)
@@ -180,6 +225,22 @@ sealed interface ExtensionFilterState {
 
     @Immutable
     data object Loading : ExtensionFilterState
+
+    @Immutable
+    data class NoRepositories(
+        val type: ExtensionFilterType,
+    ) : ExtensionFilterState
+
+    @Immutable
+    data class EmptyCatalog(
+        val type: ExtensionFilterType,
+    ) : ExtensionFilterState
+
+    @Immutable
+    data class Error(
+        val type: ExtensionFilterType,
+        val message: String,
+    ) : ExtensionFilterState
 
     @Immutable
     data class Success(

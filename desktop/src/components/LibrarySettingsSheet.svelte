@@ -35,6 +35,9 @@
     bookmarked: TriState;
     completed: TriState;
     tracked: TriState;
+    translated?: TriState;
+    translationState?: 'ANY' | 'FULL' | 'PARTIAL' | 'PENDING' | 'FAILED' | 'NONE';
+    translationLang?: string;
     trackedServices?: Record<string, TriState>;
   }
 
@@ -61,11 +64,14 @@
 
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import type { SavedLibraryFilter, SmartShelfId } from '../lib/smartLibrary';
 
   interface Props {
     open: boolean;
     initialTab?: LibrarySheetTab;
     filters: LibraryFilterState;
+    smartShelf?: SmartShelfId;
+    savedFilters?: SavedLibraryFilter[];
     sortBy: LibrarySortKey;
     sortAsc: boolean;
     displayMode: LibraryDisplayMode;
@@ -75,6 +81,11 @@
     trackerServices?: LibrarySheetTrackerService[];
     onClose: () => void;
     onFilterChange: (next: LibraryFilterState) => void;
+    onSmartShelfChange?: (shelf: SmartShelfId) => void;
+    onSaveCurrentFilter?: (name: string) => void;
+    onApplySavedFilter?: (sf: SavedLibraryFilter) => void;
+    onRemoveSavedFilter?: (id: string) => void;
+    onOpenDuplicates?: () => void;
     onSortChange: (sortBy: LibrarySortKey, sortAsc: boolean) => void;
     onRandomRefresh?: () => void;
     onDisplayModeChange: (mode: LibraryDisplayMode) => void;
@@ -88,6 +99,8 @@
     open,
     initialTab = 'filter',
     filters,
+    smartShelf = 'all',
+    savedFilters = [],
     sortBy,
     sortAsc,
     displayMode,
@@ -97,6 +110,11 @@
     trackerServices = [],
     onClose,
     onFilterChange,
+    onSmartShelfChange,
+    onSaveCurrentFilter,
+    onApplySavedFilter,
+    onRemoveSavedFilter,
+    onOpenDuplicates,
     onSortChange,
     onRandomRefresh,
     onDisplayModeChange,
@@ -105,6 +123,17 @@
     onTabsChange,
     onResetFilters,
   }: Props = $props();
+
+  let newFilterName = $state('');
+
+  const SMART_SHELVES: Array<{ id: SmartShelfId; label: string }> = [
+    { id: 'all', label: 'Todas' },
+    { id: 'in_progress', label: 'Em progresso' },
+    { id: 'unread', label: 'Não lidas' },
+    { id: 'completed', label: 'Concluídas' },
+    { id: 'abandoned_30d', label: 'Paradas +30d' },
+    { id: 'duplicates', label: 'Duplicadas' },
+  ];
 
   let activeTab = $state<LibrarySheetTab>('filter');
   let wasOpen = false;
@@ -157,7 +186,8 @@
   const hasActiveFilters = $derived.by(() => {
     const baseActive = FILTER_ITEMS.some((it) => filters[it.key] !== 'DISABLED');
     const svcActive = Object.values(filters.trackedServices ?? {}).some((st) => st !== 'DISABLED');
-    return baseActive || svcActive;
+    const trActive = (filters.translated ?? 'DISABLED') !== 'DISABLED' || (filters.translationState && filters.translationState !== 'ANY') || Boolean(filters.translationLang);
+    return baseActive || svcActive || smartShelf !== 'all' || Boolean(trActive);
   });
 
   function nextTriState(cur: TriState): TriState {
@@ -213,6 +243,9 @@
       bookmarked: 'DISABLED',
       completed: 'DISABLED',
       tracked: 'DISABLED',
+      translated: 'DISABLED',
+      translationState: 'ANY',
+      translationLang: '',
       trackedServices: clearedServices,
     });
   }
@@ -384,6 +417,132 @@
                   {/if}
                 </button>
               {/each}
+            {/if}
+
+            {#if onSmartShelfChange}
+              <div class="lib-subsection-title">Tradução offline</div>
+              {@const trSt = filters.translated ?? 'DISABLED'}
+              <button
+                type="button"
+                role="checkbox"
+                data-testid="sheet-filter-translated"
+                aria-checked={ariaChecked(trSt)}
+                class="lib-row-btn"
+                class:is-include={trSt === 'INCLUDE'}
+                class:is-exclude={trSt === 'EXCLUDE'}
+                onclick={() => onFilterChange({ ...filters, translated: nextTriState(trSt) })}
+              >
+                <span class="tri-box" class:include={trSt === 'INCLUDE'} class:exclude={trSt === 'EXCLUDE'}>
+                  {#if trSt === 'INCLUDE'}
+                    <Icon name="check" size={14} />
+                  {:else if trSt === 'EXCLUDE'}
+                    <Icon name="minus" size={14} />
+                  {/if}
+                </span>
+                <span class="lib-row-label">Somente traduzidos (qualquer idioma)</span>
+                {#if trSt !== 'DISABLED'}
+                  <span class="tri-pill" class:include={trSt === 'INCLUDE'} class:exclude={trSt === 'EXCLUDE'}>
+                    {stateLabel(trSt)}
+                  </span>
+                {/if}
+              </button>
+              {#if trSt === 'INCLUDE' || (filters.translationState && filters.translationState !== 'ANY') || filters.translationLang}
+                <div class="lib-mode-grid" role="group" aria-label="Estado de tradução">
+                  {#each [
+                    { id: 'ANY', label: 'Todos' },
+                    { id: 'FULL', label: 'Completos' },
+                    { id: 'PARTIAL', label: 'Parciais' },
+                    { id: 'PENDING', label: 'Pendentes' },
+                    { id: 'FAILED', label: 'Falhou' },
+                    { id: 'NONE', label: 'Não traduzidos' },
+                  ] as st (st.id)}
+                    <button
+                      type="button"
+                      class="lib-mode-chip"
+                      class:active={(filters.translationState || 'ANY') === st.id}
+                      onclick={() => onFilterChange({ ...filters, translationState: st.id as any })}
+                    >{st.label}</button>
+                  {/each}
+                </div>
+                <div class="lib-mode-grid" role="group" aria-label="Idioma da tradução">
+                  {#each [
+                    { id: '', label: 'Todos idiomas' },
+                    { id: 'pt-br', label: 'PT-BR' },
+                    { id: 'en', label: 'EN' },
+                    { id: 'es', label: 'ES' },
+                    { id: 'ja', label: 'JA' },
+                  ] as lg (lg.id)}
+                    <button
+                      type="button"
+                      class="lib-mode-chip"
+                      class:active={(filters.translationLang || '').toLowerCase() === lg.id}
+                      onclick={() => onFilterChange({ ...filters, translationLang: lg.id })}
+                    >{lg.label}</button>
+                  {/each}
+                </div>
+              {/if}
+
+              <div class="lib-subsection-title">Prateleiras inteligentes</div>
+              <div class="lib-mode-grid" role="group" aria-label="Prateleiras inteligentes">
+                {#each SMART_SHELVES as sh (sh.id)}
+                  <button
+                    type="button"
+                    class="lib-mode-chip"
+                    data-testid={`sheet-smart-shelf-${sh.id}`}
+                    class:active={smartShelf === sh.id}
+                    aria-pressed={smartShelf === sh.id}
+                    onclick={() => onSmartShelfChange(sh.id)}
+                  >
+                    {sh.label}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+
+            {#if onOpenDuplicates}
+              <button
+                type="button"
+                class="lib-row-btn"
+                onclick={() => { onClose(); onOpenDuplicates(); }}
+              >
+                <Icon name="search" size={16} />
+                <span class="lib-row-label">Buscar obras duplicadas na biblioteca</span>
+              </button>
+            {/if}
+
+            {#if onSaveCurrentFilter || savedFilters.length > 0}
+              <div class="lib-subsection-title">Filtros salvos</div>
+              {#if savedFilters.length > 0}
+                <div class="lib-mode-grid">
+                  {#each savedFilters as sf (sf.id)}
+                    <span class="lib-mode-chip active" style="display:inline-flex;align-items:center;gap:6px">
+                      <button type="button" style="all:unset;cursor:pointer" onclick={() => onApplySavedFilter?.(sf)}>{sf.name}</button>
+                      {#if onRemoveSavedFilter}
+                        <button type="button" style="all:unset;cursor:pointer;opacity:0.8" aria-label={`Remover filtro ${sf.name}`} onclick={() => onRemoveSavedFilter(sf.id)}>×</button>
+                      {/if}
+                    </span>
+                  {/each}
+                </div>
+              {/if}
+              {#if onSaveCurrentFilter}
+                <div style="display:flex;gap:8px;align-items:center;padding:4px 6px 0">
+                  <input
+                    type="text"
+                    class="nox-input"
+                    style="flex:1;min-width:0;padding:7px 10px;font-size:0.85rem"
+                    placeholder="Nome do filtro salvo (opcional)"
+                    bind:value={newFilterName}
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-tonal btn-sm"
+                    data-testid="sheet-save-filter-btn"
+                    onclick={() => { onSaveCurrentFilter(newFilterName); newFilterName = ''; }}
+                  >
+                    Salvar filtro
+                  </button>
+                </div>
+              {/if}
             {/if}
           </div>
         {:else if activeTab === 'sort'}

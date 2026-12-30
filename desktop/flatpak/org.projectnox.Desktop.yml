@@ -2,7 +2,7 @@ app-id: org.projectnox.Desktop
 runtime: org.gnome.Platform
 runtime-version: '50'
 sdk: org.gnome.Sdk
-command: project-nox-desktop
+command: nox-flatpak-launch
 finish-args:
   - --share=network
   - --share=ipc
@@ -23,7 +23,10 @@ modules:
       - install -Dm755 usr/bin/bwrap /app/bin/bwrap
       - mkdir -p /app/lib
       - cp -a usr/lib/mpv /app/lib/mpv
+      - cp -a usr/lib/mpv-va-fallback /app/lib/mpv-va-fallback
       - cp -a usr/lib/bwrap /app/lib/bwrap
+      - printf '#!/bin/sh\nif [ ! -e /usr/lib/x86_64-linux-gnu/libva.so.2 ] && [ ! -e /usr/lib/libva.so.2 ] && [ -d /app/lib/mpv-va-fallback ]; then\n  export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH}:}/app/lib/mpv-va-fallback"\nfi\nexec /app/bin/project-nox-desktop "$@"\n' > /app/bin/nox-flatpak-launch
+      - chmod 0755 /app/bin/nox-flatpak-launch
       - install -Dm755 usr/share/project-nox-desktop/resources/tdlib/libtdjson.so /app/lib/libtdjson.so
       - mkdir -p /app/share/project-nox-desktop
       - cp -a usr/share/project-nox-desktop/resources /app/share/project-nox-desktop/resources

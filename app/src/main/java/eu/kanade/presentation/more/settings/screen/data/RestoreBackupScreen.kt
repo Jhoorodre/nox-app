@@ -214,23 +214,25 @@ class RestoreBackupScreen(
                         when (error) {
                             is MissingRestoreComponents -> {
                                 appendLine(stringResource(MR.strings.backup_restore_content_full))
-                                if (error.sources.isNotEmpty()) {
+                                val cleanSources = error.sources.map { it.trim() }.filter { it.isNotBlank() }
+                                if (cleanSources.isNotEmpty()) {
                                     appendLine()
                                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                                         appendLine(stringResource(MR.strings.backup_restore_missing_sources))
                                     }
-                                    error.sources.joinTo(
+                                    cleanSources.joinTo(
                                         this,
                                         separator = "\n- ",
                                         prefix = "- ",
                                     )
                                 }
-                                if (error.trackers.isNotEmpty()) {
+                                val cleanTrackers = error.trackers.map { it.trim() }.filter { it.isNotBlank() }
+                                if (cleanTrackers.isNotEmpty()) {
                                     appendLine()
                                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                                         appendLine(stringResource(MR.strings.backup_restore_missing_trackers))
                                     }
-                                    error.trackers.joinTo(
+                                    cleanTrackers.joinTo(
                                         this,
                                         separator = "\n- ",
                                         prefix = "- ",

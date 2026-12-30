@@ -70,11 +70,36 @@ class TranslationManager(
 ) {
     private val translationFileMutex = Mutex()
     private val renderedStore = TranslatedChapterStore(context)
-    private val translator = ChapterTranslator(
+    private val translator: ChapterTranslator = ChapterTranslator(
         context = context,
         provider = provider,
         fileMutex = translationFileMutex,
         onChapterCompleted = { manga, chapter, succeeded, skippedSameLanguage ->
+            runCatching {
+                eu.kanade.translation.TranslatedChapterIndex.invalidate(manga.id)
+                val persisted = translator.getPersistedJobOrNull(chapter.id)
+                val result = when {
+                    skippedSameLanguage -> eu.kanade.translation.TranslationHistoryResult.SKIPPED
+                    succeeded -> eu.kanade.translation.TranslationHistoryResult.COMPLETED
+                    else -> eu.kanade.translation.TranslationHistoryResult.FAILED
+                }
+                eu.kanade.translation.TranslationHistoryStore.defaultInstance(context).record(
+                    eu.kanade.translation.TranslationHistoryEntry(
+                        mangaId = manga.id,
+                        mangaTitle = manga.title,
+                        chapterId = chapter.id,
+                        chapterName = chapter.name,
+                        fromLang = persisted?.fromLangName.orEmpty(),
+                        toLang = persisted?.toLangName.orEmpty(),
+                        engineName = persisted?.engineName.orEmpty(),
+                        pagesCompleted = persisted?.completedPages?.size ?: 0,
+                        totalPages = persisted?.totalPages ?: 0,
+                        result = result,
+                        errorMessage = persisted?.errorMessage,
+                        durationMs = persisted?.startedAtMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L,
+                    ),
+                )
+            }
             _chapterCompletionEvents.tryEmit(
                 ChapterTranslationCompletionEvent(manga, chapter, succeeded, skippedSameLanguage),
             )
@@ -374,13 +399,16 @@ class TranslationManager(
             ) {
                 val st = when (persisted.state) {
                     PersistedTranslationState.PENDING,
+                    PersistedTranslationState.PREPARING,
                     PersistedTranslationState.EXTRACTING_OCR,
                     PersistedTranslationState.TRANSLATING,
                     PersistedTranslationState.RENDERING,
                     PersistedTranslationState.FINALIZING,
                     PersistedTranslationState.WAITING_NETWORK,
                     PersistedTranslationState.WAITING_TRANSLATOR,
+                    PersistedTranslationState.WAITING_MODELS,
                     PersistedTranslationState.PAUSED,
+                    PersistedTranslationState.PARTIALLY_COMPLETED,
                     -> Translation.State.QUEUE
                     PersistedTranslationState.FAILED -> Translation.State.ERROR
                     PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> Translation.State.SKIPPED_SAME_LANGUAGE
@@ -389,14 +417,20 @@ class TranslationManager(
                     -> Translation.State.NOT_TRANSLATED
                 }
                 val stage = when (persisted.state) {
-                    PersistedTranslationState.PENDING -> TranslationStage.QUEUED
+                    PersistedTranslationState.PENDING,
+                    PersistedTranslationState.PREPARING,
+                    -> TranslationStage.QUEUED
                     PersistedTranslationState.EXTRACTING_OCR -> TranslationStage.RECOGNIZING_TEXT
                     PersistedTranslationState.TRANSLATING -> TranslationStage.TRANSLATING
                     PersistedTranslationState.RENDERING -> TranslationStage.APPLYING_TRANSLATION
                     PersistedTranslationState.FINALIZING -> TranslationStage.FINALIZING
                     PersistedTranslationState.WAITING_NETWORK -> TranslationStage.WAITING_NETWORK
-                    PersistedTranslationState.WAITING_TRANSLATOR -> TranslationStage.WAITING_TRANSLATOR
-                    PersistedTranslationState.PAUSED -> TranslationStage.PAUSED
+                    PersistedTranslationState.WAITING_TRANSLATOR,
+                    PersistedTranslationState.WAITING_MODELS,
+                    -> TranslationStage.WAITING_TRANSLATOR
+                    PersistedTranslationState.PAUSED,
+                    PersistedTranslationState.PARTIALLY_COMPLETED,
+                    -> TranslationStage.PAUSED
                     PersistedTranslationState.FAILED -> TranslationStage.FAILED
                     PersistedTranslationState.COMPLETED -> TranslationStage.COMPLETED
                     PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> TranslationStage.SKIPPED_SAME_LANGUAGE
@@ -444,13 +478,16 @@ class TranslationManager(
         if (persisted != null) {
             return when (persisted.state) {
                 PersistedTranslationState.PENDING,
+                PersistedTranslationState.PREPARING,
                 PersistedTranslationState.EXTRACTING_OCR,
                 PersistedTranslationState.TRANSLATING,
                 PersistedTranslationState.RENDERING,
                 PersistedTranslationState.FINALIZING,
                 PersistedTranslationState.WAITING_NETWORK,
                 PersistedTranslationState.WAITING_TRANSLATOR,
+                PersistedTranslationState.WAITING_MODELS,
                 PersistedTranslationState.PAUSED,
+                PersistedTranslationState.PARTIALLY_COMPLETED,
                 -> Translation.State.QUEUE
                 PersistedTranslationState.FAILED -> Translation.State.ERROR
                 PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> Translation.State.SKIPPED_SAME_LANGUAGE
@@ -497,14 +534,20 @@ class TranslationManager(
             return TranslationProgress()
         }
         val stage = when (persisted.state) {
-            PersistedTranslationState.PENDING -> TranslationStage.QUEUED
+            PersistedTranslationState.PENDING,
+            PersistedTranslationState.PREPARING,
+            -> TranslationStage.QUEUED
             PersistedTranslationState.EXTRACTING_OCR -> TranslationStage.RECOGNIZING_TEXT
             PersistedTranslationState.TRANSLATING -> TranslationStage.TRANSLATING
             PersistedTranslationState.RENDERING -> TranslationStage.APPLYING_TRANSLATION
             PersistedTranslationState.FINALIZING -> TranslationStage.FINALIZING
             PersistedTranslationState.WAITING_NETWORK -> TranslationStage.WAITING_NETWORK
-            PersistedTranslationState.WAITING_TRANSLATOR -> TranslationStage.WAITING_TRANSLATOR
-            PersistedTranslationState.PAUSED -> TranslationStage.PAUSED
+            PersistedTranslationState.WAITING_TRANSLATOR,
+            PersistedTranslationState.WAITING_MODELS,
+            -> TranslationStage.WAITING_TRANSLATOR
+            PersistedTranslationState.PAUSED,
+            PersistedTranslationState.PARTIALLY_COMPLETED,
+            -> TranslationStage.PAUSED
             PersistedTranslationState.FAILED -> TranslationStage.FAILED
             PersistedTranslationState.COMPLETED -> TranslationStage.COMPLETED
             PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> TranslationStage.SKIPPED_SAME_LANGUAGE
@@ -1478,6 +1521,7 @@ class TranslationManager(
         eu.kanade.translation.live.LiveTranslationCache.clearChapter(context, chapter.id)
         eu.kanade.translation.OcrChapterCheckpointStore.clear(context, chapter.id)
         eu.kanade.translation.language.ChapterLanguageCacheStore.defaultInstance(context).resetChapter(chapter.id)
+        eu.kanade.translation.TranslatedChapterIndex.invalidate(manga.id)
         return freed
     }
 

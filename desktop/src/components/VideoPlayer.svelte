@@ -171,6 +171,8 @@
   let prefPreservePosition = $state(true);
   let prefSwitchOnFailure = $state(true);
   let prefHideControls = $state(true);
+  // AD04-01: Unified default 'bottom_centered' (Alternative B) with configurable 'center_overlay' (Alternative A)
+  let prefControlsLayout = $state<'bottom_centered' | 'center_overlay'>('bottom_centered');
   let prefEnablePip = $state(true);
   let prefPipOnExit = $state(false);
   let prefPipEpisodeToasts = $state(true);
@@ -326,6 +328,9 @@
         if (g('player.preservePosition') !== undefined) prefPreservePosition = Boolean(g('player.preservePosition'));
         if (g('player.switchOnFailure') !== undefined) prefSwitchOnFailure = Boolean(g('player.switchOnFailure'));
         if (g('player.hideControls') !== undefined) prefHideControls = Boolean(g('player.hideControls'));
+        if (g('player.controlsLayout') === 'center_overlay' || g('player.controlsLayout') === 'bottom_centered') {
+          prefControlsLayout = g('player.controlsLayout');
+        }
         if (g('player.enablePip') !== undefined) prefEnablePip = Boolean(g('player.enablePip'));
         if (g('player.pipOnExit') !== undefined) prefPipOnExit = Boolean(g('player.pipOnExit'));
         if (g('player.pipEpisodeToasts') !== undefined) prefPipEpisodeToasts = Boolean(g('player.pipEpisodeToasts'));
@@ -1168,6 +1173,38 @@
       </div>
     {/if}
 
+    <!-- AD04-01 Alternative A: Center viewport overlay transport (configurable in Player Settings) -->
+    {#if prefControlsLayout === 'center_overlay' && !errorMsg && !minimized}
+      <div
+        class={['hud-center-overlay', !showHud && 'hidden']}
+        data-testid="player-center-overlay-controls"
+      >
+        <div class="hud-center-cluster" onclick={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()}>
+          {#if hasPrevEp}
+            <button type="button" class="btn-transport-sm" onclick={() => onSelectEpisode?.(episodes[epIdx + 1])} title="Episódio anterior" aria-label="Episódio anterior">
+              <Icon name="skipPrev" size={24} />
+            </button>
+          {/if}
+          <button type="button" class="btn-transport-md" onclick={() => seekDelta(-prefSkipLength)} title="Voltar {prefSkipLength}s" aria-label="Voltar {prefSkipLength} segundos">
+            <Icon name="rewind10" size={26} />
+            <span class="skip-badge">{prefSkipLength}</span>
+          </button>
+          <button type="button" class="btn-play-hero xl" onclick={togglePlay} title={status.paused ? 'Reproduzir (Espaço)' : 'Pausar (Espaço)'} aria-label={status.paused ? 'Reproduzir' : 'Pausar'}>
+            <Icon name={status.paused ? 'play' : 'pause'} size={32} />
+          </button>
+          <button type="button" class="btn-transport-md" onclick={() => seekDelta(prefSkipLength)} title="Avançar {prefSkipLength}s" aria-label="Avançar {prefSkipLength} segundos">
+            <Icon name="forward10" size={26} />
+            <span class="skip-badge">{prefSkipLength}</span>
+          </button>
+          {#if hasNextEp}
+            <button type="button" class="btn-transport-sm" onclick={() => onSelectEpisode?.(episodes[epIdx - 1])} title="Próximo episódio" aria-label="Próximo episódio">
+              <Icon name="skipNext" size={24} />
+            </button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
     <!-- Top Overlay HUD -->
     <div
       class={['hud-top', !showHud && 'hidden']}
@@ -1412,47 +1449,61 @@
           </div>
           <div class="seek-thumb" style:left="{playedPct}%"></div>
         </div>
-        <div class="hud-controls">
-          {#if hasPrevEp}
-            <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx + 1])} title="Episódio anterior">
-              <Icon name="skipPrev" />
+        <div class="hud-controls" class:bottom-centered={prefControlsLayout === 'bottom_centered'} data-controls-layout={prefControlsLayout}>
+          <div class="hud-left">
+            <button type="button" class="time-label time-label-btn" title="Alternar tempo restante" onclick={toggleInvertDuration}>
+              {fmtTime(status.positionSec)} / {prefInvertDuration ? `-${fmtTime(Math.max(0, status.durationSec - status.positionSec))}` : fmtTime(status.durationSec)}
             </button>
-          {/if}
-          <button type="button" class="icon-btn" onclick={() => seekDelta(-prefSkipLength)} title="-{prefSkipLength}s">-{prefSkipLength}</button>
-          <button type="button" class="btn-play-round" onclick={togglePlay} title={status.paused ? 'Reproduzir (Espaço)' : 'Pausar (Espaço)'}>
-            <Icon name={status.paused ? 'play' : 'pause'} size={22} />
-          </button>
-          <button type="button" class="icon-btn" onclick={() => seekDelta(prefSkipLength)} title="+{prefSkipLength}s">+{prefSkipLength}</button>
-          {#if prefSkipIntro && !(status.playing && status.positionSec < prefIntroLen + 30)}
-            <button type="button" class="btn btn-tonal btn-sm" onclick={() => seekDelta(prefIntroLen)} title="Pular abertura">
-              +{prefIntroLen}s
+            <button type="button" class="icon-btn" onclick={toggleMute} title="Mudo (M)">
+              <Icon name={status.muted || status.volume === 0 ? 'mute' : 'volume'} />
             </button>
-          {/if}
-          {#if hasNextEp}
-            <button type="button" class="icon-btn" onclick={() => onSelectEpisode?.(episodes[epIdx - 1])} title="Próximo episódio">
-              <Icon name="skipNext" />
-            </button>
-          {/if}
-          <button type="button" class="time-label time-label-btn" title="Alternar tempo restante" onclick={toggleInvertDuration}>
-            {fmtTime(status.positionSec)} / {prefInvertDuration ? `-${fmtTime(Math.max(0, status.durationSec - status.positionSec))}` : fmtTime(status.durationSec)}
-          </button>
+            <input
+              type="range"
+              min="0"
+              max={prefVolumeBoostCap}
+              value={status.volume}
+              class="vol-slider"
+              oninput={(e) => setVolume(Number((e.target as HTMLInputElement).value))}
+            />
+            <span class="vol-readout" data-testid="player-vol-readout">
+              {prefDisplayVolPer ? `${Math.round(status.volume)}%` : Math.round(status.volume)}
+            </span>
+          </div>
 
-          <div class="hud-spacer"></div>
+          {#if prefControlsLayout === 'bottom_centered'}
+            <div class="hud-center-transport" data-testid="player-bottom-centered-controls">
+              {#if hasPrevEp}
+                <button type="button" class="btn-transport-sm" onclick={() => onSelectEpisode?.(episodes[epIdx + 1])} title="Episódio anterior" aria-label="Episódio anterior">
+                  <Icon name="skipPrev" size={20} />
+                </button>
+              {/if}
+              <button type="button" class="btn-transport-md" onclick={() => seekDelta(-prefSkipLength)} title="Voltar {prefSkipLength}s" aria-label="Voltar {prefSkipLength} segundos">
+                <Icon name="rewind10" size={22} />
+                <span class="skip-badge">{prefSkipLength}</span>
+              </button>
+              <button type="button" class="btn-play-hero" onclick={togglePlay} title={status.paused ? 'Reproduzir (Espaço)' : 'Pausar (Espaço)'} aria-label={status.paused ? 'Reproduzir' : 'Pausar'}>
+                <Icon name={status.paused ? 'play' : 'pause'} size={26} />
+              </button>
+              <button type="button" class="btn-transport-md" onclick={() => seekDelta(prefSkipLength)} title="Avançar {prefSkipLength}s" aria-label="Avançar {prefSkipLength} segundos">
+                <Icon name="forward10" size={22} />
+                <span class="skip-badge">{prefSkipLength}</span>
+              </button>
+              {#if hasNextEp}
+                <button type="button" class="btn-transport-sm" onclick={() => onSelectEpisode?.(episodes[epIdx - 1])} title="Próximo episódio" aria-label="Próximo episódio">
+                  <Icon name="skipNext" size={20} />
+                </button>
+              {/if}
+            </div>
+          {:else}
+            <div class="hud-spacer"></div>
+          {/if}
 
-          <button type="button" class="icon-btn" onclick={toggleMute} title="Mudo (M)">
-            <Icon name={status.muted || status.volume === 0 ? 'mute' : 'volume'} />
-          </button>
-          <input
-            type="range"
-            min="0"
-            max={prefVolumeBoostCap}
-            value={status.volume}
-            class="vol-slider"
-            oninput={(e) => setVolume(Number((e.target as HTMLInputElement).value))}
-          />
-          <span class="vol-readout" data-testid="player-vol-readout">
-            {prefDisplayVolPer ? `${Math.round(status.volume)}%` : Math.round(status.volume)}
-          </span>
+          <div class="hud-right">
+            {#if prefSkipIntro && !(status.playing && status.positionSec < prefIntroLen + 30)}
+              <button type="button" class="btn btn-tonal btn-sm" onclick={() => seekDelta(prefIntroLen)} title="Pular abertura">
+                +{prefIntroLen}s
+              </button>
+            {/if}
 
           {#if videoOptions.length > 1}
             <NoxSelect
@@ -1529,6 +1580,7 @@
           <button type="button" class="icon-btn" onclick={toggleFullscreen} title="Tela cheia (F)">
             <Icon name="fullscreen" />
           </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1743,19 +1795,125 @@
   .hud-controls {
     display: flex;
     align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .hud-controls.bottom-centered {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 10px 14px;
+  }
+  .hud-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .hud-center-transport {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    justify-self: center;
+  }
+  .hud-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
     gap: 6px;
     flex-wrap: wrap;
+    min-width: 0;
   }
-  .btn-play-round {
-    width: 42px;
-    height: 42px;
+  .hud-center-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 4;
+    transition: opacity 180ms ease;
+  }
+  .hud-center-cluster {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 12px 22px;
+    border-radius: 999px;
+    background: rgba(10, 6, 18, 0.48);
+    backdrop-filter: blur(8px);
+    pointer-events: auto;
+  }
+  .btn-play-hero {
+    width: 54px;
+    height: 54px;
     border-radius: 50%;
-    border: none;
-    background: var(--accent);
-    color: var(--on-accent);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 72%, #581c87));
+    color: var(--on-accent, #fff);
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(147, 51, 234, 0.45);
+    transition: transform 140ms ease, box-shadow 140ms ease;
+  }
+  .btn-play-hero.xl {
+    width: 66px;
+    height: 66px;
+  }
+  .btn-play-hero:hover {
+    transform: scale(1.06);
+    box-shadow: 0 8px 26px rgba(147, 51, 234, 0.62);
+  }
+  .btn-transport-md,
+  .btn-transport-sm {
+    position: relative;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(18, 12, 32, 0.56);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 120ms ease, background 120ms ease;
+  }
+  .btn-transport-md {
+    width: 44px;
+    height: 44px;
+  }
+  .btn-transport-sm {
+    width: 40px;
+    height: 40px;
+  }
+  .btn-transport-md:hover,
+  .btn-transport-sm:hover {
+    transform: scale(1.06);
+    background: rgba(147, 51, 234, 0.36);
+  }
+  .skip-badge {
+    position: absolute;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    top: 53%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    letter-spacing: -0.02em;
+  }
+  @media (max-width: 900px) {
+    .hud-controls.bottom-centered {
+      grid-template-columns: 1fr;
+      justify-items: center;
+    }
+    .hud-left,
+    .hud-right {
+      justify-content: center;
+    }
   }
   .seek-bar {
     position: relative;

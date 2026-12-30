@@ -33,6 +33,27 @@
   let localLoading = $state(false);
   let smartCache = $state<SmartCacheStatus | null>(null);
   let smartCacheBusy = $state(false);
+  let trStorage = $state<any | null>(null);
+
+  async function refreshTrStorage() {
+    try {
+      trStorage = await invoke('get_translation_storage_breakdown');
+    } catch {
+      trStorage = null;
+    }
+  }
+
+  async function cleanTrStorage(target: 'temp_orphans' | 'ocr_cache') {
+    try {
+      const res: any = await invoke('cleanup_translation_storage', { target });
+      onNotify(`Limpeza concluída (${Math.round((res?.freedBytes || 0) / 1024)} KB liberados; originais preservados).`, 'ok');
+      await refreshTrStorage();
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro limpando armazenamento de traduções.', 'err');
+    }
+  }
+
+  $effect(() => { void refreshTrStorage(); });
 
   async function applySmartCache(mode: SmartCacheMode, dataSaver: boolean) {
     smartCacheBusy = true;
@@ -301,6 +322,30 @@
           class:on={smartCache.dataSaver}
           onclick={() => applySmartCache(smartCache!.mode, !smartCache!.dataSaver)}
         ></button>
+      </div>
+    {/if}
+  </div>
+
+  <!-- Translation Storage Overview (Issue #111 §22.8) -->
+  <div class="surface-card" style="padding:16px;margin-top:12px;display:flex;flex-direction:column;gap:10px" data-testid="translation-storage-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div>
+        <strong>Armazenamento de traduções e OCR</strong>
+        <div class="setting-sub">Detalhamento separado sem apagar capítulos originais.</div>
+      </div>
+      <button type="button" class="btn btn-tonal btn-sm" onclick={() => void refreshTrStorage()}>Atualizar</button>
+    </div>
+    {#if trStorage}
+      <div class="setting-sub">
+        Traduções: {((trStorage.translationsBytes || 0) / (1024 * 1024)).toFixed(2)} MB •
+        Cache OCR: {((trStorage.ocrCacheBytes || 0) / (1024 * 1024)).toFixed(2)} MB •
+        Modelos locais: {((trStorage.modelsBytes || 0) / (1024 * 1024)).toFixed(2)} MB •
+        Temp/órfãos: {trStorage.orphanFilesCount || 0} arq / {trStorage.orphanDirsCount || 0} pastas •
+        Incompletas: {trStorage.incompleteCount || 0}
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-tonal btn-sm" onclick={() => void cleanTrStorage('temp_orphans')}>Limpar temp e órfãos</button>
+        <button type="button" class="btn btn-tonal btn-sm" onclick={() => void cleanTrStorage('ocr_cache')}>Limpar cache OCR</button>
       </div>
     {/if}
   </div>

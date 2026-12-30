@@ -103,6 +103,24 @@ object StorageScreen : Screen() {
                 val coverCacheDir = context.getExternalFilesDir("covers") ?: File(context.filesDir, "covers")
                 val coverCacheBytes = DiskUtil.getDirectorySize(coverCacheDir)
                 val translationsDir = storageManager.getTranslationsDirectory()
+                val ocrCacheDir = File(context.cacheDir, "ocr_cache")
+                val ocrModelsDir = File(context.filesDir, "ocr_models")
+                val trTmpFiles = mutableListOf<UniFile>()
+                val trOrphanDirs = mutableListOf<UniFile>()
+                fun scanTrExtras(dir: UniFile?) {
+                    if (dir == null || !dir.exists() || !dir.isDirectory) return
+                    dir.listFiles()?.forEach { child ->
+                        val n = child.name.orEmpty().lowercase()
+                        if (child.isFile && (n.endsWith(".tmp") || n.endsWith(".part") || child.length() == 0L)) {
+                            trTmpFiles.add(child)
+                        } else if (child.isDirectory) {
+                            val sub = child.listFiles().orEmpty()
+                            if (sub.isEmpty()) trOrphanDirs.add(child) else scanTrExtras(child)
+                        }
+                    }
+                }
+                scanTrExtras(translationsDir)
+                val trTmpBytes = trTmpFiles.sumOf { it.length().coerceAtLeast(0L) }
                 val backupsDir = storageManager.getAutomaticBackupsDirectory()
                 val mangaDlDir = storageManager.getDownloadsDirectory()
                 val animeDlDir = storageManager.getAnimeDownloadsDirectory()
@@ -128,10 +146,41 @@ object StorageScreen : Screen() {
                     StorageBucket(
                         id = "translations",
                         title = "Traduções salvas",
-                        description = "Arquivos de tradução em disco. Não remove obras da biblioteca.",
+                        description = "Arquivos de tradução em disco (inclui capítulos completos e parciais). Não remove obras nem downloads originais.",
                         bytes = uniFileSize(translationsDir),
                         canClear = uniFileSize(translationsDir) > 0L,
-                        clearAction = { deleteUniFileContents(translationsDir) },
+                        clearAction = {
+                            deleteUniFileContents(translationsDir)
+                            eu.kanade.translation.TranslatedChapterIndex.invalidate()
+                        },
+                    ),
+                    StorageBucket(
+                        id = "ocr_cache",
+                        title = "Cache de OCR",
+                        description = "Resultados temporários de reconhecimento de texto. Não apaga traduções concluídas.",
+                        bytes = DiskUtil.getDirectorySize(ocrCacheDir),
+                        canClear = DiskUtil.getDirectorySize(ocrCacheDir) > 0L,
+                        clearAction = { ocrCacheDir.deleteRecursively() },
+                    ),
+                    StorageBucket(
+                        id = "ocr_models",
+                        title = "Modelos locais de OCR/Tradução",
+                        description = "Modelos baixados para processamento 100% offline.",
+                        bytes = DiskUtil.getDirectorySize(ocrModelsDir),
+                        canClear = DiskUtil.getDirectorySize(ocrModelsDir) > 0L,
+                        clearAction = { ocrModelsDir.deleteRecursively() },
+                    ),
+                    StorageBucket(
+                        id = "translation_temp_orphans",
+                        title = "Temporários e órfãos de tradução (${trTmpFiles.size} arq / ${trOrphanDirs.size} pastas)",
+                        description = "Arquivos incompletos (.tmp/.part) e pastas vazias. Seguro limpar sem afetar originais.",
+                        bytes = trTmpBytes,
+                        canClear = trTmpFiles.isNotEmpty() || trOrphanDirs.isNotEmpty(),
+                        clearAction = {
+                            trTmpFiles.forEach { runCatching { it.delete() } }
+                            trOrphanDirs.forEach { runCatching { it.delete() } }
+                            eu.kanade.translation.TranslatedChapterIndex.invalidate()
+                        },
                     ),
                     StorageBucket(
                         id = "autobackups",

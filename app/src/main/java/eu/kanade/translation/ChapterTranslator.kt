@@ -494,14 +494,20 @@ class ChapterTranslator(
             val origin = runCatching { TranslationRequestOrigin.valueOf(job.origin) }
                 .getOrDefault(TranslationRequestOrigin.USER_ACTION)
             val restoredStage = when (job.state) {
-                PersistedTranslationState.PENDING -> TranslationStage.QUEUED
+                PersistedTranslationState.PENDING,
+                PersistedTranslationState.PREPARING,
+                -> TranslationStage.QUEUED
                 PersistedTranslationState.EXTRACTING_OCR -> TranslationStage.RECOGNIZING_TEXT
                 PersistedTranslationState.TRANSLATING -> TranslationStage.TRANSLATING
                 PersistedTranslationState.RENDERING -> TranslationStage.APPLYING_TRANSLATION
                 PersistedTranslationState.FINALIZING -> TranslationStage.FINALIZING
                 PersistedTranslationState.WAITING_NETWORK -> TranslationStage.WAITING_NETWORK
-                PersistedTranslationState.WAITING_TRANSLATOR -> TranslationStage.WAITING_TRANSLATOR
-                PersistedTranslationState.PAUSED -> TranslationStage.PAUSED
+                PersistedTranslationState.WAITING_TRANSLATOR,
+                PersistedTranslationState.WAITING_MODELS,
+                -> TranslationStage.WAITING_TRANSLATOR
+                PersistedTranslationState.PAUSED,
+                PersistedTranslationState.PARTIALLY_COMPLETED,
+                -> TranslationStage.PAUSED
                 PersistedTranslationState.FAILED -> TranslationStage.FAILED
                 PersistedTranslationState.COMPLETED -> TranslationStage.COMPLETED
                 PersistedTranslationState.SKIPPED_SAME_LANGUAGE -> TranslationStage.SKIPPED_SAME_LANGUAGE

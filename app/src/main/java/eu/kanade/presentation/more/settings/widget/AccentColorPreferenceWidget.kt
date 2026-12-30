@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,8 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -68,6 +68,7 @@ private val PRESET_ACCENT_HEXES = listOf(
     "#F38BA8", // Coral Crimson
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AccentColorPreferenceWidget(
     valueHex: String,
@@ -81,20 +82,21 @@ internal fun AccentColorPreferenceWidget(
     BasePreferenceWidget(
         title = titleOverride ?: stringResource(MR.strings.pref_accent_color),
         subcomponent = {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = PrefsHorizontalPadding, vertical = 4.dp),
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PrefsHorizontalPadding, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                item(key = "accent_default") {
-                    FilterChip(
-                        selected = normalizedSelected.isEmpty(),
-                        onClick = { onSelectHex("") },
-                        label = { Text(stringResource(MR.strings.pref_accent_color_default)) },
-                    )
-                }
+                FilterChip(
+                    selected = normalizedSelected.isEmpty(),
+                    onClick = { onSelectHex("") },
+                    label = { Text(stringResource(MR.strings.pref_accent_color_default)) },
+                )
 
-                items(PRESET_ACCENT_HEXES, key = { it }) { hex ->
+                PRESET_ACCENT_HEXES.forEach { hex ->
                     val swatchColor = remember(hex) { parseAccentHex(hex) ?: Color.Magenta }
                     val isSelected = normalizedSelected == hex.uppercase()
                     Box(
@@ -121,37 +123,33 @@ internal fun AccentColorPreferenceWidget(
                     }
                 }
 
-                item(key = "accent_custom") {
-                    val isCustom = normalizedSelected.isNotEmpty() && PRESET_ACCENT_HEXES.none { it.equals(normalizedSelected, true) }
+                val isCustom = normalizedSelected.isNotEmpty() && PRESET_ACCENT_HEXES.none { it.equals(normalizedSelected, true) }
+                FilterChip(
+                    selected = isCustom,
+                    onClick = { showCustomDialog = true },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Colorize,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = { Text(stringResource(MR.strings.pref_accent_color_custom)) },
+                )
+
+                if (normalizedSelected.isNotEmpty()) {
                     FilterChip(
-                        selected = isCustom,
-                        onClick = { showCustomDialog = true },
+                        selected = false,
+                        onClick = { onSelectHex("") },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.Colorize,
+                                imageVector = Icons.Outlined.RestartAlt,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        label = { Text(stringResource(MR.strings.pref_accent_color_custom)) },
+                        label = { Text(stringResource(MR.strings.pref_accent_color_reset)) },
                     )
-                }
-
-                if (normalizedSelected.isNotEmpty()) {
-                    item(key = "accent_reset") {
-                        FilterChip(
-                            selected = false,
-                            onClick = { onSelectHex("") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.RestartAlt,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = { Text(stringResource(MR.strings.pref_accent_color_reset)) },
-                        )
-                    }
                 }
             }
         },

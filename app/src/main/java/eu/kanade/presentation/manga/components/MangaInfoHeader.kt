@@ -311,8 +311,13 @@ fun MangaInfoBox(
         }
     }
 
-    val useEditorialCentered = isTabletUi || panoramaCover || workDetailStyle == "centered" || workDetailStyle == "cinematic"
-    val isCinematic = workDetailStyle == "cinematic" && !isTabletUi
+    // AD04-02: True 1:1 3-layout distinction matching Desktop WorkDetail.svelte:
+    // - "centered": cover centered ABOVE title with centered metadata & integrated action bar
+    // - "cinematic": side-by-side hero WITH lush dual-tone Nox Ambient canopy gradient (NOT collapsed to centered!)
+    // - "compact": dense side-by-side hero without tall canopy overhead
+    val useEditorialCentered = panoramaCover || workDetailStyle == "centered"
+    val isCinematic = workDetailStyle == "cinematic"
+    val isCompact = workDetailStyle == "compact"
     val intensityScale = when (noxAmbientIntensity) {
         "low" -> 0.55f
         "high" -> 1.25f

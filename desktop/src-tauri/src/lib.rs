@@ -22,6 +22,7 @@ mod telegram;
 mod telegram_cloud;
 mod trackers;
 mod translation;
+mod translation_queue;
 mod tts_engine;
 mod updater;
 mod webview;
@@ -84,6 +85,7 @@ struct AppState {
     sync: Arc<DesktopSyncService>,
     mpv: Arc<EmbeddedMpvController>,
     ocr: Arc<DesktopOcrService>,
+    tr_queue: Arc<translation_queue::TranslationQueueService>,
     tdlib: Arc<telegram::TdlibClient>,
     tg_cloud_rt: Arc<telegram_cloud::TelegramCloudRuntime>,
     torrent: Arc<nox_core_torrent::TorrentSessionManager>,
@@ -3077,6 +3079,23 @@ fn showcase_record_event(app: tauri::AppHandle, state: State<'_, AppState>, even
 }
 
 #[tauri::command]
+fn showcase_record_metric(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    metric_key: String,
+    event_key: String,
+    delta: i64,
+    distinct_token: Option<String>,
+) -> Result<(), String> {
+    if is_incognito_setting_on(&state.db) {
+        return Ok(());
+    }
+    profile::record_metric(&state.db, &metric_key, &event_key, delta, distinct_token.as_deref())?;
+    emit_new_achievements(&app, &state.db);
+    Ok(())
+}
+
+#[tauri::command]
 async fn pick_image_as_data_url(
     kind: String, // "background" | "avatar" | "banner"
     state: State<'_, AppState>,
@@ -5451,7 +5470,7 @@ async fn telegram_cloud_enqueue_upload(
     };
 
     let media = CloudMediaType::from_str_lossy(&media_type);
-    let var_norm = if media == CloudMediaType::Anime {
+    let var_norm = if matches!(media, CloudMediaType::Anime | CloudMediaType::Streaming) {
         "ORIGINAL".to_string()
     } else {
         match variant.as_deref().unwrap_or("ORIGINAL").to_ascii_uppercase().as_str() {
@@ -5479,6 +5498,7 @@ async fn telegram_cloud_enqueue_upload(
             CloudMediaType::Manga => "tg.mangaChatId",
             CloudMediaType::Anime => "tg.animeChatId",
             CloudMediaType::Novel => "tg.novelChatId",
+            CloudMediaType::Streaming => "tg.streamingChatId",
         };
         state.db.get_setting(key)
             .ok().flatten()
@@ -5983,6 +6003,7 @@ async fn telegram_cloud_restore_item(
         CloudMediaType::Manga => "mangas",
         CloudMediaType::Anime => "animes",
         CloudMediaType::Novel => "novels",
+        CloudMediaType::Streaming => "streaming",
     };
     let safe_work: String = item.work_title.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
     let safe_file: String = item.file_name.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
@@ -6140,13 +6161,13 @@ fn telegram_cloud_sync_index(
         for w in works {
             let mt = crate::telegram_cloud::CloudMediaType::from_str_lossy(&w.media_type);
             for ch in w.chapters {
-                let variant = if ch.is_translated && mt != crate::telegram_cloud::CloudMediaType::Anime { "TRANSLATED" } else { "ORIGINAL" };
+                let variant = if ch.is_translated && !matches!(mt, crate::telegram_cloud::CloudMediaType::Anime | crate::telegram_cloud::CloudMediaType::Streaming) { "TRANSLATED" } else { "ORIGINAL" };
                 if !state.db.has_tg_cloud_duplicate(mt.as_str(), &w.title, &ch.name, variant, &ch.sha256) {
                     let ext = if !ch.file_ext.is_empty() {
                         ch.file_ext.clone()
                     } else {
                         PathBuf::from(&ch.file_name).extension().and_then(|s| s.to_str()).unwrap_or(match mt {
-                            crate::telegram_cloud::CloudMediaType::Anime => "mkv",
+                            crate::telegram_cloud::CloudMediaType::Anime | crate::telegram_cloud::CloudMediaType::Streaming => "mkv",
                             crate::telegram_cloud::CloudMediaType::Novel => "html",
                             crate::telegram_cloud::CloudMediaType::Manga => "cbz",
                         }).to_string()
@@ -6533,6 +6554,149 @@ fn delete_translations_batch(
         let _ = state.cache.clear_category("translations");
     }
     Ok(res)
+}
+
+#[tauri::command]
+fn translation_queue_enqueue(
+    state: State<'_, AppState>,
+    req: translation_queue::EnqueueTranslationRequest,
+) -> Result<translation_queue::TranslationQueueJobDto, String> {
+    state.tr_queue.enqueue(req)
+}
+
+#[tauri::command]
+fn translation_queue_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<translation_queue::TranslationQueueJobDto>, String> {
+    state.tr_queue.list_queue()
+}
+
+#[tauri::command]
+fn translation_queue_set_state(
+    state: State<'_, AppState>,
+    id: String,
+    next_state: Option<String>,
+    #[allow(non_snake_case)]
+    state_arg: Option<String>,
+    error_msg: Option<String>,
+) -> Result<(), String> {
+    let target = next_state.or(state_arg).ok_or_else(|| "Estado ausente.".to_string())?;
+    state.tr_queue.update_state(&id, &target, error_msg.as_deref())
+}
+
+#[tauri::command]
+fn translation_queue_mark_page(
+    state: State<'_, AppState>,
+    id: String,
+    page_index: i64,
+    total_pages: i64,
+) -> Result<(), String> {
+    state.tr_queue.mark_page_completed(&id, page_index, total_pages)
+}
+
+#[tauri::command]
+fn translation_queue_pause_all(state: State<'_, AppState>) -> Result<usize, String> {
+    state.tr_queue.pause_all()
+}
+
+#[tauri::command]
+fn translation_queue_resume_all(state: State<'_, AppState>) -> Result<usize, String> {
+    state.tr_queue.resume_all()
+}
+
+#[tauri::command]
+fn translation_queue_retry_failed(state: State<'_, AppState>) -> Result<usize, String> {
+    state.tr_queue.retry_failed()
+}
+
+#[tauri::command]
+fn translation_queue_cancel_all(state: State<'_, AppState>) -> Result<usize, String> {
+    state.tr_queue.cancel_all()
+}
+
+#[tauri::command]
+fn translation_queue_clear_completed(state: State<'_, AppState>) -> Result<usize, String> {
+    state.tr_queue.clear_completed()
+}
+
+#[tauri::command]
+fn translation_queue_move(
+    state: State<'_, AppState>,
+    id: String,
+    delta: i64,
+) -> Result<(), String> {
+    state.tr_queue.move_job(&id, delta)
+}
+
+#[tauri::command]
+fn translation_queue_move_top(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.tr_queue.move_to_top(&id)
+}
+
+#[tauri::command]
+fn translation_history_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<translation_queue::TranslationHistoryDto>, String> {
+    state.tr_queue.list_history()
+}
+
+#[tauri::command]
+fn translation_history_remove(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    state.tr_queue.remove_history(&id)
+}
+
+#[tauri::command]
+fn translation_history_clear(state: State<'_, AppState>) -> Result<usize, String> {
+    state.tr_queue.clear_history()
+}
+
+#[tauri::command]
+fn scan_verified_translations(
+    state: State<'_, AppState>,
+    works: Vec<(String, usize)>,
+) -> Result<Vec<translation_queue::WorkTranslationStatusDto>, String> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    let tr_dir = crate::storage::effective_downloads_root(&cfg).join("translations");
+    state.tr_queue.scan_verified_translations(&tr_dir, &works)
+}
+
+#[tauri::command]
+fn get_translation_storage_breakdown(
+    state: State<'_, AppState>,
+) -> Result<translation_queue::TranslationStorageBreakdownDto, String> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    let tr_dir = crate::storage::effective_downloads_root(&cfg).join("translations");
+    let ocr_cache = state.data_root.join("cache").join("ocr");
+    let models_dir = state.data_root.join("ocr_models");
+    let jobs = state.tr_queue.list_queue().unwrap_or_default();
+    Ok(translation_queue::get_translation_storage_breakdown(
+        &tr_dir, &ocr_cache, &models_dir, &jobs,
+    ))
+}
+
+#[tauri::command]
+fn cleanup_translation_storage(
+    state: State<'_, AppState>,
+    target: String,
+) -> Result<Value, String> {
+    let cfg = crate::storage::load_config(&state.data_root);
+    let tr_dir = crate::storage::effective_downloads_root(&cfg).join("translations");
+    let ocr_cache = state.data_root.join("cache").join("ocr");
+    translation_queue::cleanup_translation_storage(&tr_dir, &ocr_cache, &target)
+}
+
+#[tauri::command]
+fn translation_set_active_media(state: State<'_, AppState>, active: bool) -> Result<(), String> {
+    state.tr_queue.set_active_media_or_reader(active);
+    Ok(())
+}
+
+#[tauri::command]
+fn translation_queue_safe_concurrency(
+    state: State<'_, AppState>,
+    configured: usize,
+) -> Result<usize, String> {
+    Ok(state.tr_queue.compute_safe_concurrency(configured))
 }
 
 fn resolve_managed_cbz_path(data_root: &std::path::Path, raw: &str) -> Result<std::path::PathBuf, String> {
@@ -8022,6 +8186,10 @@ pub fn run() {
             return;
         }
     };
+    let tr_queue = Arc::new(
+        translation_queue::TranslationQueueService::open_shared(db.shared_conn())
+            .expect("Falha inicializando fila de traduções SQLite"),
+    );
     let cache = Arc::new(GlobalCacheManager::new(&data_root));
     if let Ok(summary) = db.repair_legacy_history_once(&db_path, &cache) {
         if summary.get("skipped").and_then(|v| v.as_bool()) == Some(false) {
@@ -8330,6 +8498,7 @@ pub fn run() {
             sync,
             mpv,
             ocr,
+            tr_queue,
             tdlib,
             tg_cloud_rt,
             torrent,
@@ -8516,6 +8685,25 @@ pub fn run() {
             ocr_export_cbz_managed,
             list_work_translated_chapters,
             delete_translations_batch,
+            translation_queue_enqueue,
+            translation_queue_list,
+            translation_queue_set_state,
+            translation_queue_mark_page,
+            translation_queue_pause_all,
+            translation_queue_resume_all,
+            translation_queue_retry_failed,
+            translation_queue_cancel_all,
+            translation_queue_clear_completed,
+            translation_queue_move,
+            translation_queue_move_top,
+            translation_history_list,
+            translation_history_remove,
+            translation_history_clear,
+            scan_verified_translations,
+            get_translation_storage_breakdown,
+            cleanup_translation_storage,
+            translation_set_active_media,
+            translation_queue_safe_concurrency,
             ocr_detect_language,
             verify_backup_file,
             nox_sync_overview,
@@ -8583,6 +8771,7 @@ pub fn run() {
             showcase_get_snapshot,
             showcase_save_profile,
             showcase_record_event,
+            showcase_record_metric,
             save_local_perf_diagnostic,
             pick_image_as_data_url,
             load_local_image_data_url,

@@ -401,3 +401,18 @@ html[data-nox-perf-lite="true"] canvas.ambient-canvas {
   transform: scale(1.04);
   z-index: 4;
 }
+
+/* AD04-04: Standardized browse search bar across Mangá, Anime, Light Novel & Streaming */
+.nox-browse-search-wrap {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  margin-bottom: 10px;
+}
+.nox-browse-search-box {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 720px;
+  min-width: 180px;
+  min-height: 42px;
+}
