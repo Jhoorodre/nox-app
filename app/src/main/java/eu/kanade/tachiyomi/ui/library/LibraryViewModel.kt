@@ -588,6 +588,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
             libraryPreferences.unreadBadge.changes(),
             libraryPreferences.localBadge.changes(),
             libraryPreferences.languageBadge.changes(),
+            libraryPreferences.sourceIconBadge.changes(),
             libraryPreferences.autoUpdateMangaRestrictions.changes(),
 
             preferences.downloadedOnly.changes(),
@@ -603,14 +604,15 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                 unreadBadge = it[1] as Boolean,
                 localBadge = it[2] as Boolean,
                 languageBadge = it[3] as Boolean,
-                skipOutsideReleasePeriod = LibraryPreferences.MANGA_OUTSIDE_RELEASE_PERIOD in (it[4] as Set<*>),
-                globalFilterDownloaded = it[5] as Boolean,
-                filterDownloaded = it[6] as TriState,
-                filterUnread = it[7] as TriState,
-                filterStarted = it[8] as TriState,
-                filterBookmarked = it[9] as TriState,
-                filterCompleted = it[10] as TriState,
-                filterIntervalCustom = it[11] as TriState,
+                sourceIconBadge = it[4] as Boolean,
+                skipOutsideReleasePeriod = LibraryPreferences.MANGA_OUTSIDE_RELEASE_PERIOD in (it[5] as Set<*>),
+                globalFilterDownloaded = it[6] as Boolean,
+                filterDownloaded = it[7] as TriState,
+                filterUnread = it[8] as TriState,
+                filterStarted = it[9] as TriState,
+                filterBookmarked = it[10] as TriState,
+                filterCompleted = it[11] as TriState,
+                filterIntervalCustom = it[12] as TriState,
             )
         }
     }
@@ -817,6 +819,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                         unreadCount = if (preferences.unreadBadge) manga.unreadCount else 0,
                         isLocal = if (preferences.localBadge) isLocalManga else false,
                         sourceLanguage = if (preferences.languageBadge) meta.lang else "",
+                        showSourceIcon = preferences.sourceIconBadge,
                     ),
                 )
             }
@@ -1327,6 +1330,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
         val unreadBadge: Boolean,
         val localBadge: Boolean,
         val languageBadge: Boolean,
+        val sourceIconBadge: Boolean,
         val skipOutsideReleasePeriod: Boolean,
 
         val globalFilterDownloaded: Boolean,

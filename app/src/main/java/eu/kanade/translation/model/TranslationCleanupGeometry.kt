@@ -44,9 +44,11 @@ fun TranslationBlock.resolveCleanup(
 
 fun TranslationBlock.resolvedCleanupPatches(pageWidth: Float, pageHeight: Float): List<TranslationCleanupPatch> {
     val sources = sourceRegions.ifEmpty { listOf(sourceRegion()) }
+    val safePadX = maxOf(symWidth * 0.35f, 4f)
+    val safePadY = maxOf(symHeight * 0.35f, 4f)
     return sources.mapIndexed { index, source ->
         val measured = sourceCleanupRegions.takeIf { it.size == sources.size }?.get(index)
-        val region = (
+        val baseRegion = (
             measured ?: if (sourceRegions.isEmpty()) {
                 cleanupRegion ?: defaultCleanupRegion(pageWidth, pageHeight)
             } else {
@@ -55,7 +57,19 @@ fun TranslationBlock.resolvedCleanupPatches(pageWidth: Float, pageHeight: Float)
                 copy(x = source.x, y = source.y, width = source.width, height = source.height)
                     .defaultCleanupRegion(pageWidth, pageHeight)
             }
-            ).clamped(pageWidth, pageHeight)
+            )
+        // Always enclose the original OCR glyph box with safe ascender/descender padding so
+        // tall uppercase tops and punctuation (e.g. "GOOD MORNING!") never bleed past the mask.
+        val minLeft = minOf(baseRegion.x, source.x - safePadX)
+        val minTop = minOf(baseRegion.y, source.y - safePadY)
+        val maxRight = maxOf(baseRegion.x + baseRegion.width, source.x + source.width + safePadX)
+        val maxBottom = maxOf(baseRegion.y + baseRegion.height, source.y + source.height + safePadY)
+        val region = TranslationRegion(
+            x = minLeft,
+            y = minTop,
+            width = (maxRight - minLeft).coerceAtLeast(1f),
+            height = (maxBottom - minTop).coerceAtLeast(1f),
+        ).clamped(pageWidth, pageHeight)
         val horizontalPadding = minOf(
             source.x - region.x,
             region.x + region.width - source.x - source.width,

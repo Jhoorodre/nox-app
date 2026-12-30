@@ -5401,6 +5401,27 @@
           onBack={navigateBackContextual}
           onSelectRecommendation={(rw) => void openLibraryWork(rw)}
           onToggleLibrary={() => toggleFavorite(selectedWork)}
+          onEditMetadata={async (patch) => {
+            const ct = selectedWork.contentType || mediaTab;
+            const sid = selectedWork.sourceIdStr || String(selectedWork.sourceId ?? activeSourceId);
+            const existing = libraryItems.find(
+              (it) => it.contentType === ct && (it.sourceIdStr || String(it.sourceId)) === sid && it.url === selectedWork.url
+            );
+            if (!existing) return;
+            try {
+              const updated = await invoke<LibraryItem>('edit_library_item_metadata', {
+                stableId: existing.stableId,
+                title: patch.title,
+                author: patch.author || null,
+                category: patch.category || 'Default',
+              });
+              libraryItems = libraryItems.map((it) => (it.stableId === updated.stableId ? updated : it));
+              selectedWork = { ...selectedWork, title: updated.title, author: updated.author, category: updated.category };
+              notify('Metadados atualizados!', 'ok');
+            } catch (e) {
+              notify(typeof e === 'string' ? e : 'Erro ao atualizar metadados.', 'err');
+            }
+          }}
           onOpenTracker={() => (showTrackerModal = true)}
           onOpenWebView={() => {
             const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);

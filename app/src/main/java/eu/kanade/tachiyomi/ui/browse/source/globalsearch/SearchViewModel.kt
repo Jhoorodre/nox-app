@@ -134,7 +134,12 @@ abstract class SearchViewModel(
     protected fun initializeDefaultSourceFilter() {
         val pinnedIds = pinnedSourceIds
         val pinnedCount = getEnabledSources().count { it.id in pinnedIds }
-        val defaultFilter = if (pinnedCount > 0) SourceFilter.PinnedOnly else SourceFilter.All
+        val savedFilter = sourcePreferences.globalSearchSourceFilter.get()
+        val defaultFilter = when (savedFilter) {
+            "all" -> SourceFilter.All
+            "pinned" -> if (pinnedCount > 0) SourceFilter.PinnedOnly else SourceFilter.All
+            else -> if (pinnedCount > 0) SourceFilter.PinnedOnly else SourceFilter.All
+        }
         mutableState.update { it.copy(sourceFilter = defaultFilter) }
         refreshCategoryDiagnostics()
     }
@@ -220,7 +225,15 @@ abstract class SearchViewModel(
         mutableState.update { it.copy(searchQuery = query) }
     }
 
-    fun setSourceFilter(filter: SourceFilter) {
+    fun setSourceFilter(filter: SourceFilter, persist: Boolean = true) {
+        if (persist) {
+            sourcePreferences.globalSearchSourceFilter.set(
+                when (filter) {
+                    SourceFilter.All -> "all"
+                    SourceFilter.PinnedOnly -> "pinned"
+                },
+            )
+        }
         mutableState.update { it.copy(sourceFilter = filter) }
         refreshCategoryDiagnostics()
         if (!state.value.searchQuery.isNullOrBlank()) {
@@ -229,6 +242,7 @@ abstract class SearchViewModel(
     }
 
     fun switchToAllSourcesAndSearch() {
+        sourcePreferences.globalSearchSourceFilter.set("all")
         mutableState.update { it.copy(sourceFilter = SourceFilter.All) }
         if (!state.value.searchQuery.isNullOrBlank()) {
             search()

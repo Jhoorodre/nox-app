@@ -62,6 +62,10 @@ class AnimeExtensionsViewModel(
     private val _installedCategoryCount = MutableStateFlow(0)
     val installedCategoryCount: StateFlow<Int> = _installedCategoryCount.asStateFlow()
 
+    private val _obsoleteCategoryExtensions = MutableStateFlow<List<Extension.Installed>>(emptyList())
+    private val _obsoleteCategoryCount = MutableStateFlow(0)
+    val obsoleteCategoryCount: StateFlow<Int> = _obsoleteCategoryCount.asStateFlow()
+
     private val _selectionMode = MutableStateFlow(false)
     val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
 
@@ -81,6 +85,11 @@ class AnimeExtensionsViewModel(
                         .distinctBy { it.pkgName }
                     _installedCategoryExtensions.value = categoryRemovable
                     _installedCategoryCount.value = categoryRemovable.size
+                    val categoryObsolete = _installed
+                        .filter { it.isObsolete && !it.pkgName.equals("local", ignoreCase = true) && !it.pkgName.startsWith("local.", ignoreCase = true) }
+                        .distinctBy { it.pkgName }
+                    _obsoleteCategoryExtensions.value = categoryObsolete
+                    _obsoleteCategoryCount.value = categoryObsolete.size
                     ExtensionSearchHelper.indexTuple(_updates, _installed, _available, _untrusted)
                 },
                 state.map { it.selectedRepoUrl to it.groupByRepo }.distinctUntilChanged(),
@@ -197,6 +206,10 @@ class AnimeExtensionsViewModel(
 
     fun uninstallAllCategoryExtensions() {
         runBatchUninstall(_installedCategoryExtensions.value)
+    }
+
+    fun uninstallObsoleteExtensions() {
+        runBatchUninstall(_obsoleteCategoryExtensions.value)
     }
 
     private fun runBatchUninstall(targets: List<Extension>) {

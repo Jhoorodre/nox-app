@@ -88,13 +88,18 @@ import eu.kanade.tachiyomi.data.sync.WorkRecordDto
 import eu.kanade.tachiyomi.data.sync.WorkTrackerRecordDto
 import eu.kanade.tachiyomi.data.sync.XpEventDto
 import eu.kanade.tachiyomi.data.sync.buildSelectionFromFlags
+import eu.kanade.tachiyomi.data.sync.formatSyncPeerLabel
+import eu.kanade.tachiyomi.data.sync.isRemoteRevisionNewer
 import eu.kanade.tachiyomi.data.sync.normalizeCrossPlatformPath
+import eu.kanade.tachiyomi.data.sync.normalizeEpochMs
 import eu.kanade.tachiyomi.data.sync.normalizeSyncUrl
 import eu.kanade.tachiyomi.data.sync.noxSyncJson
 import eu.kanade.tachiyomi.data.sync.parseNoxPairingInput
 import eu.kanade.tachiyomi.data.sync.prefMatchesSelection
 import eu.kanade.tachiyomi.data.sync.reconcileSyncPeerLists
 import eu.kanade.tachiyomi.data.sync.resolveLivePeerAddress
+import eu.kanade.tachiyomi.data.sync.resolveSyncChapterUpdatedAtMs
+import eu.kanade.tachiyomi.data.sync.resolveSyncWorkUpdatedAtMs
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import tachiyomi.data.Database
 import tachiyomi.domain.manga.model.MangaUpdate
@@ -340,7 +345,7 @@ class NoxSyncScreen : Screen() {
                             val normItemUrl = normalizeSyncUrl(ch.url)
                             chapterUrlById[ch.id] = normItemUrl
                             if (ch.read || ch.bookmark || ch.lastPageRead > 0L) {
-                                val updatedAt = ch.lastModifiedAt.takeIf { it > 0L } ?: nowMs
+                                val updatedAt = resolveSyncChapterUpdatedAtMs(ch.lastModifiedAt, ch.dateFetch)
                                 progressRecords.add(
                                     ChapterProgressDto(
                                         workKey = wk,
@@ -357,7 +362,7 @@ class NoxSyncScreen : Screen() {
                                         } else {
                                             ReadStateChangeDto.PROGRESS_UPDATE
                                         },
-                                        lastReadAtMs = ch.lastModifiedAt,
+                                        lastReadAtMs = normalizeEpochMs(ch.lastModifiedAt),
                                         revision = RevisionMetaDto(
                                             lamport = nowMs,
                                             updatedAtMs = updatedAt,
@@ -405,7 +410,11 @@ class NoxSyncScreen : Screen() {
                             sourceLang = srcLang,
                             revision = RevisionMetaDto(
                                 lamport = nowMs,
-                                updatedAtMs = manga.favoriteModifiedAt ?: nowMs,
+                                updatedAtMs = resolveSyncWorkUpdatedAtMs(
+                                    favoriteModifiedAt = manga.favoriteModifiedAt,
+                                    lastModifiedAt = manga.lastModifiedAt,
+                                    dateAdded = manga.dateAdded,
+                                ),
                                 updatedByDevice = identity.deviceId,
                                 deleted = false,
                             ),
@@ -857,7 +866,13 @@ class NoxSyncScreen : Screen() {
                                                     entryMediaTypeRepository.set(existing.id, mappedContentType)
                                                 }
                                             }
-                                            val newerRemote = inc.revision.updatedAtMs > existing.lastModifiedAt
+                                            val newerRemote = isRemoteRevisionNewer(
+                                                remoteAtMs = inc.revision.updatedAtMs,
+                                                remoteDeviceId = inc.revision.updatedByDevice,
+                                                localAtRaw = existing.lastModifiedAt,
+                                                localDeviceId = identity.deviceId,
+                                                remoteLamport = inc.revision.lamport,
+                                            )
                                             val titleChanged = newerRemote && inc.title.isNotBlank() && inc.title != existing.title
                                             val authorChanged = newerRemote && !inc.author.isNullOrBlank() && inc.author != existing.author
                                             val coverChanged = newerRemote && !safeCover.isNullOrBlank() && safeCover != existing.thumbnailUrl
@@ -875,7 +890,17 @@ class NoxSyncScreen : Screen() {
                                                 )
                                                 applied += 1L
                                             }
-                                        } else if (inc.revision.deleted && existing.favorite && inc.revision.updatedAtMs > existing.lastModifiedAt) {
+                                        } else if (
+                                            inc.revision.deleted &&
+                                            existing.favorite &&
+                                            isRemoteRevisionNewer(
+                                                remoteAtMs = inc.revision.updatedAtMs,
+                                                remoteDeviceId = inc.revision.updatedByDevice,
+                                                localAtRaw = existing.lastModifiedAt,
+                                                localDeviceId = identity.deviceId,
+                                                remoteLamport = inc.revision.lamport,
+                                            )
+                                        ) {
                                             updateManga.await(
                                                 MangaUpdate(
                                                     id = existing.id,
@@ -898,7 +923,18 @@ class NoxSyncScreen : Screen() {
                                             localCh.lastPageRead == inc.lastPageOrMs
                                         if (sameState) continue
                                         val isExplicitReset = inc.changeKind == ReadStateChangeDto.EXPLICIT_MARK_UNREAD_RESET && localCh.read
-                                        if (!isExplicitReset && inc.revision.updatedAtMs < localCh.lastModifiedAt) continue
+                                        if (
+                                            !isExplicitReset &&
+                                            !isRemoteRevisionNewer(
+                                                remoteAtMs = inc.revision.updatedAtMs,
+                                                remoteDeviceId = inc.revision.updatedByDevice,
+                                                localAtRaw = localCh.lastModifiedAt,
+                                                localDeviceId = identity.deviceId,
+                                                remoteLamport = inc.revision.lamport,
+                                            )
+                                        ) {
+                                            continue
+                                        }
                                         updateChapter.await(
                                             ChapterUpdate(
                                                 id = localCh.id,
@@ -1368,7 +1404,12 @@ class NoxSyncScreen : Screen() {
                                 Icon(Icons.Outlined.Devices, contentDescription = null)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(peer.displayName, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        formatSyncPeerLabel(peer.displayName, peer.deviceId),
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Text("${peer.platform} • ${peer.host}:${peer.port}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 TextButton(onClick = {
@@ -1458,7 +1499,7 @@ class NoxSyncScreen : Screen() {
                             ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     Text(
-                                        peer.displayName,
+                                        formatSyncPeerLabel(peer.displayName, peer.deviceId),
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,

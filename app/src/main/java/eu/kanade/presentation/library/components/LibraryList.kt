@@ -54,6 +54,7 @@ internal fun LibraryList(
                         isLocal = libraryItem.badges.isLocal,
                         sourceLanguage = libraryItem.badges.sourceLanguage,
                         sourceId = manga.source,
+                        showSourceIcon = libraryItem.badges.showSourceIcon,
                     )
                 },
                 onLongClick = { onLongClick(libraryItem.libraryManga) },

@@ -195,6 +195,8 @@ class BrowseSourceViewModel(
         }
     }
 
+    private var lastObservedNoxAuthToken: String? = null
+
     init {
         val initStartNs = System.nanoTime()
         val defaultFilters = safeGetFilterList(reportWarning = true)
@@ -232,6 +234,7 @@ class BrowseSourceViewModel(
         }
         if (sourceId == eu.kanade.domain.nox.ProjectNoxConstants.OFFICIAL_SOURCE_ID) {
             val noxManager = Injekt.get<eu.kanade.domain.nox.NoxSiteAccountManager>()
+            lastObservedNoxAuthToken = noxManager.session.value?.accessToken
             viewModelScope.launchIO {
                 var lastVer = noxManager.catalogConfigVersion.value
                 noxManager.catalogConfigVersion.collect { nextVer ->
@@ -657,7 +660,25 @@ class BrowseSourceViewModel(
         mutableState.update { it.copy(toolbarQuery = query) }
     }
 
+    fun onOfficialNoxAuthObserved(state: eu.kanade.domain.nox.NoxDeviceAuthState) {
+        if (state !is eu.kanade.domain.nox.NoxDeviceAuthState.Authorized) {
+            lastObservedNoxAuthToken = null
+            return
+        }
+        val token = runCatching {
+            Injekt.get<eu.kanade.domain.nox.NoxSiteAccountManager>().session.value?.accessToken
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        if (token == lastObservedNoxAuthToken) return
+        lastObservedNoxAuthToken = token
+        refreshNoxCatalog()
+    }
+
     fun refreshNoxCatalog() {
+        if (sourceId == eu.kanade.domain.nox.ProjectNoxConstants.OFFICIAL_SOURCE_ID) {
+            lastObservedNoxAuthToken = runCatching {
+                Injekt.get<eu.kanade.domain.nox.NoxSiteAccountManager>().session.value?.accessToken
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
         mutableState.update {
             it.copy(
                 refreshNonce = it.refreshNonce + 1L,

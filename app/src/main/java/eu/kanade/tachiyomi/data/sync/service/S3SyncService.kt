@@ -4,6 +4,7 @@ import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.GlobalProgressBus
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.coroutines.delay
 import kotlinx.serialization.protobuf.ProtoBuf
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,6 +26,9 @@ import javax.crypto.spec.SecretKeySpec
 
 /** Invalid bucket/endpoint/key configuration. */
 class S3SettingsException(message: String) : IOException(message)
+
+/** The remote S3 object kept changing concurrently while we pushed the merged backup (Issue #110). */
+class S3ConflictException(message: String) : IOException(message)
 
 /**
  * S3-compatible object storage (AWS S3, Cloudflare R2, Backblaze B2, Migadu-compatible MinIO...).
@@ -50,12 +54,35 @@ class S3SyncService(
         GlobalProgressBus.start("Sincronizando biblioteca")
 
         try {
-            val remote = pull()
-            val merged = if (remote == null) local else mergeSyncData(local, remote)
-            if (remote != null && structurallyEquals(merged, remote)) return@withIOContext merged
+            var attempt = 1
+            while (true) {
+                val pulled = pull()
+                val remote = pulled.backup
+                val merged = if (remote == null) local else mergeSyncData(local, remote)
+                if (remote != null && structurallyEquals(merged, remote) && attempt == 1) {
+                    return@withIOContext merged
+                }
 
-            push(merged)
-            merged
+                val pushResult = push(
+                    backup = merged,
+                    ifMatchEtag = if (pulled.status == PullStatus.LOADED) pulled.etag else "",
+                    ifNoneMatchStar = pulled.status == PullStatus.NOT_FOUND,
+                )
+                when (pushResult) {
+                    PushResult.SUCCESS -> return@withIOContext merged
+                    PushResult.CONFLICT -> {
+                        if (attempt >= MAX_ATTEMPTS) {
+                            throw S3ConflictException(
+                                "S3 sync conflict: the remote backup kept changing after $MAX_ATTEMPTS attempts.",
+                            )
+                        }
+                        delay(RETRY_DELAY_MS * attempt)
+                        attempt++
+                    }
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            null
         } finally {
             GlobalProgressBus.finish()
         }
@@ -79,18 +106,25 @@ class S3SyncService(
             .build()
     }
 
-    private fun pull(): Backup? {
+    private fun pull(): Pulled {
         val request = signedRequest("GET", url(), null)
         client.newCall(request).execute().use { response ->
             return when {
-                response.code == 404 -> null
+                response.code == 404 -> Pulled(PullStatus.NOT_FOUND, null, "")
                 // Abort on an unreadable object so it is never overwritten (PR #108).
-                response.isSuccessful -> response.body.bytes().let { bytes ->
-                    runCatching { protoBuf.decodeFromByteArray(Backup.serializer(), bytes) }
-                        .getOrElse {
-                            logcat(LogPriority.ERROR, it) { "Remote S3 sync object is not a valid backup" }
-                            throw IOException("Remote S3 sync object is not a valid backup", it)
-                        }
+                response.isSuccessful -> {
+                    val bytes = response.body.bytes()
+                    if (bytes.isEmpty()) {
+                        logcat(LogPriority.WARN) { "Remote S3 sync object is empty; treating it as absent" }
+                        Pulled(PullStatus.NOT_FOUND, null, "")
+                    } else {
+                        val backup = runCatching { protoBuf.decodeFromByteArray(Backup.serializer(), bytes) }
+                            .getOrElse {
+                                logcat(LogPriority.ERROR, it) { "Remote S3 sync object is not a valid backup" }
+                                throw IOException("Remote S3 sync object is not a valid backup", it)
+                            }
+                        Pulled(PullStatus.LOADED, backup, response.header("ETag").orEmpty())
+                    }
                 }
                 response.code == 401 || response.code == 403 ->
                     throw IOException("S3 access denied: HTTP ${response.code}")
@@ -99,30 +133,58 @@ class S3SyncService(
         }
     }
 
-    private fun push(backup: Backup) {
+    private fun push(
+        backup: Backup,
+        ifMatchEtag: String,
+        ifNoneMatchStar: Boolean,
+    ): PushResult {
         val bytes = protoBuf.encodeToByteArray(Backup.serializer(), backup)
-        val body = bytes.toRequestBody("application/octet-stream".toMediaType())
-        val request = signedRequest("PUT", url(), bytes)
+        val extraHeaders = buildMap {
+            when {
+                ifNoneMatchStar -> put("if-none-match", "*")
+                ifMatchEtag.isNotBlank() -> put("if-match", ifMatchEtag.asEntityTag())
+            }
+        }
+        val request = signedRequest("PUT", url(), bytes, extraHeaders)
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("S3 upload failed: HTTP ${response.code}")
+            return when {
+                response.isSuccessful -> PushResult.SUCCESS
+                response.code == 412 || response.code == 409 -> PushResult.CONFLICT
+                response.code == 401 || response.code == 403 ->
+                    throw IOException("S3 access denied: HTTP ${response.code}")
+                else -> throw IOException("S3 upload failed: HTTP ${response.code}")
             }
         }
     }
 
-    private fun signedRequest(method: String, target: okhttp3.HttpUrl, payload: ByteArray?): Request {
+    private fun String.asEntityTag(): String =
+        if (startsWith("\"") || startsWith("W/")) this else "\"$this\""
+
+    private fun signedRequest(
+        method: String,
+        target: okhttp3.HttpUrl,
+        payload: ByteArray?,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Request {
         val payloadHash = payload?.let(::sha256Hex) ?: sha256Hex(ByteArray(0))
         val now = ZonedDateTime.now(ZoneOffset.UTC)
         val amzDate = now.format(DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'"))
         val dateStamp = now.format(DateTimeFormatter.ofPattern("yyyyMMdd"))
 
         val canonicalUri = target.encodedPath
-        val canonicalHeaders = buildString {
-            append("host:").append(target.host).append('\n')
-            append("x-amz-content-sha256:").append(payloadHash).append('\n')
-            append("x-amz-date:").append(amzDate).append('\n')
+        val headerMap = sortedMapOf<String, String>(
+            "host" to target.host,
+            "x-amz-content-sha256" to payloadHash,
+            "x-amz-date" to amzDate,
+        )
+        extraHeaders.forEach { (k, v) ->
+            val trimmed = v.trim()
+            if (trimmed.isNotEmpty()) headerMap[k.lowercase()] = trimmed
         }
-        val signedHeaders = "host;x-amz-content-sha256;x-amz-date"
+        val canonicalHeaders = buildString {
+            headerMap.forEach { (k, v) -> append(k).append(':').append(v).append('\n') }
+        }
+        val signedHeaders = headerMap.keys.joinToString(";")
         val canonicalRequest = listOf(
             method,
             canonicalUri,
@@ -149,12 +211,21 @@ class S3SyncService(
         val authorization = "AWS4-HMAC-SHA256 Credential=$accessKey/$credentialScope, " +
             "SignedHeaders=$signedHeaders, Signature=$signature"
 
-        return Request.Builder()
+        val builder = Request.Builder()
             .url(target)
             .header("Host", target.host)
             .header("x-amz-content-sha256", payloadHash)
             .header("x-amz-date", amzDate)
             .header("Authorization", authorization)
+        extraHeaders.forEach { (k, v) ->
+            val canonicalName = when (k.lowercase()) {
+                "if-match" -> "If-Match"
+                "if-none-match" -> "If-None-Match"
+                else -> k
+            }
+            builder.header(canonicalName, v.trim())
+        }
+        return builder
             .method(method, payload?.toRequestBody("application/octet-stream".toMediaType()))
             .build()
     }
@@ -173,7 +244,15 @@ class S3SyncService(
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
+    private enum class PullStatus { NOT_FOUND, LOADED }
+
+    private data class Pulled(val status: PullStatus, val backup: Backup?, val etag: String = "")
+
+    private enum class PushResult { SUCCESS, CONFLICT }
+
     private companion object {
         const val FILE_NAME = "nox_sync.proto"
+        const val MAX_ATTEMPTS = 4
+        const val RETRY_DELAY_MS = 100L
     }
 }

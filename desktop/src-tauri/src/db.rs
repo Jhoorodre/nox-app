@@ -1528,7 +1528,13 @@ impl AppDb {
         &self,
         item: &LibraryItemDto,
     ) -> Result<(), String> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let updated_at = if !item.updated_at.trim().is_empty()
+            && chrono::DateTime::parse_from_rfc3339(item.updated_at.trim()).is_ok()
+        {
+            item.updated_at.trim().to_string()
+        } else {
+            chrono::Utc::now().to_rfc3339()
+        };
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         conn.execute(
             "INSERT INTO library_items (
@@ -1552,11 +1558,67 @@ impl AppDb {
                 item.favorite as i64,
                 item.chapters_read,
                 item.chapters_total,
-                now
+                updated_at
             ],
         )
         .map_err(|e| format!("Erro salvando obra na biblioteca: {e}"))?;
         Ok(())
+    }
+
+    pub fn edit_library_item_metadata(
+        &self,
+        stable_id: &str,
+        title: &str,
+        author: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<LibraryItemDto, String> {
+        let clean_title = title.trim();
+        if clean_title.is_empty() {
+            return Err("O título não pode ficar vazio.".into());
+        }
+        let clean_author = author.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let current: LibraryItemDto = conn
+            .query_row(
+                "SELECT stable_id, content_type, source_id, url, title, author, cover_url, category, favorite, chapters_read, chapters_total, updated_at, original_cover_url FROM library_items WHERE stable_id=?1",
+                params![stable_id],
+                |r| {
+                    Ok(LibraryItemDto {
+                        stable_id: r.get(0)?,
+                        content_type: r.get(1)?,
+                        source_id: r.get(2)?,
+                        url: r.get(3)?,
+                        title: r.get(4)?,
+                        author: r.get(5)?,
+                        cover_url: r.get(6)?,
+                        original_cover_url: r.get(12)?,
+                        category: r.get(7)?,
+                        favorite: r.get::<_, i64>(8)? != 0,
+                        chapters_read: r.get(9)?,
+                        chapters_total: r.get(10)?,
+                        updated_at: r.get(11)?,
+                    })
+                },
+            )
+            .map_err(|_| "Obra não encontrada na biblioteca.".to_string())?;
+        let next_category = category
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(current.category.as_str())
+            .to_string();
+        conn.execute(
+            "UPDATE library_items SET title=?1, author=?2, category=?3, updated_at=?4 WHERE stable_id=?5",
+            params![clean_title, clean_author, next_category, now, stable_id],
+        )
+        .map_err(|e| format!("Erro atualizando metadados da obra: {e}"))?;
+        Ok(LibraryItemDto {
+            title: clean_title.to_string(),
+            author: clean_author,
+            category: next_category,
+            updated_at: now,
+            ..current
+        })
     }
 
     pub fn list_library_items(&self, content_type: Option<&str>) -> Result<Vec<LibraryItemDto>, String> {

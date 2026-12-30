@@ -66,8 +66,21 @@
     onOpenStreamingItem: (addonId: string, item: any) => void;
   } = $props();
 
+  function loadStickySourceFilter(): 'all' | 'pinned' {
+    try {
+      const saved = localStorage.getItem('nox.globalSearch.sourceFilter');
+      if (saved === 'all') return 'all';
+      if (saved === 'pinned' && pinnedIds.length > 0) return 'pinned';
+    } catch {}
+    return pinnedIds.length > 0 ? 'pinned' : 'all';
+  }
+  function setStickySourceFilter(next: 'all' | 'pinned') {
+    sourceFilter = next;
+    try { localStorage.setItem('nox.globalSearch.sourceFilter', next); } catch {}
+  }
+
   let query = $state(initialQuery);
-  let sourceFilter = $state<'all' | 'pinned'>(pinnedIds.length > 0 ? 'pinned' : 'all');
+  let sourceFilter = $state<'all' | 'pinned'>(loadStickySourceFilter());
   let onlyHasResults = $state(false);
   let hasSearched = $state(false);
   let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
@@ -351,14 +364,14 @@
         <button
           type="button"
           class="btn btn-sm {sourceFilter === 'pinned' ? 'btn-accent' : 'btn-tonal'}"
-          onclick={() => { sourceFilter = 'pinned'; if (query.trim()) void executeSearch(); }}
+          onclick={() => { setStickySourceFilter('pinned'); if (query.trim()) void executeSearch(); }}
         >
           Fixado
         </button>
         <button
           type="button"
           class="btn btn-sm {sourceFilter === 'all' ? 'btn-accent' : 'btn-tonal'}"
-          onclick={() => { sourceFilter = 'all'; if (query.trim()) void executeSearch(); }}
+          onclick={() => { setStickySourceFilter('all'); if (query.trim()) void executeSearch(); }}
         >
           Todas
         </button>
@@ -410,7 +423,7 @@
           <div class="empty-icon-ring"><Icon name="filter" size={30} /></div>
           <h3>Nenhuma fonte fixada nesta categoria.</h3>
           <p>Fixe fontes ou altere para Todas para pesquisar em todas as fontes habilitadas.</p>
-          <button type="button" class="btn btn-primary" onclick={() => { sourceFilter = 'all'; if (query.trim()) void executeSearch(); }}>Pesquisar em Todas</button>
+          <button type="button" class="btn btn-primary" onclick={() => { setStickySourceFilter('all'); if (query.trim()) void executeSearch(); }}>Pesquisar em Todas</button>
         </div>
       {:else if hasSearched && !isSearching && total > 0 && failedList.length === total}
         <div class="surface-card" data-testid="gs-state-all-failed" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px">

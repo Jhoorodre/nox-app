@@ -108,11 +108,25 @@ class LiveReaderTranslator(
         val pages = readerChapter.pages ?: return
         if (pages.isEmpty()) return
 
-        // Downloaded or local archive chapters already carry disk translations or pre-rendered pages.
+        // Downloaded or local archive chapters that already carry disk translations or pre-rendered pages
+        // must never be hijacked by live translation. Allow explicit manual live translation (forced = true)
+        // only when no saved translation exists on disk yet (e.g. untranslated local .cbz / download).
         val loader = readerChapter.pageLoader
         if (loader is DownloadPageLoader || loader is ArchivePageLoader) {
-            if (forced) liveTranslateCallsForDownloadedChapters.incrementAndGet()
-            return
+            if (!forced) return
+            val hasDiskOrRendered = pages.any { it.renderedTranslationReady || it.translation != null } ||
+                runCatching {
+                    translationManager.isChapterTranslated(
+                        chapterName = readerChapter.chapter.name,
+                        chapterScanlator = readerChapter.chapter.scanlator,
+                        mangaTitle = manga.title,
+                        sourceId = manga.source,
+                    )
+                }.getOrDefault(false)
+            if (hasDiskOrRendered) {
+                liveTranslateCallsForDownloadedChapters.incrementAndGet()
+                return
+            }
         }
         if (!forced && !preferences.liveTranslateOnline().get()) return
 

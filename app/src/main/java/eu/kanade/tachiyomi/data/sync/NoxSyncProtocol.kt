@@ -365,6 +365,75 @@ fun reconcileSyncPeerLists(
     return dedupPaired to visibleLan
 }
 
+/**
+ * SQLDelight triggers write `last_modified_at` in UNIX seconds (`strftime('%s', 'now')`), while
+ * Nox Sync revision timestamps are milliseconds. Normalize any positive seconds-scale timestamp
+ * before comparing so Android LWW merges never treat stale local rows as newer than remote ms.
+ */
+fun normalizeEpochMs(raw: Long): Long = when {
+    raw <= 0L -> 0L
+    raw < 10_000_000_000L -> raw * 1_000L
+    else -> raw
+}
+
+/**
+ * Resolves the authoritative local revision timestamp for a Manga export without fabricating
+ * `nowMs` on untouched/newly-synced rows whose `favoriteModifiedAt` is null (prevents clobbering
+ * newer peer LWW edits on responder echo).
+ */
+fun resolveSyncWorkUpdatedAtMs(
+    favoriteModifiedAt: Long?,
+    lastModifiedAt: Long,
+    dateAdded: Long,
+): Long {
+    val bestLocalMs = maxOf(
+        normalizeEpochMs(favoriteModifiedAt ?: 0L),
+        normalizeEpochMs(lastModifiedAt),
+    )
+    return bestLocalMs.takeIf { it > 0L }
+        ?: normalizeEpochMs(dateAdded).takeIf { it > 0L }
+        ?: 1L
+}
+
+fun resolveSyncChapterUpdatedAtMs(
+    lastModifiedAt: Long,
+    dateFetch: Long,
+): Long {
+    return normalizeEpochMs(lastModifiedAt).takeIf { it > 0L }
+        ?: normalizeEpochMs(dateFetch).takeIf { it > 0L }
+        ?: 1L
+}
+
+/**
+ * Deterministic LWW revision comparison: updatedAtMs (normalized) -> lamport -> deviceId.
+ */
+fun isRemoteRevisionNewer(
+    remoteAtMs: Long,
+    remoteDeviceId: String,
+    localAtRaw: Long,
+    localDeviceId: String,
+    remoteLamport: Long = 0L,
+    localLamport: Long = 0L,
+): Boolean {
+    val remoteMs = normalizeEpochMs(remoteAtMs)
+    val localMs = normalizeEpochMs(localAtRaw)
+    return when {
+        remoteMs != localMs -> remoteMs > localMs
+        remoteLamport != localLamport -> remoteLamport > localLamport
+        else -> remoteDeviceId > localDeviceId
+    }
+}
+
+fun formatSyncPeerLabel(displayName: String, deviceId: String): String {
+    val base = displayName.trim().ifBlank { "Dispositivo" }
+    val suffix = deviceId.trim().takeLast(6)
+    return if (suffix.isNotEmpty() && !base.endsWith("($suffix)")) {
+        "$base ($suffix)"
+    } else {
+        base
+    }
+}
+
 fun prefMatchesSelection(key: String, selection: SyncCategorySelectionDto): Boolean {
     return when {
         key.contains("accent", ignoreCase = true) -> selection.accentColors

@@ -3354,6 +3354,8 @@ async fn anime_videos(
     all_hosters: Option<bool>,
     force_refresh: Option<bool>,
 ) -> Result<Value, String> {
+    let t0 = std::time::Instant::now();
+    let force = force_refresh.unwrap_or(false);
     // Bridge keeps a short 60s TTL singleflight cache; force_refresh bypasses on error retry.
     let res = call_ext(
         &state,
@@ -3363,11 +3365,16 @@ async fn anime_videos(
             "sourceId": source_id,
             "url": url,
             "allHosters": all_hosters.unwrap_or(false),
-            "forceRefresh": force_refresh.unwrap_or(false),
+            "forceRefresh": force,
         }),
     )
     .await?;
-    state.cache.record_category_event("video_links", false, true, res.to_string().len() as u64);
+    let payload_len = res.to_string().len() as u64;
+    let elapsed_ms = t0.elapsed().as_millis();
+    eprintln!(
+        "[NoxPerf][anime_videos] pkg={pkg_name} source={source_id} force={force} took={elapsed_ms}ms bytes={payload_len}"
+    );
+    state.cache.record_category_event("video_links", false, true, payload_len);
     Ok(res)
 }
 
@@ -3968,6 +3975,24 @@ async fn cancel_bridge_request(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     Ok(state.bridge.cancel_active_requests(method_filter).await)
+}
+
+#[tauri::command]
+fn edit_library_item_metadata(
+    state: State<'_, AppState>,
+    stable_id: String,
+    title: String,
+    author: Option<String>,
+    category: Option<String>,
+) -> Result<LibraryItemDto, String> {
+    let mut updated = state.db.edit_library_item_metadata(
+        &stable_id,
+        &title,
+        author.as_deref(),
+        category.as_deref(),
+    )?;
+    updated.cover_url = hydrate_cover_for_ui(updated.cover_url.take(), true);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -8376,6 +8401,7 @@ pub fn run() {
             test_sandbox_sentinel,
             list_library,
             upsert_library_item,
+            edit_library_item_metadata,
             remove_library_item,
             find_library_duplicates,
             migrate_library_work,

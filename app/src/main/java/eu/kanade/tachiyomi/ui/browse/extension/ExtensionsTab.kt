@@ -64,10 +64,12 @@ fun extensionsTab(
     val batchProgress by extensionsViewModel.batchProgress.collectAsState()
     val batchSummary by extensionsViewModel.batchSummary.collectAsState()
     val installedCount by extensionsViewModel.installedCategoryCount.collectAsState()
+    val obsoleteCount by extensionsViewModel.obsoleteCategoryCount.collectAsState()
     val selectionMode by extensionsViewModel.selectionMode.collectAsState()
     val selectedPkgNames by extensionsViewModel.selectedPkgNames.collectAsState()
     var showBatchSheet by remember { mutableStateOf(false) }
     var showUninstallAllConfirm by remember { mutableStateOf(false) }
+    var showUninstallObsoleteConfirm by remember { mutableStateOf(false) }
     var showUninstallSelectedConfirm by remember { mutableStateOf(false) }
     var privateExtensionToUninstall by remember { mutableStateOf<Extension?>(null) }
 
@@ -93,6 +95,11 @@ fun extensionsTab(
                 title = stringResource(MR.strings.ext_uninstall_all_menu),
                 enabled = installedCount > 0 && batchProgress == null,
                 onClick = { showUninstallAllConfirm = true },
+            ),
+            AppBar.OverflowAction(
+                title = if (obsoleteCount > 0) "Desinstalar obsoletas ($obsoleteCount)" else "Desinstalar obsoletas",
+                enabled = obsoleteCount > 0 && batchProgress == null,
+                onClick = { showUninstallObsoleteConfirm = true },
             ),
             AppBar.OverflowAction(
                 title = if (selectionMode) "Sair da seleção múltipla" else "Selecionar várias",
@@ -232,6 +239,15 @@ fun extensionsTab(
                     count = installedCount,
                     onConfirm = extensionsViewModel::uninstallAllCategoryExtensions,
                     onDismiss = { showUninstallAllConfirm = false },
+                )
+            }
+            if (showUninstallObsoleteConfirm) {
+                BatchUninstallConfirmDialog(
+                    categoryLabel = "Mangá (obsoletas)",
+                    count = obsoleteCount,
+                    titleOverride = "Desinstalar extensões obsoletas?",
+                    onConfirm = extensionsViewModel::uninstallObsoleteExtensions,
+                    onDismiss = { showUninstallObsoleteConfirm = false },
                 )
             }
             if (showUninstallSelectedConfirm) {

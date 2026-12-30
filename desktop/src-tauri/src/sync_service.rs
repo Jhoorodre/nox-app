@@ -985,6 +985,25 @@ pub fn apply_delta_to_app_db(
     apply_delta_to_app_db_with_context(db, None, None, delta, selection)
 }
 
+fn format_epoch_ms_rfc3339(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
+}
+
+fn is_incoming_newer_lww(incoming_ms: i64, existing_updated_at: &str) -> bool {
+    if incoming_ms <= 0 {
+        return true;
+    }
+    let Some(local_ms) = parse_rfc3339_ms(existing_updated_at) else {
+        return true;
+    };
+    if local_ms <= 0 {
+        return true;
+    }
+    incoming_ms > local_ms
+}
+
 pub fn apply_delta_to_app_db_with_context(
     db: &AppDb,
     data_root: Option<&Path>,
@@ -1028,7 +1047,11 @@ pub fn apply_delta_to_app_db_with_context(
             };
             if w.revision.deleted {
                 if let Some(del_sid) = matched_sid {
-                    if db.remove_library_item(&del_sid).is_ok() {
+                    let allow_delete = existing_lib
+                        .get(&del_sid)
+                        .map(|cur| is_incoming_newer_lww(w.revision.updated_at_ms, &cur.updated_at))
+                        .unwrap_or(true);
+                    if allow_delete && db.remove_library_item(&del_sid).is_ok() {
                         existing_lib.remove(&del_sid);
                         existing_by_logical.remove(&logical_key);
                         applied += 1;
@@ -1054,11 +1077,19 @@ pub fn apply_delta_to_app_db_with_context(
                 {
                     continue;
                 }
+                if w.revision.updated_at_ms > 0 && !is_incoming_newer_lww(w.revision.updated_at_ms, &cur.updated_at) {
+                    continue;
+                }
             }
             let existing_counts = existing_lib
                 .get(&target_sid)
                 .map(|c| (c.chapters_read, c.chapters_total))
                 .unwrap_or((0, 0));
+            let preserved_updated_at = if w.revision.updated_at_ms > 0 {
+                format_epoch_ms_rfc3339(w.revision.updated_at_ms)
+            } else {
+                chrono::Utc::now().to_rfc3339()
+            };
             let dto = LibraryItemDto {
                 stable_id: target_sid.clone(),
                 content_type: ct.to_string(),
@@ -1072,7 +1103,7 @@ pub fn apply_delta_to_app_db_with_context(
                 favorite: w.favorite,
                 chapters_read: existing_counts.0,
                 chapters_total: existing_counts.1,
-                updated_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: preserved_updated_at,
             };
             if db.upsert_library_item(&dto).is_ok() {
                 existing_lib.insert(target_sid.clone(), dto);
@@ -1152,6 +1183,13 @@ pub fn apply_delta_to_app_db_with_context(
                 {
                     continue;
                 }
+                if !is_explicit_unread && p.revision.updated_at_ms > 0 {
+                    if let Some(local_ms) = parse_rfc3339_ms(&cur.read_at) {
+                        if p.revision.updated_at_ms < local_ms {
+                            continue;
+                        }
+                    }
+                }
             }
             let dto = ChapterProgressDto {
                 content_type: ct.to_string(),
@@ -1163,7 +1201,11 @@ pub fn apply_delta_to_app_db_with_context(
                 position_sec,
                 duration_sec,
                 completed: p.read_or_watched && !is_explicit_unread,
-                read_at: chrono::Utc::now().to_rfc3339(),
+                read_at: if p.revision.updated_at_ms > 0 {
+                    format_epoch_ms_rfc3339(p.revision.updated_at_ms)
+                } else {
+                    chrono::Utc::now().to_rfc3339()
+                },
             };
             let write_res = if is_explicit_unread {
                 db.reset_chapter_progress_completed(&dto)
@@ -2858,7 +2900,7 @@ mod tests {
             favorite: true,
             chapters_read: 5,
             chapters_total: 380,
-            updated_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: format_epoch_ms_rfc3339(1_700_000_000_000),
         })
         .unwrap();
 
@@ -2923,5 +2965,60 @@ mod tests {
         };
         apply_delta_to_app_db_with_context(&db, None, None, &delta_del, &sel);
         assert!(db.list_library_items(Some("manga")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn apply_delta_lww_preserves_timestamps_rejects_stale_and_restores_newer() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = AppDb::open(&tmp.path().join("lww.db")).unwrap();
+        let key = WorkKey::new(ContentType::Manga, 1, "/lww/vagabond");
+        let sel = SyncCategorySelection::default();
+        let mk_work = |title: &str, ms: i64, deleted: bool, dev: &str| DeltaPayloadData {
+            works: vec![WorkRecord {
+                key: key.clone(),
+                title: title.into(),
+                author: Some("Takehiko Inoue".into()),
+                artist: None,
+                description: None,
+                cover_url: None,
+                custom_cover_ref: None,
+                status: 0,
+                favorite: !deleted,
+                category_ids: vec!["Favoritos".into()],
+                genres: vec![],
+                source_name: String::new(),
+                source_lang: String::new(),
+                revision: RevisionMeta {
+                    lamport: (ms / 1000).max(1) as u64,
+                    updated_at_ms: ms,
+                    updated_by_device: dev.into(),
+                    deleted,
+                },
+            }],
+            ..Default::default()
+        };
+
+        // 1. Initial write preserves exact remote timestamp.
+        apply_delta_to_app_db_with_context(&db, None, None, &mk_work("Vagabond", 1_735_000_010_000, false, "and_a"), &sel);
+        let cur = db.list_library_items(Some("manga")).unwrap();
+        assert_eq!(parse_rfc3339_ms(&cur[0].updated_at), Some(1_735_000_010_000));
+
+        // 2. Stale rename, equal-ms replay & stale delete are ignored (out-of-order safety).
+        apply_delta_to_app_db_with_context(&db, None, None, &mk_work("Stale Title", 1_735_000_005_000, false, "desk_b"), &sel);
+        apply_delta_to_app_db_with_context(&db, None, None, &mk_work("Equal Ms Replay", 1_735_000_010_000, false, "desk_b"), &sel);
+        apply_delta_to_app_db_with_context(&db, None, None, &mk_work("Vagabond", 1_735_000_009_000, true, "desk_b"), &sel);
+        let after_stale = db.list_library_items(Some("manga")).unwrap();
+        assert_eq!(after_stale.len(), 1);
+        assert_eq!(after_stale[0].title, "Vagabond");
+        assert_eq!(parse_rfc3339_ms(&after_stale[0].updated_at), Some(1_735_000_010_000));
+
+        // 3. Newer delete succeeds; newer restore brings it back.
+        apply_delta_to_app_db_with_context(&db, None, None, &mk_work("Vagabond", 1_735_000_020_000, true, "desk_b"), &sel);
+        assert!(db.list_library_items(Some("manga")).unwrap().is_empty());
+        apply_delta_to_app_db_with_context(&db, None, None, &mk_work("Vagabond Deluxe", 1_735_000_030_000, false, "and_a"), &sel);
+        let restored = db.list_library_items(Some("manga")).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].title, "Vagabond Deluxe");
+        assert_eq!(parse_rfc3339_ms(&restored[0].updated_at), Some(1_735_000_030_000));
     }
 }

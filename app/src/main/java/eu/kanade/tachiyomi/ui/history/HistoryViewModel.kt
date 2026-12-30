@@ -46,6 +46,7 @@ import uy.kohesive.injekt.api.get
 class HistoryViewModel(
     private val addTracks: AddTracks = Injekt.get(),
     private val getCategories: GetCategories = Injekt.get(),
+    private val getChaptersByMangaId: tachiyomi.domain.chapter.interactor.GetChaptersByMangaId = Injekt.get(),
     private val getDuplicateLibraryManga: GetDuplicateLibraryManga = Injekt.get(),
     private val getHistory: GetHistory = Injekt.get(),
     private val getManga: GetManga = Injekt.get(),
@@ -74,15 +75,32 @@ class HistoryViewModel(
                             logcat(LogPriority.ERROR, error)
                             _events.send(Event.InternalError)
                         }
-                        .map { it.toHistoryUiModels() }
+                        .map { items ->
+                            val badgesByChapterId = buildMap {
+                                for (entry in items) {
+                                    val ch = runCatching {
+                                        getChaptersByMangaId.await(entry.mangaId).firstOrNull { it.id == entry.chapterId }
+                                    }.getOrNull() ?: continue
+                                    val badge = when {
+                                        ch.read -> "Concluído"
+                                        ch.lastPageRead > 0L -> "Em andamento • pág. ${ch.lastPageRead + 1}"
+                                        else -> "Não concluído"
+                                    }
+                                    put(entry.chapterId, badge)
+                                }
+                            }
+                            items.toHistoryUiModels(badgesByChapterId)
+                        }
                         .flowOn(Dispatchers.IO)
                 }
                 .collect { newList -> mutableState.update { it.copy(list = newList) } }
         }
     }
 
-    private fun List<HistoryWithRelations>.toHistoryUiModels(): List<HistoryUiModel> {
-        return map { HistoryUiModel.Item(it) }
+    private fun List<HistoryWithRelations>.toHistoryUiModels(
+        progressBadges: Map<Long, String> = emptyMap(),
+    ): List<HistoryUiModel> {
+        return map { HistoryUiModel.Item(it, progressBadge = progressBadges[it.chapterId]) }
             .insertSeparators { before, after ->
                 val beforeDate = before?.item?.readAt?.time?.toLocalDate()
                 val afterDate = after?.item?.readAt?.time?.toLocalDate()

@@ -597,9 +597,7 @@ data class BrowseSourceScreen(
 
         if (isOfficialNox) {
             LaunchedEffect(noxAuthState) {
-                if (noxAuthState is NoxDeviceAuthState.Authorized) {
-                    viewModel.refreshNoxCatalog()
-                }
+                viewModel.onOfficialNoxAuthObserved(noxAuthState)
             }
             if (showNoxAuthDialog) {
                 NoxDeviceAuthDialog(

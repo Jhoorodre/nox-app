@@ -42,6 +42,7 @@
     noxAmbientIntensity?: NoxAmbientIntensity;
     onBack: () => void;
     onToggleLibrary: () => void;
+    onEditMetadata?: (patch: { title: string; author: string; category: string }) => Promise<void>;
     onOpenTracker: () => void;
     onOpenWebView: () => void;
     onOpenWebViewExternal: () => void;
@@ -84,6 +85,7 @@
     noxAmbientIntensity = 'medium',
     onBack,
     onToggleLibrary,
+    onEditMetadata,
     onOpenTracker,
     onOpenWebView,
     onOpenWebViewExternal,
@@ -105,6 +107,31 @@
   let coverLightboxOpen = $state(false);
   let customIntervalDays = $state<number | null>(null);
   let showIntervalDialog = $state(false);
+  let showEditMetaDialog = $state(false);
+  let editMetaTitle = $state('');
+  let editMetaAuthor = $state('');
+  let editMetaCategory = $state('Default');
+  let editMetaBusy = $state(false);
+  function openEditMetaDialog() {
+    editMetaTitle = String(work?.title || '');
+    editMetaAuthor = String(work?.author || '');
+    editMetaCategory = String(work?.category || 'Default');
+    showEditMetaDialog = true;
+  }
+  async function saveEditMeta() {
+    if (!onEditMetadata || !editMetaTitle.trim()) return;
+    editMetaBusy = true;
+    try {
+      await onEditMetadata({
+        title: editMetaTitle.trim(),
+        author: editMetaAuthor.trim(),
+        category: editMetaCategory.trim() || 'Default',
+      });
+      showEditMetaDialog = false;
+    } finally {
+      editMetaBusy = false;
+    }
+  }
   let visibleChCount = $state(80);
   let coverBroken = $state(false);
   let coverFallbackFull = $state('');
@@ -857,6 +884,17 @@
             <span class="wd-act-icon"><Icon name="globe" size={17} /></span>
             <span>WebView</span>
           </button>
+          {#if inLibrary && onEditMetadata}
+            <button
+              class="wd-action-btn"
+              data-testid="wd-edit-meta-btn"
+              onclick={openEditMetaDialog}
+              title="Editar título, autor e categoria manualmente"
+            >
+              <span class="wd-act-icon"><Icon name="edit" size={17} /></span>
+              <span>Editar</span>
+            </button>
+          {/if}
         </div>
 
         {#if work.description}
@@ -1215,6 +1253,32 @@
         <button type="button" class="btn btn-ghost" disabled={deleteTrBusy} onclick={() => (confirmDeleteTrOpen = false)}>Cancelar</button>
         <button type="button" class="btn" style="background:rgba(239,68,68,0.85);color:#fff" disabled={deleteTrBusy} onclick={confirmDeleteTranslationsBatch}>
           {deleteTrBusy ? 'Removendo...' : 'Excluir traduções'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showEditMetaDialog}
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Editar metadados">
+    <div class="modal-card" style="width:min(440px,92vw);display:flex;flex-direction:column;gap:12px">
+      <h3 style="margin:0">Editar metadados da obra</h3>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:0.86rem">
+        <span>Título</span>
+        <input class="input" type="text" bind:value={editMetaTitle} placeholder="Título da obra" />
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:0.86rem">
+        <span>Autor</span>
+        <input class="input" type="text" bind:value={editMetaAuthor} placeholder="Autor (opcional)" />
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:0.86rem">
+        <span>Categoria</span>
+        <input class="input" type="text" bind:value={editMetaCategory} placeholder="Default" />
+      </label>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn btn-ghost" disabled={editMetaBusy} onclick={() => (showEditMetaDialog = false)}>Cancelar</button>
+        <button type="button" class="btn btn-primary" disabled={editMetaBusy || !editMetaTitle.trim()} onclick={() => void saveEditMeta()}>
+          {editMetaBusy ? 'Salvando...' : 'Salvar'}
         </button>
       </div>
     </div>

@@ -30,7 +30,7 @@ class GlobalSearchViewModel(
     init {
         extensionFilter = initialExtensionFilter
         if (!initialExtensionFilter.isNullOrBlank()) {
-            setSourceFilter(SourceFilter.All)
+            setSourceFilter(SourceFilter.All, persist = false)
         } else {
             initializeDefaultSourceFilter()
         }

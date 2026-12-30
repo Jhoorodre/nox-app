@@ -30,5 +30,6 @@ data class LibraryItem(
         val unreadCount: Long,
         val isLocal: Boolean,
         val sourceLanguage: String,
+        val showSourceIcon: Boolean = true,
     )
 }

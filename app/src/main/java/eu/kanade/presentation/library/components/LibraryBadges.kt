@@ -77,6 +77,7 @@ internal fun LanguageBadge(
     isLocal: Boolean,
     sourceLanguage: String,
     sourceId: Long? = null,
+    showSourceIcon: Boolean = true,
 ) {
     if (isLocal) {
         Badge(
@@ -84,12 +85,12 @@ internal fun LanguageBadge(
             color = MaterialTheme.colorScheme.tertiary,
             iconColor = MaterialTheme.colorScheme.onTertiary,
         )
-    } else if (sourceLanguage.isNotEmpty()) {
+    } else if (sourceLanguage.isNotEmpty() || (showSourceIcon && sourceId != null)) {
         val extensionManager = remember { Injekt.get<ExtensionManager>() }
-        val cachedIcon = remember(sourceId) {
-            sourceId?.let { extensionManager.getCachedSourceIconBitmap(it) }
+        val cachedIcon = remember(sourceId, showSourceIcon) {
+            if (showSourceIcon) sourceId?.let { extensionManager.getCachedSourceIconBitmap(it) } else null
         }
-        val iconBitmap = if (cachedIcon != null || sourceId == null) {
+        val iconBitmap = if (!showSourceIcon || cachedIcon != null || sourceId == null) {
             cachedIcon
         } else {
             val extInitialized by extensionManager.isInitialized.collectAsState()
@@ -106,7 +107,7 @@ internal fun LanguageBadge(
             }
             loadedIcon
         }
-        val flag = remember(sourceLanguage) { getFlagEmoji(sourceLanguage) }
+        val flag = remember(sourceLanguage) { if (sourceLanguage.isNotEmpty()) getFlagEmoji(sourceLanguage) else "" }
 
         if (iconBitmap != null) {
             Column(

@@ -173,6 +173,9 @@ class SourcePreferences(
     val novelSourceSortMode: Preference<String> = preferenceStore.getString("novel_source_sort_mode", "name_asc")
     val streamingSourceSortMode: Preference<String> = preferenceStore.getString("streaming_source_sort_mode", "name_asc")
 
+    // Sticky global search source filter ("all" | "pinned" | "" = auto) (Mihon PR #1345)
+    val globalSearchSourceFilter: Preference<String> = preferenceStore.getString("global_search_source_filter", "")
+
     fun ensureMangaInstalledSourceMigration() {
         if (!mangaInstalledLanguagesMigrated.get()) {
             val legacy = SourceLanguageMatcher.canonicalizeSet(enabledLanguages.get())
