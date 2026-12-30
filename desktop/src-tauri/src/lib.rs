@@ -8214,6 +8214,12 @@ pub fn run() {
                         });
                     });
                 }
+                let dr_win_ev = data_root_for_setup.clone();
+                win.on_window_event(move |ev| {
+                    if matches!(ev, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+                        startup_guard::log_step(&dr_win_ev, "main_window_event", &format!("{ev:?}"));
+                    }
+                });
                 let _ = win.set_focus();
             }
             startup_guard::log_step(&data_root_for_setup, "window_ready", "ok");
@@ -8582,6 +8588,7 @@ pub fn run() {
         };
     app.run(move |_app_handle, event| {
             if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+                startup_guard::log_step(&data_root_for_exit_log, "run_event", &format!("{event:?}"));
                 let b = bridge_for_exit.clone();
                 let m = mpv_for_exit.clone();
                 let tor = torrent_for_exit.clone();

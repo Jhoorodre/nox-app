@@ -149,6 +149,11 @@ pub async fn list_voices(resource_dir: Option<&Path>) -> Vec<TtsVoiceDto> {
     if let Some((bin, data, lib)) = find_espeak_ng(resource_dir) {
         let mut cmd = tokio::process::Command::new(&bin);
         cmd.arg("--voices=pt");
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         if let Some(ref d) = data {
             if let Some(parent) = d.parent() {
                 cmd.current_dir(parent);
@@ -222,6 +227,11 @@ pub async fn synthesize_wav(
     if let Some((bin, data, lib)) = find_espeak_ng(resource_dir) {
         let mut cmd = tokio::process::Command::new(&bin);
         cmd.args(["--stdout", "--stdin", "-v", &voice_id, "-s", &wpm.to_string()]);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         if let Some(ref d) = data {
             if let Some(parent) = d.parent() {
                 cmd.current_dir(parent);
@@ -284,52 +294,26 @@ pub async fn synthesize_wav(
 
 #[cfg(target_os = "windows")]
 async fn synthesize_windows_sapi(text: &str, lang: &str, rate: f32) -> Result<TtsAudioDto, String> {
-    let tmp_dir = std::env::temp_dir();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let txt_path = tmp_dir.join(format!("nox_tts_{stamp}.txt"));
-    let wav_path = tmp_dir.join(format!("nox_tts_{stamp}.wav"));
-    std::fs::write(&txt_path, text.as_bytes())
-        .map_err(|e| format!("Falha preparando texto TTS: {e}"))?;
+    let text_owned = text.to_string();
+    let lang_owned = lang.to_string();
     let sapi_rate = ((rate - 1.0) * 8.0).round().clamp(-10.0, 10.0) as i32;
-    let ps = format!(
-        "Add-Type -AssemblyName System.Speech; \
-         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-         $s.Rate = {sapi_rate}; \
-         try {{ $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::NotSet, [System.Speech.Synthesis.VoiceAge]::NotSet, 0, (New-Object System.Globalization.CultureInfo('{lang}'))) }} catch {{}}; \
-         $s.SetOutputToWaveFile('{wav}'); \
-         $t = [System.IO.File]::ReadAllText('{txt}', [System.Text.Encoding]::UTF8); \
-         $s.Speak($t); \
-         $s.Dispose()",
-        wav = wav_path.to_string_lossy().replace('\'', "''"),
-        txt = txt_path.to_string_lossy().replace('\'', "''"),
-        lang = lang.replace('\'', ""),
-    );
-    let mut cmd = tokio::process::Command::new("powershell");
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
-    let res = tokio::time::timeout(std::time::Duration::from_secs(25), cmd.output()).await;
-    let _ = std::fs::remove_file(&txt_path);
-    let out = match res {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => {
-            let _ = std::fs::remove_file(&wav_path);
-            return Err(format!("Falha iniciando SAPI Windows: {e}"));
-        }
-        Err(_) => {
-            let _ = std::fs::remove_file(&wav_path);
-            return Err("Tempo esgotado no SAPI Windows.".into());
-        }
-    };
-    let wav = std::fs::read(&wav_path).unwrap_or_default();
-    let _ = std::fs::remove_file(&wav_path);
-    if !out.status.success() || wav.len() <= 44 || &wav[..4] != b"RIFF" {
-        return Err(format!(
-            "SAPI Windows falhou (bytes={}): {}",
-            wav.len(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<Vec<u8>, String>>();
+
+    std::thread::Builder::new()
+        .name("nox-sapi5-tts".to_string())
+        .spawn(move || {
+            let res = synthesize_windows_sapi_blocking(&text_owned, &lang_owned, sapi_rate);
+            let _ = tx.send(res);
+        })
+        .map_err(|e| format!("Falha iniciando thread SAPI 5: {e}"))?;
+
+    let wav = tokio::time::timeout(std::time::Duration::from_secs(25), rx)
+        .await
+        .map_err(|_| "Tempo esgotado no SAPI Windows.".to_string())?
+        .map_err(|_| "Thread SAPI Windows encerrada inesperadamente.".to_string())??;
+
+    if wav.len() <= 44 || &wav[..4] != b"RIFF" {
+        return Err(format!("SAPI Windows gerou WAV inválido (bytes={}).", wav.len()));
     }
     let byte_len = wav.len();
     Ok(TtsAudioDto {
@@ -339,6 +323,150 @@ async fn synthesize_windows_sapi(text: &str, lang: &str, rate: f32) -> Result<Tt
         backend: "windows-sapi".to_string(),
         voice: lang.to_string(),
     })
+}
+
+#[cfg(target_os = "windows")]
+fn sapi_lang_attr(lang: &str) -> Option<&'static str> {
+    let low = lang.trim().to_ascii_lowercase().replace('_', "-");
+    if low.starts_with("pt-br") || low == "pt" {
+        Some("Language=416")
+    } else if low.starts_with("pt-pt") {
+        Some("Language=816")
+    } else if low.starts_with("en") {
+        Some("Language=409")
+    } else if low.starts_with("es") {
+        Some("Language=40A")
+    } else if low.starts_with("ja") {
+        Some("Language=411")
+    } else if low.starts_with("fr") {
+        Some("Language=40C")
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wide_null_tts(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn synthesize_windows_sapi_blocking(text: &str, lang: &str, sapi_rate: i32) -> Result<Vec<u8>, String> {
+    use windows::Win32::Media::Audio::WAVEFORMATEX;
+    use windows::Win32::Media::Speech::{
+        ISpObjectTokenCategory, ISpStream, ISpVoice, SpObjectTokenCategory, SpStream, SpVoice,
+        SPCAT_VOICES, SPF_DEFAULT, SPFM_CREATE_ALWAYS,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+    use windows_core::{Interface, GUID, PCWSTR};
+
+    // Canonical SAPI 5 SPDFID_WaveFormatEx ({C31ADBAE-527F-4FF5-A230-F62BB61FF70C}).
+    const SPDFID_WAVE_FORMAT_EX: GUID = GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let wav_path = tmp_dir.join(format!("nox_tts_{}_{stamp}.wav", std::process::id()));
+    let wav_wide = wide_null_tts(&wav_path.to_string_lossy());
+    let text_wide = wide_null_tts(text);
+
+    let synth_res: Result<(), String> = (|| unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _com = ComGuard(hr.is_ok());
+        if hr.is_err() {
+            return Err(format!("CoInitializeEx SAPI 5 falhou: 0x{:08x}", hr.0 as u32));
+        }
+
+        let voice: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_ALL)
+            .map_err(|e| format!("CoCreateInstance(SpVoice) falhou: {e}"))?;
+        let _ = voice.SetRate(sapi_rate);
+
+        // Best-effort voice matching by LCID attribute; falls back to system default if absent.
+        if let Some(attr) = sapi_lang_attr(lang) {
+            if let Ok(cat) = CoCreateInstance::<_, ISpObjectTokenCategory>(
+                &SpObjectTokenCategory,
+                None,
+                CLSCTX_ALL,
+            ) {
+                if cat.SetId(SPCAT_VOICES, false).is_ok() {
+                    let req = wide_null_tts(attr);
+                    if let Ok(tokens) = cat.EnumTokens(PCWSTR(req.as_ptr()), PCWSTR::null()) {
+                        let mut count: u32 = 0;
+                        if tokens.GetCount(&mut count).is_ok() && count > 0 {
+                            if let Ok(tok) = tokens.Item(0) {
+                                let _ = voice.SetVoice(&tok);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_ALL)
+            .map_err(|e| format!("CoCreateInstance(SpStream) falhou: {e}"))?;
+        let wfex = WAVEFORMATEX {
+            wFormatTag: 1, // WAVE_FORMAT_PCM
+            nChannels: 1,
+            nSamplesPerSec: 22050,
+            nAvgBytesPerSec: 44100,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        stream
+            .BindToFile(
+                PCWSTR(wav_wide.as_ptr()),
+                SPFM_CREATE_ALWAYS,
+                Some(&SPDFID_WAVE_FORMAT_EX),
+                Some(&wfex),
+                0,
+            )
+            .map_err(|e| format!("ISpStream::BindToFile falhou: {e}"))?;
+
+        let out_unk: windows_core::IUnknown = stream
+            .cast()
+            .map_err(|e| format!("Cast ISpStream -> IUnknown falhou: {e}"))?;
+        voice
+            .SetOutput(&out_unk, true)
+            .map_err(|e| format!("ISpVoice::SetOutput falhou: {e}"))?;
+        drop(out_unk);
+
+        voice
+            .Speak(PCWSTR(text_wide.as_ptr()), SPF_DEFAULT.0 as u32, None)
+            .map_err(|e| format!("ISpVoice::Speak falhou: {e}"))?;
+
+        // Detach and drop voice before closing stream so SAPI flushes RIFF headers cleanly.
+        let _ = voice.SetOutput(None::<&windows_core::IUnknown>, true);
+        drop(voice);
+        let _ = stream.Close();
+        drop(stream);
+        Ok(())
+    })();
+
+    let read_res = synth_res.and_then(|()| {
+        std::fs::read(&wav_path).map_err(|e| format!("Falha lendo WAV SAPI 5: {e}"))
+    });
+    let _ = std::fs::remove_file(&wav_path);
+    read_res
 }
 
 #[cfg(test)]
