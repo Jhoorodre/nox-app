@@ -1321,6 +1321,9 @@
   :global(.app.theme-light) .wd-pill { color: #1c1230; }
   :global(.app.theme-light) .wd-action-row { background: rgba(22, 13, 38, 0.045); border-color: rgba(22, 13, 38, 0.1); }
   :global(.app.theme-light) .wd-act-icon { background: rgba(22, 13, 38, 0.08); }
+  :global(.app.theme-light) .wd-action-btn.active { background: #5b21b6; border-color: rgba(251, 191, 36, 0.78); color: #fef3c7; }
+  :global(.app.theme-light) .wd-action-btn.active .wd-act-icon { background: rgba(251, 191, 36, 0.22); color: #fde68a; }
+  :global(.app.theme-light) .wd-rec-cover { background: linear-gradient(145deg, #ede9fe, #f8f5ff); color: #6b21a8; border-color: rgba(107, 33, 168, 0.22); }
   :global(.app.theme-light) .wd-synopsis { color: #241936; }
   @media (max-width: 680px) { .wd-action-row { border-radius: 20px; width: 100%; justify-content: flex-start; } .wd-action-btn { height: 38px; padding: 0 12px 0 6px; font-size: 0.78rem; } }
   @keyframes wd-fav-pulse { 0% { transform: scale(1); } 45% { transform: scale(1.04); } 100% { transform: scale(1); } }

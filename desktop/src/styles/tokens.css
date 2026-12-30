@@ -533,6 +533,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: rgba(18, 10, 31, 0.94);
   border: 1px solid var(--outline-variant);
 }
+.app.theme-light .media-switch {
+  background: rgba(235, 229, 248, 0.96);
+  border-color: rgba(107, 33, 168, 0.18);
+}
 
 .media-btn {
   display: inline-flex;
@@ -1689,4 +1693,48 @@ input[type="radio"]:checked::before {
   .content-scroll {
     padding-bottom: 112px;
   }
+}
+
+/* R13-P2 §10: Adaptive lightweight mode for modest hardware (preserves colors & identity) */
+html[data-nox-perf-lite="true"] .surface-card,
+html[data-nox-perf-lite="true"] .bottom-nav,
+html[data-nox-perf-lite="true"] .wd-hero,
+html[data-nox-perf-lite="true"] .wd-action-row,
+html[data-nox-perf-lite="true"] .wd-action-btn,
+html[data-nox-perf-lite="true"] .modal-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-nox-perf-lite="true"] canvas.ambient-canvas {
+  opacity: 0.45 !important;
+}
+
+/* ADENDO 01 §05: Big Picture TV / Gamepad mode (Shift+F11) */
+.big-picture-mode {
+  --page-reading-max-w: 1520px;
+  zoom: 1.12;
+}
+.app.big-picture-mode .wd-title {
+  font-size: 2.2rem !important;
+  letter-spacing: -0.025em;
+}
+.app.big-picture-mode .wd-cover-zoom-btn {
+  width: 212px !important;
+}
+.app.big-picture-mode .nox-nav {
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb, 251, 191, 36), 0.55), 0 18px 42px rgba(0, 0, 0, 0.72) !important;
+}
+.big-picture-mode :focus-visible {
+  outline: 3px solid var(--accent, #fbbf24) !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 6px rgba(var(--accent-rgb, 251, 191, 36), 0.22);
+}
+.big-picture-mode .media-card {
+  transform-origin: center;
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+.big-picture-mode .media-card:focus-visible,
+.big-picture-mode .media-card:hover {
+  transform: scale(1.04);
+  z-index: 4;
 }
