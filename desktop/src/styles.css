@@ -374,7 +374,18 @@ html[data-nox-perf-lite="true"] canvas.ambient-canvas {
 
 /* ADENDO 01 §05: Big Picture TV / Gamepad mode (Shift+F11) */
 .big-picture-mode {
-  font-size: 112%;
+  --page-reading-max-w: 1520px;
+  zoom: 1.12;
+}
+.app.big-picture-mode .wd-title {
+  font-size: 2.2rem;
+  letter-spacing: -0.025em;
+}
+.app.big-picture-mode .wd-cover-zoom-btn {
+  width: 212px;
+}
+.app.big-picture-mode .nox-nav {
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb, 251, 191, 36), 0.38), 0 18px 42px rgba(0, 0, 0, 0.72);
 }
 .big-picture-mode :focus-visible {
   outline: 3px solid var(--accent, #fbbf24) !important;

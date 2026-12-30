@@ -150,7 +150,12 @@ pub async fn list_voices(resource_dir: Option<&Path>) -> Vec<TtsVoiceDto> {
         let mut cmd = tokio::process::Command::new(&bin);
         cmd.arg("--voices=pt");
         if let Some(ref d) = data {
-            cmd.env("ESPEAK_DATA_PATH", d);
+            if let Some(parent) = d.parent() {
+                cmd.current_dir(parent);
+                cmd.env("ESPEAK_DATA_PATH", "espeak-ng-data");
+            } else {
+                cmd.env("ESPEAK_DATA_PATH", d);
+            }
         }
         if let Some(ref l) = lib {
             let prev = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
@@ -218,7 +223,12 @@ pub async fn synthesize_wav(
         let mut cmd = tokio::process::Command::new(&bin);
         cmd.args(["--stdout", "--stdin", "-v", &voice_id, "-s", &wpm.to_string()]);
         if let Some(ref d) = data {
-            cmd.env("ESPEAK_DATA_PATH", d);
+            if let Some(parent) = d.parent() {
+                cmd.current_dir(parent);
+                cmd.env("ESPEAK_DATA_PATH", "espeak-ng-data");
+            } else {
+                cmd.env("ESPEAK_DATA_PATH", d);
+            }
         }
         if let Some(ref l) = lib {
             let prev = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();

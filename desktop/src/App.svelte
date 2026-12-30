@@ -2561,6 +2561,9 @@
         noxAmbientIntensity = normalizeAmbientIntensity(String(value));
       } else if (key === 'ui.bigPictureMode') {
         bigPictureMode = Boolean(value);
+      } else if (key === 'ui.theme') {
+        const tv = String(value || 'amoled');
+        theme = tv === 'light' || tv === 'obsidian' ? tv : 'amoled';
       }
     };
     const onBrowsePref = (e: Event) => {
