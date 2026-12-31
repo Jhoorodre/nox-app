@@ -181,7 +181,11 @@ class DiscordRpcService : Service() {
                     Toast.makeText(
                         applicationContext,
                         if (code == DiscordGatewayWebSocket.CLOSE_AUTHENTICATION_FAILED) {
-                            "Discord recusou a sessão (4004). Reconecte sua conta nas configurações do Discord."
+                            if (reason.contains("Token ausente", ignoreCase = true)) {
+                                "Sessão do Discord ausente ou ilegível (pode ocorrer após restauração). Reconecte sua conta nas configurações do Discord."
+                            } else {
+                                "Discord recusou a sessão (4004). Reconecte sua conta nas configurações do Discord."
+                            }
                         } else {
                             "Discord recusou a conexão Rich Presence (código $code)."
                         },

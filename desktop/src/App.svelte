@@ -5510,9 +5510,15 @@
     })();
 
     const verb = isVideo ? 'Assistindo' : kind === 'manga' || kind === 'novel' ? 'Lendo' : 'Navegando';
-    const coverCandidate = resolvePublicDiscordCover(
-      extra.coverUrl || (kind !== 'nav' ? (selectedWork?.thumbnailUrl || selectedWork?.coverUrl || playerCoverUrl) : ''),
-    );
+    const coverCandidate =
+      resolvePublicDiscordCover(extra.coverUrl) ||
+      (kind !== 'nav'
+        ? resolvePublicDiscordCover(selectedWork?.originalCoverUrl) ||
+          resolvePublicDiscordCover(selectedWork?.poster) ||
+          resolvePublicDiscordCover(selectedWork?.thumbnailUrl) ||
+          resolvePublicDiscordCover(selectedWork?.coverUrl) ||
+          resolvePublicDiscordCover(playerCoverUrl)
+        : null);
     invoke('discord_update_presence', {
       appId: effectiveAppId,
       payload: {

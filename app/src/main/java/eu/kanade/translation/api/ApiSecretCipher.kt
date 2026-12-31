@@ -52,7 +52,8 @@ object ApiSecretCipher {
             val encrypted = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
             val ivB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(iv)
             val ctB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(encrypted)
-            "$PREFIX$ivB64:$ctB64"
+            val out = "$PREFIX$ivB64:$ctB64"
+            if (decrypt(out) == clean) out else clean
         }.getOrDefault(clean)
     }
 

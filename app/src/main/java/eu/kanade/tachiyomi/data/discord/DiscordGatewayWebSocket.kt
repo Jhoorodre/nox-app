@@ -181,9 +181,13 @@ class DiscordGatewayWebSocket(
     }
 
     private fun sendIdentifyLocked(ws: WebSocket) {
-        val token = tokenProvider().trim()
+        val token = tokenProvider()
+            .trim()
+            .trim('"')
+            .removePrefix("Bearer ")
+            .trim()
         if (token.isBlank()) {
-            val callback = shutdownForFatalLocked(4004, "Token ausente")
+            val callback = shutdownForFatalLocked(4004, "Token ausente ou ilegível")
             ws.close(CLOSE_NORMAL, "Missing token")
             if (callback) {
                 scope.launch(Dispatchers.IO) { onFatalAuthFailure(4004, "Token ausente") }

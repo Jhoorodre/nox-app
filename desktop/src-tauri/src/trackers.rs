@@ -89,6 +89,8 @@ pub fn tracker_catalog() -> Vec<TrackerCatalogItem> {
         TrackerCatalogItem { id: "komga".into(), name: "Komga".into(), desc: "Servidor próprio (Enhanced)".into(), media_types: vec!["manga".into()], auth_kind: "enhanced".into(), oauth_hint: "URL e credenciais / API key".into() },
         TrackerCatalogItem { id: "kavita".into(), name: "Kavita".into(), desc: "Servidor próprio (Enhanced)".into(), media_types: vec!["manga".into(), "novel".into()], auth_kind: "enhanced".into(), oauth_hint: "URL e API key".into() },
         TrackerCatalogItem { id: "suwayomi".into(), name: "Suwayomi".into(), desc: "Servidor próprio (Enhanced)".into(), media_types: vec!["manga".into()], auth_kind: "enhanced".into(), oauth_hint: "URL local GraphQL".into() },
+        TrackerCatalogItem { id: "trakt".into(), name: "Trakt".into(), desc: "Filmes, Séries e Desenhos".into(), media_types: vec!["anime".into(), "streaming".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "client_id:access_token (ou JSON)".into() },
+        TrackerCatalogItem { id: "simkl".into(), name: "Simkl".into(), desc: "Filmes, Séries, Desenhos e Animes".into(), media_types: vec!["anime".into(), "streaming".into()], auth_kind: "oauth_pkce".into(), oauth_hint: "client_id:access_token (ou JSON)".into() },
     ]
 }
 
@@ -312,6 +314,8 @@ fn oauth_service_name(sid: &str) -> &'static str {
         "komga" => "Komga",
         "kavita" => "Kavita",
         "suwayomi" => "Suwayomi",
+        "trakt" => "Trakt",
+        "simkl" => "Simkl",
         _ => "Tracker",
     }
 }
@@ -2053,6 +2057,87 @@ pub async fn tracker_search_media(
                 .unwrap_or_default();
             Ok(json!(items))
         }
+        "trakt" => {
+            let raw = tok.ok_or_else(|| "REQUER_AUTENTICACAO: configure client_id (ou client_id:access_token) do Trakt em Configurações > Rastreamento.".to_string())?;
+            let (client_id, access_token) = parse_client_token_pair(&raw)?;
+            let mut req = client
+                .get(format!("https://api.trakt.tv/search/movie,show?query={enc_q}&limit=15&extended=full"))
+                .header("trakt-api-version", "2")
+                .header("trakt-api-key", &client_id)
+                .header("Accept", "application/json");
+            if !access_token.is_empty() {
+                req = req.bearer_auth(&access_token);
+            }
+            let resp = req.send().await.map_err(|e| format!("Falha conectando ao Trakt: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Trakt retornou HTTP {}.", resp.status()));
+            }
+            let arr: Vec<Value> = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = arr
+                .into_iter()
+                .filter_map(|row| {
+                    let kind = row.get("type").and_then(|v| v.as_str()).unwrap_or("show");
+                    let obj = row.get(kind)?;
+                    let trakt_id = obj.pointer("/ids/trakt").map(json_id_str).unwrap_or_default();
+                    let slug = obj.pointer("/ids/slug").and_then(|v| v.as_str()).unwrap_or("");
+                    let title = obj.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if trakt_id.is_empty() || title.is_empty() {
+                        return None;
+                    }
+                    let synopsis = obj.get("overview").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let status = humanize_status(obj.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let total = obj.get("aired_episodes").and_then(|v| v.as_i64()).unwrap_or(if kind == "movie" { 1 } else { 0 });
+                    let year = obj.get("year").and_then(|v| v.as_i64()).map(|y| y.to_string()).unwrap_or_default();
+                    let url = if slug.is_empty() {
+                        String::new()
+                    } else if kind == "movie" {
+                        format!("https://trakt.tv/movies/{slug}")
+                    } else {
+                        format!("https://trakt.tv/shows/{slug}")
+                    };
+                    let id = format!("{kind}:{trakt_id}");
+                    let score = obj.get("rating").cloned().unwrap_or(Value::Null);
+                    Some(normalized_item(id, title, String::new(), year, "Trakt".into(), kind.to_uppercase(), status, score, synopsis, total, url))
+                })
+                .collect();
+            Ok(json!(items))
+        }
+        "simkl" => {
+            let raw = tok.ok_or_else(|| "REQUER_AUTENTICACAO: configure client_id (ou client_id:access_token) do Simkl em Configurações > Rastreamento.".to_string())?;
+            let (client_id, access_token) = parse_client_token_pair(&raw)?;
+            let mut req = client
+                .get(format!("https://api.simkl.com/search/movie,tv,anime?q={enc_q}&limit=15&extended=full&client_id={}", encode_q(&client_id)))
+                .header("Accept", "application/json");
+            if !access_token.is_empty() {
+                req = req.bearer_auth(&access_token);
+            }
+            let resp = req.send().await.map_err(|e| format!("Falha conectando ao Simkl: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Simkl retornou HTTP {}.", resp.status()));
+            }
+            let arr: Vec<Value> = resp.json().await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = arr
+                .into_iter()
+                .filter_map(|row| {
+                    let simkl_id = row.pointer("/ids/simkl_id").or_else(|| row.pointer("/ids/simkl")).map(json_id_str).unwrap_or_default();
+                    let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if simkl_id.is_empty() || title.is_empty() {
+                        return None;
+                    }
+                    let kind = row.get("type").and_then(|v| v.as_str()).unwrap_or("tv");
+                    let poster = row.get("poster").and_then(|v| v.as_str()).map(|p| format!("https://wsrv.nl/?url=https://simkl.in/posters/{p}_m.jpg")).unwrap_or_default();
+                    let synopsis = row.get("overview").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let status = humanize_status(row.get("status").and_then(|v| v.as_str()).unwrap_or(""));
+                    let total = row.get("ep_count").and_then(|v| v.as_i64()).unwrap_or(if kind == "movie" { 1 } else { 0 });
+                    let year = row.get("year").and_then(|v| v.as_i64()).map(|y| y.to_string()).unwrap_or_default();
+                    let url = row.pointer("/ids/slug").and_then(|v| v.as_str()).map(|s| format!("https://simkl.com/{kind}/{simkl_id}/{s}")).unwrap_or_default();
+                    let id = format!("{kind}:{simkl_id}");
+                    let score = row.get("ratings").and_then(|r| r.pointer("/simkl/rating")).cloned().unwrap_or(Value::Null);
+                    Some(normalized_item(id, title, poster, year, "Simkl".into(), kind.to_uppercase(), status, score, synopsis, total, url))
+                })
+                .collect();
+            Ok(json!(items))
+        }
         _ => {
             if tok.is_none() {
                 return Err(format!("REQUER_AUTENTICACAO: conecte '{sid}' em Configurações > Rastreamento."));
@@ -2060,6 +2145,44 @@ pub async fn tracker_search_media(
             Err(format!("SERVICO_NAO_SUPORTADO: busca ainda não implementada para '{sid}'."))
         }
     }
+}
+
+fn parse_client_token_pair(raw: &str) -> Result<(String, String), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("REQUER_AUTENTICACAO: informe client_id:access_token.".into());
+    }
+    if trimmed.starts_with('{') {
+        let v: Value = serde_json::from_str(trimmed)
+            .map_err(|e| format!("Credencial JSON inválida: {e}"))?;
+        let cid = v
+            .get("clientId")
+            .or_else(|| v.get("client_id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let tok = v
+            .get("accessToken")
+            .or_else(|| v.get("access_token"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if cid.is_empty() {
+            return Err("REQUER_AUTENTICACAO: clientId ausente no JSON.".into());
+        }
+        return Ok((cid, tok));
+    }
+    if let Some((cid, tok)) = trimmed.split_once(':') {
+        let cid = cid.trim().to_string();
+        let tok = tok.trim().to_string();
+        if cid.is_empty() {
+            return Err("REQUER_AUTENTICACAO: client_id vazio.".into());
+        }
+        return Ok((cid, tok));
+    }
+    Ok((trimmed.to_string(), String::new()))
 }
 
 async fn kavita_authenticate(cfg: &SelfHostedConfig) -> Result<String, String> {
@@ -2637,6 +2760,58 @@ pub async fn tracker_push_progress(
             }
             Ok(json!({ "ok": true, "serviceId": "suwayomi", "remoteId": rid, "updated": ids.len() }))
         }
+        "trakt" => {
+            let (client_id, access_token) = parse_client_token_pair(&token)?;
+            if access_token.is_empty() {
+                return Err("REQUER_AUTENTICACAO: access_token do Trakt ausente para enviar progresso.".into());
+            }
+            let (kind, raw_id) = rid.split_once(':').unwrap_or(("show", rid));
+            let id_num: i64 = raw_id.parse().map_err(|_| format!("ID Trakt inválido: {rid}"))?;
+            let now_iso = chrono::Utc::now().to_rfc3339();
+            let body = if kind == "movie" {
+                json!({ "movies": [{ "watched_at": now_iso, "ids": { "trakt": id_num } }] })
+            } else {
+                json!({ "shows": [{ "ids": { "trakt": id_num }, "watched_at": now_iso }] })
+            };
+            let resp = client
+                .post("https://api.trakt.tv/sync/history")
+                .header("trakt-api-version", "2")
+                .header("trakt-api-key", &client_id)
+                .bearer_auth(&access_token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando Trakt: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Trakt recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "trakt", "remoteId": rid, "progress": progress }))
+        }
+        "simkl" => {
+            let (client_id, access_token) = parse_client_token_pair(&token)?;
+            if access_token.is_empty() {
+                return Err("REQUER_AUTENTICACAO: access_token do Simkl ausente para enviar progresso.".into());
+            }
+            let (kind, raw_id) = rid.split_once(':').unwrap_or(("tv", rid));
+            let id_num: i64 = raw_id.parse().map_err(|_| format!("ID Simkl inválido: {rid}"))?;
+            let key = match kind {
+                "movie" => "movies",
+                "anime" => "anime",
+                _ => "shows",
+            };
+            let body = json!({ key: [{ "ids": { "simkl": id_num } }] });
+            let resp = client
+                .post(format!("https://api.simkl.com/sync/history?client_id={}", encode_q(&client_id)))
+                .bearer_auth(&access_token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("Falha atualizando Simkl: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Simkl recusou atualização (HTTP {}).", resp.status()));
+            }
+            Ok(json!({ "ok": true, "serviceId": "simkl", "remoteId": rid, "progress": progress }))
+        }
         _ => Err(format!("REQUER_AUTENTICACAO: envio automático pendente para '{sid}'.")),
     }
 }
@@ -2752,8 +2927,8 @@ pub async fn complete_token_login(
         }
     }
 
-    // Session cookie trackers may legitimately contain spaces or semicolons.
-    let token = if matches!(sid.as_str(), "ranobedb" | "novelupdates" | "novellist") {
+    // Session cookie trackers and client_id:token pairs may legitimately contain colons/semicolons.
+    let token = if matches!(sid.as_str(), "ranobedb" | "novelupdates" | "novellist" | "trakt" | "simkl") {
         if trimmed.is_empty() {
             return Err("Cole o token ou cookie de sessão válido.".into());
         }
@@ -2926,11 +3101,11 @@ mod tests {
     #[test]
     fn catalog_contains_all_15_android_trackers() {
         let cat = tracker_catalog();
-        assert_eq!(cat.len(), 15);
+        assert_eq!(cat.len(), 17);
         for id in [
             "mal", "anilist", "kitsu", "mangaupdates", "shikimori", "bangumi",
             "comick", "mangabaka", "hikka", "ranobedb", "novellist", "novelupdates",
-            "komga", "kavita", "suwayomi",
+            "komga", "kavita", "suwayomi", "trakt", "simkl",
         ] {
             assert!(cat.iter().any(|t| t.id == id), "Missing tracker {id}");
         }
@@ -3074,7 +3249,7 @@ mod tests {
         for sid in [
             "anilist", "mal", "kitsu", "mangaupdates", "shikimori", "bangumi",
             "comick", "mangabaka", "hikka", "ranobedb", "novellist", "novelupdates",
-            "komga", "kavita", "suwayomi",
+            "komga", "kavita", "suwayomi", "trakt", "simkl",
         ] {
             let err = tracker_push_progress(sid, "123", "manga", "reading", 5, None, tmp.path())
                 .await
@@ -3084,6 +3259,17 @@ mod tests {
                 "Expected AUTH error for {sid}, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn parse_client_token_pair_supports_colon_json_and_cid_only() {
+        assert_eq!(parse_client_token_pair("cid123:tok456").unwrap(), ("cid123".into(), "tok456".into()));
+        assert_eq!(parse_client_token_pair("cidOnly").unwrap(), ("cidOnly".into(), "".into()));
+        assert_eq!(
+            parse_client_token_pair(r#"{"clientId":"c1","accessToken":"t2"}"#).unwrap(),
+            ("c1".into(), "t2".into())
+        );
+        assert!(parse_client_token_pair("").is_err());
     }
 
     #[tokio::test]
