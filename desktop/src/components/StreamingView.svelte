@@ -1207,10 +1207,10 @@
                 >
                   <div style="font-weight:650;font-size:0.88rem">{s.name || 'Fonte'}</div>
                   {#if s.title}
-                    <div style="font-size:0.78rem;color:var(--text-muted);white-space:pre-wrap;word-break:break-word">{s.title}</div>
+                    <div style="font-size:0.8rem;color:var(--text-secondary, #cbd5e1);white-space:pre-wrap;word-break:break-word">{s.title}</div>
                   {/if}
                   {#if s.filename || s.video_size || s.subtitles?.length}
-                    <div style="font-size:0.72rem;color:var(--text-dim);margin-top:2px">
+                    <div style="font-size:0.75rem;color:var(--text-muted, #cbd5e1);margin-top:2px">
                       {[
                         s.filename || null,
                         s.video_size ? `${(s.video_size / (1024 * 1024 * 1024)).toFixed(2)} GB` : null,

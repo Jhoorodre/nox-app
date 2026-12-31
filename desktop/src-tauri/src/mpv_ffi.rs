@@ -2018,8 +2018,11 @@ impl EmbeddedMpvController {
                                     if !txt.is_empty() && (lvl == "error" || lvl == "fatal") {
                                         let line = format!("[{pref}:{lvl}] {txt}");
                                         eprintln!("[NOX-MPV-LOG] {line}");
-                                        if let Ok(mut g) = last_error_c.lock() {
-                                            *g = Some(line.clone());
+                                        let is_headless_audio_warn = pref.starts_with("ao/") && txt.to_ascii_lowercase().contains("no playback devices");
+                                        if !is_headless_audio_warn {
+                                            if let Ok(mut g) = last_error_c.lock() {
+                                                *g = Some(line.clone());
+                                            }
                                         }
                                         if let Ok(mut ng) = notes_c.lock() {
                                             if ng.len() >= 24 { ng.remove(0); }
