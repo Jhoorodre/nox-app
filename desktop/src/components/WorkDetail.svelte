@@ -752,9 +752,6 @@
     </div>
   {/if}
   <div class="wd-topbar">
-    <button class="icon-btn" onclick={onBack} aria-label="Voltar" title="Voltar (Esc)">
-      <Icon name="back" size={20} />
-    </button>
     <div style="display:flex;gap:6px;align-items:center">
       <button class="btn btn-ghost btn-sm" onclick={onRefresh} disabled={detailsLoading} aria-label="Atualizar obra">
         <Icon name="refresh" size={16} /> <span>Atualizar</span>
@@ -1330,14 +1327,14 @@
 {/if}
 
 <style>
-  .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 224px; }
+  .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 248px; }
   .wd-cover-zoom-btn { all: unset; cursor: zoom-in; display: block; width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 18px 34px -8px rgba(0,0,0,0.68); background: #160c26; transition: transform 180ms cubic-bezier(0.2, 0, 0, 1); }
   .wd-cover-zoom-btn:hover { transform: translateY(-2px) scale(1.015); }
   .wd-cover-zoom-btn img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }
   .wd-cover-lightbox { position: fixed; inset: 0; z-index: 950; background: rgba(4, 2, 10, 0.92); backdrop-filter: blur(12px); display: flex; align-items: center; justify-content: center; padding: 48px 32px; cursor: zoom-out; }
   .wd-lightbox-img { max-width: 88vw; max-height: calc(100vh - 96px); width: auto; height: auto; object-fit: contain; border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8); cursor: default; }
   .wd-lightbox-close { position: fixed; top: 18px; right: 20px; width: 40px; height: 40px; border-radius: 999px; background: rgba(30, 18, 48, 0.85); color: #fff; border: 1px solid rgba(255,255,255,0.18); }
-  .wd-topbar { display: flex; justify-content: space-between; align-items: center; }
+  .wd-topbar { display: flex; justify-content: flex-end; align-items: center; }
   .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.1)); background: linear-gradient(165deg, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 0.55)) 0%, rgba(13, 8, 22, 0.96) 52%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.22)) 100%); background-image: var(--glass-sheen, none); backdrop-filter: blur(var(--glass-blur, 16px)); -webkit-backdrop-filter: blur(var(--glass-blur, 16px)); }
   .wd-cine-banner { position: absolute; inset: 0 0 auto 0; height: 240px; pointer-events: none; overflow: hidden; background: radial-gradient(ellipse 75% 90% at 18% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.5)), transparent 68%), radial-gradient(ellipse 65% 85% at 88% 8%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.72)), transparent 62%), linear-gradient(180deg, rgba(20, 11, 34, 0.92), rgba(10, 6, 18, 0.98)); }
   .wd-cine-banner-img { width: 100%; height: 100%; object-fit: cover; opacity: 0.34; display: block; mask-image: linear-gradient(180deg, rgba(0,0,0,1) 25%, rgba(0,0,0,0) 100%); -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,1) 25%, rgba(0,0,0,0) 100%); }

@@ -395,6 +395,22 @@
     }
   });
 
+  function compactStreamLabel(raw: string | undefined, idx: number, workTitle: string): string {
+    let s = String(raw || '').replace(/[\r\n]+/g, ' · ').trim();
+    const wt = String(workTitle || '').trim();
+    if (wt) {
+      const esc = wt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      s = s.replace(new RegExp(esc, 'gi'), '');
+    }
+    s = s
+      .replace(/[^\p{L}\p{N}\s·.\-+/()]/gu, '')
+      .replace(/\s*·\s*(?:·\s*)+/g, ' · ')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[·\-\s]+|[·\-\s]+$/g, '');
+    if (!s) return `Servidor ${idx + 1}`;
+    return s.length > 18 ? `${s.slice(0, 17).trimEnd()}…` : s;
+  }
+
   function formatMediaTitle(base: string, ep: string): string {
     let cleanBase = (base || '').trim();
     const baseParts = cleanBase.split(/\s*[—–]\s*/).map((s) => s.trim()).filter(Boolean);
@@ -1530,10 +1546,10 @@
           {#if videoOptions.length > 1}
             <NoxSelect
               compact
-              minWidth="106px"
+              minWidth="92px"
               ariaLabel="Servidor / qualidade"
               value={activeUrl}
-              options={videoOptions.map((v, i) => ({ value: v.url, label: v.quality || `Servidor ${i + 1}` }))}
+              options={videoOptions.map((v, i) => ({ value: v.url, label: compactStreamLabel(v.quality, i, title) }))}
               onchange={(v) => switchQuality(String(v))}
             />
           {/if}
@@ -1835,13 +1851,11 @@
     width: 100%;
   }
   .hud-controls.bottom-centered {
-    position: relative;
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     min-height: 54px;
-    flex-wrap: nowrap;
   }
   .hud-left {
     display: flex;
@@ -1850,9 +1864,6 @@
     min-width: 0;
   }
   .hud-center-transport {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1867,6 +1878,7 @@
     flex-wrap: nowrap;
     white-space: nowrap;
     min-width: 0;
+    max-width: 100%;
   }
   .hud-center-overlay {
     position: absolute;

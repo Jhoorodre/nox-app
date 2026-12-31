@@ -965,7 +965,7 @@
         </button>
       </div>
     {:else}
-      <div class="toolbar-row" style="justify-content:flex-start">
+      <div style="display:flex;align-items:center;justify-content:flex-start;width:100%;margin-bottom:4px">
         <button type="button" class="icon-btn" onclick={backToSources} data-testid="streaming-source-back" aria-label="Voltar" title="Voltar (Esc)">
           <Icon name="back" size={20} />
         </button>
@@ -1028,7 +1028,7 @@
       <div style="padding:36px;text-align:center;color:var(--text-dim);font-size:0.9rem">Carregando...</div>
     {:else if selectedMeta}
       <!-- DETALHES DA OBRA (AD04-02: 3 distinct layouts matching WorkDetail.svelte & Android MangaInfoHeader 1:1) -->
-      <div class="surface-card" style="padding:0;overflow:hidden;display:flex;flex-direction:column;gap:0" data-testid="streaming-detail-card">
+      <div class="surface-card" style="padding:0;overflow:hidden;display:flex;flex-direction:column;gap:0;margin-bottom:128px" data-testid="streaming-detail-card">
         <div
           bind:this={sdHeroEl}
           class="sd-hero"
@@ -1184,6 +1184,7 @@
             class="card sd-cover-card"
             onclick={() => openItem(it)}
             aria-label={it.name}
+            title={it.name}
           >
             <div class="cover sd-cover-box">
               {#if getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)}
@@ -1192,8 +1193,8 @@
                 <div class="sd-cover-placeholder">
                   <Icon name="streaming" size={28} />
                 </div>
+                <div class="card-title sd-cover-title">{it.name}</div>
               {/if}
-              <div class="card-title sd-cover-title">{it.name}</div>
             </div>
           </button>
         {/each}

@@ -60,4 +60,9 @@ assert.ok(!videoPlayer.includes('episodeName ? `${title} — ${episodeName}` : t
 assert.ok(streamingView.includes('videoTitle.toLowerCase() !== metaName.toLowerCase()'), 'StreamingView must deduplicate movie title');
 assert.ok(appSvelte.includes("playerEpisodeName = '';"), 'App.svelte onPlayStream must reset playerEpisodeName');
 
+// R15 visual audit fixes: Mode B grid prevents overlap, cover-only streaming grid, compact stream labels
+assert.ok(videoPlayer.includes('grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)'), 'Mode B controls must use 1fr auto 1fr grid');
+assert.ok(videoPlayer.includes('function compactStreamLabel('), 'VideoPlayer must compact multi-line stream labels');
+assert.ok(!streamingView.includes('</div>\n              {/if}\n              <div class="card-title sd-cover-title">'), 'StreamingView catalog must be cover-only when poster exists');
+
 console.log('ADENDO04_DESKTOP_REGRESSION=PASS');
