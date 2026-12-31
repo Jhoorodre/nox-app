@@ -6495,13 +6495,31 @@
             onOpenTelegram={() => { activeTab = 'more'; openMoreSection('telegram'); }}
             onOpenFilter={() => (showInstalledSourcesFilterModal = true)}
             onResetFilter={() => resetSrcFilterForMedia('streaming')}
-            onPlayStream={(url, title, opts, subs, reqHdrs, meta) => {
+            onPlayStream={async (url, title, opts, subs, reqHdrs, meta) => {
               activeTorrentInfoHash = meta?.infoHash || '';
               playerIsStreaming = true;
               playerCoverUrl = String((meta as any)?.coverUrl || (meta as any)?.poster || '');
+              playerWorkUrl = String((meta as any)?.workUrl || '');
+              playerEpisodeUrl = String((meta as any)?.episodeUrl || '');
+              playerEpisodeName = String((meta as any)?.episodeName || '');
+              playerSourcePkg = String((meta as any)?.sourcePkg || 'streaming');
+              playerSourceId = String((meta as any)?.sourceId || 'streaming');
+              let startSec = 0;
+              if (playerWorkUrl && playerEpisodeUrl) {
+                try {
+                  const saved = await invoke<any>('get_chapter_progress', {
+                    contentType: 'anime',
+                    mangaUrl: playerWorkUrl,
+                    chapterUrl: playerEpisodeUrl,
+                  });
+                  if (saved && Number(saved.positionSec) > 5 && !saved.completed) {
+                    startSec = Number(saved.positionSec);
+                  }
+                } catch {}
+              }
+              playerStartSec = startSec;
               playerOpenUrl = url;
               playerOpenTitle = title;
-              playerEpisodeName = '';
               playerVideoOptions = opts || [];
               playerSubtitlePaths = subs || [];
               playerHeaders = reqHdrs || {};
@@ -7041,6 +7059,14 @@
                 <span class="pref-copy">
                   <span class="pref-title">{t.downloads}</span>
                   <span class="pref-sub">{downloads.length} itens na fila</span>
+                </span>
+                <Icon name="forward" size={18} />
+              </button>
+              <button class="pref-row" onclick={() => openMoreSection('translation')}>
+                <span class="pref-icon"><Icon name="translate" size={24} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">Fila de traduções</span>
+                  <span class="pref-sub">{globalTrActiveCount > 0 ? `${globalTrActiveCount} em andamento` : 'Traduções, OCR e histórico de capítulos'}</span>
                 </span>
                 <Icon name="forward" size={18} />
               </button>

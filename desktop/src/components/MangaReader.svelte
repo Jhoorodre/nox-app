@@ -1463,8 +1463,11 @@
       <button type="button" class="icon-btn" onclick={togglePageBookmark} title={isCurrentPageBookmarked ? 'Remover marcador da página' : 'Marcar página'} aria-label="Marcar página">
         <Icon name={isCurrentPageBookmarked ? 'check' : 'bookmark'} size={18} />
       </button>
+      <button type="button" class="btn btn-primary btn-sm" disabled={ocrBusy} onclick={async () => { ocrOpen = true; settingsOpen = false; await runOcrAndTranslateCurrent(false); if (ocrRegions.length > 0 && !ocrSkippedSameLang) await applyRenderedPage(); }} title="Traduzir página atual em tempo real">
+        <Icon name="translate" size={16} /> {ocrBusy ? 'Traduzindo...' : 'Traduzir'}
+      </button>
       <button type="button" class="btn btn-tonal btn-sm" onclick={() => { ocrOpen = !ocrOpen; if (ocrOpen) settingsOpen = false; }}>
-        <Icon name="translate" size={16} /> OCR &amp; Tradução
+        OCR &amp; Opções
       </button>
       <button type="button" class="btn btn-tonal btn-sm" onclick={() => { settingsOpen = !settingsOpen; if (settingsOpen) ocrOpen = false; }}>
         <Icon name="settings" size={16} /> Opções

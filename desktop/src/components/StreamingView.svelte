@@ -114,7 +114,17 @@
       opts?: Array<{ url: string; quality?: string; headers?: Record<string, string> }>,
       subtitles?: string[],
       headers?: Record<string, string>,
-      meta?: { infoHash?: string }
+      meta?: {
+        infoHash?: string;
+        coverUrl?: string;
+        poster?: string;
+        workUrl?: string;
+        episodeUrl?: string;
+        episodeName?: string;
+        sourcePkg?: string;
+        sourceId?: string;
+        sourceName?: string;
+      }
     ) => void;
     onAddToLibrary: (item: LibraryItem) => Promise<void>;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
@@ -739,12 +749,25 @@
       ? s.subtitles.map((x: any) => String(x?.url || '').trim()).filter(Boolean)
       : [];
     const reqHeaders: Record<string, string> = s.headers || {};
+    const provId = String(activeProvider?.id || 'streaming');
+    const metaId = String(selectedMeta?.id || metaName || 'item');
+    const epId = String(selectedVideo?.id || selectedVideo?.episode || 'main');
+    const streamMeta = {
+      coverUrl: String(selectedMeta?.poster || selectedMeta?.background || ''),
+      poster: String(selectedMeta?.poster || selectedMeta?.background || ''),
+      workUrl: `streaming://${provId}/${metaId}`,
+      episodeUrl: `streaming://${provId}/${metaId}/${epId}`,
+      episodeName: videoTitle || (selectedVideo?.episode ? `Episódio ${selectedVideo.episode}` : ''),
+      sourcePkg: `streaming.${provId}`,
+      sourceId: provId,
+      sourceName: String(activeProvider?.name || 'Streaming'),
+    };
 
     if (s.url && !s.is_torrent_info_hash && !s.info_hash) {
       const httpOpts = streams
         .filter((x) => x.url && !x.is_torrent_info_hash && !x.info_hash)
         .map((x) => ({ url: x.url, quality: x.title || x.name || undefined, headers: x.headers || {} }));
-      onPlayStream(s.url, title, httpOpts, subs, reqHeaders);
+      onPlayStream(s.url, title, httpOpts, subs, reqHeaders, streamMeta);
       return;
     }
     if (s.info_hash || s.is_torrent_info_hash) {
@@ -758,7 +781,7 @@
             episode: selectedVideo?.episode ?? null,
           });
           if (resolved?.url) {
-            onPlayStream(resolved.url, title, [], subs, reqHeaders);
+            onPlayStream(resolved.url, title, [], subs, reqHeaders, streamMeta);
             return;
           }
         } catch (e) {
@@ -777,7 +800,7 @@
             },
           });
           if (st?.localHttpUrl) {
-            onPlayStream(st.localHttpUrl, title, [], subs, {}, { infoHash: st.infoHash });
+            onPlayStream(st.localHttpUrl, title, [], subs, {}, { ...streamMeta, infoHash: st.infoHash });
             return;
           }
         } catch (e) {
@@ -1143,21 +1166,24 @@
               </div>
             {/if}
           </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px;max-height:300px;overflow-y:auto">
+          <div style="display:flex;flex-direction:column;gap:6px;max-height:360px;overflow-y:auto;padding-inline-end:2px">
             {#each filteredVideos as v (v.id + ':' + (v.dubLabel || ''))}
               <button
                 type="button"
-                class="chip"
+                class="chapter-row history-clickable"
                 class:active={selectedVideo?.id === v.id}
-                style="justify-content:space-between;text-align:start;gap:8px"
+                style="display:flex;align-items:center;justify-content:space-between;text-align:start;gap:10px;width:100%;padding:10px 12px;border-radius:10px;border:1px solid {selectedVideo?.id === v.id ? 'var(--accent)' : 'var(--border)'};background:{selectedVideo?.id === v.id ? 'color-mix(in srgb, var(--accent) 16%, var(--surface))' : 'var(--surface)'}"
                 onclick={() => loadStreamsForVideo(v)}
               >
-                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                  {v.season ? `T${v.season} ` : ''}{v.episode ? `E${v.episode} — ` : ''}{v.title || v.id}
+                <span style="min-width:0;flex:1;display:flex;flex-direction:column;gap:2px">
+                  <span style="font-weight:600;font-size:0.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                    {v.season ? `T${v.season} ` : ''}{v.episode ? `Episódio ${v.episode}` : (v.title || v.id)}{v.episode && v.title && !String(v.title).toLowerCase().includes('episódio') && !String(v.title).toLowerCase().includes('episode') ? ` — ${v.title}` : ''}
+                  </span>
                 </span>
                 {#if v.dubLabel}
-                  <span style="font-size:0.68rem;opacity:0.85;padding:1px 6px;border-radius:999px;background:rgba(147,51,234,0.22);flex-shrink:0">{v.dubLabel}</span>
+                  <span style="font-size:0.68rem;opacity:0.9;padding:2px 8px;border-radius:999px;background:rgba(147,51,234,0.22);flex-shrink:0">{v.dubLabel}</span>
                 {/if}
+                <Icon name="play" size={16} />
               </button>
             {/each}
           </div>
