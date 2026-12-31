@@ -6379,7 +6379,7 @@
               </div>
             </div>
           {:else if installedSourcesList.length === 0 && !srcSearch.trim()}
-            <div class="empty-state" style="min-height:240px">
+            <div class="empty-state" style="min-height:240px;margin-bottom:108px">
               <div class="empty-icon-ring"><Icon name="globe" size={34} /></div>
               <h3>Nenhuma extensão online instalada</h3>
               <p>Use a Pasta local ou o Telegram Cloud acima, ou instale fontes na aba Extensões.</p>
@@ -7612,7 +7612,7 @@
   {/if}
 
   {#if showShowcaseModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;z-index:120;background:rgba(4,2,10,0.48)">
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;z-index:9999;background:rgba(4,2,10,0.82);backdrop-filter:blur(8px)">
       <div class="modal-card" style="width:min(1160px,96%);max-height:92%;padding:0;overflow:hidden;border-radius:22px;background:var(--surface-glass);border:1px solid var(--outline-variant);display:flex;flex-direction:column">
         <div style="overflow-y:auto;margin:10px 6px 10px 0;padding:10px 16px 10px 22px;flex:1;min-height:0">
           <ProfileShowcaseView

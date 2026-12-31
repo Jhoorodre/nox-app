@@ -2119,25 +2119,27 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                         )
                                                     }
                                                 }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomCenter)
-                                                        .fillMaxWidth()
-                                                        .background(
-                                                            Brush.verticalGradient(
-                                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.94f)),
-                                                            ),
+                                                if (coverUrl.isBlank()) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomCenter)
+                                                            .fillMaxWidth()
+                                                            .background(
+                                                                Brush.verticalGradient(
+                                                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.94f)),
+                                                                ),
+                                                            )
+                                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = preview.name,
+                                                            color = Color.White,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
                                                         )
-                                                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                                                ) {
-                                                    Text(
-                                                        text = preview.name,
-                                                        color = Color.White,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Medium,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
+                                                    }
                                                 }
                                             }
                                             Spacer(Modifier.height(2.dp))

@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -603,7 +605,11 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
                                         Text("Tentar novamente")
                                     }
                                     if (candidates.size > 1) {
-                                        OutlinedButton(onClick = { showQualityDialog = true }) {
+                                        OutlinedButton(
+                                            onClick = { showQualityDialog = true },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.65f)),
+                                        ) {
                                             Text("Trocar servidor")
                                         }
                                     }
