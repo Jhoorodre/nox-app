@@ -69,7 +69,9 @@
     externalRepos,
     animeOnly = false,
     initialAddonId = '',
-    detailStyle = 'cinematic',
+    detailStyle = 'nox',
+    displayMode = 'compact_grid',
+    onDisplayModeChange,
     filterLangs = ['*'],
     hiddenIds = [],
     sortMode = 'name_asc',
@@ -91,6 +93,8 @@
     animeOnly?: boolean;
     initialAddonId?: string;
     detailStyle?: WorkDetailStyle;
+    displayMode?: string;
+    onDisplayModeChange?: (mode: string) => void;
     filterLangs?: string[];
     hiddenIds?: string[];
     sortMode?: string;
@@ -258,13 +262,30 @@
   let loadingStreams = $state(false);
   let debridProviders = $state<any[]>([]);
   let localDetailStyle = $state<WorkDetailStyle | null>(null);
+  let localDisplayMode = $state<string | null>(null);
   let sdHeroEl = $state<HTMLDivElement | null>(null);
+  const activeDisplayMode = $derived.by<'compact_grid' | 'comfortable_grid' | 'cover_only_grid' | 'list'>(() => {
+    const raw = String(localDisplayMode ?? displayMode ?? 'compact_grid').trim().toLowerCase();
+    if (raw === 'comfortable_grid') return 'comfortable_grid';
+    if (raw === 'cover_only_grid' || raw === 'cover_only') return 'cover_only_grid';
+    if (raw === 'list') return 'list';
+    return 'compact_grid';
+  });
+  function setStreamingDisplayMode(next: 'compact_grid' | 'comfortable_grid' | 'cover_only_grid' | 'list') {
+    localDisplayMode = next;
+    if (onDisplayModeChange) {
+      onDisplayModeChange(next);
+    } else {
+      invoke('set_app_setting', { key: 'browse.sourceDisplayMode', valueJson: JSON.stringify(next) }).catch(() => {});
+      window.dispatchEvent(new CustomEvent('nox-browse-pref-changed', { detail: { key: 'browse.sourceDisplayMode', value: next } }));
+    }
+  }
   const activeDetailStyle = $derived<WorkDetailStyle>(localDetailStyle ?? normalizeWorkDetailStyle(detailStyle));
   const detailStyleLabel = $derived(
-    activeDetailStyle === 'cinematic' ? 'Cinematográfico' : activeDetailStyle === 'centered' ? 'Centralizado' : 'Compacto'
+    activeDetailStyle === 'nox' ? 'Nox Original' : activeDetailStyle === 'cinematic' ? 'Cinematográfico' : activeDetailStyle === 'centered' ? 'Centralizado' : 'Compacto'
   );
   function cycleDetailStyle() {
-    const order: WorkDetailStyle[] = ['cinematic', 'centered', 'compact'];
+    const order: WorkDetailStyle[] = ['nox', 'cinematic', 'centered', 'compact'];
     const next = order[(order.indexOf(activeDetailStyle) + 1) % order.length];
     localDetailStyle = next;
     invoke('set_app_setting', { key: 'ui.workDetailStyle', valueJson: JSON.stringify(next) }).catch(() => {});
@@ -972,36 +993,50 @@
       </div>
     {/if}
 
-    {#if !selectedMeta && activeProvider.format === 'Stremio' && catalogs.length > 0}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+    {#if !selectedMeta}
+      <div class="sd-toolbar-extra" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:4px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          {#if activeProvider.format === 'Stremio' && catalogs.length > 0}
+            <NoxSelect
+              value={selectedCatKey}
+              options={catalogOptions}
+              ariaLabel="Categoria"
+              minWidth="200px"
+              onchange={(v) => {
+                selectedCatKey = v;
+                const [tp, cid] = String(v).split('::');
+                if (activeProvider?.url && tp && cid) void fetchStremioCatalog(activeProvider.url, tp, cid, searchQuery, 0, false);
+              }}
+            />
+          {:else if activeProvider.format === 'CloudStream' && cs3MainPages.length > 1 && activeProvider.plugin}
+            {#each cs3MainPages as mp (mp.data + mp.name)}
+              <button
+                type="button"
+                class="chip"
+                class:active={selectedCs3SectionKey === mp.data}
+                onclick={() => {
+                  selectedCs3SectionKey = mp.data;
+                  searchQuery = '';
+                  void loadCloudStreamHome(activeProvider!.plugin!, 1, mp.name, mp.data, false);
+                }}
+              >
+                {mp.name}
+              </button>
+            {/each}
+          {/if}
+        </div>
         <NoxSelect
-          value={selectedCatKey}
-          options={catalogOptions}
-          ariaLabel="Categoria"
-          minWidth="200px"
-          onchange={(v) => {
-            selectedCatKey = v;
-            const [tp, cid] = String(v).split('::');
-            if (activeProvider?.url && tp && cid) void fetchStremioCatalog(activeProvider.url, tp, cid, searchQuery, 0, false);
-          }}
+          ariaLabel="Exibição das capas"
+          minWidth="168px"
+          value={activeDisplayMode}
+          options={[
+            { value: 'compact_grid', label: 'Grade compacta' },
+            { value: 'comfortable_grid', label: 'Grade confortável' },
+            { value: 'cover_only_grid', label: 'Somente capas' },
+            { value: 'list', label: 'Lista' },
+          ]}
+          onchange={(v) => setStreamingDisplayMode(v as 'compact_grid' | 'comfortable_grid' | 'cover_only_grid' | 'list')}
         />
-      </div>
-    {:else if !selectedMeta && activeProvider.format === 'CloudStream' && cs3MainPages.length > 1 && activeProvider.plugin}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center;margin-bottom:4px">
-        {#each cs3MainPages as mp (mp.data + mp.name)}
-          <button
-            type="button"
-            class="chip"
-            class:active={selectedCs3SectionKey === mp.data}
-            onclick={() => {
-              selectedCs3SectionKey = mp.data;
-              searchQuery = '';
-              void loadCloudStreamHome(activeProvider!.plugin!, 1, mp.name, mp.data, false);
-            }}
-          >
-            {mp.name}
-          </button>
-        {/each}
       </div>
     {/if}
 
@@ -1027,14 +1062,16 @@
     {#if loading}
       <div style="padding:36px;text-align:center;color:var(--text-dim);font-size:0.9rem">Carregando...</div>
     {:else if selectedMeta}
-      <!-- DETALHES DA OBRA (AD04-02: 3 distinct layouts matching WorkDetail.svelte & Android MangaInfoHeader 1:1) -->
-      <div class="surface-card" style="padding:0;overflow:hidden;display:flex;flex-direction:column;gap:0;margin-bottom:128px" data-testid="streaming-detail-card">
+      <!-- DETALHES DA OBRA (R16 §09: Nox Original default + Cinematográfico/Centralizado/Compacto) -->
+      <div class="surface-card" class:sd-card-borderless={activeDetailStyle === 'nox'} style="padding:0;overflow:hidden;display:flex;flex-direction:column;gap:0;margin-bottom:128px" data-testid="streaming-detail-card">
         <div
           bind:this={sdHeroEl}
           class="sd-hero"
+          class:style-nox={activeDetailStyle === 'nox'}
           class:style-cinematic={activeDetailStyle === 'cinematic'}
           class:style-centered={activeDetailStyle === 'centered'}
           class:style-compact={activeDetailStyle === 'compact'}
+          data-detail-style={activeDetailStyle}
         >
           {#if activeDetailStyle === 'cinematic'}
             <div class="sd-ambient-canopy" aria-hidden="true"></div>
@@ -1177,28 +1214,55 @@
         </div>
       </div>
     {:else if items.length > 0}
-      <div class="grid sd-cover-grid" data-testid="streaming-catalog-grid">
-        {#each items as it (it.id || it.url)}
-          <button
-            type="button"
-            class="card sd-cover-card"
-            onclick={() => openItem(it)}
-            aria-label={it.name}
-            title={it.name}
-          >
-            <div class="cover sd-cover-box">
-              {#if getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)}
-                <img src={getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)} alt={it.name} loading="lazy" onerror={() => markStreamingImgFailed(it.poster || it.posterUrl || '', activeProviderReferer, true)} />
-              {:else}
-                <div class="sd-cover-placeholder">
-                  <Icon name="streaming" size={28} />
-                </div>
-                <div class="card-title sd-cover-title">{it.name}</div>
+      {#if activeDisplayMode === 'list'}
+        <div class="sd-list-grid" data-testid="streaming-catalog-grid" data-display-mode="list">
+          {#each items as it (it.id || it.url)}
+            {@const posterSrc = getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)}
+            <button type="button" class="sd-list-row" onclick={() => openItem(it)} aria-label={it.name}>
+              <div class="sd-list-thumb">
+                {#if posterSrc}
+                  <img src={posterSrc} alt={it.name} loading="lazy" onerror={() => markStreamingImgFailed(it.poster || it.posterUrl || '', activeProviderReferer, true)} />
+                {:else}
+                  <div class="sd-cover-placeholder"><Icon name="streaming" size={20} /></div>
+                {/if}
+              </div>
+              <div class="sd-list-meta">
+                <strong dir="auto">{it.name}</strong>
+                <span>{[it.type || activeProvider.format, it.year ? String(it.year) : ''].filter(Boolean).join(' · ')}</span>
+              </div>
+            </button>
+          {/each}
+        </div>
+      {:else}
+        <div class="grid sd-cover-grid" data-testid="streaming-catalog-grid" data-display-mode={activeDisplayMode}>
+          {#each items as it (it.id || it.url)}
+            {@const posterSrc = getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)}
+            <button
+              type="button"
+              class="card sd-cover-card"
+              onclick={() => openItem(it)}
+              aria-label={it.name}
+              title={it.name}
+            >
+              <div class="cover sd-cover-box">
+                {#if posterSrc}
+                  <img src={posterSrc} alt={it.name} loading="lazy" onerror={() => markStreamingImgFailed(it.poster || it.posterUrl || '', activeProviderReferer, true)} />
+                {:else}
+                  <div class="sd-cover-placeholder">
+                    <Icon name="streaming" size={28} />
+                  </div>
+                {/if}
+                {#if activeDisplayMode === 'compact_grid' || !posterSrc}
+                  <div class="card-title sd-cover-title" dir="auto">{it.name}</div>
+                {/if}
+              </div>
+              {#if activeDisplayMode === 'comfortable_grid'}
+                <div class="sd-title-below" dir="auto">{it.name}</div>
               {/if}
-            </div>
-          </button>
-        {/each}
-      </div>
+            </button>
+          {/each}
+        </div>
+      {/if}
       {#if catalogHasMore}
         <div style="text-align:center;margin-top:8px">
           <button
@@ -1275,8 +1339,9 @@
   .sd-search-row > button {
     grid-column: 3;
     justify-self: end;
+    white-space: nowrap;
   }
-  @media (max-width: 960px) {
+  @media (max-width: 720px) {
     .sd-search-row {
       display: flex;
       flex-wrap: wrap;
@@ -1289,6 +1354,16 @@
     background: rgba(18, 11, 29, 0.72);
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
+  .sd-card-borderless { border: none; background: transparent; box-shadow: none; }
+  .sd-hero.style-nox {
+    border: none;
+    border-radius: 24px;
+    background:
+      radial-gradient(ellipse 80% 90% at 14% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.24) * 1.15)), transparent 66%),
+      radial-gradient(ellipse 65% 75% at 88% 22%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.24) * 0.42)), transparent 62%),
+      linear-gradient(180deg, rgba(16, 10, 28, 0.55) 0%, transparent 100%);
+  }
+  .sd-hero.style-nox .sd-hero-inner { padding: 24px 22px 20px; gap: 22px; }
   .sd-hero.style-cinematic {
     background: linear-gradient(165deg, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.24) * 0.7)) 0%, rgba(13, 8, 22, 0.96) 58%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.24) * 0.28)) 100%);
   }
@@ -1409,16 +1484,79 @@
   .sd-cover-title {
     position: absolute;
     inset: auto 0 0 0;
-    padding: 22px 8px 8px;
+    padding: 26px 8px 8px;
     font-size: 0.8rem;
     font-weight: 650;
     line-height: 1.25;
     color: #fff;
-    background: linear-gradient(to top, rgba(8, 5, 16, 0.92), transparent);
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.92);
+    background: linear-gradient(to top, rgba(8, 5, 16, 0.94) 0%, rgba(8, 5, 16, 0.68) 54%, transparent 100%);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+  .sd-title-below {
+    padding: 6px 2px 2px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .sd-list-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sd-list-row {
+    all: unset;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: var(--surface-container);
+    border: 1px solid var(--outline-variant);
+  }
+  .sd-list-row:hover {
+    border-color: rgba(var(--primary-rgb, 147, 51, 234), 0.45);
+  }
+  .sd-list-thumb {
+    width: 48px;
+    aspect-ratio: 2/3;
+    border-radius: 8px;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: var(--surface-high);
+  }
+  .sd-list-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .sd-list-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1;
+  }
+  .sd-list-meta strong {
+    font-size: 0.92rem;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sd-list-meta span {
+    font-size: 0.78rem;
+    color: var(--text-dim);
   }
   @media (max-width: 640px) {
     .sd-cover-grid {

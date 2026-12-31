@@ -14,6 +14,7 @@ mod profile;
 mod reader_http;
 mod repo;
 mod sandbox;
+mod schicksal_auth;
 mod single_instance;
 mod startup_guard;
 mod storage;
@@ -98,6 +99,7 @@ struct AppState {
     meta_in_flight: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>>,
     update_cancel: Arc<AtomicBool>,
     ext_batch_cancel: Arc<AtomicBool>,
+    discord_oauth_cancel: Arc<AtomicBool>,
     pending_open_files: Arc<std::sync::Mutex<Vec<String>>>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
@@ -1903,6 +1905,43 @@ async fn call_ext(
     call_ext_with_timeout(state, pkg_name, method, params, None).await
 }
 
+async fn push_schicksal_auth_to_bridge(
+    state: &AppState,
+    auth: Option<(&schicksal_auth::SchicksalSessionSecret, &schicksal_auth::SchicksalProfileMeta)>,
+) {
+    let Ok(ext) = state.db.get_extension(schicksal_auth::OFFICIAL_SCHICKSAL_PKG) else {
+        return;
+    };
+    let Ok(jar_name) = BridgeManager::jar_filename(std::path::Path::new(&ext.jar_path)) else {
+        return;
+    };
+    let (method, payload) = match auth {
+        Some((sec, meta)) => (
+            "set_nox_host_auth",
+            schicksal_auth::build_bridge_auth_payload(sec, meta),
+        ),
+        None => (
+            "clear_nox_host_auth",
+            json!({
+                "sourceId": schicksal_auth::OFFICIAL_SCHICKSAL_SOURCE_ID,
+                "baseUrl": schicksal_auth::schicksal_base_url(),
+            }),
+        ),
+    };
+    let _ = state
+        .bridge
+        .ensure_loaded_and_call_with_timeout(
+            &ext.trust_origin,
+            &jar_name,
+            &ext.pkg_name,
+            &ext.ext_class,
+            method,
+            payload,
+            Some(12),
+        )
+        .await;
+}
+
 async fn call_ext_with_timeout(
     state: &AppState,
     pkg_name: &str,
@@ -1913,6 +1952,33 @@ async fn call_ext_with_timeout(
     let ext = state.db.get_extension(pkg_name)?;
     let ext = maybe_auto_reconvert_extension(state, ext).await;
     let jar_name = BridgeManager::jar_filename(std::path::Path::new(&ext.jar_path))?;
+    if schicksal_auth::is_schicksal_source(pkg_name, "")
+        && !matches!(
+            method,
+            "set_nox_host_auth"
+                | "clear_nox_host_auth"
+                | "fetch_cover"
+                | "fetch_image"
+                | "fetch_page_image"
+        )
+    {
+        if let Some(sec) = schicksal_auth::load_session_secret(&state.db) {
+            let meta = schicksal_auth::load_profile_meta(&state.db).unwrap_or_default();
+            let payload = schicksal_auth::build_bridge_auth_payload(&sec, &meta);
+            let _ = state
+                .bridge
+                .ensure_loaded_and_call_with_timeout(
+                    &ext.trust_origin,
+                    &jar_name,
+                    &ext.pkg_name,
+                    &ext.ext_class,
+                    "set_nox_host_auth",
+                    payload,
+                    Some(10),
+                )
+                .await;
+        }
+    }
     state
         .bridge
         .ensure_loaded_and_call_with_timeout(
@@ -3885,13 +3951,94 @@ async fn sync_webview_cookies(
 }
 
 #[tauri::command]
+async fn schicksal_auth_status(state: State<'_, AppState>) -> Result<Value, String> {
+    match schicksal_auth::verify_session_live(&state.http_client, &state.db).await {
+        Ok((sec, meta)) => {
+            push_schicksal_auth_to_bridge(&state, Some((&sec, &meta))).await;
+            Ok(json!({ "connected": true, "hasSession": true, "profile": meta }))
+        }
+        Err(msg) => {
+            if schicksal_auth::load_session_secret(&state.db).is_none() {
+                push_schicksal_auth_to_bridge(&state, None).await;
+            }
+            Ok(json!({ "connected": false, "hasSession": false, "error": msg }))
+        }
+    }
+}
+
+#[tauri::command]
+async fn schicksal_login_credentials(
+    state: State<'_, AppState>,
+    identifier: String,
+    password: String,
+    totp_code: Option<String>,
+) -> Result<Value, String> {
+    let res = schicksal_auth::login_with_credentials(
+        &state.http_client,
+        &state.db,
+        &identifier,
+        &password,
+        totp_code.as_deref(),
+    )
+    .await?;
+    if res.get("connected").and_then(|v| v.as_bool()) == Some(true) {
+        if let Some(sec) = schicksal_auth::load_session_secret(&state.db) {
+            let meta = schicksal_auth::load_profile_meta(&state.db).unwrap_or_default();
+            push_schicksal_auth_to_bridge(&state, Some((&sec, &meta))).await;
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn schicksal_device_auth_start(state: State<'_, AppState>) -> Result<Value, String> {
+    schicksal_auth::start_device_auth(&state.http_client, &state.db).await
+}
+
+#[tauri::command]
+async fn schicksal_device_auth_poll(state: State<'_, AppState>) -> Result<Value, String> {
+    let res = schicksal_auth::poll_device_auth(&state.http_client, &state.db).await?;
+    if res.get("status").and_then(|v| v.as_str()) == Some("authorized") {
+        if let Some(sec) = schicksal_auth::load_session_secret(&state.db) {
+            let meta = schicksal_auth::load_profile_meta(&state.db).unwrap_or_default();
+            push_schicksal_auth_to_bridge(&state, Some((&sec, &meta))).await;
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn schicksal_logout(state: State<'_, AppState>) -> Result<Value, String> {
+    schicksal_auth::revoke_and_logout(&state.http_client, &state.db).await;
+    push_schicksal_auth_to_bridge(&state, None).await;
+    Ok(json!({ "ok": true, "connected": false }))
+}
+
+#[tauri::command]
 async fn check_source_session(
     state: State<'_, AppState>,
     pkg_name: String,
     url: String,
 ) -> Result<Value, String> {
     let trimmed = url.trim();
-    if pkg_name.trim().is_empty() || trimmed.is_empty() {
+    if pkg_name.trim().is_empty() && trimmed.is_empty() {
+        return Ok(json!({ "hasSession": false, "count": 0 }));
+    }
+    if schicksal_auth::is_schicksal_source(&pkg_name, trimmed) {
+        return match schicksal_auth::verify_session_live(&state.http_client, &state.db).await {
+            Ok((sec, meta)) => {
+                push_schicksal_auth_to_bridge(&state, Some((&sec, &meta))).await;
+                Ok(json!({ "hasSession": true, "count": 1, "authMode": "mihon_v1_bearer", "profile": meta }))
+            }
+            Err(msg) => {
+                if schicksal_auth::load_session_secret(&state.db).is_none() {
+                    push_schicksal_auth_to_bridge(&state, None).await;
+                }
+                Ok(json!({ "hasSession": false, "count": 0, "authMode": "mihon_v1_bearer", "error": msg }))
+            }
+        };
+    }
+    if trimmed.is_empty() {
         return Ok(json!({ "hasSession": false, "count": 0 }));
     }
     match call_ext(&state, &pkg_name, "get_cookies", json!({ "url": trimmed })).await {
@@ -5336,6 +5483,103 @@ fn has_api_secret(state: State<'_, AppState>, key: String) -> Result<bool, Strin
 fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> Result<SanitizedDiscordActivity, String> {
     let eff = crate::integrations::resolve_discord_app_id(&app_id);
     send_discord_ipc_if_available(eff, &payload)
+}
+
+#[tauri::command]
+fn discord_oauth_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let account = crate::integrations::load_discord_connected_account(&state.db);
+    let has_token = state
+        .db
+        .get_setting(crate::integrations::DISCORD_OAUTH_TOKEN_SETTING)
+        .ok()
+        .flatten()
+        .is_some_and(|s| !s.trim().is_empty());
+    Ok(json!({
+        "connected": account.is_some() && has_token,
+        "account": account,
+        "redirectUri": crate::integrations::DISCORD_OAUTH_REDIRECT_URI,
+    }))
+}
+
+#[tauri::command]
+fn discord_oauth_cancel(state: State<'_, AppState>) -> Result<Value, String> {
+    state.discord_oauth_cancel.store(true, Ordering::SeqCst);
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+fn discord_oauth_disconnect(state: State<'_, AppState>) -> Result<Value, String> {
+    state.discord_oauth_cancel.store(true, Ordering::SeqCst);
+    crate::integrations::clear_discord_oauth(&state.db);
+    Ok(json!({ "ok": true, "connected": false }))
+}
+
+#[tauri::command]
+async fn discord_oauth_start(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    app_id: Option<String>,
+) -> Result<Value, String> {
+    use tauri::Emitter;
+    let eff_app_id = crate::integrations::resolve_discord_app_id(app_id.as_deref().unwrap_or("")).to_string();
+    state.discord_oauth_cancel.store(true, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    state.discord_oauth_cancel.store(false, Ordering::SeqCst);
+
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{}", crate::integrations::DISCORD_OAUTH_REDIRECT_PORT))
+        .await
+        .map_err(|e| format!("Porta local {} indisponível ({e}). Feche outro processo usando essa porta e tente novamente.", crate::integrations::DISCORD_OAUTH_REDIRECT_PORT))?;
+
+    let (verifier, challenge, oauth_state) = crate::integrations::generate_discord_pkce_and_state();
+    let authorize_url = crate::integrations::build_discord_authorize_url(
+        &eff_app_id,
+        crate::integrations::DISCORD_OAUTH_REDIRECT_URI,
+        &oauth_state,
+        &challenge,
+    );
+    let _ = open_external_url(authorize_url.clone());
+
+    let cancel_flag = state.discord_oauth_cancel.clone();
+    let http = state.http_client.clone();
+    let db = state.db.clone();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let outcome = match crate::integrations::wait_for_discord_oauth_callback(
+            listener,
+            oauth_state,
+            cancel_flag,
+            180,
+        )
+        .await
+        {
+            Ok(code) => crate::integrations::exchange_discord_oauth_code_and_save(
+                &http,
+                &db,
+                &eff_app_id,
+                crate::integrations::DISCORD_OAUTH_REDIRECT_URI,
+                &code,
+                &verifier,
+            )
+            .await
+            .map(|account| json!({ "status": "connected", "connected": true, "account": account })),
+            Err(err) => Err(err),
+        };
+        match outcome {
+            Ok(payload) => {
+                let _ = app_clone.emit("nox-discord-oauth", payload);
+            }
+            Err(err) => {
+                let _ = app_clone.emit("nox-discord-oauth", json!({ "status": "error", "connected": false, "error": err }));
+            }
+        }
+    });
+
+    Ok(json!({
+        "ok": true,
+        "status": "awaiting_browser",
+        "authorizeUrl": authorize_url,
+        "redirectUri": crate::integrations::DISCORD_OAUTH_REDIRECT_URI,
+    }))
 }
 
 fn ensure_tdlib_ready_if_session_exists(state: &AppState) -> crate::telegram::TdlibProbe {
@@ -8336,6 +8580,7 @@ pub fn run() {
     let meta_in_flight = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
     let update_cancel = Arc::new(AtomicBool::new(false));
     let ext_batch_cancel = Arc::new(AtomicBool::new(false));
+    let discord_oauth_cancel_flag = Arc::new(AtomicBool::new(false));
     let pending_open_files_vec: Vec<String> = std::env::args()
         .skip(1)
         .filter(|arg| {
@@ -8592,6 +8837,7 @@ pub fn run() {
             meta_in_flight,
             update_cancel,
             ext_batch_cancel,
+            discord_oauth_cancel: discord_oauth_cancel_flag,
             pending_open_files,
             data_root,
             _instance_guard: instance_guard,
@@ -8645,6 +8891,11 @@ pub fn run() {
             source_webview_action,
             sync_webview_cookies,
             check_source_session,
+            schicksal_auth_status,
+            schicksal_login_credentials,
+            schicksal_device_auth_start,
+            schicksal_device_auth_poll,
+            schicksal_logout,
             clear_source_cookies,
             get_bridge_status,
             get_bridge_diagnostics,
@@ -8744,6 +8995,10 @@ pub fn run() {
             save_api_secret,
             has_api_secret,
             discord_update_presence,
+            discord_oauth_status,
+            discord_oauth_start,
+            discord_oauth_cancel,
+            discord_oauth_disconnect,
             telegram_status,
             telegram_start_session,
             telegram_send,

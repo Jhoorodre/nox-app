@@ -43,6 +43,7 @@ class Adendo04RegressionTest {
             )
             assertTrue(txt.contains("val isCinematic = workDetailStyle == \"cinematic\""), "isCinematic must be independent")
             assertTrue(txt.contains("val isCompact = workDetailStyle == \"compact\""), "isCompact must be independent")
+            assertTrue(txt.contains("val isNoxOriginal ="), "isNoxOriginal must exist as default layout")
         }
     }
 
@@ -68,6 +69,9 @@ class Adendo04RegressionTest {
             assertTrue(txt.contains("val isCinematic = workDetailStyle == \"cinematic\""), "Must support cinematic layout")
             assertTrue(txt.contains("val isCentered = workDetailStyle == \"centered\""), "Must support centered layout")
             assertTrue(txt.contains("val isCompact = workDetailStyle == \"compact\""), "Must support compact layout")
+            assertTrue(txt.contains("val isNoxOriginal ="), "Must support Nox Original default layout")
+            assertTrue(txt.contains("sourcePrefs.sourceDisplayMode"), "Must observe SourcePreferences.sourceDisplayMode")
+            assertTrue(txt.contains("StreamingCatalogCard("), "Must reuse StreamingCatalogCard across Stremio & CloudStream")
             assertTrue(txt.contains("StreamingLibraryStore.save("), "Must persist Streaming items for Migrate tab")
         }
     }

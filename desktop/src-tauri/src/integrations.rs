@@ -864,6 +864,281 @@ pub fn delete_local_secret(vault_dir: &Path, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub const DISCORD_OAUTH_REDIRECT_PORT: u16 = 49219;
+pub const DISCORD_OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:49219/discord/callback";
+pub const DISCORD_OAUTH_TOKEN_SETTING: &str = "discord.oauthToken";
+pub const DISCORD_CONNECTED_ACCOUNT_SETTING: &str = "discord.connectedAccountJson";
+
+fn discord_oauth_authorize_url() -> String {
+    if let Ok(over) = std::env::var("NOX_DISCORD_OAUTH_TEST_BASE_URL") {
+        let t = over.trim().trim_end_matches('/');
+        if t.starts_with("http://127.0.0.1:") || t.starts_with("http://localhost:") {
+            return format!("{t}/oauth2/authorize");
+        }
+    }
+    "https://discord.com/oauth2/authorize".to_string()
+}
+
+fn discord_oauth_token_url() -> String {
+    if let Ok(over) = std::env::var("NOX_DISCORD_OAUTH_TEST_BASE_URL") {
+        let t = over.trim().trim_end_matches('/');
+        if t.starts_with("http://127.0.0.1:") || t.starts_with("http://localhost:") {
+            return format!("{t}/api/oauth2/token");
+        }
+    }
+    "https://discord.com/api/oauth2/token".to_string()
+}
+
+fn discord_oauth_me_url() -> String {
+    if let Ok(over) = std::env::var("NOX_DISCORD_OAUTH_TEST_BASE_URL") {
+        let t = over.trim().trim_end_matches('/');
+        if t.starts_with("http://127.0.0.1:") || t.starts_with("http://localhost:") {
+            return format!("{t}/api/v10/users/@me");
+        }
+    }
+    "https://discord.com/api/v10/users/@me".to_string()
+}
+
+fn b64url_no_pad(bytes: &[u8]) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn generate_discord_pkce_and_state() -> (String, String, String) {
+    let mut verifier_raw = [0u8; 32];
+    let mut state_raw = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut verifier_raw);
+    rand::rngs::OsRng.fill_bytes(&mut state_raw);
+    let verifier = b64url_no_pad(&verifier_raw);
+    let challenge = b64url_no_pad(&Sha256::digest(verifier.as_bytes()));
+    let state = b64url_no_pad(&state_raw);
+    (verifier, challenge, state)
+}
+
+pub fn build_discord_authorize_url(
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    code_challenge: &str,
+) -> String {
+    let mut url = url::Url::parse(&discord_oauth_authorize_url())
+        .unwrap_or_else(|_| url::Url::parse("https://discord.com/oauth2/authorize").unwrap());
+    url.query_pairs_mut()
+        .append_pair("client_id", resolve_discord_app_id(client_id))
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("scope", "identify")
+        .append_pair("state", state)
+        .append_pair("code_challenge", code_challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("prompt", "consent");
+    url.to_string()
+}
+
+fn parse_oauth_callback_query(raw_req: &str) -> Result<(String, String), String> {
+    let first_line = raw_req.lines().next().unwrap_or("");
+    let target = first_line.split_whitespace().nth(1).unwrap_or("");
+    let full = format!("http://127.0.0.1{target}");
+    let parsed = url::Url::parse(&full).map_err(|_| "Callback OAuth inválido.".to_string())?;
+    let mut code = None;
+    let mut state = None;
+    let mut err = None;
+    let mut err_desc = None;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "code" => code = Some(v.to_string()),
+            "state" => state = Some(v.to_string()),
+            "error" => err = Some(v.to_string()),
+            "error_description" => err_desc = Some(v.to_string()),
+            _ => {}
+        }
+    }
+    if let Some(e) = err {
+        let detail = err_desc.unwrap_or_default();
+        return Err(if e == "access_denied" {
+            "Autorização recusada no Discord.".into()
+        } else if !detail.is_empty() {
+            format!("Discord recusou a autorização: {detail}")
+        } else {
+            format!("Discord retornou erro OAuth: {e}")
+        });
+    }
+    let code = code.filter(|s| !s.trim().is_empty()).ok_or_else(|| "Código OAuth ausente no callback.".to_string())?;
+    let state = state.filter(|s| !s.trim().is_empty()).ok_or_else(|| "Estado OAuth ausente no callback.".to_string())?;
+    Ok((code, state))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordConnectedAccount {
+    pub id: String,
+    pub username: String,
+    pub global_name: String,
+    pub avatar_url: String,
+    pub connected_at_epoch_ms: i64,
+}
+
+pub fn load_discord_connected_account(db: &crate::db::AppDb) -> Option<DiscordConnectedAccount> {
+    let raw = db.get_setting(DISCORD_CONNECTED_ACCOUNT_SETTING).ok().flatten()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn clear_discord_oauth(db: &crate::db::AppDb) {
+    let _ = db.set_setting(DISCORD_OAUTH_TOKEN_SETTING, "");
+    let _ = db.set_setting(DISCORD_CONNECTED_ACCOUNT_SETTING, "");
+}
+
+pub async fn exchange_discord_oauth_code_and_save(
+    client: &reqwest::Client,
+    db: &crate::db::AppDb,
+    client_id: &str,
+    redirect_uri: &str,
+    code: &str,
+    code_verifier: &str,
+) -> Result<DiscordConnectedAccount, String> {
+    let eff_client_id = resolve_discord_app_id(client_id);
+    // Official public PKCE token exchange — NO client secret embedded, NO token scraping.
+    let token_resp = client
+        .post(discord_oauth_token_url())
+        .form(&[
+            ("client_id", eff_client_id),
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", code_verifier),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Falha ao trocar código OAuth2 no Discord: {e}"))?;
+    let status = token_resp.status().as_u16();
+    let token_json: serde_json::Value = token_resp
+        .json()
+        .await
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let access_token = token_json
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if status < 200 || status >= 300 || access_token.is_empty() {
+        let desc = token_json
+            .get("error_description")
+            .or_else(|| token_json.get("error"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("verifique se o Redirect URI http://127.0.0.1:49219/discord/callback está cadastrado no Discord Developer Portal");
+        return Err(format!("Não foi possível concluir login no Discord (HTTP {status}): {desc}."));
+    }
+
+    let me_resp = client
+        .get(discord_oauth_me_url())
+        .bearer_auth(&access_token)
+        .send()
+        .await
+        .map_err(|e| format!("Falha ao consultar perfil do Discord: {e}"))?;
+    if !me_resp.status().is_success() {
+        return Err(format!("Falha ao carregar perfil do Discord (HTTP {}).", me_resp.status().as_u16()));
+    }
+    let me: serde_json::Value = me_resp.json().await.map_err(|e| e.to_string())?;
+    let id = me.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let username = me.get("username").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if id.is_empty() || username.is_empty() {
+        return Err("Resposta de perfil Discord incompleta.".into());
+    }
+    let global_name = me
+        .get("global_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&username)
+        .to_string();
+    let avatar_hash = me.get("avatar").and_then(|v| v.as_str()).unwrap_or("");
+    let avatar_url = if !avatar_hash.is_empty() {
+        let ext = if avatar_hash.starts_with("a_") { "gif" } else { "png" };
+        format!("https://cdn.discordapp.com/avatars/{id}/{avatar_hash}.{ext}?size=128")
+    } else {
+        String::new()
+    };
+
+    let secret_payload = serde_json::json!({
+        "accessToken": access_token,
+        "refreshToken": token_json.get("refresh_token").and_then(|v| v.as_str()).unwrap_or(""),
+        "expiresIn": token_json.get("expires_in").and_then(|v| v.as_i64()).unwrap_or(604800),
+        "scope": token_json.get("scope").and_then(|v| v.as_str()).unwrap_or("identify"),
+        "savedAtEpochMs": chrono::Utc::now().timestamp_millis(),
+    });
+    db.set_setting(DISCORD_OAUTH_TOKEN_SETTING, &secret_payload.to_string())?;
+
+    let account = DiscordConnectedAccount {
+        id,
+        username,
+        global_name,
+        avatar_url,
+        connected_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+    };
+    db.set_setting(
+        DISCORD_CONNECTED_ACCOUNT_SETTING,
+        &serde_json::to_string(&account).map_err(|e| e.to_string())?,
+    )?;
+    Ok(account)
+}
+
+pub async fn wait_for_discord_oauth_callback(
+    listener: tokio::net::TcpListener,
+    expected_state: String,
+    cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("Conexão com o Discord cancelada.".into());
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err("Tempo limite esgotado aguardando autorização no navegador.".into());
+        }
+        let step = (deadline - now).min(std::time::Duration::from_millis(250));
+        let Ok(accept_res) = tokio::time::timeout(step, listener.accept()).await else {
+            continue;
+        };
+        let (mut sock, _) = accept_res.map_err(|e| format!("Falha no callback local: {e}"))?;
+        let mut buf = vec![0u8; 4096];
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            continue;
+        }
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let first_line = req.lines().next().unwrap_or("");
+        if !first_line.contains("/discord/callback") {
+            let body = "Not Found";
+            let _ = sock.write_all(format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            continue;
+        }
+        match parse_oauth_callback_query(&req) {
+            Ok((code, state)) if state == expected_state => {
+                let html = "<!doctype html><html><head><meta charset='utf-8'><title>Project Nox</title></head><body style='font-family:sans-serif;background:#0d0816;color:#f5f2ff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div><h2>Discord conectado ao Project Nox</h2><p>Você já pode fechar esta janela e voltar ao aplicativo.</p></div></body></html>";
+                let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).as_bytes()).await;
+                return Ok(code);
+            }
+            Ok(_) => {
+                let html = "<!doctype html><html><head><meta charset='utf-8'><title>Project Nox</title></head><body style='font-family:sans-serif;background:#0d0816;color:#fca5a5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div><h2>Falha de segurança OAuth (state inválido)</h2><p>Feche esta janela e tente conectar novamente pelo aplicativo.</p></div></body></html>";
+                let _ = sock.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).as_bytes()).await;
+                return Err("Estado de segurança OAuth inválido. Tente novamente.".into());
+            }
+            Err(msg) => {
+                let html = format!("<!doctype html><html><head><meta charset='utf-8'><title>Project Nox</title></head><body style='font-family:sans-serif;background:#0d0816;color:#fca5a5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div><h2>Falha ao conectar Discord</h2><p>{msg}</p></div></body></html>");
+                let _ = sock.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).as_bytes()).await;
+                return Err(msg);
+            }
+        }
+    }
+}
+
 /// Validates a `.tachibk` (gzip protobuf) or ZIP backup archive against path traversal.
 pub fn validate_backup_archive(path: &Path) -> Result<u64, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("Backup não encontrado: {e}"))?;
@@ -1287,5 +1562,98 @@ mod tests {
             assert!(!frames[1].1.contains(must_exclude), "mode={mode} body={}", frames[1].1);
             let _ = std::fs::remove_file(&sock1);
         }
+    }
+
+    #[tokio::test]
+    async fn discord_oauth_pkce_loopback_and_secret_protection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock.local_addr().unwrap().port();
+        let mock_base = format!("http://127.0.0.1:{mock_port}");
+        std::env::set_var("NOX_DISCORD_OAUTH_TEST_BASE_URL", &mock_base);
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut s, _)) = mock.accept().await else { break };
+                let mut buf = vec![0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = req.lines().next().unwrap_or("");
+                let body = if first.starts_with("POST /api/oauth2/token") {
+                    assert!(req.contains("code_verifier="), "PKCE code_verifier required");
+                    assert!(!req.contains("client_secret="), "NO client_secret allowed");
+                    serde_json::json!({
+                        "access_token": "disc_tok_secret_999",
+                        "refresh_token": "disc_ref_secret_999",
+                        "expires_in": 604800,
+                        "scope": "identify"
+                    }).to_string()
+                } else if first.starts_with("GET /api/v10/users/@me") {
+                    assert!(req.contains("Bearer disc_tok_secret_999"));
+                    serde_json::json!({
+                        "id": "1234567890",
+                        "username": "nox_dev",
+                        "global_name": "Nox Dev",
+                        "avatar": "abc123"
+                    }).to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let (verifier, challenge, state) = generate_discord_pkce_and_state();
+        let auth_url = build_discord_authorize_url("", DISCORD_OAUTH_REDIRECT_URI, &state, &challenge);
+        assert!(auth_url.contains("code_challenge_method=S256"));
+        assert!(auth_url.contains("response_type=code"));
+        assert!(auth_url.contains("scope=identify"));
+
+        // Mismatched state MUST be rejected
+        let l_bad = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bad_port = l_bad.local_addr().unwrap().port();
+        let cancel_bad = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wait_bad = tokio::spawn(wait_for_discord_oauth_callback(l_bad, state.clone(), cancel_bad, 5));
+        let client = reqwest::Client::new();
+        let _ = client.get(format!("http://127.0.0.1:{bad_port}/discord/callback?code=c1&state=wrong")).send().await;
+        assert!(wait_bad.await.unwrap().is_err());
+
+        // Valid state succeeds and exchanges code with PKCE verifier
+        let l_ok = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_port = l_ok.local_addr().unwrap().port();
+        let cancel_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wait_ok = tokio::spawn(wait_for_discord_oauth_callback(l_ok, state.clone(), cancel_ok, 5));
+        let _ = client.get(format!("http://127.0.0.1:{ok_port}/discord/callback?code=auth_ok_123&state={state}")).send().await;
+        let code = wait_ok.await.unwrap().unwrap();
+        assert_eq!(code, "auth_ok_123");
+
+        let dir = std::env::temp_dir().join(format!("nox_r16_discord_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::AppDb::open(&dir.join("disc.db")).unwrap();
+
+        let acc = exchange_discord_oauth_code_and_save(
+            &client,
+            &db,
+            "",
+            DISCORD_OAUTH_REDIRECT_URI,
+            &code,
+            &verifier,
+        )
+        .await
+        .unwrap();
+        assert_eq!(acc.username, "nox_dev");
+        assert!(load_discord_connected_account(&db).is_some());
+        assert!(crate::db::AppDb::is_secret_setting_key(DISCORD_OAUTH_TOKEN_SETTING));
+        let bak = db.export_backup_payload().unwrap();
+        assert!(!bak["settings"].as_object().unwrap().contains_key(DISCORD_OAUTH_TOKEN_SETTING));
+
+        clear_discord_oauth(&db);
+        assert!(load_discord_connected_account(&db).is_none());
+        let _ = srv.await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

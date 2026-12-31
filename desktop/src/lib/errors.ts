@@ -92,9 +92,11 @@ export function toFriendlyError(err: unknown): FriendlyError {
     };
   }
 
-  // 4. Interactive verification (Cloudflare / challenge)
+  // 4. Interactive verification (Cloudflare / Turnstile / challenge)
   if (
     low.includes('cloudflare') ||
+    low.includes('turnstile') ||
+    low.includes('verificação interativa') ||
     low.includes('challenge') ||
     low.includes('captcha') ||
     low.includes('app isn\'t in the foreground') ||
@@ -139,6 +141,8 @@ export function toFriendlyError(err: unknown): FriendlyError {
   // 7. Genuine network / DNS / TLS errors
   if (
     low.includes('unknownhost') ||
+    low.includes('name or service not known') ||
+    low.includes('err_name_not_resolved') ||
     low.includes('failed to connect') ||
     low.includes('connection refused') ||
     low.includes('connection reset') ||

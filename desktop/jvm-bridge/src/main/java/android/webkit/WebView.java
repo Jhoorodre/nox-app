@@ -117,7 +117,17 @@ public class WebView extends ViewGroup {
         if (!"default".equals(derived) || this.profileKey.isEmpty()) {
             this.profileKey = derived;
         }
-        WebViewRpcBridge.loadData(this, client, instanceId, this.profileKey, baseUrl, data, mimeType, encoding);
+        java.util.List<String> initScripts = java.util.Collections.emptyList();
+        if (client != null) {
+            beginCaptureInitScripts();
+            try {
+                client.onPageStarted(this, this.currentUrl, null);
+            } catch (Throwable ignored) {
+            } finally {
+                initScripts = endCaptureInitScripts();
+            }
+        }
+        WebViewRpcBridge.loadData(this, client, chromeClient, instanceId, this.profileKey, baseUrl, data, mimeType, encoding, initScripts);
     }
 
     public void evaluateJavascript(String script, ValueCallback<String> resultCallback) {
@@ -147,6 +157,7 @@ public class WebView extends ViewGroup {
     public void destroy() {
         if (destroyed) return;
         destroyed = true;
+        WebViewRpcBridge.unregisterView(this);
         WebViewRpcBridge.destroy(instanceId, profileKey);
     }
 }

@@ -3,9 +3,11 @@ package eu.kanade.tachiyomi.network
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.Handshake
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.net.InetAddress
@@ -121,6 +123,129 @@ class UserAgentInterceptor(private val defaultUserAgentProvider: () -> String) :
         } else {
             chain.proceed(req)
         }
+    }
+}
+
+object ProjectNoxHostAuth {
+    private const val OFFICIAL_HOST = "projectschicksal.org"
+    private val refreshClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+    private val refreshLock = Any()
+
+    @Volatile var baseUrl: String = "https://projectschicksal.org"
+    @Volatile var accessToken: String = ""
+    @Volatile var refreshToken: String = ""
+    @Volatile var expiresAtEpochMs: Long = 0L
+
+    fun isNoxHost(url: okhttp3.HttpUrl): Boolean {
+        val h = url.host.lowercase()
+        if (url.scheme.equals("https", ignoreCase = true) && h == OFFICIAL_HOST) return true
+        val configured = baseUrl.trim().trimEnd('/')
+        if (configured.isEmpty()) return false
+        return runCatching {
+            val cu = okhttp3.HttpUrl.Builder()
+                .scheme(if (configured.startsWith("http://")) "http" else "https")
+                .host(
+                    java.net.URI.create(configured).host ?: return false,
+                )
+                .build()
+            h == cu.host.lowercase()
+        }.getOrDefault(false)
+    }
+
+    fun refreshOnce(failedToken: String): String? {
+        synchronized(refreshLock) {
+            if (accessToken.isNotBlank() && accessToken != failedToken) {
+                return accessToken
+            }
+            val curRefresh = refreshToken.trim()
+            if (curRefresh.isEmpty()) return null
+            val targetBase = baseUrl.trim().trimEnd('/').ifEmpty { "https://projectschicksal.org" }
+            val bodyJson = org.json.JSONObject().put("refresh_token", curRefresh).toString()
+            val req = Request.Builder()
+                .url("$targetBase/api/mihon/v1/auth/refresh")
+                .header("Accept", "application/json")
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                .build()
+            return runCatching {
+                refreshClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (resp.code == 401 || resp.code == 403) {
+                            accessToken = ""
+                            refreshToken = ""
+                            expiresAtEpochMs = 0L
+                        }
+                        return null
+                    }
+                    val txt = resp.body?.string().orEmpty()
+                    val obj = org.json.JSONObject(txt)
+                    val nextAccess = obj.optString("access_token", "").trim()
+                    if (!obj.optBoolean("ok", false) || nextAccess.isEmpty()) return null
+                    val nextRefresh = obj.optString("refresh_token", "").trim().ifEmpty { curRefresh }
+                    accessToken = nextAccess
+                    refreshToken = nextRefresh
+                    val expIn = obj.optLong("expires_in", 3600L).coerceAtLeast(60L)
+                    expiresAtEpochMs = System.currentTimeMillis() + expIn * 1000L
+                    nextAccess
+                }
+            }.getOrNull()
+        }
+    }
+
+    fun clear() {
+        synchronized(refreshLock) {
+            accessToken = ""
+            refreshToken = ""
+            expiresAtEpochMs = 0L
+        }
+    }
+}
+
+class ProjectNoxAuthInterceptor : okhttp3.Interceptor {
+    override fun intercept(chain: okhttp3.Interceptor.Chain): Response {
+        val req = chain.request()
+        val url = req.url
+        if (!ProjectNoxHostAuth.isNoxHost(url)) {
+            return chain.proceed(req)
+        }
+        val path = url.encodedPath
+        val cleaned = if (path.startsWith("/api/mihon/")) {
+            req.newBuilder()
+                .removeHeader("Cookie")
+                .removeHeader("Origin")
+                .build()
+        } else {
+            req
+        }
+        val isProtected = (path.startsWith("/api/mihon/") && !path.startsWith("/api/mihon/v1/auth/")) ||
+            path.startsWith("/api/media/") ||
+            path.startsWith("/media/") ||
+            path.startsWith("/midia/")
+        if (!isProtected || cleaned.header("Authorization") != null) {
+            return chain.proceed(cleaned)
+        }
+        val bearer = ProjectNoxHostAuth.accessToken.trim()
+        if (bearer.isEmpty()) {
+            return chain.proceed(cleaned)
+        }
+        val resp = chain.proceed(
+            cleaned.newBuilder().header("Authorization", "Bearer $bearer").build(),
+        )
+        if (resp.code == 401) {
+            val refreshed = ProjectNoxHostAuth.refreshOnce(bearer)
+            if (!refreshed.isNullOrBlank()) {
+                resp.close()
+                return chain.proceed(
+                    cleaned.newBuilder().header("Authorization", "Bearer $refreshed").build(),
+                )
+            }
+        }
+        return resp
     }
 }
 
@@ -314,6 +439,7 @@ open class NetworkHelper(
             .followSslRedirects(true)
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
+            .addInterceptor(ProjectNoxAuthInterceptor())
             .addInterceptor(CloudflareInterceptor())
         if (System.getenv("NOX_BRIDGE_NET_TRACE") == "1") {
             builder.eventListener(NetTraceListener)

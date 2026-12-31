@@ -145,14 +145,14 @@
   const duplicateChapterKeys = $derived(detectDuplicateChapters(chapters));
   const hasDuplicateChapters = $derived(duplicateChapterKeys.size > 0);
   function cycleDetailStyle() {
-    const order: WorkDetailStyle[] = ['cinematic', 'centered', 'compact'];
+    const order: WorkDetailStyle[] = ['nox', 'cinematic', 'centered', 'compact'];
     const next = order[(order.indexOf(activeDetailStyle) + 1) % order.length];
     localDetailStyle = next;
     invoke('set_app_setting', { key: 'ui.workDetailStyle', valueJson: JSON.stringify(next) }).catch(() => {});
     window.dispatchEvent(new CustomEvent('nox-appearance-pref-changed', { detail: { key: 'ui.workDetailStyle', value: next } }));
   }
   const styleLabel = $derived(
-    activeDetailStyle === 'cinematic' ? 'Cinematográfico' : activeDetailStyle === 'centered' ? 'Centralizado' : 'Compacto'
+    activeDetailStyle === 'nox' ? 'Nox Original' : activeDetailStyle === 'cinematic' ? 'Cinematográfico' : activeDetailStyle === 'centered' ? 'Centralizado' : 'Compacto'
   );
   $effect(() => {
     const el = heroEl;
@@ -759,9 +759,10 @@
     </div>
   </div>
 
-  <!-- Selectable Work Detail Hero: Cinematográfico / Centralizado / Compacto + Nox Ambient -->
+  <!-- Selectable Work Detail Hero: Nox Original (default) / Cinematográfico / Centralizado / Compacto + Nox Ambient -->
   <div
     class="wd-hero"
+    class:style-nox={activeDetailStyle === 'nox'}
     class:style-cinematic={activeDetailStyle === 'cinematic'}
     class:style-centered={activeDetailStyle === 'centered'}
     class:style-compact={activeDetailStyle === 'compact'}
@@ -1341,6 +1342,12 @@
   .wd-cine-gradient { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(10, 6, 18, 0.14) 0%, rgba(13, 8, 22, 0.94) 94%); }
   .wd-ambient-glow { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 68% 65% at 48% 18%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.2)), transparent 64%), radial-gradient(ellipse 52% 58% at 82% 76%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.45)), transparent 60%); }
   .wd-hero-inner { position: relative; z-index: 1; display: flex; gap: 22px; padding: 22px 24px; align-items: flex-start; flex-wrap: wrap; }
+  .wd-hero.style-nox { border: none; border-radius: 24px; background: radial-gradient(ellipse 80% 90% at 14% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.15)), transparent 66%), radial-gradient(ellipse 65% 75% at 88% 22%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.42)), transparent 62%), linear-gradient(180deg, rgba(16, 10, 28, 0.55) 0%, transparent 100%); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .wd-hero.style-nox .wd-hero-inner { padding: 26px 22px 24px; gap: 24px; align-items: flex-start; }
+  .wd-hero.style-nox .wd-action-row { background: transparent; border: none; padding: 0; backdrop-filter: none; -webkit-backdrop-filter: none; gap: 4px; }
+  .wd-hero.style-nox .wd-act-icon { background: rgba(255, 255, 255, 0.06); }
+  :global(.app.theme-light) .wd-hero.style-nox { border: none; background: radial-gradient(ellipse 80% 90% at 14% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), 0.16), transparent 66%), radial-gradient(ellipse 65% 75% at 88% 22%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), 0.12), transparent 62%), linear-gradient(180deg, rgba(244, 240, 255, 0.72) 0%, transparent 100%); }
+  :global(.app.theme-light) .wd-hero.style-nox .wd-act-icon { background: rgba(22, 13, 38, 0.06); }
   .wd-hero.style-cinematic .wd-hero-inner { padding-top: 72px; }
   .wd-hero.style-centered .wd-hero-inner { flex-direction: column; align-items: center; text-align: center; padding: 18px 22px; gap: 12px; }
   .wd-hero.style-centered .wd-cover-zoom-btn { width: 132px; border-radius: 14px; }

@@ -719,6 +719,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                 Preference.PreferenceItem.ListPreference(
                     preference = uiPreferences.workDetailStyle,
                     entries = persistentMapOf(
+                        "nox" to "Nox Original",
                         "cinematic" to "Cinematográfico",
                         "centered" to "Centralizado",
                         "compact" to "Compacto",

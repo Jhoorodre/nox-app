@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import eu.kanade.tachiyomi.extension.external.StremioCatalogSpec
+import tachiyomi.domain.library.model.LibraryDisplayMode
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1190,6 +1191,141 @@ fun addonsStoreTab(): TabContent {
 }
 
 @Composable
+private fun StreamingCatalogCard(
+    title: String,
+    coverModel: Any?,
+    hasCover: Boolean,
+    displayMode: LibraryDisplayMode,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val showOverlay = displayMode == LibraryDisplayMode.CompactGrid || !hasCover
+    val showBelow = displayMode == LibraryDisplayMode.ComfortableGrid
+    Column(
+        modifier = modifier.clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            if (hasCover) {
+                AsyncImage(
+                    model = coverModel,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Outlined.Movie,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+            }
+            if (showOverlay) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f), Color.Black.copy(alpha = 0.94f)),
+                            ),
+                        )
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (showBelow) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp),
+            )
+        } else {
+            Spacer(Modifier.height(2.dp))
+        }
+    }
+}
+
+@Composable
+private fun StreamingCatalogListRow(
+    title: String,
+    subtitle: String,
+    coverModel: Any?,
+    hasCover: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 48.dp, height = 72.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (hasCover) {
+                    AsyncImage(
+                        model = coverModel,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(Icons.Outlined.Movie, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
     val navigator = LocalNavigator.currentOrThrow
     val context = LocalContext.current
@@ -1199,6 +1335,9 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
     val workDetailStyle by uiPreferences.workDetailStyle.collectPrefAsState()
     var savedStreamingIds by remember { mutableStateOf(StreamingLibraryStore.load(context).map { it.itemId }.toSet()) }
     val sourcePrefs = remember { Injekt.get<SourcePreferences>() }
+    val streamingDisplayMode by sourcePrefs.sourceDisplayMode.changes().collectAsState(
+        initial = sourcePrefs.sourceDisplayMode.get(),
+    )
     val enabledStreamingLangs by sourcePrefs.installedSourceLanguages(SourceFilterCategory.STREAMING).changes().collectAsState(
         initial = sourcePrefs.installedSourceLanguages(SourceFilterCategory.STREAMING).get(),
     )
@@ -1768,16 +1907,19 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 val isCinematic = workDetailStyle == "cinematic"
                                 val isCentered = workDetailStyle == "centered"
                                 val isCompact = workDetailStyle == "compact"
-                                val styleLabel = when (workDetailStyle) {
-                                    "centered" -> "Centralizado"
-                                    "compact" -> "Compacto"
-                                    else -> "Cinematográfico"
+                                val isNoxOriginal = workDetailStyle == "nox" || workDetailStyle.isBlank() || (!isCinematic && !isCentered && !isCompact)
+                                val styleLabel = when {
+                                    isCentered -> "Centralizado"
+                                    isCompact -> "Compacto"
+                                    isCinematic -> "Cinematográfico"
+                                    else -> "Nox Original"
                                 }
                                 val cycleStyle: () -> Unit = {
-                                    val next = when (workDetailStyle) {
-                                        "cinematic" -> "centered"
-                                        "centered" -> "compact"
-                                        else -> "cinematic"
+                                    val next = when {
+                                        isNoxOriginal -> "cinematic"
+                                        isCinematic -> "centered"
+                                        isCentered -> "compact"
+                                        else -> "nox"
                                     }
                                     uiPreferences.workDetailStyle.set(next)
                                 }
@@ -1836,13 +1978,13 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(if (isCompact) 14.dp else 20.dp),
-                                    color = baseColor,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                    color = if (isNoxOriginal) Color.Transparent else baseColor,
+                                    border = if (isNoxOriginal) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .then(if (isCinematic) Modifier.background(canopyBrush) else Modifier),
+                                            .then(if (isCinematic || isNoxOriginal) Modifier.background(canopyBrush) else Modifier),
                                     ) {
                                         if (isCentered) {
                                             Column(
@@ -2062,9 +2204,36 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                     }
                                 }
                             }
-                            // R15 §14.2: Standardized cover-only grid (2 cols phone / 4 cols tablet) matching Manga/Anime/Novel!
+                            // R16 §08: Unified display-mode chip reusing SourcePreferences.sourceDisplayMode
+                            item(key = "stremio-display-mode-row") {
+                                val modeLabel = when (streamingDisplayMode) {
+                                    LibraryDisplayMode.ComfortableGrid -> "Exibição: Confortável"
+                                    LibraryDisplayMode.CoverOnlyGrid -> "Exibição: Só capas"
+                                    LibraryDisplayMode.List -> "Exibição: Lista"
+                                    else -> "Exibição: Compacta"
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            val next = when (streamingDisplayMode) {
+                                                LibraryDisplayMode.CompactGrid -> LibraryDisplayMode.ComfortableGrid
+                                                LibraryDisplayMode.ComfortableGrid -> LibraryDisplayMode.CoverOnlyGrid
+                                                LibraryDisplayMode.CoverOnlyGrid -> LibraryDisplayMode.List
+                                                else -> LibraryDisplayMode.CompactGrid
+                                            }
+                                            sourcePrefs.sourceDisplayMode.set(next)
+                                        },
+                                        label = { Text(modeLabel, maxLines = 1, softWrap = false) },
+                                    )
+                                }
+                            }
+                            // R16 §08: Configurable titles across all 4 modes (2 cols phone / 4 cols tablet)
                             val isWide = context.resources.configuration.screenWidthDp >= 600
-                            val cols = if (isWide) 4 else 2
+                            val cols = if (streamingDisplayMode == LibraryDisplayMode.List) 1 else if (isWide) 4 else 2
                             val rows = stremioItems.chunked(cols)
                             itemsIndexed(rows, key = { rIdx, row -> "stremio_row_${rIdx}_${row.firstOrNull()?.id}" }) { _, rowItems ->
                                 Row(
@@ -2073,76 +2242,41 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 ) {
                                     rowItems.forEach { preview ->
                                         val coverUrl = preview.bestPosterUrl()
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable {
-                                                    loading = true
-                                                    statusMsg = null
-                                                    scope.launch {
-                                                        val res = withContext(Dispatchers.IO) {
-                                                            runCatching {
-                                                                val d = stremioClient.fetchMeta(activeManifest, preview.type, preview.id)
-                                                                val direct = if (d.videos.isEmpty()) stremioClient.fetchStreams(activeManifest, d.type, d.id) else emptyList()
-                                                                d to direct
-                                                            }
-                                                        }
-                                                        loading = false
-                                                        res.onSuccess { (d, direct) -> stremioMeta = d; stremioStreams = direct }
-                                                            .onFailure { statusMsg = it.message }
-                                                    }
-                                                },
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .aspectRatio(2f / 3f)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                            ) {
-                                                if (coverUrl.isNotBlank()) {
-                                                    AsyncImage(
-                                                        model = ImageRequest.Builder(context)
-                                                            .data(coverUrl)
-                                                            .build(),
-                                                        contentDescription = preview.name,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                } else {
-                                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                        androidx.compose.material3.Icon(
-                                                            Icons.Outlined.Movie,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(32.dp),
-                                                        )
+                                        val openStremioItem = {
+                                            loading = true
+                                            statusMsg = null
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        val d = stremioClient.fetchMeta(activeManifest, preview.type, preview.id)
+                                                        val direct = if (d.videos.isEmpty()) stremioClient.fetchStreams(activeManifest, d.type, d.id) else emptyList()
+                                                        d to direct
                                                     }
                                                 }
-                                                if (coverUrl.isBlank()) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .align(Alignment.BottomCenter)
-                                                            .fillMaxWidth()
-                                                            .background(
-                                                                Brush.verticalGradient(
-                                                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.94f)),
-                                                                ),
-                                                            )
-                                                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                                                    ) {
-                                                        Text(
-                                                            text = preview.name,
-                                                            color = Color.White,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Medium,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                    }
-                                                }
+                                                loading = false
+                                                res.onSuccess { (d, direct) -> stremioMeta = d; stremioStreams = direct }
+                                                    .onFailure { statusMsg = it.message }
                                             }
-                                            Spacer(Modifier.height(2.dp))
+                                            Unit
+                                        }
+                                        val model = ImageRequest.Builder(context).data(coverUrl).build()
+                                        if (streamingDisplayMode == LibraryDisplayMode.List) {
+                                            StreamingCatalogListRow(
+                                                title = preview.name,
+                                                subtitle = listOfNotNull(preview.type.takeIf(String::isNotBlank), activeManifest.name.takeIf(String::isNotBlank)).joinToString(" · "),
+                                                coverModel = model,
+                                                hasCover = coverUrl.isNotBlank(),
+                                                onClick = openStremioItem,
+                                            )
+                                        } else {
+                                            StreamingCatalogCard(
+                                                title = preview.name,
+                                                coverModel = model,
+                                                hasCover = coverUrl.isNotBlank(),
+                                                displayMode = streamingDisplayMode,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = openStremioItem,
+                                            )
                                         }
                                     }
                                     repeat(cols - rowItems.size) {
@@ -2302,9 +2436,36 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 }
                             }
                         } else {
-                            // R15 §14.2: Cover-only grid for CloudStream / Nuvio JS matching Manga/Anime/Novel (2 cols phone / 4 cols tablet)
+                            // R16 §08: Unified display-mode chip reusing SourcePreferences.sourceDisplayMode
+                            item(key = "cs3-display-mode-row") {
+                                val modeLabel = when (streamingDisplayMode) {
+                                    LibraryDisplayMode.ComfortableGrid -> "Exibição: Confortável"
+                                    LibraryDisplayMode.CoverOnlyGrid -> "Exibição: Só capas"
+                                    LibraryDisplayMode.List -> "Exibição: Lista"
+                                    else -> "Exibição: Compacta"
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            val next = when (streamingDisplayMode) {
+                                                LibraryDisplayMode.CompactGrid -> LibraryDisplayMode.ComfortableGrid
+                                                LibraryDisplayMode.ComfortableGrid -> LibraryDisplayMode.CoverOnlyGrid
+                                                LibraryDisplayMode.CoverOnlyGrid -> LibraryDisplayMode.List
+                                                else -> LibraryDisplayMode.CompactGrid
+                                            }
+                                            sourcePrefs.sourceDisplayMode.set(next)
+                                        },
+                                        label = { Text(modeLabel, maxLines = 1, softWrap = false) },
+                                    )
+                                }
+                            }
+                            // R16 §08: Configurable titles for CloudStream / Nuvio JS matching Stremio & Library (2 cols phone / 4 cols tablet)
                             val isWideCs = context.resources.configuration.screenWidthDp >= 600
-                            val colsCs = if (isWideCs) 4 else 2
+                            val colsCs = if (streamingDisplayMode == LibraryDisplayMode.List) 1 else if (isWideCs) 4 else 2
                             val rowsCs = cs3Items.chunked(colsCs)
                             itemsIndexed(rowsCs, key = { rIdx, row -> "cs3_row_${rIdx}_${row.firstOrNull()?.url}" }) { _, rowItems ->
                                 Row(
@@ -2328,83 +2489,51 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                 }
                                                 .build()
                                         }
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable {
-                                                    if (plugin.format == "CloudStream") {
-                                                        loading = true
-                                                        scope.launch {
-                                                            val res = withContext(Dispatchers.IO) {
-                                                                runCatching {
-                                                                    val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
-                                                                        context = context,
-                                                                        localPath = plugin.localPath,
-                                                                        providerNames = plugin.providerNames,
-                                                                        fallbackName = plugin.name,
-                                                                    ) ?: error("Não foi possível iniciar esta fonte.")
-                                                                    CloudStreamRuntimeShim.loadDetails(provider, item.url)
-                                                                }
-                                                            }
-                                                            loading = false
-                                                            res.onSuccess { cs3Details = it }.onFailure { statusMsg = it.message }
+                                        val openCs3Item = {
+                                            if (plugin.format == "CloudStream") {
+                                                loading = true
+                                                scope.launch {
+                                                    val res = withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
+                                                                context = context,
+                                                                localPath = plugin.localPath,
+                                                                providerNames = plugin.providerNames,
+                                                                fallbackName = plugin.name,
+                                                            ) ?: error("Não foi possível iniciar esta fonte.")
+                                                            CloudStreamRuntimeShim.loadDetails(provider, item.url)
                                                         }
-                                                    } else {
-                                                        cs3Details = Cs3LoadDetails(
-                                                            name = item.name,
-                                                            url = item.url,
-                                                            posterUrl = item.posterUrl,
-                                                            episodes = listOf(Cs3EpisodeItem(item.name, item.url, null, 1)),
-                                                        )
                                                     }
-                                                },
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .aspectRatio(2f / 3f)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                            ) {
-                                                if (item.posterUrl.isNotBlank()) {
-                                                    AsyncImage(
-                                                        model = imgModel,
-                                                        contentDescription = item.name,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                } else {
-                                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            Icons.Outlined.Movie,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(32.dp),
-                                                        )
-                                                    }
+                                                    loading = false
+                                                    res.onSuccess { cs3Details = it }.onFailure { statusMsg = it.message }
                                                 }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomCenter)
-                                                        .fillMaxWidth()
-                                                        .background(
-                                                            Brush.verticalGradient(
-                                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.94f)),
-                                                            ),
-                                                        )
-                                                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                                                ) {
-                                                    Text(
-                                                        text = item.name,
-                                                        color = Color.White,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Medium,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
+                                            } else {
+                                                cs3Details = Cs3LoadDetails(
+                                                    name = item.name,
+                                                    url = item.url,
+                                                    posterUrl = item.posterUrl,
+                                                    episodes = listOf(Cs3EpisodeItem(item.name, item.url, null, 1)),
+                                                )
                                             }
-                                            Spacer(Modifier.height(2.dp))
+                                            Unit
+                                        }
+                                        if (streamingDisplayMode == LibraryDisplayMode.List) {
+                                            StreamingCatalogListRow(
+                                                title = item.name,
+                                                subtitle = plugin.name,
+                                                coverModel = imgModel,
+                                                hasCover = item.posterUrl.isNotBlank(),
+                                                onClick = openCs3Item,
+                                            )
+                                        } else {
+                                            StreamingCatalogCard(
+                                                title = item.name,
+                                                coverModel = imgModel,
+                                                hasCover = item.posterUrl.isNotBlank(),
+                                                displayMode = streamingDisplayMode,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = openCs3Item,
+                                            )
                                         }
                                     }
                                     repeat(colsCs - rowItems.size) {

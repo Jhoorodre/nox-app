@@ -839,7 +839,7 @@ impl AppDb {
         Ok(())
     }
 
-    pub fn list_history(&self, content_type: Option<&str>) -> Result<Vec<HistoryEntryDto>, String> {
+    fn list_history_internal(&self, content_type: Option<&str>, limit: Option<i64>) -> Result<Vec<HistoryEntryDto>, String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         let mapper = |r: &rusqlite::Row<'_>| {
             Ok(HistoryEntryDto {
@@ -858,20 +858,32 @@ impl AppDb {
             })
         };
         let mut out = Vec::new();
+        let limit_sql = match limit {
+            Some(n) => format!(" LIMIT {}", n.max(1)),
+            None => String::new(),
+        };
         if let Some(ct) = content_type {
-            let mut stmt = conn
-                .prepare("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at FROM reading_history WHERE content_type=?1 AND trim(manga_title) != '' ORDER BY read_at DESC LIMIT 200")
-                .map_err(|e| e.to_string())?;
+            let sql = format!("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at FROM reading_history WHERE content_type=?1 AND trim(manga_title) != '' ORDER BY read_at DESC{limit_sql}");
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt.query_map(params![ct], mapper).map_err(|e| e.to_string())?;
             for r in rows { out.push(r.map_err(|e| e.to_string())?); }
         } else {
-            let mut stmt = conn
-                .prepare("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at FROM reading_history WHERE trim(manga_title) != '' ORDER BY read_at DESC LIMIT 200")
-                .map_err(|e| e.to_string())?;
+            let sql = format!("SELECT content_type, manga_title, manga_url, chapter_name, chapter_url, source_pkg, source_id, cover_url, page_index, position_sec, duration_sec, read_at FROM reading_history WHERE trim(manga_title) != '' ORDER BY read_at DESC{limit_sql}");
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt.query_map([], mapper).map_err(|e| e.to_string())?;
             for r in rows { out.push(r.map_err(|e| e.to_string())?); }
         }
         Ok(out)
+    }
+
+    /// Paginated history listing for UI responsiveness (caps at 200 most recent works).
+    pub fn list_history(&self, content_type: Option<&str>) -> Result<Vec<HistoryEntryDto>, String> {
+        self.list_history_internal(content_type, Some(200))
+    }
+
+    /// Complete, untruncated history listing for backup export, import preview, sync, and profile stats.
+    pub fn list_all_history(&self, content_type: Option<&str>) -> Result<Vec<HistoryEntryDto>, String> {
+        self.list_history_internal(content_type, None)
     }
 
     pub fn delete_history_item(&self, content_type: &str, source_pkg: &str, manga_url: &str) -> Result<(), String> {
@@ -1546,6 +1558,19 @@ impl AppDb {
         )
         .map_err(|e| format!("Erro removendo extensão: {e}"))?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bulk_insert_test_library(&self, prefix: &str, count: i64) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for i in 0..count {
+            tx.execute(
+                "INSERT OR REPLACE INTO library_items (stable_id, content_type, source_id, url, title, category, favorite, chapters_read, chapters_total, updated_at) VALUES (?1, 'manga', 1, ?2, 'W', 'Default', 1, 0, 10, '2026-01-01T00:00:00Z')",
+                params![format!("{prefix}_{i}"), format!("/{prefix}/{i}")],
+            ).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn upsert_library_item(
@@ -2553,7 +2578,7 @@ impl AppDb {
 
     fn export_backup_payload_internal(&self, data_root: Option<&Path>) -> Result<serde_json::Value, String> {
         let library = self.list_library_items(None)?;
-        let history = self.list_history(None)?;
+        let history = self.list_all_history(None)?;
         let progress = self.list_all_chapter_progress()?;
         let trackers = self.list_all_work_trackers()?;
         let repos: Vec<ExtensionRepoMeta> = self
@@ -2654,7 +2679,7 @@ impl AppDb {
         }
 
         let existing_hist: HashMap<(String, String, String), HistoryEntryDto> = self
-            .list_history(None)?
+            .list_all_history(None)?
             .into_iter()
             .map(|h| ((h.content_type.clone(), h.source_pkg.clone(), h.manga_url.clone()), h))
             .collect();
@@ -4812,6 +4837,80 @@ mod tests {
         assert_eq!(mangas[0].sources[0].id, shared_id);
         assert_eq!(animes[0].sources[0].id, shared_id);
         assert!(animes[0].is_nsfw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r16_backup_history_untruncated_all_thresholds_and_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("nox_r16_hist_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cts = ["manga", "anime", "novel", "streaming"];
+        for count in [0usize, 1, 199, 200, 201, 500, 1000, 2100] {
+            let db_a_path = dir.join(format!("a_{count}.db"));
+            let db_b_path = dir.join(format!("b_{count}.db"));
+            let db_a = AppDb::open(&db_a_path).unwrap();
+            for i in 0..count {
+                let ct = cts[i % cts.len()];
+                let m_url = format!("/work/{i}");
+                let ch_url = format!("/work/{i}/ch/1");
+                let h = HistoryEntryDto {
+                    content_type: ct.into(),
+                    manga_title: format!("Obra Real {i}"),
+                    manga_url: m_url.clone(),
+                    chapter_name: format!("Cap {i}"),
+                    chapter_url: ch_url.clone(),
+                    source_pkg: format!("pkg.{ct}.test"),
+                    source_id: format!("{}", 1000 + (i % 17)),
+                    cover_url: Some(format!("https://example.invalid/c/{i}.jpg")),
+                    page_index: (i % 15) as i64,
+                    position_sec: if ct == "anime" || ct == "streaming" { 42.5 } else { 0.0 },
+                    duration_sec: if ct == "anime" || ct == "streaming" { 1200.0 } else { 0.0 },
+                    read_at: format!("2026-12-30T{:02}:{:02}:00Z", (i / 60) % 24, i % 60),
+                };
+                db_a.record_history(&h).unwrap();
+                // Insert a duplicate event + second chapter for first few works to verify dedup vs truncation
+                if i < 3 {
+                    let mut h2 = h.clone();
+                    h2.chapter_name = format!("Cap {i}b");
+                    h2.chapter_url = format!("/work/{i}/ch/2");
+                    h2.page_index = 7;
+                    db_a.record_history(&h2).unwrap();
+                }
+            }
+            // UI pagination stays capped at 200 for performance
+            assert_eq!(db_a.list_history(None).unwrap().len(), count.min(200));
+            // Complete history retains every distinct work with zero silent truncation
+            let all_a = db_a.list_all_history(None).unwrap();
+            assert_eq!(all_a.len(), count);
+            let prog_a = db_a.list_all_chapter_progress().unwrap();
+            let expected_extra_ch = count.min(3);
+            assert_eq!(prog_a.len(), count + expected_extra_ch);
+
+            // Export full backup payload
+            let payload = db_a.export_backup_payload().unwrap();
+            let exp_hist = payload["history"].as_array().unwrap();
+            assert_eq!(exp_hist.len(), count, "export truncated history at count={count}");
+
+            // Preview against identical DB must report 0 new and `count` unchanged (never truncated!)
+            let preview_same = db_a.preview_backup_import(&payload).unwrap();
+            assert_eq!(preview_same["history"]["new"].as_u64().unwrap(), 0);
+            assert_eq!(
+                preview_same["history"]["unchanged"].as_u64().unwrap()
+                    + preview_same["history"]["updated"].as_u64().unwrap(),
+                count as u64,
+                "preview missed works above LIMIT 200 at count={count}"
+            );
+
+            // Restore into clean DB B and compare against pre-export DB A!
+            let db_b = AppDb::open(&db_b_path).unwrap();
+            let preview_clean = db_b.preview_backup_import(&payload).unwrap();
+            assert_eq!(preview_clean["history"]["new"].as_u64().unwrap(), count as u64);
+            let res = db_b.import_backup_payload(&payload, &db_b_path).unwrap();
+            assert_eq!(res["restoredHistory"].as_u64().unwrap(), count as u64);
+            assert_eq!(db_b.list_all_history(None).unwrap().len(), all_a.len());
+            assert_eq!(db_b.list_all_chapter_progress().unwrap().len(), prog_a.len());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

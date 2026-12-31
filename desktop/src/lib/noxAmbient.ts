@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export type WorkDetailStyle = 'cinematic' | 'centered' | 'compact';
+export type WorkDetailStyle = 'nox' | 'cinematic' | 'centered' | 'compact';
 export type NoxAmbientIntensity = 'low' | 'medium' | 'high';
 
 export interface CoverPalette {
@@ -26,8 +26,8 @@ const MAX_CLIENT_PALETTE_CACHE = 256;
 
 export function normalizeWorkDetailStyle(raw: unknown): WorkDetailStyle {
   const v = String(raw || '').trim().toLowerCase();
-  if (v === 'centered' || v === 'compact' || v === 'cinematic') return v;
-  return 'cinematic';
+  if (v === 'nox' || v === 'centered' || v === 'compact' || v === 'cinematic') return v;
+  return 'nox';
 }
 
 export function normalizeAmbientIntensity(raw: unknown): NoxAmbientIntensity {

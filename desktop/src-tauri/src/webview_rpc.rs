@@ -1566,7 +1566,26 @@ impl WebViewRpcServer {
                             pm.load_waiters.insert(label.clone(), (true, nltx));
                         }
                         let lbl_html = label.clone();
-                        let html_owned = data.to_string();
+                        let mut html_owned = data.to_string();
+                        if let Some(ref spec) = js_ifaces {
+                            // Inject synchronous JS interface stubs BEFORE page scripts/onTurnstileLoad run,
+                            // even when reusing an existing WebView window.
+                            let spec_json = serde_json::to_string(spec).unwrap_or_else(|_| "{}".into());
+                            let boot = format!(
+                                "<script>(function(){{try{{window.__noxJsCalls=window.__noxJsCalls||[];window.__noxWvReqs=window.__noxWvReqs||[];window.__noxWvConsole=window.__noxWvConsole||[];var spec={spec_json};for(var iface in spec){{if(!Object.prototype.hasOwnProperty.call(spec,iface))continue;if(!window[iface]||typeof window[iface]!=='object')window[iface]={{}};var ms=spec[iface];if(!Array.isArray(ms))continue;for(var i=0;i<ms.length;i++){{(function(ifc,m){{if(typeof window[ifc][m]==='function'&&window[ifc][m].__noxStub)return;var fn=function(){{var args=[];for(var j=0;j<arguments.length;j++){{var a=arguments[j];if(a===null||a===undefined)args.push(null);else if(typeof a==='string'||typeof a==='number'||typeof a==='boolean')args.push(a);else{{try{{args.push(JSON.stringify(a));}}catch(_){{args.push(String(a));}}}}}}if(window.__noxJsCalls.length<500)window.__noxJsCalls.push({{iface:ifc,method:m,args:args}});}};fn.__noxStub=true;window[ifc][m]=fn;}})(iface,ms[i]);}}}}}}catch(_){{}}}})();</script>"
+                            );
+                            if let Some(idx) = html_owned.to_ascii_lowercase().find("<head>") {
+                                html_owned.insert_str(idx + 6, &boot);
+                            } else if let Some(idx) = html_owned.to_ascii_lowercase().find("<head ") {
+                                if let Some(gt) = html_owned[idx..].find('>') {
+                                    html_owned.insert_str(idx + gt + 1, &boot);
+                                } else {
+                                    html_owned = format!("{boot}{html_owned}");
+                                }
+                            } else {
+                                html_owned = format!("{boot}{html_owned}");
+                            }
+                        }
                         let base_owned = base_url_opt.as_ref().unwrap().to_string();
                         let applied = run_on_main(&self.app, move |app| {
                             let Some(win) = app.get_webview_window(&lbl_html) else {
@@ -1681,6 +1700,9 @@ impl WebViewRpcServer {
             }
             "stop" => {
                 let lbl = label.clone();
+                if let Ok(mut pm) = self.pending.lock() {
+                    pm.load_waiters.remove(&label);
+                }
                 let _ = run_on_main(&self.app, move |app| {
                     if let Some(win) = app.get_webview_window(&lbl) {
                         let _ = win.eval("window.stop()");

@@ -103,7 +103,7 @@
   let lastUsedLibraryMedia = $state('Manga');
   let lastUsedBrowseMedia = $state('Manga');
   let coverBasedTheme = $state(false);
-  let workDetailStyle = $state<'cinematic' | 'centered' | 'compact'>('cinematic');
+  let workDetailStyle = $state<'nox' | 'cinematic' | 'centered' | 'compact'>('nox');
   let noxAmbientEnabled = $state(true);
   let noxAmbientIntensity = $state<'low' | 'medium' | 'high'>('medium');
   let bigPictureMode = $state(false);
@@ -399,7 +399,7 @@
     loadPref('ui.profileEffects', (v) => { profileEffects = Boolean(v); });
     loadPref('ui.ambientEffect', (v) => { ambientEffect = Math.max(0, Math.min(8, Math.round(Number(v) || 0))); });
     loadPref('ui.ambientIntensity', (v) => { ambientIntensity = Math.max(1, Math.min(3, Math.round(Number(v) || 2))); });
-    loadPref('ui.workDetailStyle', (v) => { const s = String(v || 'cinematic'); workDetailStyle = (s === 'centered' || s === 'compact') ? s : 'cinematic'; });
+    loadPref('ui.workDetailStyle', (v) => { const s = String(v || 'nox'); workDetailStyle = (s === 'cinematic' || s === 'centered' || s === 'compact') ? s : 'nox'; });
     loadPref('ui.noxAmbientEnabled', (v) => { noxAmbientEnabled = Boolean(v); });
     loadPref('ui.noxAmbientIntensity', (v) => { const s = String(v || 'medium'); noxAmbientIntensity = (s === 'low' || s === 'high') ? s : 'medium'; });
     loadPref('ui.bigPictureMode', (v) => { bigPictureMode = Boolean(v); });
@@ -1143,6 +1143,7 @@
       </div>
       <div class="seg-row">
         {#each [
+          { id: 'nox', label: 'Nox Original' },
           { id: 'cinematic', label: 'Cinematográfico' },
           { id: 'centered', label: 'Centralizado' },
           { id: 'compact', label: 'Compacto' },

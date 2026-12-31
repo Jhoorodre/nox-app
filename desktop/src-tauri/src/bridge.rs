@@ -16,6 +16,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, Mutex};
 
 const MEDIA_RPC_TIMEOUT_SEC: u64 = 18;
+const PAGE_LIST_RPC_TIMEOUT_SEC: u64 = 45;
 const MAX_CONSECUTIVE_GENERAL_TIMEOUTS: u32 = 2;
 
 #[cfg(not(target_os = "windows"))]
@@ -130,6 +131,8 @@ fn is_control_method(method: &str) -> bool {
 fn rpc_timeout_for(method: &str, default_timeout_sec: u64) -> Duration {
     if is_isolated_media_method(method) {
         Duration::from_secs(default_timeout_sec.min(MEDIA_RPC_TIMEOUT_SEC))
+    } else if method == "page_list" {
+        Duration::from_secs(default_timeout_sec.min(PAGE_LIST_RPC_TIMEOUT_SEC))
     } else {
         Duration::from_secs(default_timeout_sec)
     }
@@ -882,11 +885,66 @@ impl BridgeManager {
             Err(_) => {
                 waiter_guard.armed = false;
                 handle.remove_waiter(id);
+                // Best-effort cancel notification so JVM worker destroys any WebView & releases semaphores.
+                if handle.alive.load(Ordering::SeqCst) {
+                    let cancel_notif = json!({
+                        "id": 0,
+                        "method": "cancel_request",
+                        "params": { "id": id, "method": method }
+                    });
+                    if let Ok(cl) = serde_json::to_string(&cancel_notif) {
+                        let cp = format!("{cl}\n");
+                        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+                            let mut stdin = handle.stdin.lock().await;
+                            let _ = stdin.write_all(cp.as_bytes()).await;
+                            let _ = stdin.flush().await;
+                        })
+                        .await;
+                    }
+                }
                 if is_isolated_media_method(method) {
                     return Err(format!(
                         "Timeout ({}s) aguardando resposta de '{method}'; worker JVM mantido ativo.",
                         timeout.as_secs()
                     ));
+                }
+                if method == "page_list" {
+                    let msg = format!(
+                        "Timeout ({}s) aguardando resposta de 'page_list'; requisição cancelada.",
+                        timeout.as_secs()
+                    );
+                    if !handle.is_alive_fast() {
+                        self.remove_worker_if_same(origin_hash, &handle).await;
+                        force_kill_worker(handle, &msg).await;
+                    } else {
+                        // Probe worker responsiveness within 2s after cancel; recycle if stuck (e.g. semaphore wedge).
+                        let ping_id = handle.next_id.fetch_add(1, Ordering::Relaxed);
+                        let (ptx, prx) = oneshot::channel::<RpcOutcome>();
+                        if let Ok(mut pending) = handle.pending.lock() {
+                            pending.insert(
+                                ping_id,
+                                PendingRpc {
+                                    method: "ping".to_string(),
+                                    tx: ptx,
+                                },
+                            );
+                        }
+                        let ping_line = format!("{}\n", json!({ "id": ping_id, "method": "ping", "params": {} }));
+                        let sent = tokio::time::timeout(Duration::from_millis(500), async {
+                            let mut stdin = handle.stdin.lock().await;
+                            stdin.write_all(ping_line.as_bytes()).await?;
+                            stdin.flush().await
+                        }).await;
+                        let alive = sent.is_ok()
+                            && matches!(tokio::time::timeout(Duration::from_secs(2), prx).await, Ok(Ok(RpcOutcome::Response(_))));
+                        handle.remove_waiter(ping_id);
+                        if !alive {
+                            self.remove_worker_if_same(origin_hash, &handle).await;
+                            force_kill_worker(handle, &msg).await;
+                            return Err(format!("{msg} Worker JVM reiniciado."));
+                        }
+                    }
+                    return Err(msg);
                 }
                 if custom_timeout_sec.is_some() && handle.is_alive_fast() {
                     return Err(format!(

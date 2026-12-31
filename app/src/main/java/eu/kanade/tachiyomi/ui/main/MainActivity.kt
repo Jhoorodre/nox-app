@@ -277,7 +277,9 @@ class MainActivity : BaseActivity() {
                         )
 
                         eu.kanade.tachiyomi.ui.profile.AchievementUnlockBannerHost(
-                            modifier = Modifier.align(Alignment.TopCenter),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 96.dp),
                         )
 
                         // Draw navigation bar scrim when needed, except behind HomeScreen's floating bottom pill.

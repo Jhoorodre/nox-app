@@ -475,10 +475,11 @@
 <style>
   .ach-banner-host {
     position: fixed;
-    top: calc(var(--topbar-h, 64px) + 10px);
+    top: auto;
+    bottom: calc(var(--bottom-nav-h, 76px) + 22px);
     right: 16px;
     left: auto;
-    max-width: min(420px, calc(100vw - 32px));
+    max-width: min(440px, calc(100vw - 32px));
     z-index: 99999;
     display: flex;
     justify-content: flex-end;
@@ -510,7 +511,7 @@
     -webkit-backdrop-filter: blur(14px);
     pointer-events: none;
     opacity: 0;
-    transform: translate3d(0, -18px, 0) scale(0.97);
+    transform: translate3d(0, 18px, 0) scale(0.97);
     will-change: transform, opacity;
     transition:
       transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -589,9 +590,8 @@
     line-height: 1.25;
     font-weight: 700;
     color: var(--text, #f5f2ff);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    word-break: break-word;
   }
 
   .ach-banner-subtitle {

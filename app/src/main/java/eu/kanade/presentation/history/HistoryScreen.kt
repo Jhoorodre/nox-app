@@ -27,6 +27,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.tooling.preview.PreviewParameter
+import androidx.compose.ui.unit.dp
 import eu.kanade.core.util.insertSeparators
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
@@ -164,7 +165,10 @@ fun HistoryScreen(
     ) { contentPadding ->
         val layoutDirection = LocalLayoutDirection.current
         val listContentPadding = PaddingValues(
-            bottom = maxOf(contentPadding.calculateBottomPadding(), homeBottomBarPadding),
+            bottom = maxOf(
+                contentPadding.calculateBottomPadding(),
+                homeBottomBarPadding,
+            ) + 56.dp,
         )
         Column(
             modifier = Modifier

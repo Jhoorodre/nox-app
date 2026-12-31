@@ -828,7 +828,7 @@ pub fn export_app_db_delta_with_store(
     }
 
     if selection.history {
-        if let Ok(list) = db.list_history(None) {
+        if let Ok(list) = db.list_all_history(None) {
             delta.history = list
                 .into_iter()
                 .map(|h| {
@@ -1285,7 +1285,7 @@ pub fn apply_delta_to_app_db_with_context(
     }
 
     if selection.history {
-        let existing_history = db.list_history(None).unwrap_or_default();
+        let existing_history = db.list_all_history(None).unwrap_or_default();
         for h in &delta.history {
             let ct = h.work_key.content_type.as_str();
             let manga_url = h.work_key.normalized_url.trim();
@@ -2145,7 +2145,7 @@ impl DesktopSyncService {
         let app_db = AppDb::open(&self.db_path)?;
         let local_works = app_db.list_library_items(None)?;
         let local_progress = app_db.list_all_chapter_progress()?;
-        let local_history = app_db.list_history(None)?;
+        let local_history = app_db.list_all_history(None)?;
         let local_repos = app_db.list_repos(None)?;
         let local_ext_repos = app_db.list_external_repos()?;
         let local_extensions = app_db.list_extensions()?;

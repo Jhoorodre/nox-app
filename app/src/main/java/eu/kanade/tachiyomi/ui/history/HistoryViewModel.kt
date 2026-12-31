@@ -81,8 +81,24 @@ class HistoryViewModel(
                                     val ch = runCatching {
                                         getChaptersByMangaId.await(entry.mangaId).firstOrNull { it.id == entry.chapterId }
                                     }.getOrNull() ?: continue
+                                    val manga = runCatching { getManga.await(entry.mangaId) }.getOrNull()
+                                    val src = manga?.let { runCatching { sourceManager.get(it.source) }.getOrNull() }
+                                    val isVideoEntry = src is eu.kanade.tachiyomi.animesource.AnimeSource ||
+                                        (ch.lastPageRead >= 1000L && ch.name.startsWith("Ep", ignoreCase = true))
                                     val badge = when {
                                         ch.read -> "Concluído"
+                                        ch.lastPageRead > 0L && isVideoEntry -> {
+                                            val totalSec = (ch.lastPageRead / 1000L).coerceAtLeast(1L)
+                                            val hrs = totalSec / 3600L
+                                            val mins = (totalSec % 3600L) / 60L
+                                            val secs = totalSec % 60L
+                                            val formatted = if (hrs > 0L) {
+                                                "%d:%02d:%02d".format(hrs, mins, secs)
+                                            } else {
+                                                "%02d:%02d".format(mins, secs)
+                                            }
+                                            "Em andamento • $formatted"
+                                        }
                                         ch.lastPageRead > 0L -> "Em andamento • pág. ${ch.lastPageRead + 1}"
                                         else -> "Não concluído"
                                     }

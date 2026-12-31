@@ -225,7 +225,36 @@ public final class WebViewRpcBridge {
         loadUrl(view, client, chromeClient, id, resolveProfileKey(view, null, url), url, ua, headers);
     }
 
+    // R16 §06: Active WebView lifecycle hook so Main.kt cancel_request can immediately destroy WebViews.
+    private static volatile java.util.function.Consumer<WebView> ACTIVE_WV_REGISTER = null;
+    private static volatile java.util.function.Consumer<WebView> ACTIVE_WV_UNREGISTER = null;
+
+    public static void setWebViewLifecycleHooks(
+        java.util.function.Consumer<WebView> onRegister,
+        java.util.function.Consumer<WebView> onUnregister
+    ) {
+        ACTIVE_WV_REGISTER = onRegister;
+        ACTIVE_WV_UNREGISTER = onUnregister;
+    }
+
+    private static void notifyRegister(WebView view) {
+        if (view == null) return;
+        java.util.function.Consumer<WebView> hook = ACTIVE_WV_REGISTER;
+        if (hook != null) {
+            try { hook.accept(view); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void notifyUnregister(WebView view) {
+        if (view == null) return;
+        java.util.function.Consumer<WebView> hook = ACTIVE_WV_UNREGISTER;
+        if (hook != null) {
+            try { hook.accept(view); } catch (Throwable ignored) {}
+        }
+    }
+
     public static void loadUrl(WebView view, WebViewClient client, WebChromeClient chromeClient, String id, String profileKey, String url, String ua, Map<String, String> headers) {
+        notifyRegister(view);
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "load_url");
         req.put("id", id);
@@ -357,6 +386,7 @@ public final class WebViewRpcBridge {
     }
 
     public static void loadData(WebView view, WebViewClient client, WebChromeClient chromeClient, String id, String profileKey, String baseUrl, String data, String mime, String encoding, java.util.List<String> initScripts) {
+        notifyRegister(view);
         org.json.JSONObject req = new org.json.JSONObject();
         req.put("op", "load_data");
         req.put("id", id);
@@ -529,10 +559,10 @@ public final class WebViewRpcBridge {
         if (prev != null) prev.set(false);
         Thread t = new Thread(() -> {
             try {
-                long deadline = System.currentTimeMillis() + (view.describeJsInterfaces().length() > 0 ? 15_000L : 10_000L);
+                long deadline = System.currentTimeMillis() + (view.describeJsInterfaces().length() > 0 ? 25_000L : 10_000L);
                 int quietAfterHit = 0;
                 boolean sawCall = false;
-                while (running.get() && System.currentTimeMillis() < deadline) {
+                while (running.get() && !Thread.currentThread().isInterrupted() && System.currentTimeMillis() < deadline) {
                     try { Thread.sleep(150L); } catch (InterruptedException ie) { break; }
                     if (!running.get()) break;
                     org.json.JSONObject req = new org.json.JSONObject();
@@ -600,5 +630,9 @@ public final class WebViewRpcBridge {
             req.put("profileKey", profileKey.trim());
         }
         post(req);
+    }
+
+    public static void unregisterView(WebView view) {
+        notifyUnregister(view);
     }
 }

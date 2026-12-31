@@ -162,9 +162,12 @@ internal class ActiveRequest(
     @Volatile var mainFuture: Future<*>? = null,
     @Volatile var cancelled: Boolean = false,
     val children: CopyOnWriteArrayList<Future<*>> = CopyOnWriteArrayList(),
+    val webViews: CopyOnWriteArrayList<android.webkit.WebView> = CopyOnWriteArrayList(),
 ) {
     fun cancelAll() {
         cancelled = true
+        webViews.forEach { wv -> runCatching { wv.destroy() } }
+        webViews.clear()
         children.forEach { it.cancel(true) }
         mainFuture?.cancel(true)
     }
@@ -328,6 +331,16 @@ private fun serve(dataDir: File, idleSec: Long) {
     val out = java.io.PrintStream(System.out, true, Charsets.UTF_8)
     System.setOut(System.err)
     android.webkit.WebViewRpcBridge.registerStdioSender { raw -> writeJson(out, raw) }
+    android.webkit.WebViewRpcBridge.setWebViewLifecycleHooks(
+        { wv ->
+            val rid = currentRequestId.get()
+            if (rid != null) activeRequests[rid]?.webViews?.add(wv)
+        },
+        { wv ->
+            val rid = currentRequestId.get()
+            if (rid != null) activeRequests[rid]?.webViews?.remove(wv)
+        },
+    )
     val reader = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
     try {
         while (true) {
@@ -463,6 +476,8 @@ private fun handleCommand(method: String, params: JsonObject): JsonElement = whe
     "get_cookies" -> getCookiesRpc(params)
     "set_cookies" -> setCookiesRpc(params)
     "clear_cookies" -> clearCookiesRpc(params)
+    "set_nox_host_auth" -> setNoxHostAuthRpc(params)
+    "clear_nox_host_auth" -> clearNoxHostAuthRpc(params)
     "cs3_load" -> cs3Load(params, Application(File(System.getProperty("java.io.tmpdir"), "nox-cs3-data")))
     "cs3_provider_info" -> cs3ProviderInfo(params)
     "cs3_home" -> cs3Home(params)
@@ -2177,6 +2192,102 @@ private fun setSourcePreferenceRpc(params: JsonObject): JsonObject {
         put("allowed", allowed)
         put("key", key)
     }
+}
+
+private fun setNoxHostAuthRpc(params: JsonObject): JsonObject {
+    val sourceId = params["sourceId"]?.jsonPrimitive?.content?.trim().orEmpty()
+        .ifEmpty { "4679942111973328872" }
+    val baseUrl = params["baseUrl"]?.jsonPrimitive?.content?.trim().orEmpty()
+        .ifEmpty { "https://projectschicksal.org" }
+    val access = params["accessToken"]?.jsonPrimitive?.content?.trim().orEmpty()
+    val refresh = params["refreshToken"]?.jsonPrimitive?.content?.trim().orEmpty()
+    val expMs = params["expiresAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L
+    val protocolVer = params["protocolVersion"]?.jsonPrimitive?.intOrNull ?: 2
+    val active = params["active"]?.jsonPrimitive?.booleanOrNull ?: access.isNotEmpty()
+    val userId = params["userId"]?.jsonPrimitive?.content.orEmpty()
+    val username = params["username"]?.jsonPrimitive?.content.orEmpty()
+    val displayName = params["displayName"]?.jsonPrimitive?.content.orEmpty().ifBlank { username }
+
+    eu.kanade.tachiyomi.network.ProjectNoxHostAuth.baseUrl = baseUrl
+    if (active && access.isNotEmpty()) {
+        eu.kanade.tachiyomi.network.ProjectNoxHostAuth.accessToken = access
+        eu.kanade.tachiyomi.network.ProjectNoxHostAuth.refreshToken = refresh
+        eu.kanade.tachiyomi.network.ProjectNoxHostAuth.expiresAtEpochMs = expMs
+    } else {
+        eu.kanade.tachiyomi.network.ProjectNoxHostAuth.clear()
+    }
+
+    val app = InjektRegistry.get<Application>(Application::class.java)
+    val prefs = app.getSharedPreferences("source_$sourceId", 0)
+    val prevEpoch = prefs.getLong("pref_nox_host_session_epoch", 0L)
+    val prevActive = prefs.getBoolean("pref_nox_host_session_active", false)
+    val prevUserId = prefs.getString("pref_nox_host_user_id", "").orEmpty()
+    val identityChanged = (prevActive != active) || (active && userId != prevUserId)
+    val nextEpoch = if (identityChanged) prevEpoch + 1L else prevEpoch.coerceAtLeast(1L)
+
+    val ed = prefs.edit()
+        .putInt("pref_nox_host_protocol_version", protocolVer)
+        .putString("pref_nox_host_base_url", baseUrl)
+        .putLong("pref_nox_host_session_epoch", nextEpoch)
+        .remove("__APP_STATE_nox_enc_session_v1")
+        .remove("__PRIVATE_nox_enc_session_v1")
+
+    if (active && access.isNotEmpty()) {
+        ed.putBoolean("pref_nox_host_session_active", true)
+            .putString("pref_nox_host_user_id", userId)
+            .putString("pref_nox_host_username", username)
+            .putString("pref_nox_host_display_name", displayName)
+            .putString("pref_nox_host_avatar_url", params["avatarUrl"]?.jsonPrimitive?.content.orEmpty())
+            .putString("pref_nox_host_banner_url", params["bannerUrl"]?.jsonPrimitive?.content.orEmpty())
+            .putString("pref_nox_host_age_status", params["ageStatus"]?.jsonPrimitive?.content.orEmpty().ifBlank { "UNKNOWN" })
+            .putBoolean("pref_nox_host_xp_eligible", params["xpEligible"]?.jsonPrimitive?.booleanOrNull ?: false)
+            .putString("pref_nox_host_xp_reason", params["xpReason"]?.jsonPrimitive?.content.orEmpty())
+            .putString("pref_nox_host_frame_name", params["frameName"]?.jsonPrimitive?.content.orEmpty())
+            .putString("pref_nox_host_frame_color", params["frameColor"]?.jsonPrimitive?.content.orEmpty())
+            .putString("pref_nox_host_equipped_title", params["equippedTitle"]?.jsonPrimitive?.content.orEmpty())
+            .putInt("pref_nox_host_level", params["level"]?.jsonPrimitive?.intOrNull ?: 1)
+            .putLong("pref_nox_host_season_xp", params["seasonXp"]?.jsonPrimitive?.longOrNull ?: 0L)
+            .putInt("pref_nox_host_progress_percent", (params["progressPercent"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, 100))
+            .putInt("pref_nox_host_unlocked_ach", params["unlockedAch"]?.jsonPrimitive?.intOrNull ?: 0)
+            .putInt("pref_nox_host_total_ach", params["totalAch"]?.jsonPrimitive?.intOrNull ?: 0)
+            .putInt("pref_nox_host_rank", params["rankPosition"]?.jsonPrimitive?.intOrNull ?: 0)
+    } else {
+        ed.putBoolean("pref_nox_host_session_active", false)
+            .remove("pref_nox_host_user_id")
+            .remove("pref_nox_host_username")
+            .remove("pref_nox_host_display_name")
+            .remove("pref_nox_host_avatar_url")
+            .remove("pref_nox_host_banner_url")
+            .remove("pref_nox_host_age_status")
+            .remove("pref_nox_host_xp_eligible")
+            .remove("pref_nox_host_xp_reason")
+            .remove("pref_nox_host_frame_name")
+            .remove("pref_nox_host_frame_color")
+            .remove("pref_nox_host_equipped_title")
+            .remove("pref_nox_host_level")
+            .remove("pref_nox_host_season_xp")
+            .remove("pref_nox_host_progress_percent")
+            .remove("pref_nox_host_unlocked_ach")
+            .remove("pref_nox_host_total_ach")
+            .remove("pref_nox_host_rank")
+    }
+    ed.apply()
+    return buildJsonObject {
+        put("ok", true)
+        put("active", active && access.isNotEmpty())
+        put("epoch", nextEpoch)
+        put("identityChanged", identityChanged)
+    }
+}
+
+private fun clearNoxHostAuthRpc(params: JsonObject): JsonObject {
+    val merged = buildJsonObject {
+        put("sourceId", params["sourceId"]?.jsonPrimitive?.content ?: "4679942111973328872")
+        put("baseUrl", params["baseUrl"]?.jsonPrimitive?.content ?: "https://projectschicksal.org")
+        put("active", false)
+        put("accessToken", "")
+    }
+    return setNoxHostAuthRpc(merged)
 }
 
 private fun getCookiesRpc(params: JsonObject): JsonObject {

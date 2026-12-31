@@ -36,11 +36,13 @@ assert.ok(addonsStore.includes('data-testid="streaming-ext-section-updates"'), '
 assert.ok(addonsStore.includes('data-testid="streaming-ext-section-installed"'), 'AddonsStoreView must have Installed section');
 assert.ok(addonsStore.includes('data-testid="streaming-ext-section-available"'), 'AddonsStoreView must have Available section');
 
-// AD04-02: Streaming detail parity (cinematic/centered/compact) & search-only catalogs
+// AD04-02 & R16 §09: Streaming detail parity (nox default + cinematic/centered/compact) & search-only catalogs
+assert.ok(streamingView.includes('style-nox'), 'StreamingView must support Nox Original layout');
 assert.ok(streamingView.includes('style-cinematic'), 'StreamingView must support cinematic layout');
 assert.ok(streamingView.includes('style-centered'), 'StreamingView must support centered layout');
 assert.ok(streamingView.includes('style-compact'), 'StreamingView must support compact layout');
 assert.ok(streamingView.includes('ui.workDetailStyle'), 'StreamingView must persist ui.workDetailStyle');
+assert.ok(streamingView.includes('Nox Original'), 'StreamingView must label default layout as Nox Original');
 assert.ok(streamingView.includes('extra_required'), 'StreamingView must handle Stremio search-only catalogs');
 assert.ok(!addonsStore.includes('let storeTab'), 'AddonsStoreView must have zero dead storeTab state');
 
@@ -60,15 +62,25 @@ assert.ok(!videoPlayer.includes('episodeName ? `${title} — ${episodeName}` : t
 assert.ok(streamingView.includes('videoTitle.toLowerCase() !== metaName.toLowerCase()'), 'StreamingView must deduplicate movie title');
 assert.ok(appSvelte.includes("playerEpisodeName = '';"), 'App.svelte onPlayStream must reset playerEpisodeName');
 
-// R15 visual audit fixes: Mode B grid prevents overlap, cover-only streaming grid, compact stream labels
+// R16 §08: Configurable Streaming cover titles reusing browse.sourceDisplayMode / SourcePreferences.sourceDisplayMode
 assert.ok(videoPlayer.includes('grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)'), 'Mode B controls must use 1fr auto 1fr grid');
 assert.ok(videoPlayer.includes('function compactStreamLabel('), 'VideoPlayer must compact multi-line stream labels');
-assert.ok(!streamingView.includes('</div>\n              {/if}\n              <div class="card-title sd-cover-title">'), 'StreamingView catalog must be cover-only when poster exists');
+assert.ok(streamingView.includes("activeDisplayMode === 'compact_grid'"), 'StreamingView must default/render compact_grid overlay');
+assert.ok(streamingView.includes("activeDisplayMode === 'comfortable_grid'"), 'StreamingView must render comfortable_grid title below cover');
+assert.ok(streamingView.includes('sd-title-below'), 'StreamingView must define below-cover title style');
+assert.ok(streamingView.includes("activeDisplayMode === 'list'"), 'StreamingView must render list mode');
+assert.ok(streamingView.includes('browse.sourceDisplayMode'), 'StreamingView must persist browse.sourceDisplayMode');
+assert.ok(appSvelte.includes('cover-title-below'), 'App.svelte Library comfortable_grid must render title below cover');
 
-// R15-CICLO-02/03 parity & visual polish: Android cover-only streaming posters, player error contrast, ANR fix, desktop opaque modal/dock polish
+// R15-CICLO-02/03 & R16 §08/§09 parity & visual polish
 const androidAddonsStore = fs.readFileSync(path.join(root, '../app/src/main/java/eu/kanade/tachiyomi/ui/browse/external/AddonsStoreTab.kt'), 'utf8');
 const androidStreamPlayer = fs.readFileSync(path.join(root, '../app/src/main/java/eu/kanade/tachiyomi/ui/browse/external/ExternalStreamPlayerActivity.kt'), 'utf8');
-assert.ok(androidAddonsStore.includes('if (coverUrl.isBlank()) {'), 'Android AddonsStoreTab must only render poster title overlay when coverUrl is blank');
+assert.ok(androidAddonsStore.includes('StreamingCatalogCard('), 'Android AddonsStoreTab must share StreamingCatalogCard across Stremio & CloudStream');
+assert.ok(androidAddonsStore.includes('sourcePrefs.sourceDisplayMode'), 'Android AddonsStoreTab must observe SourcePreferences.sourceDisplayMode');
+assert.ok(androidAddonsStore.includes('LibraryDisplayMode.ComfortableGrid'), 'Android AddonsStoreTab must support ComfortableGrid below-cover titles');
+assert.ok(androidAddonsStore.includes('LibraryDisplayMode.CoverOnlyGrid'), 'Android AddonsStoreTab must support CoverOnlyGrid');
+assert.ok(androidAddonsStore.includes('LibraryDisplayMode.List'), 'Android AddonsStoreTab must support List mode');
+assert.ok(androidAddonsStore.includes('isNoxOriginal'), 'Android AddonsStoreTab must support Nox Original layout');
 assert.ok(androidStreamPlayer.includes('contentColor = Color.White'), 'Android ExternalStreamPlayerActivity must give Trocar servidor high-contrast white text');
 assert.ok(androidStreamPlayer.includes('withContext(Dispatchers.IO)'), 'Android ExternalStreamPlayerActivity must poll MPV properties off Dispatchers.Main');
 assert.ok(androidStreamPlayer.includes('activeCloseLatch'), 'Android ExternalStreamPlayerActivity must serialize MPV teardown before reopen');

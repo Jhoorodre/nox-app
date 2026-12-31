@@ -255,6 +255,7 @@
     scrollTop: number;
     searchPage?: number;
     searchHasNextPage?: boolean;
+    visibleSearchCount?: number;
   }
   let navHistory: NavSnapshot[] = [];
   let navForward: NavSnapshot[] = [];
@@ -279,6 +280,7 @@
   let pickCatTargetWork = $state<any | null>(null);
   let selectedLibCat = $state('ALL');
   let libDisplayMode = $state<LibraryDisplayMode>('compact_grid');
+  let sourceDisplayMode = $state<LibraryDisplayMode>('compact_grid');
   let libGridColumns = $state(0);
   let libGridColumnsCompact = $state(0);
   let libGridColumnsWide = $state(0);
@@ -342,7 +344,7 @@
   let ambientEffect = $state(0);
   let ambientIntensity = $state(2);
   // ADENDO 01: WorkDetail style, Nox Ambient, Big Picture, Mini-Player, Smart Library, Telemetry
-  let workDetailStyle = $state<WorkDetailStyle>('cinematic');
+  let workDetailStyle = $state<WorkDetailStyle>('nox');
   let noxAmbientEnabled = $state(true);
   let noxAmbientIntensity = $state<NoxAmbientIntensity>('medium');
   let bigPictureMode = $state(false);
@@ -363,6 +365,7 @@
   let discordShowManga = $state(true);
   let discordShowAnime = $state(true);
   let discordShowNovel = $state(true);
+  let discordShowStreaming = $state(true);
   let discordShowNav = $state(true);
   let discordUsername = $state('');
   let discordStatus = $state(1);
@@ -2010,6 +2013,7 @@
       scrollTop: scrollEl?.scrollTop ?? 0,
       searchPage,
       searchHasNextPage,
+      visibleSearchCount,
     };
   }
 
@@ -2066,9 +2070,18 @@
         searchResults = catSnap.results;
         searchPage = catSnap.page;
         searchHasNextPage = catSnap.hasNextPage;
+        visibleSearchCount = Math.max(s.visibleSearchCount ?? 60, catSnap.results.length);
       }
     }
-    tick().then(() => requestAnimationFrame(() => { if (scrollEl) scrollEl.scrollTop = s.scrollTop; }));
+    const targetScroll = s.scrollTop;
+    tick().then(() => requestAnimationFrame(() => {
+      if (scrollEl) scrollEl.scrollTop = targetScroll;
+      requestAnimationFrame(() => {
+        if (scrollEl && Math.abs(scrollEl.scrollTop - targetScroll) > 4) {
+          scrollEl.scrollTop = targetScroll;
+        }
+      });
+    }));
   }
 
   function pushNavHistory() {
@@ -2130,7 +2143,7 @@
       return true;
     }
     if (activeChapter) {
-      cancelActiveChapterOpen('get_page_list');
+      cancelActiveChapterOpen('page_list');
       activeChapter = null;
       readerPages = [];
       readerImgSrc = '';
@@ -2421,6 +2434,8 @@
       }
       const vDisp = get('library.displayMode');
       if (typeof vDisp === 'string') libDisplayMode = vDisp as LibraryDisplayMode;
+      const vSrcDisp = get('browse.sourceDisplayMode');
+      if (typeof vSrcDisp === 'string') sourceDisplayMode = vSrcDisp as LibraryDisplayMode;
       const vCols = get('library.gridColumns');
       if (typeof vCols === 'number') libGridColumns = vCols;
       const vColsC = get('library.gridColumns.compact');
@@ -2527,6 +2542,8 @@
       if (typeof vDiscA === 'boolean') discordShowAnime = vDiscA;
       const vDiscN = get('discord.showNovel');
       if (typeof vDiscN === 'boolean') discordShowNovel = vDiscN;
+      const vDiscSt = get('discord.showStreaming');
+      if (typeof vDiscSt === 'boolean') discordShowStreaming = vDiscSt;
       const vDiscNav = get('discord.showAppNavigation');
       if (typeof vDiscNav === 'boolean') discordShowNav = vDiscNav;
       const vDiscNsfw = get('discord.hideNsfw');
@@ -2615,13 +2632,17 @@
         await invoke<InstalledExt[]>('list_installed_extensions').then((v) => (installed = v)).catch(() => {});
       });
     invoke<any>('get_keiyoushi_status').then((v) => (keiyoushiInfo = v)).catch(() => {});
-    invoke<any>('showcase_get_snapshot')
-      .then((s) => {
-        const name = s?.profile?.displayName || s?.profile?.nickname || '';
-        if (name) profileAvatarInitial = String(name).trim().slice(0, 1).toUpperCase() || 'N';
-        if (s?.level) profileLevel = Number(s.level) || 1;
-      })
-      .catch(() => {});
+    const refreshProfileSummary = () => {
+      invoke<any>('showcase_get_snapshot')
+        .then((s) => {
+          const name = s?.profile?.displayName || s?.profile?.nickname || '';
+          if (name) profileAvatarInitial = String(name).trim().slice(0, 1).toUpperCase() || 'N';
+          if (s?.level) profileLevel = Number(s.level) || 1;
+        })
+        .catch(() => {});
+    };
+    refreshProfileSummary();
+    window.addEventListener('nox-profile-updated', refreshProfileSummary);
 
     const onLibPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
@@ -2695,6 +2716,7 @@
       else if (key === 'discord.showManga') discordShowManga = Boolean(value);
       else if (key === 'discord.showAnime') discordShowAnime = Boolean(value);
       else if (key === 'discord.showNovel') discordShowNovel = Boolean(value);
+      else if (key === 'discord.showStreaming') discordShowStreaming = Boolean(value);
       else if (key === 'discord.showAppNavigation') discordShowNav = Boolean(value);
       else if (key === 'discord.hideNsfw') discordShieldNsfw = Boolean(value);
       else if (key === 'discord.username') discordUsername = String(value || '');
@@ -2760,6 +2782,7 @@
       if (key === 'browse.hideInLibrary') browseHideInLibrary = Boolean(value);
       else if (key === 'browse.searchPinnedOnly') browseSearchPinnedOnly = Boolean(value);
       else if (key === 'browse.showRepoBadges') browseShowRepoBadges = Boolean(value);
+      else if (key === 'browse.sourceDisplayMode') sourceDisplayMode = String(value || 'compact_grid') as LibraryDisplayMode;
     };
     window.addEventListener('nox-library-pref-changed', onLibPref);
     window.addEventListener('nox-ext-prefs-changed', onExtPref);
@@ -5117,12 +5140,20 @@
         return;
       }
       let initPage = resumePageIdx;
-      const pagesPromise = invoke('get_page_list', {
-        pkgName: activeExtPkg,
-        sourceId: activeSourceId,
-        chapterUrl: ch.url,
-        chapterName: ch.name || '',
-        memoJson: ch.memoJson || null,
+      const pagesPromise = new Promise<any>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          invoke('cancel_bridge_request', { method: 'page_list' }).catch(() => {});
+          reject(new Error('Tempo limite esgotado (60s) ao carregar as páginas do capítulo. Tente novamente ou abra o WebView para verificar se a fonte exige confirmação manual.'));
+        }, 60_000);
+        invoke('get_page_list', {
+          pkgName: activeExtPkg,
+          sourceId: activeSourceId,
+          chapterUrl: ch.url,
+          chapterName: ch.name || '',
+          memoJson: ch.memoJson || null,
+        })
+          .then((res) => { clearTimeout(timer); resolve(res); })
+          .catch((err) => { clearTimeout(timer); reject(err); });
       });
       if (!initPage && selectedWork?.url) {
         const saved = await invoke<any>('get_chapter_progress', {
@@ -5271,7 +5302,7 @@
     }
   }
 
-  function syncDiscordPresence(kind: 'nav' | 'manga' | 'anime' | 'novel', title = '', detail = '', isNsfw = false) {
+  function syncDiscordPresence(kind: 'nav' | 'manga' | 'anime' | 'novel' | 'streaming', title = '', detail = '', isNsfw = false) {
     if (!discordEnabled) return;
     const effectiveAppId = discordAppId || DEFAULT_DISCORD_APP_ID;
     if (incognitoMode && discordHideInIncognito) {
@@ -5291,6 +5322,7 @@
     if (kind === 'manga' && !discordShowManga) return;
     if (kind === 'anime' && !discordShowAnime) return;
     if (kind === 'novel' && !discordShowNovel) return;
+    if (kind === 'streaming' && !discordShowStreaming) return;
     if (kind === 'nav' && !discordShowNav) return;
     let effectiveNsfw = isNsfw;
     if (kind !== 'nav') {
@@ -5306,7 +5338,7 @@
         }
       }
     }
-    const verb = kind === 'anime' ? 'Assistindo' : kind === 'manga' || kind === 'novel' ? 'Lendo' : 'Navegando';
+    const verb = (kind === 'anime' || kind === 'streaming') ? 'Assistindo' : kind === 'manga' || kind === 'novel' ? 'Lendo' : 'Navegando';
     invoke('discord_update_presence', {
       appId: effectiveAppId,
       payload: {
@@ -5901,7 +5933,7 @@
           <VirtualGrid
             items={filteredLibrary}
             minItemWidth={libDisplayMode === 'comfortable_grid' ? 190 : 164}
-            itemHeight={libDisplayMode === 'cover_only_grid' ? 248 : 268}
+            itemHeight={libDisplayMode === 'cover_only_grid' || libDisplayMode === 'cover_only' ? 248 : libDisplayMode === 'comfortable_grid' ? 328 : 268}
             gap={14}
             scrollEl={scrollEl}
             columnsOverride={libGridColumns}
@@ -5909,7 +5941,7 @@
           >
             {#snippet children(item)}
               {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
-              <button class="media-card" style="width:100%;height:100%" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => openLibraryWork(item)}>
+              <button class="media-card" class:comfortable-card={libDisplayMode === 'comfortable_grid'} style="width:100%;height:100%;display:flex;flex-direction:column" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => openLibraryWork(item)}>
                 <div class="cover-wrap">
                   {#if libSrc}
                     <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />
@@ -5922,12 +5954,15 @@
                   {#if libOverlays.localBadge && item.category === 'Local'}
                     <span class="unread-badge" style="top:8px;inset-inline-end:8px;inset-inline-start:auto;background:rgba(124,58,237,0.92);color:#fff">Local</span>
                   {/if}
-                  {#if libDisplayMode !== 'cover_only_grid' && libDisplayMode !== 'cover_only'}
+                  {#if libDisplayMode === 'compact_grid' || (!libSrc && libDisplayMode !== 'cover_only_grid' && libDisplayMode !== 'cover_only')}
                     <div class="cover-scrim">
-                      <span class="cover-title">{item.title}</span>
+                      <span class="cover-title" dir="auto">{item.title}</span>
                     </div>
                   {/if}
                 </div>
+                {#if libDisplayMode === 'comfortable_grid'}
+                  <div class="cover-title-below" dir="auto">{item.title}</div>
+                {/if}
               </button>
             {/snippet}
           </VirtualGrid>
@@ -6252,6 +6287,12 @@
             {externalRepos}
             initialAddonId={initialStreamingAddonId}
             detailStyle={workDetailStyle}
+            displayMode={sourceDisplayMode}
+            onDisplayModeChange={(m) => {
+              sourceDisplayMode = m as LibraryDisplayMode;
+              saveSetting('browse.sourceDisplayMode', m);
+              window.dispatchEvent(new CustomEvent('nox-browse-pref-changed', { detail: { key: 'browse.sourceDisplayMode', value: m } }));
+            }}
             filterLangs={srcFilterLangsByMedia.streaming || ['*']}
             hiddenIds={srcHiddenByMedia.streaming || []}
             sortMode={srcSortByMedia.streaming || 'name_asc'}
@@ -7542,7 +7583,7 @@
     {#if chapterOpening}
       <div class="modal-backdrop">
         <div class="modal-card">
-          <StatusState mode="loading" title="Abrindo capítulo..." message={activeChapter.name} onCancel={() => { cancelActiveChapterOpen('get_page_list'); activeChapter = null; }} />
+          <StatusState mode="loading" title="Abrindo capítulo..." message={activeChapter.name} onCancel={() => { cancelActiveChapterOpen('page_list'); activeChapter = null; }} />
         </div>
       </div>
     {:else if chapterError}
@@ -7556,7 +7597,7 @@
               const s = installedSourcesList.find((x) => x.sourceId === activeSourceId);
               settingsModalTarget = { pkgName: activeExtPkg, sourceId: activeSourceId, name: activeSourceName, baseUrl: s?.baseUrl || '' };
             }}
-            onCancel={() => { cancelActiveChapterOpen('get_page_list'); activeChapter = null; chapterError = null; }}
+            onCancel={() => { cancelActiveChapterOpen('page_list'); activeChapter = null; chapterError = null; }}
             cancelLabel="Fechar"
           />
         </div>
@@ -7616,7 +7657,10 @@
       <div class="modal-card" style="width:min(1160px,96%);max-height:92%;padding:0;overflow:hidden;border-radius:22px;background:var(--surface-container);border:1px solid var(--outline-variant);display:flex;flex-direction:column">
         <div style="overflow-y:auto;margin:10px 6px 10px 0;padding:10px 16px 10px 22px;flex:1;min-height:0">
           <ProfileShowcaseView
-            onBack={() => (showShowcaseModal = false)}
+            onBack={() => {
+              showShowcaseModal = false;
+              window.dispatchEvent(new CustomEvent('nox-profile-updated'));
+            }}
             onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
           />
         </div>
@@ -7719,6 +7763,14 @@
       baseUrl={settingsModalTarget.baseUrl}
       onClose={() => (settingsModalTarget = null)}
       onNotify={(msg, kind) => notify(msg, kind === 'err' ? 'err' : 'ok')}
+      onSessionChanged={() => {
+        if (settingsModalTarget && activeSourceId === settingsModalTarget.sourceId) {
+          for (const k of Array.from(catalogSnapshots.keys())) {
+            if (k.includes(`::${activeSourceId}::`)) catalogSnapshots.delete(k);
+          }
+          void runSourceSearch(sourceMode);
+        }
+      }}
     />
   {/if}
 

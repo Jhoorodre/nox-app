@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import { onMount } from 'svelte';
   import NoxSelect from '../ui/NoxSelect.svelte';
 
@@ -31,6 +32,7 @@
     'discord.showManga': true,
     'discord.showAnime': true,
     'discord.showNovel': true,
+    'discord.showStreaming': true,
     'discord.showAppNavigation': true,
     'discord.showCover': true,
     'discord.showProgress': true,
@@ -56,6 +58,10 @@
   });
 
   let ipcStatus = $state<'checking' | 'available' | 'unavailable' | 'error'>('checking');
+  let oauthConnected = $state(false);
+  let oauthAwaiting = $state(false);
+  let oauthError = $state('');
+  let oauthAccount = $state<{ id: string; username: string; globalName: string; avatarUrl: string } | null>(null);
   let customMessageDraft = $state('');
   let idleTextDraft = $state('Navegando no Project Nox');
   let usernameDraft = $state('');
@@ -170,7 +176,61 @@
     }
   }
 
-  onMount(async () => {
+  async function loadOAuthStatus() {
+    try {
+      const st = await invoke<{ connected: boolean; account?: any }>('discord_oauth_status');
+      oauthConnected = Boolean(st?.connected && st?.account);
+      oauthAccount = st?.connected && st?.account ? st.account : null;
+    } catch {
+      oauthConnected = false;
+      oauthAccount = null;
+    }
+  }
+
+  async function startDiscordOAuth() {
+    oauthError = '';
+    oauthAwaiting = true;
+    try {
+      await invoke('discord_oauth_start', { appId: String(prefs['discord.applicationId'] || '').trim() || null });
+      onNotify('Autorize o Project Nox no navegador que foi aberto.');
+    } catch (e) {
+      oauthAwaiting = false;
+      oauthError = typeof e === 'string' ? e : 'Não foi possível iniciar o login oficial no Discord.';
+      onNotify(oauthError, 'err');
+    }
+  }
+
+  async function cancelDiscordOAuth() {
+    oauthAwaiting = false;
+    oauthError = '';
+    await invoke('discord_oauth_cancel').catch(() => {});
+  }
+
+  async function disconnectDiscordOAuth() {
+    oauthAwaiting = false;
+    oauthError = '';
+    await invoke('discord_oauth_disconnect').catch(() => {});
+    oauthConnected = false;
+    oauthAccount = null;
+    onNotify('Conta do Discord desconectada.');
+  }
+
+  onMount(() => {
+    let unlistenOAuth: (() => void) | null = null;
+    listen<{ status: string; connected?: boolean; account?: any; error?: string }>('nox-discord-oauth', (ev) => {
+      const p = ev.payload;
+      oauthAwaiting = false;
+      if (p?.connected && p?.account) {
+        oauthConnected = true;
+        oauthAccount = p.account;
+        oauthError = '';
+        onNotify(`Conta Discord conectada: @${p.account.username}`);
+      } else if (p?.error) {
+        oauthError = p.error;
+        onNotify(p.error, 'err');
+      }
+    }).then((u) => { unlistenOAuth = u; }).catch(() => {});
+    void (async () => {
     try {
       const [all, lib] = await Promise.all([
         invoke<Record<string, string>>('get_all_app_settings'),
@@ -209,7 +269,11 @@
         nsfwOverrides = {};
       }
     } catch {}
-    await probeDiscordIpc(false);
+    await Promise.all([probeDiscordIpc(false), loadOAuthStatus()]);
+    })();
+    return () => {
+      if (unlistenOAuth) unlistenOAuth();
+    };
   });
 
   async function save(key: string, val: any): Promise<boolean> {
@@ -299,24 +363,62 @@
 </script>
 
 <div class="surface-card settings-section-card">
-  <!-- Conexão simples com 1 clique -->
-  <div class="pref-row" style="gap:12px;flex-wrap:wrap">
+  <!-- Conexão oficial OAuth2 + PKCE (sem client secret, sem raspagem de token) -->
+  <div class="pref-row" style="gap:12px;flex-wrap:wrap" data-testid="discord-oauth-card">
+    <div style="display:flex;align-items:center;gap:12px;flex:1;min-width:220px">
+      {#if oauthConnected && oauthAccount?.avatarUrl}
+        <img src={oauthAccount.avatarUrl} alt={oauthAccount.username} style="width:40px;height:40px;border-radius:999px;object-fit:cover;flex-shrink:0" />
+      {/if}
+      <div class="pref-copy">
+        <span class="pref-title">{oauthConnected && oauthAccount ? `Conectado como @${oauthAccount.username}` : 'Conectar ao Discord'}</span>
+        <span class="pref-sub">
+          {#if oauthConnected && oauthAccount}
+            {oauthAccount.globalName || oauthAccount.username} · Login oficial OAuth2 PKCE (token protegido fora de backups e Nox Sync).
+          {:else if oauthAwaiting}
+            Aguardando aprovação no navegador... Redirect local: 127.0.0.1:49219/discord/callback
+          {:else}
+            Autenticação oficial pelo navegador (OAuth2 + PKCE S256). Nenhuma senha ou token local é coletado.
+          {/if}
+        </span>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      {#if oauthAwaiting}
+        <button type="button" class="btn btn-ghost btn-sm" onclick={cancelDiscordOAuth}>Cancelar</button>
+      {:else if oauthConnected}
+        <button type="button" class="btn btn-tonal btn-sm" onclick={startDiscordOAuth}>Reconectar</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={disconnectDiscordOAuth}>Desconectar</button>
+      {:else}
+        <button type="button" class="btn btn-primary btn-sm" onclick={startDiscordOAuth} data-testid="discord-oauth-connect-btn">
+          Conectar ao Discord
+        </button>
+      {/if}
+    </div>
+  </div>
+  {#if oauthError}
+    <div style="font-size:0.82rem;color:#fca5a5;background:rgba(248,113,113,0.12);border:1px solid rgba(248,113,113,0.3);border-radius:10px;padding:8px 10px;margin-bottom:8px">{oauthError}</div>
+  {/if}
+
+  <div class="pref-divider"></div>
+
+  <!-- Rich Presence local (IPC separado da conta OAuth2) -->
+  <div class="pref-row" style="gap:12px;flex-wrap:wrap" data-testid="discord-ipc-card">
     <div class="pref-copy">
-      <span class="pref-title">Discord Rich Presence</span>
+      <span class="pref-title">Discord Rich Presence (local IPC)</span>
       <span class="pref-sub">
         {#if ipcStatus === 'checking'}
           Procurando o aplicativo Discord neste computador...
         {:else if ipcStatus === 'available'}
-          Discord detectado e pronto.{prefs['discord.enabled'] ? ' Sua atividade está sendo compartilhada.' : ' Ative abaixo para mostrar o que você está lendo ou assistindo.'}
+          Discord detectado localmente.{prefs['discord.enabled'] ? ' Sua atividade está sendo compartilhada.' : ' Ative abaixo para mostrar o que você está lendo ou assistindo.'}
         {:else if ipcStatus === 'unavailable'}
-          Discord não está aberto neste momento. Abra o Discord e clique em Conectar.
+          Discord não está aberto neste momento. Abra o Discord neste computador para ativar o status.
         {:else}
-          Não foi possível se comunicar com o Discord neste momento.
+          Não foi possível se comunicar com o Discord local neste momento.
         {/if}
       </span>
     </div>
-    <button type="button" class="btn btn-primary btn-sm" onclick={() => probeDiscordIpc(true)}>
-      {ipcStatus === 'available' ? 'Atualizar conexão' : 'Conectar ao Discord'}
+    <button type="button" class="btn btn-tonal btn-sm" onclick={() => probeDiscordIpc(true)}>
+      {ipcStatus === 'available' ? 'Atualizar status' : 'Verificar Discord'}
     </button>
   </div>
 
@@ -392,6 +494,7 @@
     ['discord.showManga', 'Mostrar leitura de Mangás'],
     ['discord.showAnime', 'Mostrar reprodução de Animes'],
     ['discord.showNovel', 'Mostrar leitura de Light Novels'],
+    ['discord.showStreaming', 'Mostrar reprodução de Streaming'],
     ['discord.showAppNavigation', 'Mostrar quando estiver navegando'],
     ['discord.showCover', 'Exibir capa da obra'],
     ['discord.showTitle', 'Exibir título da obra'],

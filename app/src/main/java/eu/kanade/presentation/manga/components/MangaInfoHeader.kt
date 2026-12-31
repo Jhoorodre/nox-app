@@ -311,13 +311,15 @@ fun MangaInfoBox(
         }
     }
 
-    // AD04-02: True 1:1 3-layout distinction matching Desktop WorkDetail.svelte:
+    // R16 §09: Distinct 4-layout support with "nox" (Nox Original) default:
+    // - "nox": borderless integrated dual-tone Nox Ambient stage + sharp 124dp lateral 2:3 cover
     // - "centered": cover centered ABOVE title with centered metadata & integrated action bar
-    // - "cinematic": side-by-side hero WITH lush dual-tone Nox Ambient canopy gradient (NOT collapsed to centered!)
+    // - "cinematic": side-by-side hero WITH lush dual-tone Nox Ambient canopy gradient
     // - "compact": dense side-by-side hero without tall canopy overhead
     val useEditorialCentered = panoramaCover || workDetailStyle == "centered"
     val isCinematic = workDetailStyle == "cinematic"
     val isCompact = workDetailStyle == "compact"
+    val isNoxOriginal = !useEditorialCentered && (workDetailStyle == "nox" || workDetailStyle.isBlank() || (!isCinematic && !isCompact))
     val intensityScale = when (noxAmbientIntensity) {
         "low" -> 0.55f
         "high" -> 1.25f
@@ -335,12 +337,13 @@ fun MangaInfoBox(
             .fillMaxWidth()
             .drawBehind {
                 if (!noxAmbientEnabled) return@drawBehind
-                if (isCinematic) {
-                    val canopyH = 200.dp.toPx().coerceAtMost(size.height)
+                if (isCinematic || isNoxOriginal) {
+                    val canopyH = (if (isNoxOriginal) 220.dp else 200.dp).toPx().coerceAtMost(size.height)
+                    val topFactor = if (isNoxOriginal) 1.05f else 1.15f
                     drawRect(
                         brush = Brush.verticalGradient(
-                            0.0f to ambientPalette.primary.copy(alpha = (glowAlphaPeak * 1.15f).coerceAtMost(0.34f)),
-                            0.45f to androidx.compose.ui.graphics.lerp(ambientPalette.primary, ambientPalette.secondary, 0.45f).copy(alpha = (glowAlphaPeak * 0.55f).coerceAtMost(0.18f)),
+                            0.0f to ambientPalette.primary.copy(alpha = (glowAlphaPeak * topFactor).coerceAtMost(0.34f)),
+                            0.45f to androidx.compose.ui.graphics.lerp(ambientPalette.primary, ambientPalette.secondary, 0.45f).copy(alpha = (glowAlphaPeak * 0.50f).coerceAtMost(0.18f)),
                             1.0f to Color.Transparent,
                             startY = 0f,
                             endY = canopyH,
@@ -401,6 +404,7 @@ fun MangaInfoBox(
                     layoutStyle = layoutStyle,
                     isCinematic = isCinematic,
                     isCompact = isCompact,
+                    isNoxOriginal = isNoxOriginal,
                     onCoverClick = onCoverClick,
                     onCoverLongClick = {
                         panoramaCover = !panoramaCover
@@ -697,24 +701,27 @@ private fun MangaAndSourceTitlesSmall(
     layoutStyle: AppLayoutStyle = AppLayoutStyle.MIHON,
     isCinematic: Boolean = false,
     isCompact: Boolean = false,
+    isNoxOriginal: Boolean = false,
     onCoverClick: () -> Unit,
     onCoverLongClick: (() -> Unit)? = null,
     doSearch: (query: String, global: Boolean) -> Unit,
 ) {
-    // AD04-02: Distinct cinematic vs compact hero geometry matching Desktop WorkDetail.svelte 1:1
+    // R16 §09: Distinct Nox Original / cinematic / compact hero geometry matching Desktop WorkDetail.svelte 1:1
     val coverWidth = when {
         isCompact -> 84.dp
+        isNoxOriginal -> 124.dp
         isCinematic -> 122.dp
         layoutStyle == AppLayoutStyle.TADAMI -> 118.dp
         else -> 110.dp
     }
     val topExtra = when {
         isCompact -> 6.dp
+        isNoxOriginal -> 18.dp
         isCinematic -> 32.dp
         else -> 12.dp
     }
-    val rowGap = if (isCompact) 12.dp else 16.dp
-    val coverShape = RoundedCornerShape(if (isCompact) 10.dp else 12.dp)
+    val rowGap = if (isCompact) 12.dp else if (isNoxOriginal) 18.dp else 16.dp
+    val coverShape = RoundedCornerShape(if (isCompact) 10.dp else if (isNoxOriginal) 14.dp else 12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
