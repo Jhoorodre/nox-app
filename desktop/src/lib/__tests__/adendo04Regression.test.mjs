@@ -54,4 +54,10 @@ assert.ok(streamingView.includes('grid-template-columns: 1fr minmax(180px, 680px
 assert.ok(streamingFeed.includes('data-testid="streaming-feed-panel"'), 'StreamingFeedView must render real catalog panel');
 assert.ok(streamingFeed.includes('stremio_catalog'), 'StreamingFeedView must fetch real Stremio catalogs');
 
+// R15 §16: Deduplicated movie title across StreamingView, VideoPlayer, and App.svelte
+assert.ok(videoPlayer.includes('function formatMediaTitle('), 'VideoPlayer must define formatMediaTitle helper');
+assert.ok(!videoPlayer.includes('episodeName ? `${title} — ${episodeName}` : title'), 'VideoPlayer must not concatenate title and episodeName blindly');
+assert.ok(streamingView.includes('videoTitle.toLowerCase() !== metaName.toLowerCase()'), 'StreamingView must deduplicate movie title');
+assert.ok(appSvelte.includes("playerEpisodeName = '';"), 'App.svelte onPlayStream must reset playerEpisodeName');
+
 console.log('ADENDO04_DESKTOP_REGRESSION=PASS');

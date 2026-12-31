@@ -6269,6 +6269,7 @@
               activeTorrentInfoHash = meta?.infoHash || '';
               playerOpenUrl = url;
               playerOpenTitle = title;
+              playerEpisodeName = '';
               playerVideoOptions = opts || [];
               playerSubtitlePaths = subs || [];
               playerHeaders = reqHdrs || {};

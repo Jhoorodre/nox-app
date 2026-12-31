@@ -708,9 +708,12 @@
   }
 
   async function playStreamEntry(s: any) {
-    const title = selectedVideo?.title
-      ? `${selectedMeta?.name || ''} — ${selectedVideo.title}`
-      : (selectedMeta?.name || 'Streaming');
+    const metaName = String(selectedMeta?.name || '').trim();
+    const videoTitle = String(selectedVideo?.title || '').trim();
+    const title =
+      videoTitle && videoTitle.toLowerCase() !== metaName.toLowerCase()
+        ? (metaName ? `${metaName} — ${videoTitle}` : videoTitle)
+        : (metaName || videoTitle || 'Streaming');
     const subs = Array.isArray(s.subtitles)
       ? s.subtitles.map((x: any) => String(x?.url || '').trim()).filter(Boolean)
       : [];

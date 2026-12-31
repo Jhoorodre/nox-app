@@ -207,4 +207,13 @@ class Adendo03RegressionTest {
             assertTrue(txt.contains("Text(\"Buscar\")"), "Streaming search button must be Buscar")
         }
     }
+
+    @Test
+    fun `external stream player deduplicates repeated movie titles`() {
+        assertEquals("A Odisseia", ExternalStreamPlayerPolicy.dedupePlayerTitle("A Odisseia", "A Odisseia"))
+        assertEquals("A Odisseia", ExternalStreamPlayerPolicy.dedupePlayerTitle("A Odisseia", "a odisseia"))
+        assertEquals("A Odisseia", ExternalStreamPlayerPolicy.dedupePlayerTitle("A Odisseia — A Odisseia"))
+        assertEquals("Frieren — Ep 01", ExternalStreamPlayerPolicy.dedupePlayerTitle("Frieren", "Ep 01"))
+        assertEquals("Project Nox", ExternalStreamPlayerPolicy.dedupePlayerTitle("", ""))
+    }
 }

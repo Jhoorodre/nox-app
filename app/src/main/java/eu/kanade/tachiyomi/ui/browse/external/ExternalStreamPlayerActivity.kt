@@ -169,6 +169,22 @@ object ExternalStreamPlayerPolicy {
         val visited = triedIndices + currentIndex
         return (0 until candidatesCount).firstOrNull { it !in visited && isUrlValid(it) }
     }
+
+    fun dedupePlayerTitle(base: String, subtitle: String? = null): String {
+        var cleanBase = base.trim()
+        val parts = cleanBase.split(Regex("\\s*[—–]\\s*")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size >= 2 && parts.all { it.equals(parts.first(), ignoreCase = true) }) {
+            cleanBase = parts.first()
+        }
+        val cleanSub = subtitle.orEmpty().trim()
+        return when {
+            cleanSub.isNotEmpty() && !cleanSub.equals(cleanBase, ignoreCase = true) ->
+                if (cleanBase.isNotEmpty()) "$cleanBase — $cleanSub" else cleanSub
+            cleanBase.isNotEmpty() -> cleanBase
+            cleanSub.isNotEmpty() -> cleanSub
+            else -> "Project Nox"
+        }
+    }
 }
 
 /**
@@ -1236,7 +1252,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
             streamKey: String = "",
         ): Intent = Intent(context, ExternalStreamPlayerActivity::class.java).apply {
             putExtra(EXTRA_URL, url)
-            putExtra(EXTRA_TITLE, title)
+            putExtra(EXTRA_TITLE, ExternalStreamPlayerPolicy.dedupePlayerTitle(title))
             if (headers.isNotEmpty()) putExtra(EXTRA_HEADERS_JSON, Json.encodeToString(headers))
             if (subtitles.isNotEmpty()) putExtra(EXTRA_SUBTITLES_JSON, Json.encodeToString(subtitles))
             if (candidates.isNotEmpty()) putExtra(EXTRA_STREAMS_JSON, Json.encodeToString(candidates))

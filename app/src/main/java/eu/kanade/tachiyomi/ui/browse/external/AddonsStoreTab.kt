@@ -1975,7 +1975,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                 ExternalStreamPlayerActivity.newIntent(
                                                     context = context,
                                                     url = s.url,
-                                                    title = meta.name + (stremioVideo?.let { " — ${it.title}" } ?: ""),
+                                                    title = ExternalStreamPlayerPolicy.dedupePlayerTitle(meta.name, stremioVideo?.title),
                                                     headers = s.headers,
                                                     subtitles = s.subtitles.map { it.url },
                                                     candidates = streamCandidates,
@@ -2223,7 +2223,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                             ExternalStreamPlayerActivity.newIntent(
                                                 context = context,
                                                 url = link.url,
-                                                title = "${details.name} — ${link.name}",
+                                                title = ExternalStreamPlayerPolicy.dedupePlayerTitle(details.name, link.name),
                                                 headers = hdrs,
                                                 subtitles = link.subtitles.map { it.second },
                                             ),

@@ -395,18 +395,26 @@
     }
   });
 
+  function formatMediaTitle(base: string, ep: string): string {
+    let cleanBase = (base || '').trim();
+    const baseParts = cleanBase.split(/\s*[—–]\s*/).map((s) => s.trim()).filter(Boolean);
+    if (baseParts.length >= 2 && baseParts.every((p) => p.toLowerCase() === baseParts[0].toLowerCase())) {
+      cleanBase = baseParts[0];
+    }
+    const cleanEp = (ep || '').trim();
+    if (cleanEp && cleanEp.toLowerCase() !== cleanBase.toLowerCase()) {
+      return cleanBase ? `${cleanBase} — ${cleanEp}` : cleanEp;
+    }
+    return cleanBase || cleanEp || 'Project Nox Video';
+  }
+
   $effect(() => {
     if (sourceUrl && sourceUrl !== activeUrl) {
       activeUrl = sourceUrl;
       activeHeaders = headers || {};
       startedNotified = false;
       lastFrameSeq = 0;
-      const cleanTitle = (title || '').trim();
-      const cleanEp = (episodeName || '').trim();
-      const displayTitle =
-        cleanEp && cleanEp.toLowerCase() !== cleanTitle.toLowerCase()
-          ? `${cleanTitle} — ${cleanEp}`
-          : cleanTitle || cleanEp || 'Project Nox Video';
+      const displayTitle = formatMediaTitle(title, episodeName);
       openMedia(sourceUrl, displayTitle, activeHeaders, initialPositionSec);
     }
   });
@@ -850,7 +858,7 @@
                   lastProgressChangeMs = now;
                   if (stallRecoverCount < 2) {
                     stallRecoverCount++;
-                    void openMedia(activeUrl, episodeName ? `${title} — ${episodeName}` : title, activeHeaders, next.positionSec);
+                    void openMedia(activeUrl, formatMediaTitle(title, episodeName), activeHeaders, next.positionSec);
                     return;
                   } else if (prefAutoQuality && videoOptions.length > 1) {
                     const alt = videoOptions.find((v) => v.url !== activeUrl && /360|480|720/i.test(v.quality || ''))
@@ -904,7 +912,7 @@
           activeUrl = alt.url;
           activeHeaders = alt.headers || headers || {};
           lastFrameSeq = 0;
-          void openMedia(alt.url, episodeName ? `${title} — ${episodeName}` : title, activeHeaders, status.positionSec || 0);
+          void openMedia(alt.url, formatMediaTitle(title, episodeName), activeHeaders, status.positionSec || 0);
           return;
         }
       }
@@ -920,7 +928,7 @@
     activeUrl = opt.url;
     activeHeaders = opt.headers || headers || {};
     lastFrameSeq = 0;
-    openMedia(opt.url, episodeName ? `${title} — ${episodeName}` : title, activeHeaders, pos);
+    openMedia(opt.url, formatMediaTitle(title, episodeName), activeHeaders, pos);
   }
 
   async function togglePlay() {

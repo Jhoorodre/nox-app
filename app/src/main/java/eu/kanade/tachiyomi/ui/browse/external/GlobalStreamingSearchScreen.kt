@@ -776,7 +776,7 @@ class GlobalStreamingSearchScreen(
                                 ExternalStreamPlayerActivity.newIntent(
                                     context = context,
                                     url = stream.url,
-                                    title = "${hit.name} — ${stream.title}",
+                                    title = ExternalStreamPlayerPolicy.dedupePlayerTitle(hit.name, stream.title),
                                     headers = stream.headers,
                                     subtitles = stream.subtitles,
                                 ),
