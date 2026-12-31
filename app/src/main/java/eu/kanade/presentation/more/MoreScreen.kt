@@ -62,6 +62,7 @@ import tachiyomi.i18n.download_queue_summary
 import tachiyomi.i18n.downloaded_only_summary
 import tachiyomi.i18n.label_data_storage
 import tachiyomi.i18n.label_download_queue
+import tachiyomi.i18n.label_translation_queue
 import tachiyomi.i18n.label_downloaded_only
 import tachiyomi.i18n.label_settings
 import tachiyomi.i18n.label_stats
@@ -198,7 +199,7 @@ fun MoreScreen(
                                 onPreferenceClick = onClickDownloadQueue,
                             )
                             TextPreferenceWidget(
-                                title = "Fila de traduções",
+                                title = stringResource(MR.strings.label_translation_queue),
                                 subtitle = translationQueueSubtitle,
                                 icon = Icons.Outlined.Translate,
                                 onPreferenceClick = onClickTranslationQueue,
@@ -293,7 +294,7 @@ fun MoreScreen(
                     }
                     item {
                         TextPreferenceWidget(
-                            title = "Fila de traduções",
+                            title = stringResource(MR.strings.label_translation_queue),
                             subtitle = translationQueueSubtitle,
                             icon = Icons.Outlined.Translate,
                             onPreferenceClick = onClickTranslationQueue,

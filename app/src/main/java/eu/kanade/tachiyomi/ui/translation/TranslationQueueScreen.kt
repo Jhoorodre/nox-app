@@ -1,5 +1,9 @@
 package eu.kanade.tachiyomi.ui.translation
 
+import tachiyomi.i18n.MR
+import tachiyomi.i18n.label_translation_queue
+import tachiyomi.presentation.core.i18n.stringResource
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -125,7 +129,7 @@ object TranslationQueueScreen : Screen() {
         Scaffold(
             topBar = { scrollBehavior ->
                 AppBar(
-                    title = if (pendingCount > 0) "Fila de traduções ($pendingCount)" else "Fila de traduções",
+                    title = if (pendingCount > 0) "${stringResource(MR.strings.label_translation_queue)} ($pendingCount)" else stringResource(MR.strings.label_translation_queue),
                     navigateUp = navigator::pop,
                     scrollBehavior = scrollBehavior,
                     actions = {

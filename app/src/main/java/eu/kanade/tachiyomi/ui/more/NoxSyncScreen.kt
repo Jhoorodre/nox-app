@@ -1359,13 +1359,16 @@ class NoxSyncScreen : Screen() {
                             OutlinedTextField(
                                 value = pairingCode,
                                 onValueChange = { pairingCode = it.uppercase().take(8) },
-                                label = { Text("Código de 6 caracteres exibido no PC") },
+                                label = { Text(stringResource(MR.strings.nox_sync_pair_code_hint)) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             TextButton(
                                 onClick = { showAdvancedConnection = !showAdvancedConnection },
                                 modifier = Modifier.fillMaxWidth(),
+                                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                                    contentColor = accentYellow,
+                                ),
                             ) {
                                 Text(
                                     if (showAdvancedConnection) "Ocultar opções avançadas (IP / Porta / QR)"
