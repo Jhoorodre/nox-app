@@ -8,6 +8,7 @@
     <string name="history">السجل</string>
     <string name="label_settings">اﻹعدادات</string>
     <string name="label_download_queue">قائمة التنزيلات</string>
+    <string name="label_translation_queue">قائمة انتظار الترجمة</string>
     <string name="label_library">المكتبة</string>
     <string name="label_recent_manga">السجل</string>
     <string name="label_recent_updates">التحديثات</string>

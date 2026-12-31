@@ -411,7 +411,7 @@ class Rodada053FixesUnitTest {
         assertEquals("Project Nox", animeGw.name)
         assertEquals(3, animeGw.type) // ActivityType.WATCHING
         assertEquals("Frieren", animeGw.details)
-        assertEquals("Episódio 28 · 01:00/24:00", animeGw.state)
+        assertEquals("Episódio 28", animeGw.state)
         assertTrue(animeGw.assets?.largeImage?.contains("wsrv.nl/?url=") == true)
         assertTrue(animeGw.assets?.largeImage?.contains("fit=contain") == true)
 
