@@ -1,4 +1,4 @@
-// Adapted from Komikku (commit 15610e67e4a13e20f104bc515923ddcdc6a92fdc) and Animiru.
+// Adapted from Komikku (commits 0fa21a3d, 50be1bfb, 74187f56, 1c5e2595) and Animiru.
 package eu.kanade.tachiyomi.data.discord
 
 import android.app.Service
@@ -8,7 +8,10 @@ import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.notification.Notifications
@@ -17,61 +20,91 @@ import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.notificationBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.discord.DiscordPreferences
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
+import java.util.concurrent.atomic.AtomicLong
+
+data class DiscordRpcLiveStatus(
+    val gatewayStatus: DiscordGatewayStatus = DiscordGatewayStatus.DISCONNECTED,
+    val lastPublishedDetails: String = "",
+    val lastPublishedState: String = "",
+    val lastPublishedAtMs: Long = 0L,
+    val lastError: String? = null,
+)
 
 /**
  * Foreground service maintaining the active Discord Gateway WebSocket presence session,
- * adapted from Komikku's `DiscordRPCService` without third-party branding or unencrypted tokens.
+ * aligned with Komikku's `DiscordRPCService` fixes (early startForeground, ordered updates,
+ * non-destructive rejection handling, isolated asset resolution, and START_NOT_STICKY).
  */
 class DiscordRpcService : Service() {
 
     private val preferences: DiscordPreferences by injectLazy()
+    private var lastStartId: Int = 0
 
     override fun onCreate() {
         super.onCreate()
+        // Always enter foreground immediately (Android 12-17 contract: avoids FGS timeout crash).
+        startForegroundNotification()
+
         val token = DiscordAccountStore.getActiveToken(preferences)
         if (token.isBlank() || !preferences.enabled().get()) {
             logcat(LogPriority.INFO) { "[$TAG] Stopping service: missing account token or RPC disabled" }
+            _liveStatus.value = DiscordRpcLiveStatus(gatewayStatus = DiscordGatewayStatus.DISCONNECTED)
             stopSelf()
             return
         }
 
-        startForegroundNotification()
+        if (token == rejectedToken) {
+            logcat(LogPriority.WARN) { "[$TAG] Skipping start: token was previously rejected by Discord" }
+            stopSelf()
+            return
+        }
+
         initOrRestartClient()
+        dispatchRememberedActivity()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
                 closeClient()
-                stopSelf()
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
             ACTION_RESTART -> {
                 closeClient()
-                initOrRestartClient()
-                pendingActivity?.let { (act, ts) ->
-                    dispatchActivityAsync(act, ts)
+                rejectedToken = null
+                if (!preferences.enabled().get() || DiscordAccountStore.getActiveToken(preferences).isBlank()) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
                 }
+                initOrRestartClient()
+                dispatchRememberedActivity()
             }
             ACTION_UPDATE, null -> {
                 initOrRestartClientIfNeeded()
-                pendingActivity?.let { (act, ts) ->
-                    dispatchActivityAsync(act, ts)
-                }
+                dispatchRememberedActivity()
             }
             ACTION_CLEAR -> {
                 clearActivityAsync()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -123,58 +156,124 @@ class DiscordRpcService : Service() {
     private fun initOrRestartClient() {
         val token = DiscordAccountStore.getActiveToken(preferences)
         if (token.isBlank()) {
-            stopSelf()
+            stopSelf(lastStartId)
             return
         }
-        rpcClient = DiscordRpcClient(
+        if (token == rejectedToken) {
+            stopSelf(lastStartId)
+            return
+        }
+        val createdToken = token
+        var createdRef: DiscordRpcClient? = null
+        val client = DiscordRpcClient(
             tokenProvider = { DiscordAccountStore.getActiveToken(preferences) },
             status = resolveStatusString(),
-            onFatalAuthFailure = { _, _ ->
-                // Clear invalid credentials cleanly instead of looping forever.
-                DiscordAccountStore.getActiveAccount(preferences)?.let { active ->
-                    DiscordAccountStore.removeAccount(preferences, active.id)
+            onFatalAuthFailure = { code, reason ->
+                ContextCompat.getMainExecutor(this).execute {
+                    if (rpcClient !== createdRef) return@execute
+                    // Preserve the saved account (Komikku parity) instead of silently deleting it.
+                    rejectedToken = createdToken
+                    _liveStatus.value = _liveStatus.value.copy(
+                        gatewayStatus = DiscordGatewayStatus.AUTH_REJECTED,
+                        lastError = "HTTP/WS $code${if (reason.isNotBlank()) ": $reason" else ""}",
+                    )
+                    logcat(LogPriority.WARN) { "[$TAG] Discord rejected session code=$code" }
+                    Toast.makeText(
+                        applicationContext,
+                        if (code == DiscordGatewayWebSocket.CLOSE_AUTHENTICATION_FAILED) {
+                            "Discord recusou a sessão (4004). Reconecte sua conta nas configurações do Discord."
+                        } else {
+                            "Discord recusou a conexão Rich Presence (código $code)."
+                        },
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    stopSelf(lastStartId)
                 }
-                preferences.enabled().set(false)
-                stopSelf()
             },
         )
+        createdRef = client
+        rpcClient = client
+        statusObserverJob?.cancel()
+        statusObserverJob = rpcScope.launch {
+            client.gatewayStatus.collectLatest { gw ->
+                if (rpcClient !== client) return@collectLatest
+                _liveStatus.value = _liveStatus.value.copy(
+                    gatewayStatus = gw,
+                    lastError = if (gw == DiscordGatewayStatus.READY) null else client.lastError.value,
+                )
+            }
+        }
     }
 
     private fun closeClient() {
-        rpcClient?.closeRPC()
+        statusObserverJob?.cancel()
+        statusObserverJob = null
+        val old = rpcClient
         rpcClient = null
+        old?.closeRPC()
+        if (_liveStatus.value.gatewayStatus != DiscordGatewayStatus.AUTH_REJECTED) {
+            _liveStatus.value = _liveStatus.value.copy(gatewayStatus = DiscordGatewayStatus.DISCONNECTED)
+        }
     }
 
-    private fun dispatchActivityAsync(activity: Activity, sinceMs: Long?) {
+    private fun dispatchRememberedActivity() {
+        val pending = pendingActivity ?: return
+        dispatchActivityAsync(
+            activity = pending.activity,
+            sinceMs = pending.sinceMs,
+            order = pending.order,
+            rawCoverFallback = pending.rawCoverFallback,
+        )
+    }
+
+    private fun dispatchActivityAsync(
+        activity: Activity,
+        sinceMs: Long?,
+        order: Long,
+        rawCoverFallback: String?,
+    ) {
         val client = rpcClient ?: return
         val prefs = preferences
         rpcScope.launch {
-            val resolvedMap = runCatching {
-                val resolver = DiscordExternalAssetResolver(
+            val resolver = runCatching {
+                DiscordExternalAssetResolver(
                     applicationId = DiscordOAuthClient.resolveRpcApplicationId(prefs.applicationId().get()),
                     tokenProvider = { DiscordAccountStore.getActiveToken(prefs) },
                     client = Injekt.get<NetworkHelper>().client,
                 )
-                resolver.resolveAssetUris(
-                    listOf(
-                        activity.assets?.largeImage,
-                        activity.assets?.smallImage,
-                        DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL,
-                    ),
-                )
-            }.getOrDefault(emptyMap())
+            }.getOrNull()
 
-            val resolvedLogo = resolvedMap[DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL]
+            // Resolve the Project Nox logo independently so a broken cover never strips it.
+            val resolvedLogo = resolver?.resolveSingleAssetUri(DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL)
                 ?.takeIf { it.startsWith("mp:") }
+
             val requestedLarge = activity.assets?.largeImage?.trim()
-            val resolvedLarge = requestedLarge?.let { raw ->
-                if (raw.startsWith("mp:")) raw else resolvedMap[raw]
-            } ?: resolvedLogo
+            val resolvedLarge = when {
+                requestedLarge.isNullOrBlank() -> resolvedLogo
+                requestedLarge.startsWith("mp:") -> requestedLarge
+                requestedLarge == DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL -> resolvedLogo
+                else -> {
+                    val primary = resolver?.resolveSingleAssetUri(requestedLarge)?.takeIf { it.startsWith("mp:") }
+                    if (primary != null) {
+                        primary
+                    } else if (!rawCoverFallback.isNullOrBlank() &&
+                        rawCoverFallback != requestedLarge &&
+                        !DiscordCoverFraming.isTelegramPrivateUrl(rawCoverFallback)
+                    ) {
+                        resolver?.resolveSingleAssetUri(rawCoverFallback)?.takeIf { it.startsWith("mp:") } ?: resolvedLogo
+                    } else {
+                        resolvedLogo
+                    }
+                }
+            }
 
             val requestedSmall = activity.assets?.smallImage?.trim()
-            val resolvedSmall = requestedSmall?.let { raw ->
-                if (raw.startsWith("mp:")) raw else resolvedMap[raw]
-            } ?: resolvedLogo
+            val resolvedSmall = when {
+                requestedSmall.isNullOrBlank() -> null
+                requestedSmall.startsWith("mp:") -> requestedSmall
+                requestedSmall == DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL -> resolvedLogo
+                else -> resolver?.resolveSingleAssetUri(requestedSmall)?.takeIf { it.startsWith("mp:") } ?: resolvedLogo
+            }
 
             val updatedAssets = if (resolvedLarge != null) {
                 val isLargeEqualToLogo = resolvedLogo != null && resolvedLarge == resolvedLogo
@@ -185,20 +284,54 @@ class DiscordRpcService : Service() {
                     smallText = if (isLargeEqualToLogo || resolvedSmall == null) null else activity.assets?.smallText ?: "Project Nox",
                 )
             } else {
-                // Never pass raw external URLs or unresolved asset keys to Discord Gateway.
                 null
             }
 
-            client.updateRPC(activity.copy(assets = updatedAssets), since = sinceMs)
+            presenceLock.withLock {
+                if (!tryApplyOrder(order)) return@withLock
+                if (rpcClient !== client) return@withLock
+                val finalActivity = activity.copy(assets = updatedAssets)
+                val sent = client.updateRPC(finalActivity, since = sinceMs)
+                if (sent) {
+                    _liveStatus.value = _liveStatus.value.copy(
+                        gatewayStatus = client.gatewayStatus.value,
+                        lastPublishedDetails = finalActivity.details.orEmpty(),
+                        lastPublishedState = finalActivity.state.orEmpty(),
+                        lastPublishedAtMs = System.currentTimeMillis(),
+                        lastError = null,
+                    )
+                } else {
+                    _liveStatus.value = _liveStatus.value.copy(
+                        gatewayStatus = client.gatewayStatus.value,
+                        lastError = client.lastError.value ?: "Falha ao enviar presença ao Gateway",
+                    )
+                }
+            }
         }
     }
 
     private fun clearActivityAsync() {
         val client = rpcClient ?: return
+        val order = nextOrder()
         rpcScope.launch {
-            client.clearActivity()
+            presenceLock.withLock {
+                if (!tryApplyOrder(order)) return@withLock
+                if (rpcClient !== client) return@withLock
+                client.clearActivity()
+                _liveStatus.value = _liveStatus.value.copy(
+                    lastPublishedDetails = "",
+                    lastPublishedState = "",
+                )
+            }
         }
     }
+
+    private data class PendingPresence(
+        val activity: Activity,
+        val sinceMs: Long?,
+        val order: Long,
+        val rawCoverFallback: String?,
+    )
 
     companion object {
         private const val TAG = "DiscordRpcService"
@@ -210,20 +343,43 @@ class DiscordRpcService : Service() {
         private val handler = Handler(Looper.getMainLooper())
         private val job = SupervisorJob()
         private val rpcScope = CoroutineScope(Dispatchers.IO + job)
+        private val presenceLock = Mutex()
+        private val lastRequestedOrder = AtomicLong(0L)
+        private val lastAppliedOrder = AtomicLong(0L)
+
+        private val _liveStatus = MutableStateFlow(DiscordRpcLiveStatus())
+        val liveStatus: StateFlow<DiscordRpcLiveStatus> = _liveStatus.asStateFlow()
 
         @Volatile
         private var rpcClient: DiscordRpcClient? = null
 
         @Volatile
-        private var pendingActivity: Pair<Activity, Long?>? = null
+        private var statusObserverJob: Job? = null
+
+        @Volatile
+        private var pendingActivity: PendingPresence? = null
+
+        @Volatile
+        private var rejectedToken: String? = null
 
         @Volatile
         private var sinceMs: Long = System.currentTimeMillis()
 
+        private fun nextOrder(): Long = lastRequestedOrder.incrementAndGet()
+
+        private fun tryApplyOrder(order: Long): Boolean =
+            lastAppliedOrder.accumulateAndGet(order, ::maxOf) == order
+
         fun start(context: Context, preferences: DiscordPreferences = Injekt.get()) {
             handler.removeCallbacksAndMessages(null)
             if (!preferences.enabled().get()) return
-            if (DiscordAccountStore.getActiveToken(preferences).isBlank()) return
+            val token = DiscordAccountStore.getActiveToken(preferences)
+            if (token.isBlank()) return
+            if (token == rejectedToken) {
+                logcat(LogPriority.WARN) { "[$TAG] Not starting: token was rejected previously" }
+                return
+            }
+            if (rpcClient != null) return
             sinceMs = System.currentTimeMillis()
             runCatching {
                 ContextCompat.startForegroundService(context, Intent(context, DiscordRpcService::class.java))
@@ -237,11 +393,18 @@ class DiscordRpcService : Service() {
             activity: Activity,
             startTimestampMs: Long? = null,
             preferences: DiscordPreferences = Injekt.get(),
+            rawCoverFallback: String? = null,
         ) {
-            handler.removeCallbacksAndMessages(null)
             if (!preferences.enabled().get()) return
-            if (DiscordAccountStore.getActiveToken(preferences).isBlank()) return
-            pendingActivity = activity to (startTimestampMs ?: sinceMs)
+            val token = DiscordAccountStore.getActiveToken(preferences)
+            if (token.isBlank() || token == rejectedToken) return
+            val order = nextOrder()
+            pendingActivity = PendingPresence(
+                activity = activity,
+                sinceMs = startTimestampMs ?: sinceMs,
+                order = order,
+                rawCoverFallback = rawCoverFallback,
+            )
             if (rpcClient != null) {
                 runCatching {
                     val intent = Intent(context, DiscordRpcService::class.java).apply { action = ACTION_UPDATE }
@@ -264,29 +427,49 @@ class DiscordRpcService : Service() {
         }
 
         fun restart(context: Context, preferences: DiscordPreferences = Injekt.get()) {
-            if (!preferences.enabled().get() || DiscordAccountStore.getActiveToken(preferences).isBlank()) {
+            rejectedToken = null
+            val token = DiscordAccountStore.getActiveToken(preferences)
+            if (!preferences.enabled().get() || token.isBlank()) {
                 stop(context, delayMs = 0L)
+                return
+            }
+            // If app is already stopped in background, tear down cleanly so next onStart connects fresh.
+            val isForeground = runCatching {
+                ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            }.getOrDefault(true)
+            if (!isForeground) {
+                stopNow(context)
                 return
             }
             runCatching {
                 val intent = Intent(context, DiscordRpcService::class.java).apply { action = ACTION_RESTART }
                 ContextCompat.startForegroundService(context, intent)
+            }.onFailure {
+                stopNow(context)
+                handler.postDelayed({ start(context, preferences) }, 500L)
             }
         }
 
-        fun stop(context: Context, delayMs: Long = 15_000L) {
-            handler.removeCallbacksAndMessages(null)
-            val doStop = {
-                pendingActivity = null
-                runCatching {
-                    val intent = Intent(context, DiscordRpcService::class.java).apply { action = ACTION_STOP }
-                    context.startService(intent)
-                }
+        private fun stopNow(context: Context) {
+            statusObserverJob?.cancel()
+            statusObserverJob = null
+            val currentRpc = rpcClient ?: return
+            rpcClient = null
+            runCatching { context.stopService(Intent(context, DiscordRpcService::class.java)) }
+            currentRpc.closeRPC()
+            if (_liveStatus.value.gatewayStatus != DiscordGatewayStatus.AUTH_REJECTED) {
+                _liveStatus.value = _liveStatus.value.copy(gatewayStatus = DiscordGatewayStatus.DISCONNECTED)
             }
+        }
+
+        fun stop(context: Context, delayMs: Long = 30_000L) {
+            handler.removeCallbacksAndMessages(null)
             if (delayMs > 0L) {
-                handler.postDelayed({ doStop() }, delayMs)
+                handler.postDelayed({ stopNow(context) }, delayMs)
             } else {
-                doStop()
+                rejectedToken = null
+                pendingActivity = null
+                stopNow(context)
             }
         }
     }

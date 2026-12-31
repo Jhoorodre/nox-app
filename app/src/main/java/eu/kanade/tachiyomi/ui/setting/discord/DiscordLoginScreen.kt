@@ -1,12 +1,10 @@
-// Adapted from Komikku (commit 15610e67e4a13e20f104bc515923ddcdc6a92fdc),
+// Adapted from Komikku (commit 4ad29ead),
 // originally derived from KizzyRPC (https://github.com/dead8309/KizzyRPC) and Saikou.
 package eu.kanade.tachiyomi.ui.setting.discord
 
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.webkit.JavascriptInterface
-import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
@@ -18,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
-import com.kevinnzou.web.AccompanistWebChromeClient
 import com.kevinnzou.web.AccompanistWebViewClient
 import com.kevinnzou.web.LoadingState
 import com.kevinnzou.web.WebView
@@ -44,8 +42,11 @@ import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -65,17 +66,53 @@ import tachiyomi.presentation.core.i18n.stringResource
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.time.Duration.Companion.seconds
 
 private const val DISCORD_DOMAIN = "https://discord.com"
 private const val DISCORD_LOGIN_URL = "$DISCORD_DOMAIN/login"
 private const val DISCORD_USER_API_URL = "$DISCORD_DOMAIN/api/v10/users/@me"
-private const val JS_TOKEN_NULL = "null"
-private const val JS_TOKEN_ERROR = "error"
+private const val TOKEN_READ_ATTEMPTS = 10
 
 /**
- * Integrated Discord login page matching Komikku's one-step user flow without leaving the app.
- * Credentials stay strictly between the device and Discord APIs, are stored encrypted via
- * [DiscordAccountStore], and are never logged or transmitted to third-party servers.
+ * Evaluates to the Discord account token strictly when the page origin is `https://discord.com`.
+ * Adapted from Komikku `4ad29ead`: never exposes a JavascriptInterface or JS alert bridge that
+ * foreign frames/redirects could abuse to inject a token.
+ */
+private const val JS_READ_TOKEN = """
+(function() {
+    if (window.location.origin !== "$DISCORD_DOMAIN") return null;
+    try {
+        var direct = window.localStorage && window.localStorage.getItem("token");
+        if (direct) {
+            var parsedDirect = JSON.parse(direct);
+            if (typeof parsedDirect === "string" && parsedDirect.length > 0) return parsedDirect;
+        }
+    } catch (e) {}
+    var frame = null;
+    try {
+        frame = document.createElement("iframe");
+        frame.style.display = "none";
+        document.body.appendChild(frame);
+        var alt = frame.contentWindow && frame.contentWindow.localStorage
+            ? frame.contentWindow.localStorage.getItem("token")
+            : null;
+        if (alt) {
+            var parsedAlt = JSON.parse(alt);
+            return typeof parsedAlt === "string" && parsedAlt.length > 0 ? parsedAlt : null;
+        }
+        return null;
+    } catch (e) {
+        return null;
+    } finally {
+        if (frame) frame.remove();
+    }
+})();
+"""
+
+/**
+ * Integrated Discord login page matching Komikku's hardened origin-checked flow.
+ * Tokens are stored encrypted via [DiscordAccountStore] and never logged.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class DiscordLoginScreen : Screen() {
@@ -93,21 +130,22 @@ class DiscordLoginScreen : Screen() {
         var isActive by remember { mutableStateOf(true) }
         var isRendererGone by remember { mutableStateOf(false) }
 
-        androidx.compose.runtime.DisposableEffect(Unit) {
+        DisposableEffect(Unit) {
             onDispose { isActive = false }
         }
 
         val webViewClient = remember {
             object : AccompanistWebViewClient() {
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    // Adapted from Komikku 415f204994 (Apache-2.0): never close another screen after leaving WebView.
                     if (!isActive || isRendererGone) return true
                     isRendererGone = true
                     logcat(LogPriority.ERROR) {
                         "Discord login renderer exited: crashed=${detail.didCrash()}"
                     }
                     context.toast(ATMR.strings.pref_discord_login_failed, Toast.LENGTH_LONG)
-                    navigator.pop()
+                    if (navigator.lastItem === this@DiscordLoginScreen) {
+                        navigator.pop()
+                    }
                     return true
                 }
 
@@ -115,7 +153,7 @@ class DiscordLoginScreen : Screen() {
                     super.onPageStarted(view, url, favicon)
                     url?.let {
                         currentUrl = it
-                        if (it.contains(DISCORD_LOGIN_URL)) {
+                        if (it.startsWith(DISCORD_LOGIN_URL)) {
                             runCatching { view.evaluateJavascript("localStorage.clear()", null) }
                         }
                     }
@@ -124,44 +162,22 @@ class DiscordLoginScreen : Screen() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     super.onPageFinished(view, url)
                     val loaded = url ?: return
-                    if (!handledLogin.get() && (loaded.contains("/channels/@me") || loaded.contains("/app"))) {
-                        view.evaluateJavascript(
-                            """
-                            (function() {
-                                function fallbackTokenAlert() {
-                                    try {
-                                        var i = document.createElement('iframe');
-                                        document.body.appendChild(i);
-                                        setTimeout(function() {
-                                            try {
-                                                var alt = i.contentWindow.localStorage.token;
-                                                if (alt) {
-                                                    alert(alt.slice(1, -1));
-                                                } else {
-                                                    alert("$JS_TOKEN_NULL");
-                                                }
-                                            } catch (e) {
-                                                alert("$JS_TOKEN_ERROR");
-                                            }
-                                        }, 1000);
-                                    } catch (e) {
-                                        alert("$JS_TOKEN_ERROR");
+                    if (!handledLogin.get() &&
+                        loaded.startsWith(DISCORD_DOMAIN) &&
+                        (loaded.contains("/channels/@me") || loaded.contains("/app"))
+                    ) {
+                        scope.launch {
+                            val token = view.awaitDiscordToken()
+                            if (!token.isNullOrBlank() && handledLogin.compareAndSet(false, true)) {
+                                completeLogin(token, context)
+                                withContext(Dispatchers.Main) {
+                                    runCatching { view.loadUrl("about:blank") }
+                                    if (isActive && navigator.lastItem === this@DiscordLoginScreen) {
+                                        navigator.pop()
                                     }
                                 }
-                                try {
-                                    var token = localStorage.getItem("token");
-                                    if (token) {
-                                        AndroidDiscord.onRetrieveToken(token.slice(1, -1));
-                                    } else {
-                                        fallbackTokenAlert();
-                                    }
-                                } catch (e) {
-                                    fallbackTokenAlert();
-                                }
-                            })();
-                            """.trimIndent(),
-                            null,
-                        )
+                            }
+                        }
                     }
                 }
 
@@ -173,29 +189,6 @@ class DiscordLoginScreen : Screen() {
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                     super.doUpdateVisitedHistory(view, url, isReload)
                     url?.let { currentUrl = it }
-                }
-            }
-        }
-
-        val webChromeClient = remember {
-            object : AccompanistWebChromeClient() {
-                override fun onJsAlert(
-                    view: WebView,
-                    url: String,
-                    message: String,
-                    result: JsResult,
-                ): Boolean {
-                    if (message != JS_TOKEN_NULL && message != JS_TOKEN_ERROR && message.isNotBlank()) {
-                        if (handledLogin.compareAndSet(false, true)) {
-                            completeLogin(message, context)
-                            scope.launch(Dispatchers.Main) {
-                                runCatching { view.loadUrl("about:blank") }
-                                navigator.pop()
-                            }
-                        }
-                    }
-                    result.confirm()
-                    return true
                 }
             }
         }
@@ -250,29 +243,22 @@ class DiscordLoginScreen : Screen() {
                     webView.setDefaultSettings()
                     clearCookies(DISCORD_LOGIN_URL)
                     runCatching { WebStorage.getInstance().deleteOrigin(DISCORD_DOMAIN) }
-                    webView.addJavascriptInterface(
-                        object {
-                            @Suppress("unused")
-                            @JavascriptInterface
-                            fun onRetrieveToken(token: String) {
-                                if (token != JS_TOKEN_NULL && token != JS_TOKEN_ERROR && token.isNotBlank()) {
-                                    if (handledLogin.compareAndSet(false, true)) {
-                                        completeLogin(token, context)
-                                        scope.launch(Dispatchers.Main) {
-                                            runCatching { webView.loadUrl("about:blank") }
-                                            navigator.pop()
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "AndroidDiscord",
-                    )
                 },
                 client = webViewClient,
-                chromeClient = webChromeClient,
             )
         }
+    }
+
+    private suspend fun WebView.awaitDiscordToken(): String? {
+        repeat(TOKEN_READ_ATTEMPTS) {
+            val result = suspendCancellableCoroutine { continuation ->
+                evaluateJavascript(JS_READ_TOKEN) { continuation.resume(it) }
+            }
+            val parsed = runCatching { Json.decodeFromString<String?>(result) }.getOrNull()
+            if (!parsed.isNullOrBlank()) return parsed
+            delay(1.seconds)
+        }
+        return null
     }
 
     private fun completeLogin(token: String, context: Context) {
@@ -315,9 +301,9 @@ class DiscordLoginScreen : Screen() {
                         makeActive = true,
                     )
                     preferences.enabled().set(true)
-                    DiscordRpcService.restart(context, preferences)
 
                     withContext(Dispatchers.Main) {
+                        DiscordRpcService.restart(context, preferences)
                         context.toast(MR.strings.login_success)
                     }
                 }

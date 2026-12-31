@@ -779,6 +779,7 @@ class GlobalStreamingSearchScreen(
                                     title = ExternalStreamPlayerPolicy.dedupePlayerTitle(hit.name, stream.title),
                                     headers = stream.headers,
                                     subtitles = stream.subtitles,
+                                    coverUrl = hit.posterUrl,
                                 ),
                             )
                         }

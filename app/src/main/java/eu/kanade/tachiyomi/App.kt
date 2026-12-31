@@ -379,13 +379,28 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
     override fun onStart(owner: LifecycleOwner) {
         SecureActivityDelegate.onApplicationStart()
+        runCatching {
+            val prefs = Injekt.get<tachiyomi.domain.discord.DiscordPreferences>()
+            if (prefs.enabled().get() &&
+                eu.kanade.tachiyomi.data.discord.DiscordAccountStore.getActiveToken(prefs).isNotBlank()
+            ) {
+                eu.kanade.tachiyomi.data.discord.DiscordRpcService.start(this, prefs)
+                if (eu.kanade.tachiyomi.data.discord.DiscordRichPresenceManager.hasActiveInstance) {
+                    val isIncognito = Injekt.get<BasePreferences>().incognitoMode.get()
+                    Injekt.get<eu.kanade.tachiyomi.data.discord.DiscordRichPresenceManager>()
+                        .restoreActiveOrNavigationPresence(isIncognito = isIncognito)
+                }
+            }
+        }
     }
 
     override fun onStop(owner: LifecycleOwner) {
         SecureActivityDelegate.onApplicationStopped()
         if (eu.kanade.tachiyomi.data.discord.DiscordRichPresenceManager.hasActiveInstance) {
             runCatching {
-                Injekt.get<eu.kanade.tachiyomi.data.discord.DiscordRichPresenceManager>().clearPresence()
+                // Keep Discord presence alive briefly (Komikku 30s grace period) when switching
+                // to the Discord app to view your profile.
+                eu.kanade.tachiyomi.data.discord.DiscordRpcService.stop(this, delayMs = 30_000L)
             }
         }
     }

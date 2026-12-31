@@ -57,7 +57,11 @@
     'discord.showTitle': true,
   });
 
-  let ipcStatus = $state<'checking' | 'available' | 'unavailable' | 'error'>('checking');
+  let ipcStatus = $state<'checking' | 'available' | 'connected' | 'unavailable' | 'error'>('checking');
+  let ipcUser = $state('');
+  let ipcError = $state('');
+  let ipcAck = $state(false);
+  let ipcTesting = $state(false);
   let oauthConnected = $state(false);
   let oauthAwaiting = $state(false);
   let oauthError = $state('');
@@ -146,33 +150,73 @@
     }
   }
 
-  async function probeDiscordIpc(enableAfter = false) {
-    ipcStatus = 'checking';
+  async function probeDiscordIpc(sendTestActivity = false) {
+    if (sendTestActivity) ipcTesting = true;
+    else ipcStatus = 'checking';
+    ipcError = '';
     try {
-      const res = await invoke<{ ipcAvailable?: boolean }>('discord_update_presence', {
-        appId: String(prefs['discord.applicationId'] || '').trim(),
+      const appId = String(prefs['discord.applicationId'] || '').trim();
+      if (!sendTestActivity) {
+        // Read-only handshake/status probe: NEVER clears or overwrites active Discord presence on mount.
+        const st = await invoke<{
+          ipcAvailable?: boolean;
+          ipcConnected?: boolean;
+          ipcUser?: string | null;
+          ipcError?: string | null;
+        }>('discord_ipc_status', { appId: appId || null });
+        ipcUser = String(st?.ipcUser || '');
+        ipcError = String(st?.ipcError || '');
+        if (st?.ipcConnected) ipcStatus = 'connected';
+        else if (st?.ipcAvailable) ipcStatus = 'available';
+        else if (st?.ipcError) ipcStatus = 'error';
+        else ipcStatus = 'unavailable';
+        return;
+      }
+      const res = await invoke<{
+        ipcAvailable?: boolean;
+        ipcConnected?: boolean;
+        ipcAck?: boolean;
+        ipcUser?: string | null;
+        ipcError?: string | null;
+        ipcStatus?: string;
+      }>('discord_update_presence', {
+        appId,
         payload: {
-          state: enableAfter ? String(prefs['discord.idleText'] || 'Navegando no Project Nox') : '',
-          details: enableAfter ? 'Project Nox Desktop' : '',
+          state: String(prefs['discord.idleText'] || 'Navegando no Project Nox'),
+          details: 'Project Nox Desktop',
           isNsfw: false,
           shieldNsfw: Boolean(prefs['discord.hideNsfw']),
           mediaVerb: 'Navegando',
+          showButtons: Boolean(prefs['discord.showButtons']),
+          showTimestamp: Boolean(prefs['discord.showTimestamp']),
+          startTimestamp: Math.floor(Date.now() / 1000),
         },
       });
-      ipcStatus = res?.ipcAvailable ? 'available' : 'unavailable';
-      if (enableAfter) {
-        if (res?.ipcAvailable) {
-          await save('discord.enabled', true);
-          onNotify('Conectado ao Discord com sucesso.');
-        } else {
-          onNotify('Abra o aplicativo Discord neste computador e tente novamente.', 'err');
-        }
+      ipcUser = String(res?.ipcUser || '');
+      ipcError = String(res?.ipcError || '');
+      ipcAck = Boolean(res?.ipcAck);
+      if (res?.ipcConnected && res?.ipcAck) {
+        ipcStatus = 'connected';
+        await save('discord.enabled', true);
+        onNotify(ipcUser ? `Presença enviada e confirmada no Discord (@${ipcUser}).` : 'Presença enviada e confirmada pelo Discord.');
+      } else if (res?.ipcStatus === 'IPC_ERROR') {
+        ipcStatus = 'error';
+        onNotify(`Discord recusou a atividade: ${ipcError || 'erro desconhecido'}`, 'err');
+      } else if (res?.ipcAvailable) {
+        ipcStatus = 'available';
+        onNotify('Discord detectado, mas não confirmou o handshake IPC.', 'err');
+      } else {
+        ipcStatus = 'unavailable';
+        onNotify('Abra o aplicativo Discord neste computador e tente novamente.', 'err');
       }
-    } catch {
+    } catch (e) {
       ipcStatus = 'error';
-      if (enableAfter) {
-        onNotify('Não foi possível conectar ao Discord agora.', 'err');
+      ipcError = typeof e === 'string' ? e : 'Falha na comunicação IPC com o Discord.';
+      if (sendTestActivity) {
+        onNotify(ipcError, 'err');
       }
+    } finally {
+      ipcTesting = false;
     }
   }
 
@@ -408,18 +452,25 @@
       <span class="pref-sub">
         {#if ipcStatus === 'checking'}
           Procurando o aplicativo Discord neste computador...
+        {:else if ipcStatus === 'connected'}
+          Discord conectado via IPC persistente{ipcUser ? ` (@${ipcUser})` : ''}.{ipcAck ? ' Última presença confirmada (ACK OK).' : ''}{prefs['discord.enabled'] ? ' Sua atividade está ativa.' : ' Ative abaixo para compartilhar.'}
         {:else if ipcStatus === 'available'}
-          Discord detectado localmente.{prefs['discord.enabled'] ? ' Sua atividade está sendo compartilhada.' : ' Ative abaixo para mostrar o que você está lendo ou assistindo.'}
+          Socket Discord detectado localmente.{prefs['discord.enabled'] ? ' Clique em Testar presença para confirmar.' : ' Ative abaixo para compartilhar.'}
         {:else if ipcStatus === 'unavailable'}
           Discord não está aberto neste momento. Abra o Discord neste computador para ativar o status.
         {:else}
-          Não foi possível se comunicar com o Discord local neste momento.
+          {ipcError || 'Não foi possível se comunicar com o Discord local neste momento.'}
         {/if}
       </span>
     </div>
-    <button type="button" class="btn btn-tonal btn-sm" onclick={() => probeDiscordIpc(true)}>
-      {ipcStatus === 'available' ? 'Atualizar status' : 'Verificar Discord'}
-    </button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-ghost btn-sm" onclick={() => probeDiscordIpc(false)} disabled={ipcTesting}>
+        Verificar
+      </button>
+      <button type="button" class="btn btn-tonal btn-sm" onclick={() => probeDiscordIpc(true)} disabled={ipcTesting}>
+        {ipcTesting ? 'Enviando...' : 'Testar presença no Discord'}
+      </button>
+    </div>
   </div>
 
   <!-- Pré-visualização ao vivo -->
@@ -618,7 +669,8 @@
         <input class="nox-input" style="width:100%;margin-top:4px" bind:value={usernameDraft} placeholder="@usuario" onblur={() => save('discord.username', usernameDraft.trim())} />
       </label>
       <label style="font-size:13px;color:var(--text-dim)">Application ID personalizado (opcional)
-        <input class="nox-input" style="width:100%;margin-top:4px" bind:value={appIdDraft} placeholder="Padrão oficial do Project Nox" onblur={() => save('discord.applicationId', appIdDraft.trim())} />
+        <input class="nox-input" style="width:100%;margin-top:4px" bind:value={appIdDraft} placeholder="Fallback público 962990036020756480" onblur={() => save('discord.applicationId', appIdDraft.trim())} />
+        <span style="font-size:11.5px;color:var(--text-dim);display:block;margin-top:3px">Sem ID próprio, o IPC usa o ID público de fallback (962990036020756480); informe um Application ID do Project Nox criado no Discord Developer Portal para exibir o cabeçalho oficial.</span>
       </label>
       <label style="font-size:13px;color:var(--text-dim)">Avatar URL (opcional)
         <input class="nox-input" style="width:100%;margin-top:4px" bind:value={avatarUrlDraft} placeholder="https://cdn.discordapp.com/avatars/..." onblur={saveAvatarUrl} />

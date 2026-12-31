@@ -132,6 +132,11 @@
     native <methods>;
 }
 
+# Keep WebView JavascriptInterface methods (e.g. Cloudflare bypass / Discord bridges) in release builds
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # MPV Android Lib JNI and Callbacks
 -keep class is.xyz.mpv.** { *; }
 -keepclassmembers class is.xyz.mpv.** { *; }

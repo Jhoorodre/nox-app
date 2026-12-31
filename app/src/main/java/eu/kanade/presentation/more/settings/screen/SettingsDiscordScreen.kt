@@ -166,6 +166,7 @@ object SettingsDiscordScreen : SearchableSettings {
         val customMessagePref = preferences.discordCustomMessage()
         val customMessage by customMessagePref.prefCollectAsState()
         val snapshot by manager.state.collectAsState()
+        val liveRpc by DiscordRpcService.liveStatus.collectAsState()
 
         var showCustomMessageDialog by rememberSaveable { mutableStateOf(false) }
         var tempMessage by rememberSaveable(customMessage) { mutableStateOf(customMessage) }
@@ -280,12 +281,25 @@ object SettingsDiscordScreen : SearchableSettings {
                     icon = Icons.Outlined.Shield,
                     title = stringResource(MR.strings.pref_category_discord),
                     subtitle = if (activeAccount != null) {
-                        stringResource(MR.strings.discord_card_connected_subtitle, activeAccount.username)
+                        val gwLabel = when (liveRpc.gatewayStatus) {
+                            eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.READY -> "Gateway READY"
+                            eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.CONNECTING -> "Conectando ao Gateway..."
+                            eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.RECONNECTING -> "Reconectando..."
+                            eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.AUTH_REJECTED -> "Sessão recusada (${liveRpc.lastError ?: "4004"})"
+                            eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.ERROR -> "Erro (${liveRpc.lastError ?: "?"})"
+                            eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.DISCONNECTED -> if (enabled) "Aguardando Gateway" else "Desativado"
+                        }
+                        "${stringResource(MR.strings.discord_card_connected_subtitle, activeAccount.username)} · $gwLabel"
                     } else {
                         stringResource(MR.strings.discord_card_disconnected_subtitle)
                     },
                     badgeText = when {
-                        enabled && activeAccount != null -> stringResource(MR.strings.discord_badge_active)
+                        enabled && activeAccount != null && liveRpc.gatewayStatus == eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.READY ->
+                            stringResource(MR.strings.discord_badge_active)
+                        enabled && activeAccount != null && liveRpc.gatewayStatus == eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.AUTH_REJECTED ->
+                            "RECONECTAR"
+                        enabled && activeAccount != null ->
+                            liveRpc.gatewayStatus.name
                         enabled -> stringResource(MR.strings.discord_badge_preview)
                         else -> stringResource(MR.strings.discord_badge_disabled)
                     },
@@ -373,6 +387,10 @@ object SettingsDiscordScreen : SearchableSettings {
                         title = stringResource(MR.strings.pref_discord_show_novel),
                     ),
                     Preference.PreferenceItem.SwitchPreference(
+                        preference = preferences.showStreaming(),
+                        title = "Mostrar reprodução de Streaming",
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
                         preference = preferences.showCover(),
                         title = stringResource(MR.strings.pref_discord_show_cover),
                         subtitle = stringResource(MR.strings.pref_discord_show_cover_summary),
@@ -380,6 +398,18 @@ object SettingsDiscordScreen : SearchableSettings {
                     Preference.PreferenceItem.SwitchPreference(
                         preference = preferences.showProgress(),
                         title = stringResource(MR.strings.pref_discord_show_progress),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = preferences.useChapterTitles(),
+                        title = "Usar título completo do capítulo",
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = preferences.showButtons(),
+                        title = "Exibir botões do Project Nox",
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = preferences.showSource(),
+                        title = "Exibir nome da fonte",
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = preferences.showTimestamp(),

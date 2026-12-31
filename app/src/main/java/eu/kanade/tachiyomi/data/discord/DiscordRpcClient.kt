@@ -28,7 +28,9 @@ class DiscordRpcClient(
     }
 
     val isConnected: StateFlow<Boolean> get() = socket.connectionState
+    val gatewayStatus: StateFlow<DiscordGatewayStatus> get() = socket.gatewayStatus
     val fatalError: StateFlow<String?> get() = socket.fatalError
+    val lastError: StateFlow<String?> get() = socket.lastError
 
     suspend fun updateRPC(activity: Activity, since: Long? = null): Boolean {
         val presence = Presence(

@@ -445,6 +445,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
                     if (!firstFrameLogged) {
                         firstFrameLogged = true
                         val elapsed = now - startedAtMs
+                        updateDiscordStreamingPresence(exiting = false)
                         Log.i(
                             TAG,
                             "NOX_EXT_STREAM_PLAYBACK first_frame_ms=$elapsed width=$w height=$h duration=$dur pos=$pos aid=$aid hwdec=$activeHwdec orientation=${requestedOrientation}",
@@ -524,6 +525,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
                 if (tickCount % 20 == 0) {
                     refreshTrackLists()
                     savePosition(streamKey, positionSec, durationSec)
+                    if (firstFrameLogged) updateDiscordStreamingPresence(exiting = false)
                 }
                 if (tickCount % 40 == 0) {
                     Log.i(
@@ -677,6 +679,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
                                     userPaused = next
                                     runCatching { mpv.setPropertyBoolean("pause", next) }
                                     isPaused = next
+                                    if (firstFrameLogged) updateDiscordStreamingPresence(exiting = false)
                                 },
                                 modifier = Modifier
                                     .size(68.dp)
@@ -830,6 +833,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
                                                 userPaused = next
                                                 runCatching { mpv.setPropertyBoolean("pause", next) }
                                                 isPaused = next
+                                                if (firstFrameLogged) updateDiscordStreamingPresence(exiting = false)
                                             },
                                             modifier = Modifier
                                                 .size(60.dp)
@@ -1245,14 +1249,37 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
         }
     }
 
+    private fun updateDiscordStreamingPresence(exiting: Boolean) {
+        runCatching {
+            val manager = Injekt.get<eu.kanade.tachiyomi.data.discord.DiscordRichPresenceManager>()
+            val isIncognito = Injekt.get<eu.kanade.domain.base.BasePreferences>().incognitoMode.get()
+            if (exiting) {
+                manager.restoreLastNavigationPresence(isIncognito = isIncognito)
+                return@runCatching
+            }
+            manager.updateStreamingPresence(
+                title = streamTitle,
+                episodeLabel = activeLabel.ifBlank { "Streaming" },
+                positionMs = (positionSec * 1000.0).toLong().coerceAtLeast(0L),
+                durationMs = (durationSec * 1000.0).toLong().coerceAtLeast(0L),
+                isPaused = isPaused,
+                coverUrl = intent.getStringExtra(EXTRA_COVER_URL)?.takeIf { it.isNotBlank() },
+                isLocalOrPrivate = activeUrl.startsWith("file://") || activeUrl.startsWith("content://"),
+                isIncognito = isIncognito,
+            )
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         applyCutoutAndImmersive()
+        if (firstFrameLogged) updateDiscordStreamingPresence(exiting = false)
     }
 
     override fun onStop() {
         savePosition(streamKey, positionSec, durationSec)
         if (isFinishing) {
+            updateDiscordStreamingPresence(exiting = true)
             releasePlayerAsync()
         }
         super.onStop()
@@ -1260,11 +1287,13 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
 
     override fun finish() {
         runCatching { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        updateDiscordStreamingPresence(exiting = true)
         super.finish()
     }
 
     override fun onDestroy() {
         runCatching { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        updateDiscordStreamingPresence(exiting = true)
         releasePlayerAsync()
         super.onDestroy()
     }
@@ -1282,6 +1311,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
         private const val EXTRA_SUBTITLES_JSON = "extra_subtitles_json"
         private const val EXTRA_STREAMS_JSON = "extra_streams_json"
         private const val EXTRA_STREAM_KEY = "extra_stream_key"
+        private const val EXTRA_COVER_URL = "extra_cover_url"
 
         fun newIntent(
             context: Context,
@@ -1291,6 +1321,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
             subtitles: List<String> = emptyList(),
             candidates: List<StreamCandidate> = emptyList(),
             streamKey: String = "",
+            coverUrl: String? = null,
         ): Intent = Intent(context, ExternalStreamPlayerActivity::class.java).apply {
             putExtra(EXTRA_URL, url)
             putExtra(EXTRA_TITLE, ExternalStreamPlayerPolicy.dedupePlayerTitle(title))
@@ -1298,6 +1329,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
             if (subtitles.isNotEmpty()) putExtra(EXTRA_SUBTITLES_JSON, Json.encodeToString(subtitles))
             if (candidates.isNotEmpty()) putExtra(EXTRA_STREAMS_JSON, Json.encodeToString(candidates))
             if (streamKey.isNotBlank()) putExtra(EXTRA_STREAM_KEY, streamKey)
+            if (!coverUrl.isNullOrBlank()) putExtra(EXTRA_COVER_URL, coverUrl)
         }
     }
 }

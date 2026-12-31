@@ -1,6 +1,7 @@
-// Adapted from Komikku (commit 15610e67e4a13e20f104bc515923ddcdc6a92fdc).
+// Adapted from Komikku (commit 1c5e2595).
 package eu.kanade.tachiyomi.data.discord
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -18,8 +19,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Resolves external cover URLs to Discord proxy assets (`mp:...`) with bounded in-memory caching
- * and batched HTTP requests. Safely skips private URLs and never leaks tokens.
+ * Resolves external cover URLs to Discord proxy assets (`mp:...`) with bounded in-memory caching,
+ * in-flight coalescing (Komikku `DiscordThumbnailCache` pattern), and single-URL fallback when a
+ * broken cover poisons a batch request. Safely skips private URLs and never leaks tokens.
  */
 class DiscordExternalAssetResolver(
     private val applicationId: String,
@@ -47,6 +49,43 @@ class DiscordExternalAssetResolver(
         if (cleanUrl.startsWith("mp:")) return cleanUrl
         val resolved = resolveAssetUris(listOf(cleanUrl))
         return resolved[cleanUrl]
+    }
+
+    suspend fun resolveSingleAssetUri(imageUrl: String?): String? = withContext(Dispatchers.IO) {
+        val cleanUrl = imageUrl?.trim().orEmpty()
+        if (cleanUrl.isBlank()) return@withContext null
+        if (cleanUrl.startsWith("mp:")) return@withContext cleanUrl
+        if (DiscordCoverFraming.isTelegramPrivateUrl(cleanUrl)) return@withContext null
+        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+            return@withContext null
+        }
+
+        val now = clockMs()
+        cache[cleanUrl]?.let { entry ->
+            if (entry.expiresAtMs > now) return@withContext entry.resolvedUri
+            cache.remove(cleanUrl)
+        }
+
+        val existing = inFlight[cleanUrl]
+        if (existing != null) {
+            return@withContext existing.await()
+        }
+
+        val deferred = CompletableDeferred<String?>()
+        val winner = inFlight.putIfAbsent(cleanUrl, deferred)
+        if (winner != null) {
+            return@withContext winner.await()
+        }
+        try {
+            val resolved = fetchBatch(listOf(cleanUrl))[cleanUrl]
+            deferred.complete(resolved)
+            resolved
+        } catch (t: Throwable) {
+            deferred.complete(null)
+            null
+        } finally {
+            inFlight.remove(cleanUrl, deferred)
+        }
     }
 
     suspend fun resolveAssetUris(imageUrls: List<String?>): Map<String, String> = withContext(Dispatchers.IO) {
@@ -78,14 +117,41 @@ class DiscordExternalAssetResolver(
 
         if (pending.isEmpty()) return@withContext result
 
+        val batchResult = fetchBatch(pending)
+        if (batchResult.isNotEmpty()) {
+            result.putAll(batchResult)
+            if (batchResult.size < pending.size && pending.size > 1) {
+                for (url in pending) {
+                    if (!result.containsKey(url)) {
+                        resolveSingleAssetUri(url)?.let { result[url] = it }
+                    }
+                }
+            }
+            return@withContext result
+        }
+
+        // If a multi-URL batch failed (e.g. one invalid cover poisoned the whole request),
+        // retry each URL individually so valid assets like the Project Nox logo still resolve.
+        if (pending.size > 1 && clockMs() >= rateLimitCooldownUntilMs.get()) {
+            for (url in pending) {
+                if (clockMs() < rateLimitCooldownUntilMs.get()) break
+                resolveSingleAssetUri(url)?.let { result[url] = it }
+            }
+        }
+
+        result
+    }
+
+    private fun fetchBatch(urls: List<String>): Map<String, String> {
+        val out = LinkedHashMap<String, String>(urls.size)
         val cleanAppId = applicationId.trim()
-        if (!DiscordOAuthClient.isValidApplicationId(cleanAppId)) return@withContext result
+        if (!DiscordOAuthClient.isValidApplicationId(cleanAppId)) return out
         val token = tokenProvider().trim()
-        if (token.isBlank()) return@withContext result
-        if (now < rateLimitCooldownUntilMs.get()) return@withContext result
+        if (token.isBlank()) return out
+        if (clockMs() < rateLimitCooldownUntilMs.get()) return out
 
         val endpoint = endpointOverride ?: "https://discord.com/api/v9/applications/$cleanAppId/external-assets"
-        val payload = JSONObject().put("urls", JSONArray(pending)).toString()
+        val payload = JSONObject().put("urls", JSONArray(urls)).toString()
         val req = Request.Builder()
             .url(endpoint)
             .header("Authorization", token)
@@ -102,7 +168,7 @@ class DiscordExternalAssetResolver(
                     return@use
                 }
                 if (!res.isSuccessful) {
-                    logcat(LogPriority.WARN) { "[DiscordExternalAsset] HTTP ${res.code}" }
+                    logcat(LogPriority.WARN) { "[DiscordExternalAsset] HTTP ${res.code} for ${urls.size} url(s)" }
                     return@use
                 }
                 val body = res.body?.string().orEmpty()
@@ -113,14 +179,13 @@ class DiscordExternalAssetResolver(
                         ?.takeIf { it.isNotBlank() && !it.contains("external/Not Found", ignoreCase = true) }
                         ?: return@forEachIndexed
                     val normalized = if (rawPath.startsWith("mp:")) rawPath else "mp:$rawPath"
-                    val keyUrl = item.url?.trim()?.takeIf { it.isNotBlank() } ?: pending.getOrNull(index) ?: return@forEachIndexed
+                    val keyUrl = item.url?.trim()?.takeIf { it.isNotBlank() } ?: urls.getOrNull(index) ?: return@forEachIndexed
                     cacheResolved(keyUrl, normalized, expiry)
-                    result[keyUrl] = normalized
-                    // Also cache under original requested URL if server returned a canonicalized string
-                    pending.getOrNull(index)?.let { requestedUrl ->
+                    out[keyUrl] = normalized
+                    urls.getOrNull(index)?.let { requestedUrl ->
                         if (requestedUrl != keyUrl) {
                             cacheResolved(requestedUrl, normalized, expiry)
-                            result[requestedUrl] = normalized
+                            out[requestedUrl] = normalized
                         }
                     }
                 }
@@ -128,8 +193,7 @@ class DiscordExternalAssetResolver(
         }.onFailure {
             logcat(LogPriority.WARN) { "[DiscordExternalAsset] Failed: ${it::class.simpleName}" }
         }
-
-        result
+        return out
     }
 
     private fun cacheResolved(url: String, resolvedUri: String, expiresAtMs: Long) {
@@ -153,6 +217,7 @@ class DiscordExternalAssetResolver(
         private const val CACHE_TTL_MS = 30L * 60L * 1000L
         internal const val MAX_CACHE_ENTRIES = 256
         private val cache = ConcurrentHashMap<String, CachedEntry>()
+        private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String?>>()
         private val rateLimitCooldownUntilMs = AtomicLong(0L)
 
         fun clearCache() {
@@ -163,6 +228,7 @@ class DiscordExternalAssetResolver(
 
         internal fun clearCacheForTests() {
             clearCache()
+            inFlight.clear()
             rateLimitCooldownUntilMs.set(0L)
         }
     }

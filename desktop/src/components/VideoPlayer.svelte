@@ -35,6 +35,7 @@
     onToggleMinimize?: () => void;
     onSelectEpisode?: (ep: EpisodeOption) => void;
     onPlaybackStarted?: (durSec: number) => void;
+    onPauseChange?: (paused: boolean, posSec: number, durSec: number) => void;
     onProgress?: (posSec: number, durSec: number) => void;
     onPreResolveNext?: () => void;
   }
@@ -62,6 +63,7 @@
     onToggleMinimize,
     onSelectEpisode,
     onPlaybackStarted,
+    onPauseChange,
     onProgress,
     onPreResolveNext,
   }: Props = $props();
@@ -107,6 +109,7 @@
   let mounted = true;
   let lastFrameSeq = 0;
   let startedNotified = false;
+  let lastNotifiedPaused: boolean | null = null;
   let lastProgressSave = 0;
   let hwdecMode = $state('auto-copy');
   let prefSkipLength = $state(10);
@@ -429,6 +432,7 @@
       activeUrl = sourceUrl;
       activeHeaders = headers || {};
       startedNotified = false;
+      lastNotifiedPaused = null;
       lastFrameSeq = 0;
       const displayTitle = formatMediaTitle(title, episodeName);
       openMedia(sourceUrl, displayTitle, activeHeaders, initialPositionSec);
@@ -838,7 +842,11 @@
               loading = false;
               if (!startedNotified) {
                 startedNotified = true;
+                lastNotifiedPaused = next.paused;
                 onPlaybackStarted?.(next.durationSec);
+              } else if (lastNotifiedPaused !== next.paused) {
+                lastNotifiedPaused = next.paused;
+                onPauseChange?.(next.paused, next.positionSec, next.durationSec);
               }
               const now = Date.now();
               if (now - lastProgressSave > 3000) {
@@ -1162,7 +1170,11 @@
           };
           if (!startedNotified && dur > 0) {
             startedNotified = true;
+            lastNotifiedPaused = videoEl.paused;
             onPlaybackStarted?.(dur);
+          } else if (startedNotified && lastNotifiedPaused !== videoEl.paused) {
+            lastNotifiedPaused = videoEl.paused;
+            onPauseChange?.(videoEl.paused, videoEl.currentTime, dur);
           }
           onProgress?.(videoEl.currentTime, dur);
           maybeTriggerPreResolve(videoEl.currentTime, dur);

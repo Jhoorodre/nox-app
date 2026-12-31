@@ -683,6 +683,18 @@ class NovelReaderActivity : ComponentActivity() {
         return resultText
     }
 
+    override fun onResume() {
+        super.onResume()
+        runCatching {
+            val prefs = Injekt.get<tachiyomi.domain.discord.DiscordPreferences>()
+            if (prefs.enabled().get()) {
+                val isIncognito = Injekt.get<eu.kanade.domain.base.BasePreferences>().incognitoMode.get()
+                Injekt.get<eu.kanade.tachiyomi.data.discord.DiscordRichPresenceManager>()
+                    .restoreActiveOrNavigationPresence(isIncognito = isIncognito)
+            }
+        }
+    }
+
     override fun onDestroy() {
         runCatching {
             val isIncognito = Injekt.get<eu.kanade.domain.base.BasePreferences>().incognitoMode.get()

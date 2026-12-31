@@ -276,6 +276,7 @@ fun streamingFeedTab(onOpenAddonsStore: () -> Unit = {}): TabContent {
                                                                     subtitles = first.subtitles.map { s -> s.url },
                                                                     candidates = cands,
                                                                     streamKey = "${m.id}:${d.id}",
+                                                                    coverUrl = cover,
                                                                 ),
                                                             )
                                                         }

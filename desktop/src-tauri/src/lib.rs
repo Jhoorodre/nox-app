@@ -37,8 +37,8 @@ use crate::cache::{CachedBlob, GlobalCacheManager};
 use crate::db::{infer_extension_media_type, is_extension_update_available, AppDb, ChapterProgressDto, ExtensionRepoMeta, ExternalRepoDto, ExternalRepoPluginDto, HistoryEntryDto, InstalledExtension, InstalledExternalPluginDto, LibraryItemDto, TrackerAccountDto, WorkTrackerDto};
 use crate::downloads::{DownloadEventPayload, DownloadManager, EnqueueDownloadRequest};
 use crate::integrations::{
-    delete_local_secret, load_local_secret, save_local_secret, send_discord_ipc_if_available,
-    validate_backup_archive, DiscordPresencePayload, SanitizedDiscordActivity,
+    delete_local_secret, load_local_secret, save_local_secret, validate_backup_archive,
+    DiscordIpcManager, DiscordIpcStatusSnapshot, DiscordPresencePayload, SanitizedDiscordActivity,
 };
 use crate::local_source::{
     ensure_canonical_under_root, list_archive_entries_safe, sanitize_novel_html,
@@ -100,6 +100,7 @@ struct AppState {
     update_cancel: Arc<AtomicBool>,
     ext_batch_cancel: Arc<AtomicBool>,
     discord_oauth_cancel: Arc<AtomicBool>,
+    discord_ipc: Arc<DiscordIpcManager>,
     pending_open_files: Arc<std::sync::Mutex<Vec<String>>>,
     data_root: PathBuf,
     _instance_guard: Option<SingleInstanceGuard>,
@@ -5480,9 +5481,28 @@ fn has_api_secret(state: State<'_, AppState>, key: String) -> Result<bool, Strin
 }
 
 #[tauri::command]
-fn discord_update_presence(app_id: String, payload: DiscordPresencePayload) -> Result<SanitizedDiscordActivity, String> {
+fn discord_update_presence(
+    state: State<'_, AppState>,
+    app_id: String,
+    payload: DiscordPresencePayload,
+) -> Result<SanitizedDiscordActivity, String> {
     let eff = crate::integrations::resolve_discord_app_id(&app_id);
-    send_discord_ipc_if_available(eff, &payload)
+    state.discord_ipc.update_presence(eff, &payload)
+}
+
+#[tauri::command]
+fn discord_ipc_status(
+    state: State<'_, AppState>,
+    app_id: Option<String>,
+) -> Result<DiscordIpcStatusSnapshot, String> {
+    let eff = crate::integrations::resolve_discord_app_id(app_id.as_deref().unwrap_or(""));
+    Ok(state.discord_ipc.probe_status(eff))
+}
+
+#[tauri::command]
+fn discord_clear_presence(state: State<'_, AppState>) -> Result<Value, String> {
+    state.discord_ipc.clear_activity();
+    Ok(json!({ "ok": true }))
 }
 
 #[tauri::command]
@@ -8581,6 +8601,8 @@ pub fn run() {
     let update_cancel = Arc::new(AtomicBool::new(false));
     let ext_batch_cancel = Arc::new(AtomicBool::new(false));
     let discord_oauth_cancel_flag = Arc::new(AtomicBool::new(false));
+    let discord_ipc = Arc::new(DiscordIpcManager::new());
+    let discord_ipc_for_exit = discord_ipc.clone();
     let pending_open_files_vec: Vec<String> = std::env::args()
         .skip(1)
         .filter(|arg| {
@@ -8838,6 +8860,7 @@ pub fn run() {
             update_cancel,
             ext_batch_cancel,
             discord_oauth_cancel: discord_oauth_cancel_flag,
+            discord_ipc,
             pending_open_files,
             data_root,
             _instance_guard: instance_guard,
@@ -8995,6 +9018,8 @@ pub fn run() {
             save_api_secret,
             has_api_secret,
             discord_update_presence,
+            discord_ipc_status,
+            discord_clear_presence,
             discord_oauth_status,
             discord_oauth_start,
             discord_oauth_cancel,
@@ -9149,7 +9174,9 @@ pub fn run() {
                 let tor = torrent_for_exit.clone();
                 let sy = sync_for_exit.clone();
                 let wv = wv_rpc_for_exit.clone();
+                let di = discord_ipc_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
+                    di.clear_and_disconnect();
                     sy.stop_background();
                     m.shutdown();
                     tor.stop_all().await;

@@ -468,6 +468,7 @@ class ReaderActivity : BaseActivity() {
         noxSiteManager.onReaderForegroundChanged(true)
         viewModel.restartReadTimer()
         setMenuVisibility(viewModel.state.value.menuVisible)
+        syncDiscordReaderPresence()
     }
 
     /**
@@ -822,12 +823,13 @@ class ReaderActivity : BaseActivity() {
      * Called from the viewer whenever a [page] is marked as active. It updates the values of the
      * bottom menu and delegates the change to the presenter.
      */
-    fun onPageSelected(page: ReaderPage) {
-        viewModel.onPageSelected(page)
+    private fun syncDiscordReaderPresence(page: ReaderPage? = null) {
+        if (!isShown) return
         runCatching {
             val st = viewModel.state.value
             val manga = st.manga ?: return@runCatching
             val chapter = st.currentChapter?.chapter ?: return@runCatching
+            val pageNum = page?.number ?: (st.currentChapter?.requestedPage?.plus(1) ?: 1)
             val manager = uy.kohesive.injekt.Injekt.get<eu.kanade.tachiyomi.data.discord.DiscordRichPresenceManager>()
             val source = uy.kohesive.injekt.Injekt.get<tachiyomi.domain.source.service.SourceManager>().get(manga.source)
             val sourceIsNsfw = runCatching {
@@ -844,11 +846,10 @@ class ReaderActivity : BaseActivity() {
                 sourceName = source?.name,
                 sourceIsNsfw = sourceIsNsfw,
             )
-            if (!isShown) return@runCatching
             manager.updateMangaPresence(
                 title = manga.title,
                 chapterName = chapter.name,
-                currentPage = page.number,
+                currentPage = pageNum,
                 totalPages = st.totalPages.coerceAtLeast(1),
                 coverUrl = manga.thumbnailUrl,
                 isLocalOrPrivate = manga.source == 0L,
@@ -857,6 +858,11 @@ class ReaderActivity : BaseActivity() {
                 metadata = meta,
             )
         }
+    }
+
+    fun onPageSelected(page: ReaderPage) {
+        viewModel.onPageSelected(page)
+        syncDiscordReaderPresence(page)
     }
 
     /**

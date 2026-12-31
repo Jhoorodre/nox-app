@@ -2122,6 +2122,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                     subtitles = s.subtitles.map { it.url },
                                                     candidates = streamCandidates,
                                                     streamKey = "${activeManifest.id}:${meta.id}:${stremioVideo?.id ?: "movie"}",
+                                                    coverUrl = meta.poster.ifBlank { meta.background },
                                                 ),
                                             )
                                         } else {
@@ -2362,6 +2363,7 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                                 title = ExternalStreamPlayerPolicy.dedupePlayerTitle(details.name, link.name),
                                                 headers = hdrs,
                                                 subtitles = link.subtitles.map { it.second },
+                                                coverUrl = details.posterUrl,
                                             ),
                                         )
                                     },

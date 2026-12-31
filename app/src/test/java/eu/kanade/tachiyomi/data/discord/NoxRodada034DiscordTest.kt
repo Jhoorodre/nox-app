@@ -299,6 +299,122 @@ class NoxRodada034DiscordTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `streaming presence, buttons, useChapterTitles, showSource and single-url batch fallback work`() = runBlocking {
+        DiscordExternalAssetResolver.clearCacheForTests()
+        val store = Discord034PrefStore()
+        val prefs = DiscordPreferences(store).apply {
+            enabled().set(true)
+            showStreaming().set(true)
+            showButtons().set(true)
+            showSource().set(true)
+            useChapterTitles().set(true)
+        }
+        val mgr = DiscordRichPresenceManager(prefs, clockMs = { 50_000L })
+
+        val streamSnap = mgr.updateStreamingPresence(
+            title = "Interstellar",
+            episodeLabel = "1080p Dublado",
+            positionMs = 120_000L,
+            durationMs = 600_000L,
+            isPaused = false,
+            coverUrl = "https://cdn.example.org/interstellar.jpg",
+            sourceName = "FenixFlix",
+        )
+        assertTrue(streamSnap.active)
+        assertEquals(DiscordMediaType.STREAMING, streamSnap.mediaType)
+        assertTrue(streamSnap.state.contains("FenixFlix"))
+        val streamAct = DiscordRichPresenceManager.buildGatewayActivity(streamSnap, showButtons = true)
+        assertEquals(ActivityType.WATCHING.value, streamAct.type)
+        assertEquals(listOf(DiscordRichPresenceManager.NOX_DOWNLOAD_BUTTON_LABEL), streamAct.buttons)
+        assertEquals(listOf(DiscordRichPresenceManager.NOX_DOWNLOAD_BUTTON_URL), streamAct.metadata?.buttonUrls)
+
+        val mangaSnap = mgr.updateMangaPresence(
+            title = "Bleach",
+            chapterName = "Chapter 1 - Strawberry",
+            currentPage = 3,
+            totalPages = 55,
+            coverUrl = "https://cdn.example.org/bleach.jpg",
+            metadata = DiscordContentMetadata(title = "Bleach", sourceName = "MangaDex"),
+        )
+        assertTrue(mangaSnap.state.contains("Chapter 1 - Strawberry"))
+        assertTrue(mangaSnap.state.contains("MangaDex"))
+
+        // Batch returns 400 when bad cover is included, single-URL retry MUST still resolve valid Nox logo!
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/external-assets") { ex ->
+            val body = String(ex.requestBody.readBytes())
+            if (body.contains("bad-cover")) {
+                ex.sendResponseHeaders(400, 0)
+                ex.responseBody.close()
+            } else {
+                val resp = """[{"url":"https://raw.githubusercontent.com/ProjectNox-org/project-nox-app/main/app/src/main/res/drawable-nodpi/ic_nox_large.png","external_asset_path":"external/logo/nox.png"}]"""
+                val bytes = resp.toByteArray()
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+        }
+        server.start()
+        try {
+            val resolver = DiscordExternalAssetResolver(
+                applicationId = "962990036020756480",
+                tokenProvider = { "tok" },
+                client = OkHttpClient(),
+                endpointOverride = "http://127.0.0.1:${server.address.port}/external-assets",
+            )
+            val resolved = resolver.resolveAssetUris(
+                listOf("https://bad.example.org/bad-cover.jpg", DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL),
+            )
+            assertNull(resolved["https://bad.example.org/bad-cover.jpg"])
+            assertEquals("mp:external/logo/nox.png", resolved[DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL])
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `gateway websocket replays last presence on READY after reconnect`() = runBlocking {
+        val frames = CopyOnWriteArrayList<String>()
+        val connCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val wsServer = LoopbackWebSocketServer(
+            onOpen = { sendText, _ ->
+                connCount.incrementAndGet()
+                sendText("""{"op":10,"d":{"heartbeat_interval":30000}}""")
+            },
+            onMessage = { frame, sendText ->
+                frames.add(frame)
+                if (frame.contains("\"op\":2")) {
+                    sendText("""{"t":"READY","s":1,"op":0,"d":{"v":10}}""")
+                } else if (frame.contains("\"op\":3") && frame.contains("ReplayMe") && connCount.get() == 1) {
+                    // Ask client to reconnect cleanly (op=7)
+                    sendText("""{"op":7,"d":null}""")
+                }
+            },
+        )
+        wsServer.start()
+        try {
+            val client = DiscordRpcClient(
+                tokenProvider = { "tok-replay" },
+                status = "online",
+                gatewayUrl = "ws://127.0.0.1:${wsServer.port}/?encoding=json&v=10",
+                httpClient = OkHttpClient(),
+            )
+            withTimeout(5_000) { client.isConnected.first { it } }
+            assertTrue(client.updateRPC(Activity(name = "Project Nox", details = "ReplayMe", state = "Cap. 1")))
+            // Wait for reconnect + second READY (base backoff is 5s)
+            withTimeout(12_000) {
+                while (frames.count { it.contains("\"op\":3") && it.contains("ReplayMe") } < 2) {
+                    kotlinx.coroutines.delay(150)
+                }
+            }
+            assertTrue(connCount.get() >= 2)
+            assertTrue(frames.count { it.contains("\"op\":3") && it.contains("ReplayMe") } >= 2)
+            client.closeRPC()
+        } finally {
+            wsServer.close()
+        }
+    }
 }
 
 private class LoopbackWebSocketServer(

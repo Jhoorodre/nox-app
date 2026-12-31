@@ -378,6 +378,20 @@
   let discordShowProgress = $state(true);
   let discordShowCover = $state(true);
   let discordShowTimestamp = $state(true);
+  let discordShowButtons = $state(true);
+  let discordShowSource = $state(false);
+  let discordFreezeTimerOnPause = $state(true);
+  let playerIsStreaming = $state(false);
+  let discordSessionKey = '';
+  let discordSessionStartSec = 0;
+  let lastDiscordMediaPushMs = 0;
+  let lastDiscordPresenceArgs: {
+    kind: 'nav' | 'manga' | 'anime' | 'novel' | 'streaming';
+    title: string;
+    detail: string;
+    isNsfw: boolean;
+    extra?: { coverUrl?: string; isPaused?: boolean; posSec?: number; durSec?: number; sourceName?: string; forceImmediate?: boolean };
+  } = { kind: 'nav', title: '', detail: '', isNsfw: false };
   let displayProfile = $state('default');
   let feedRawSections = $state('[]');
   let updatesErrorsRaw = $state('');
@@ -2147,6 +2161,7 @@
       activeChapter = null;
       readerPages = [];
       readerImgSrc = '';
+      syncDiscordPresence('nav');
       return true;
     }
     if (playerModalOpen || playerOpenUrl) {
@@ -2577,6 +2592,15 @@
       if (typeof vDiscCover === 'boolean') discordShowCover = vDiscCover;
       const vDiscTs = get('discord.showTimestamp');
       if (typeof vDiscTs === 'boolean') discordShowTimestamp = vDiscTs;
+      const vDiscBtn = get('discord.showButtons');
+      if (typeof vDiscBtn === 'boolean') discordShowButtons = vDiscBtn;
+      const vDiscSrc = get('discord.showSource');
+      if (typeof vDiscSrc === 'boolean') discordShowSource = vDiscSrc;
+      const vDiscFreeze = get('discord.freezeTimerOnPause');
+      if (typeof vDiscFreeze === 'boolean') discordFreezeTimerOnPause = vDiscFreeze;
+      if (discordEnabled && discordShowNav) {
+        syncDiscordPresence('nav');
+      }
       const vDispProf = get('ui.displayProfile');
       if (typeof vDispProf === 'string' && vDispProf.trim()) {
         displayProfile = vDispProf;
@@ -2730,6 +2754,9 @@
       else if (key === 'discord.showProgress') discordShowProgress = Boolean(value);
       else if (key === 'discord.showCover') discordShowCover = Boolean(value);
       else if (key === 'discord.showTimestamp') discordShowTimestamp = Boolean(value);
+      else if (key === 'discord.showButtons') discordShowButtons = Boolean(value);
+      else if (key === 'discord.showSource') discordShowSource = Boolean(value);
+      else if (key === 'discord.freezeTimerOnPause') discordFreezeTimerOnPause = Boolean(value);
       else if (key === 'discord.nsfwWorkOverridesJson') {
         try {
           const parsed = typeof value === 'string' ? JSON.parse(value || '{}') : value;
@@ -2739,10 +2766,15 @@
         }
       }
       if (key === 'discord.enabled' && !Boolean(value)) {
-        invoke('discord_update_presence', {
-          appId: discordAppId || DEFAULT_DISCORD_APP_ID,
-          payload: { state: '', details: '', isNsfw: false, shieldNsfw: true, mediaVerb: 'Navegando', incognitoHidden: true },
-        }).catch(() => {});
+        invoke('discord_clear_presence').catch(() => {});
+      } else if (String(key || '').startsWith('discord.') && discordEnabled) {
+        syncDiscordPresence(
+          lastDiscordPresenceArgs.kind,
+          lastDiscordPresenceArgs.title,
+          lastDiscordPresenceArgs.detail,
+          lastDiscordPresenceArgs.isNsfw,
+          { ...(lastDiscordPresenceArgs.extra || {}), forceImmediate: true },
+        );
       }
     };
     const onAppearancePref = (e: Event) => {
@@ -2803,9 +2835,9 @@
     };
     const stopGamepad = startGamepadNavigation({
       onBack: () => {
-        if (playerModalOpen || playerOpenUrl) { playerOpenUrl = ''; playerModalOpen = false; playerMinimized = false; }
-        else if (activeChapter) { activeChapter = null; readerPages = []; }
-        else if (novelReaderOpen) { novelReaderOpen = false; }
+        if (playerModalOpen || playerOpenUrl) { playerOpenUrl = ''; playerModalOpen = false; playerMinimized = false; syncDiscordPresence('nav'); }
+        else if (activeChapter) { activeChapter = null; readerPages = []; syncDiscordPresence('nav'); }
+        else if (novelReaderOpen) { novelReaderOpen = false; syncDiscordPresence('nav'); }
         else if (showWorkDetail) navigateBackContextual();
       },
       onToggleBigPicture: () => {
@@ -2977,6 +3009,11 @@
       novelChapterText = ch?.text || '';
       activeExtPkg = 'local.novel';
       activeSourceId = '0';
+      syncDiscordPresence('novel', selectedWork?.title || metaTitle, novelChapterTitle, false, {
+        coverUrl: selectedWork?.coverUrl || '',
+        sourceName: 'Livro local',
+        forceImmediate: true,
+      });
       if (!incognitoMode) {
         invoke('record_reading_history', {
           item: {
@@ -3121,7 +3158,17 @@
       }
       readerPages = mapped;
       readerPageIdx = Math.max(0, Math.min(resumePage, Math.max(0, readerPages.length - 1)));
-      syncDiscordPresence('manga', item.workTitle, item.chapterName || '', false);
+      syncDiscordPresence(
+        'manga',
+        item.workTitle,
+        readerPages.length > 0 ? `${item.chapterName || 'Capítulo'} · Pág. ${readerPageIdx + 1}/${readerPages.length}` : (item.chapterName || ''),
+        false,
+        {
+          coverUrl: selectedWork?.thumbnailUrl || selectedWork?.coverUrl || '',
+          sourceName: activeSourceName || 'Offline',
+          forceImmediate: true,
+        },
+      );
     } catch (e) {
       chapterError = toFriendlyError(e);
     } finally {
@@ -3630,6 +3677,13 @@
   }
 
   // Lazy load per tab/section
+  $effect(() => {
+    const _tab = activeTab;
+    const _sec = moreSection;
+    if (discordEnabled && discordShowNav && !activeChapter && !novelReaderOpen && !playerModalOpen && !playerOpenUrl) {
+      syncDiscordPresence('nav');
+    }
+  });
   $effect(() => {
     if (activeTab === 'browse') {
       invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null })
@@ -4870,7 +4924,11 @@
         novelDocumentKind = res?.documentKind || '';
         novelDocumentFilename = res?.documentFilename || '';
         novelRuntimeLabel = res?.runtime || '';
-        syncDiscordPresence('novel', selectedWork?.title || activeSourceName, ch.name || '', false);
+        syncDiscordPresence('novel', selectedWork?.title || activeSourceName, ch.name || '', false, {
+          coverUrl: selectedWork?.thumbnailUrl || selectedWork?.coverUrl || '',
+          sourceName: activeSourceName || '',
+          forceImmediate: true,
+        });
         if (!incognitoMode && selectedWork?.title && selectedWork?.url) {
           invoke('record_reading_history', {
             item: {
@@ -4913,6 +4971,7 @@
         itemUrl: ch.url || '',
       }).catch(() => null);
       if (offline?.path) {
+        playerIsStreaming = false;
         playerModalOpen = true;
         playerResolving = false;
         playerOpenUrl = offline.path;
@@ -4937,6 +4996,7 @@
       const sidSnap = activeSourceId;
       const workUrlSnap = selectedWork?.url || '';
       const cacheKey = `${pkgSnap}::${sidSnap}::${ch.url}`;
+      playerIsStreaming = false;
       playerModalOpen = true;
       playerResolving = true;
       playerOpenUrl = '';
@@ -5169,7 +5229,17 @@
       if (myGen !== openSessionGen) return;
       readerPageIdx = initPage;
       readerPages = Array.isArray(list) ? list : Array.isArray(list?.pages) ? list.pages : [];
-      syncDiscordPresence('manga', selectedWork?.title || activeSourceName, ch.name || '', Boolean(installed.find((e) => e.pkgName === activeExtPkg)?.isNsfw));
+      syncDiscordPresence(
+        'manga',
+        selectedWork?.title || activeSourceName,
+        readerPages.length > 0 ? `${ch.name || 'Capítulo'} · Pág. ${initPage + 1}/${readerPages.length}` : (ch.name || ''),
+        Boolean(installed.find((e) => e.pkgName === activeExtPkg)?.isNsfw),
+        {
+          coverUrl: selectedWork?.thumbnailUrl || selectedWork?.coverUrl || '',
+          sourceName: activeSourceName || '',
+          forceImmediate: true,
+        },
+      );
       if (!incognitoMode && selectedWork?.title && selectedWork?.url) {
         invoke('record_reading_history', {
           item: {
@@ -5302,10 +5372,36 @@
     }
   }
 
-  function syncDiscordPresence(kind: 'nav' | 'manga' | 'anime' | 'novel' | 'streaming', title = '', detail = '', isNsfw = false) {
+  function formatDiscordDuration(sec: number): string {
+    const total = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(s).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function resolvePublicDiscordCover(raw?: string): string | null {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    if (/^https:\/\//i.test(s) && !s.includes('127.0.0.1') && !s.includes('localhost') && !s.includes('api.telegram.org/file/bot')) {
+      return s;
+    }
+    return null;
+  }
+
+  function syncDiscordPresence(
+    kind: 'nav' | 'manga' | 'anime' | 'novel' | 'streaming',
+    title = '',
+    detail = '',
+    isNsfw = false,
+    extra: { coverUrl?: string; isPaused?: boolean; posSec?: number; durSec?: number; sourceName?: string; forceImmediate?: boolean } = {},
+  ) {
+    lastDiscordPresenceArgs = { kind, title, detail, isNsfw, extra };
     if (!discordEnabled) return;
     const effectiveAppId = discordAppId || DEFAULT_DISCORD_APP_ID;
-    if (incognitoMode && discordHideInIncognito) {
+    const sendClear = () => {
       invoke('discord_update_presence', {
         appId: effectiveAppId,
         payload: {
@@ -5317,13 +5413,31 @@
           incognitoHidden: true,
         },
       }).catch(() => {});
+    };
+    if (incognitoMode && discordHideInIncognito) {
+      sendClear();
       return;
     }
-    if (kind === 'manga' && !discordShowManga) return;
-    if (kind === 'anime' && !discordShowAnime) return;
-    if (kind === 'novel' && !discordShowNovel) return;
-    if (kind === 'streaming' && !discordShowStreaming) return;
-    if (kind === 'nav' && !discordShowNav) return;
+    if (kind === 'manga' && !discordShowManga) { sendClear(); return; }
+    if (kind === 'anime' && !discordShowAnime) { sendClear(); return; }
+    if (kind === 'novel' && !discordShowNovel) { sendClear(); return; }
+    if (kind === 'streaming' && !discordShowStreaming) { sendClear(); return; }
+    if (kind === 'nav' && !discordShowNav) { sendClear(); return; }
+
+    const nowMs = Date.now();
+    if (!extra.forceImmediate && (kind === 'manga' || kind === 'novel') && nowMs - lastDiscordMediaPushMs < 15000 && discordSessionKey === `${kind}:${title}`) {
+      return;
+    }
+
+    const sessionKey = `${kind}:${title}`;
+    if (discordSessionKey !== sessionKey || discordSessionStartSec <= 0) {
+      discordSessionKey = sessionKey;
+      discordSessionStartSec = Math.floor(nowMs / 1000);
+    }
+    if (kind === 'manga' || kind === 'novel') {
+      lastDiscordMediaPushMs = nowMs;
+    }
+
     let effectiveNsfw = isNsfw;
     if (kind !== 'nav') {
       const candidates = [
@@ -5338,19 +5452,63 @@
         }
       }
     }
-    const verb = (kind === 'anime' || kind === 'streaming') ? 'Assistindo' : kind === 'manga' || kind === 'novel' ? 'Lendo' : 'Navegando';
+
+    const isVideo = kind === 'anime' || kind === 'streaming';
+    const isPaused = Boolean(extra.isPaused);
+    const posSec = Math.max(0, Number(extra.posSec || 0));
+    const durSec = Math.max(0, Number(extra.durSec || 0));
+    const nowSec = Math.floor(nowMs / 1000);
+    const startTimestamp = isVideo && durSec > 0
+      ? Math.max(1, Math.floor(nowSec - posSec))
+      : discordSessionStartSec;
+    const endTimestamp = isVideo && durSec > 0 && !isPaused
+      ? Math.max(startTimestamp + 1, Math.floor(nowSec + Math.max(0, durSec - posSec)))
+      : null;
+
+    let displayDetail = detail;
+    if (isVideo && durSec > 0) {
+      const timeStr = `${formatDiscordDuration(posSec)}/${formatDiscordDuration(durSec)}`;
+      const base = detail || (kind === 'streaming' ? 'Streaming' : 'Episódio');
+      displayDetail = isPaused ? `Pausado · ${base} · ${timeStr}` : `${base} · ${timeStr}`;
+    } else if (isVideo && isPaused) {
+      displayDetail = `Pausado · ${detail || (kind === 'streaming' ? 'Streaming' : 'Episódio')}`;
+    }
+
+    const navLabel = (() => {
+      if (kind !== 'nav') return '';
+      if (activeTab === 'library') return 'Biblioteca';
+      if (activeTab === 'updates') return 'Atualizações';
+      if (activeTab === 'history') return 'Histórico';
+      if (activeTab === 'browse') return activeSourceName ? `Explorando ${activeSourceName}` : 'Explorar';
+      if (activeTab === 'more') return moreSection === 'downloads' ? 'Downloads' : moreSection === 'settings' ? 'Configurações' : 'Menu principal';
+      return discordIdleText || 'Navegando no Project Nox';
+    })();
+
+    const verb = isVideo ? 'Assistindo' : kind === 'manga' || kind === 'novel' ? 'Lendo' : 'Navegando';
+    const coverCandidate = resolvePublicDiscordCover(
+      extra.coverUrl || (kind !== 'nav' ? (selectedWork?.thumbnailUrl || selectedWork?.coverUrl || playerCoverUrl) : ''),
+    );
     invoke('discord_update_presence', {
       appId: effectiveAppId,
       payload: {
-        state: kind === 'nav' ? discordIdleText : detail,
+        state: kind === 'nav' ? (navLabel || discordIdleText) : displayDetail,
         details: kind === 'nav' ? 'Project Nox Desktop' : (discordShowTitle ? title : ''),
         isNsfw: effectiveNsfw,
         shieldNsfw: discordShieldNsfw,
         nsfwProtectionMode: discordNsfwMode,
         mediaVerb: verb,
+        activityType: isVideo ? 3 : 0,
         showProgress: discordShowProgress,
         showCover: discordShowCover,
         showTimestamp: discordShowTimestamp,
+        showButtons: discordShowButtons,
+        showSource: discordShowSource,
+        sourceName: extra.sourceName || (kind !== 'nav' ? activeSourceName : '') || null,
+        freezeTimerOnPause: discordFreezeTimerOnPause,
+        isPaused,
+        startTimestamp,
+        endTimestamp,
+        coverUrl: coverCandidate,
         customMessage: discordCustomMessage || null,
         presenceStyle: discordPresenceStyle,
         coverBackdropStyle: discordCoverBackdropStyle,
@@ -5358,7 +5516,7 @@
         discordStatus,
         useChapterTitles: discordUseChapterTitles,
         showTitle: discordShowTitle,
-        chapterTitle: detail || null,
+        chapterTitle: displayDetail || null,
       },
     }).catch(() => {});
   }
@@ -6308,6 +6466,8 @@
             onResetFilter={() => resetSrcFilterForMedia('streaming')}
             onPlayStream={(url, title, opts, subs, reqHdrs, meta) => {
               activeTorrentInfoHash = meta?.infoHash || '';
+              playerIsStreaming = true;
+              playerCoverUrl = String((meta as any)?.coverUrl || (meta as any)?.poster || '');
               playerOpenUrl = url;
               playerOpenTitle = title;
               playerEpisodeName = '';
@@ -7458,7 +7618,13 @@
         syncDiscordPresence('nav');
       }}
       onPlaybackStarted={(durSec) => {
-        syncDiscordPresence('anime', playerOpenTitle, playerEpisodeName, false);
+        syncDiscordPresence(
+          playerIsStreaming ? 'streaming' : 'anime',
+          playerOpenTitle,
+          playerEpisodeName || (playerIsStreaming ? 'Streaming' : ''),
+          false,
+          { coverUrl: playerCoverUrl, isPaused: false, posSec: playerStartSec, durSec, sourceName: activeSourceName || '', forceImmediate: true },
+        );
         if (!incognitoMode && playerWorkUrl && playerOpenTitle && playerEpisodeUrl) {
           invoke('record_reading_history', {
             item: {
@@ -7497,6 +7663,15 @@
           }).catch(() => {});
         }
       }}
+      onPauseChange={(paused, posSec, durSec) => {
+        syncDiscordPresence(
+          playerIsStreaming ? 'streaming' : 'anime',
+          playerOpenTitle,
+          playerEpisodeName || (playerIsStreaming ? 'Streaming' : ''),
+          false,
+          { coverUrl: playerCoverUrl, isPaused: paused, posSec, durSec, sourceName: activeSourceName || '', forceImmediate: true },
+        );
+      }}
       onClose={() => {
         cancelActiveChapterOpen('anime_videos');
         if (activeTorrentInfoHash) {
@@ -7508,6 +7683,7 @@
         playerModalOpen = false;
         playerResolving = false;
         playerMinimized = false;
+        playerIsStreaming = false;
         playerOpenUrl = '';
         playerOpenTitle = '';
         syncDiscordPresence('nav');
@@ -7558,6 +7734,14 @@
       onNext={() => { if (novelEbookPath && novelChapterIndex + 1 < novelTotalChapters) void openLocalEbook(novelEbookPath, novelChapterIndex + 1, 0); }}
       onSelectChapter={(idx, ratio = 0) => { if (novelEbookPath) void openLocalEbook(novelEbookPath, idx, ratio); }}
       onProgress={(ratio) => {
+        const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+        syncDiscordPresence(
+          'novel',
+          selectedWork?.title || activeSourceName,
+          `${novelChapterTitle || 'Capítulo'} · ${pct}%`,
+          false,
+          { coverUrl: selectedWork?.thumbnailUrl || selectedWork?.coverUrl || '', sourceName: activeSourceName || '' },
+        );
         if (!incognitoMode && selectedWork?.url && novelChapterUrl) {
           invoke('upsert_chapter_progress', {
             progress: {
@@ -7619,6 +7803,13 @@
         onClose={() => { activeChapter = null; readerPages = []; readerImgSrc = ''; syncDiscordPresence('nav'); }}
         onPageChange={(i) => {
           readerPageIdx = i;
+          syncDiscordPresence(
+            'manga',
+            selectedWork?.title || activeSourceName,
+            `${activeChapter?.name || 'Capítulo'} · Pág. ${i + 1}/${readerPages.length || 1}`,
+            Boolean(installed.find((e) => e.pkgName === activeExtPkg)?.isNsfw),
+            { coverUrl: selectedWork?.thumbnailUrl || selectedWork?.coverUrl || '', sourceName: activeSourceName || '' },
+          );
           if (!incognitoMode && selectedWork?.url && activeChapter?.url) {
             invoke('upsert_chapter_progress', {
               progress: {

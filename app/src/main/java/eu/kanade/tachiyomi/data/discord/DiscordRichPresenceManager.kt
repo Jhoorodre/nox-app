@@ -32,6 +32,7 @@ enum class DiscordMediaType {
     MANGA,
     ANIME,
     NOVEL,
+    STREAMING,
     NAVIGATION,
 }
 
@@ -89,6 +90,7 @@ data class DiscordActivitySnapshot(
     val isPaused: Boolean = false,
     val progressPercent: Float? = null,
     val coverMode: DiscordCoverMode = DiscordCoverMode.NOX_LOGO_FALLBACK,
+    val rawCoverUrl: String? = null,
     val dispatchStatus: String = "Inativo",
     val presenceStyle: DiscordPresenceStyle = DiscordPresenceStyle.NOX_SIGNATURE,
     val nsfwVerdict: DiscordNsfwVerdict? = null,
@@ -129,6 +131,8 @@ class DiscordRichPresenceManager(
     private var pendingNavDispatchJob: Job? = null
     @Volatile
     private var pendingNavSnapshot: DiscordActivitySnapshot? = null
+    @Volatile
+    private var lastActiveSnapshot: DiscordActivitySnapshot? = null
     private val cachedCategoriesByWorkId = java.util.concurrent.ConcurrentHashMap<Long, List<String>>()
     private val categoryFetchInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
@@ -244,9 +248,12 @@ class DiscordRichPresenceManager(
             genericSafeNsfw -> "Sessão privada"
             !showProgress -> "Lendo mangá"
             else -> {
-                val cleanChapter = normalizeChapterLabel(chapterName, "Capítulo")
+                val useChapterTitles = preferences.useChapterTitles().get()
+                val cleanChapter = if (useChapterTitles) chapterName.trim().ifBlank { "Capítulo" } else normalizeChapterLabel(chapterName, "Capítulo")
                 val pageStr = if (totalPages > 0) "Pág. ${currentPage.coerceAtLeast(1)}/$totalPages" else "Pág. ${currentPage.coerceAtLeast(1)}"
-                "$cleanChapter · $pageStr"
+                val base = "$cleanChapter · $pageStr"
+                val srcName = metadata?.sourceName?.trim().orEmpty()
+                if (preferences.showSource().get() && srcName.isNotBlank() && !verdict.isNsfw) "$base · $srcName" else base
             }
         }
 
@@ -264,6 +271,7 @@ class DiscordRichPresenceManager(
             endTimestampMs = null,
             isPaused = false,
             coverMode = cover.mode,
+            rawCoverUrl = coverUrl?.takeIf { cover.mode == DiscordCoverMode.REMOTE_COVER },
             presenceStyle = style,
             nsfwVerdict = verdict,
             nsfwProtectionMode = nsfwMode,
@@ -374,6 +382,99 @@ class DiscordRichPresenceManager(
                 isPaused = isPaused,
                 progressPercent = if (!genericSafeNsfw && durationMs > 0L) ((positionMs.toFloat() / durationMs) * 100f).coerceIn(0f, 100f) else null,
                 coverMode = cover.mode,
+                rawCoverUrl = coverUrl?.takeIf { cover.mode == DiscordCoverMode.REMOTE_COVER },
+                presenceStyle = style,
+                nsfwVerdict = verdict,
+                nsfwProtectionMode = nsfwMode,
+            ),
+        )
+    }
+
+    fun updateStreamingPresence(
+        title: String,
+        episodeLabel: String,
+        positionMs: Long,
+        durationMs: Long,
+        isPaused: Boolean,
+        coverUrl: String?,
+        sourceName: String? = null,
+        isLocalOrPrivate: Boolean = false,
+        isNsfw: Boolean = false,
+        isIncognito: Boolean = false,
+        metadata: DiscordContentMetadata? = null,
+    ): DiscordActivitySnapshot {
+        val (verdict, nsfwMode) = evaluateNsfwGate(title, isNsfw, metadata)
+        val decision = checkCommonGates(DiscordMediaType.STREAMING, verdict.isNsfw, isIncognito, nsfwMode)
+        if (decision != null) return publishSuppressed(decision, verdict, nsfwMode)
+
+        val now = clockMs()
+        val genericSafeNsfw = verdict.isNsfw && nsfwMode == DiscordNsfwProtectionMode.GENERIC_SAFE
+        val hideCoverForNsfw = verdict.isNsfw && nsfwMode != DiscordNsfwProtectionMode.OFF
+        val style = DiscordPresenceStyle.fromPref(preferences.presenceStyle().get())
+
+        val showTitle = preferences.showTitle().get()
+        val showProgress = preferences.showProgress().get()
+        val freezeOnPause = preferences.freezeTimerOnPause().get()
+        val customMessage = preferences.discordCustomMessage().get().trim()
+        val blockedPrivate = isLocalOrPrivate || DiscordCoverFraming.isTelegramPrivateUrl(coverUrl)
+        val cover = DiscordCoverFraming.resolveCoverAsset(
+            coverUrl = coverUrl,
+            showCover = preferences.showCover().get() && !genericSafeNsfw,
+            isLocalOrPrivate = blockedPrivate,
+            isNsfw = verdict.isNsfw,
+            hideNsfw = hideCoverForNsfw,
+        )
+        val safeTitle = when {
+            genericSafeNsfw -> "Project Nox"
+            customMessage.isNotBlank() -> customMessage
+            showTitle && title.isNotBlank() -> title
+            else -> "Assistindo streaming"
+        }
+        val posText = formatDuration(positionMs)
+        val durText = if (durationMs > 0L) formatDuration(durationMs) else "--:--"
+        val showTimestamp = preferences.showTimestamp().get() && !genericSafeNsfw
+        val pauseFrozen = (isPaused && freezeOnPause) || !showTimestamp
+        val startTs: Long?
+        val endTs: Long?
+        if (pauseFrozen) {
+            startTs = null
+            endTs = null
+        } else if (durationMs > 0L && positionMs >= 0L) {
+            startTs = (now - positionMs).coerceAtLeast(0L)
+            endTs = now + (durationMs - positionMs).coerceAtLeast(0L)
+        } else {
+            startTs = ensureSessionTimer("streaming:$title:$episodeLabel")
+            endTs = null
+        }
+        val label = episodeLabel.trim().ifBlank { "Streaming" }
+        val baseState = when {
+            genericSafeNsfw -> "Sessão privada"
+            !showProgress -> if (isPaused) "Pausado" else "Assistindo"
+            isPaused -> "Pausado · $label · $posText/$durText"
+            else -> "$label · $posText/$durText"
+        }
+        val src = (sourceName ?: metadata?.sourceName)?.trim().orEmpty()
+        val finalState = if (!genericSafeNsfw && preferences.showSource().get() && src.isNotBlank() && !verdict.isNsfw) {
+            "$baseState · $src"
+        } else {
+            baseState
+        }
+        return publishSnapshot(
+            DiscordActivitySnapshot(
+                active = true,
+                mediaType = DiscordMediaType.STREAMING,
+                applicationId = DiscordOAuthClient.resolveRpcApplicationId(preferences.applicationId().get()),
+                details = safeTitle,
+                state = finalState,
+                largeImageKeyOrUrl = cover.assetKeyOrUrl,
+                largeImageText = if (!genericSafeNsfw && showTitle && title.isNotBlank()) title else "Project Nox",
+                smallImageKey = DiscordCoverFraming.NOX_LOGO_ASSET_KEY,
+                startTimestampMs = startTs,
+                endTimestampMs = endTs,
+                isPaused = isPaused,
+                progressPercent = if (!genericSafeNsfw && durationMs > 0L) ((positionMs.toFloat() / durationMs) * 100f).coerceIn(0f, 100f) else null,
+                coverMode = cover.mode,
+                rawCoverUrl = coverUrl?.takeIf { cover.mode == DiscordCoverMode.REMOTE_COVER },
                 presenceStyle = style,
                 nsfwVerdict = verdict,
                 nsfwProtectionMode = nsfwMode,
@@ -419,7 +520,9 @@ class DiscordRichPresenceManager(
             showTitle && title.isNotBlank() -> title
             else -> "Leitura em andamento"
         }
-        val cleanChapter = normalizeChapterLabel(chapterName, "Capítulo")
+        val useChapterTitles = preferences.useChapterTitles().get()
+        val cleanChapter = if (useChapterTitles) chapterName.trim().ifBlank { "Capítulo" } else normalizeChapterLabel(chapterName, "Capítulo")
+        val srcName = metadata?.sourceName?.trim().orEmpty()
         val safeState = when {
             genericSafeNsfw -> "Sessão privada"
             !showProgress -> "Lendo novel"
@@ -430,9 +533,10 @@ class DiscordRichPresenceManager(
                 } else {
                     String.format(Locale.US, "%.1f%%", clampedPct)
                 }
-                "$cleanChapter · $pctLabel"
+                val base = "$cleanChapter · $pctLabel"
+                if (preferences.showSource().get() && srcName.isNotBlank() && !verdict.isNsfw) "$base · $srcName" else base
             }
-            else -> cleanChapter
+            else -> if (preferences.showSource().get() && srcName.isNotBlank() && !verdict.isNsfw) "$cleanChapter · $srcName" else cleanChapter
         }
 
         val showTimestamp = preferences.showTimestamp().get() && !genericSafeNsfw
@@ -451,6 +555,7 @@ class DiscordRichPresenceManager(
                 isPaused = false,
                 progressPercent = if (genericSafeNsfw) null else clampedPct,
                 coverMode = cover.mode,
+                rawCoverUrl = coverUrl?.takeIf { cover.mode == DiscordCoverMode.REMOTE_COVER },
                 presenceStyle = style,
                 nsfwVerdict = verdict,
                 nsfwProtectionMode = nsfwMode,
@@ -571,6 +676,16 @@ class DiscordRichPresenceManager(
         return updateAppNavigationPresence(target, isIncognito = isIncognito)
     }
 
+    fun restoreActiveOrNavigationPresence(isIncognito: Boolean = false): DiscordActivitySnapshot {
+        if (!preferences.enabled().get()) return publishSuppressed("disabled")
+        if (isIncognito && preferences.hideInIncognito().get()) return publishSuppressed("incognito_hidden")
+        val cached = lastActiveSnapshot
+        if (cached != null && cached.active) {
+            return publishSnapshot(cached)
+        }
+        return restoreLastNavigationPresence(isIncognito = isIncognito)
+    }
+
     fun clearPresence() {
         pendingMangaDispatchJob?.cancel()
         pendingMangaDispatchJob = null
@@ -578,6 +693,7 @@ class DiscordRichPresenceManager(
         pendingNavDispatchJob?.cancel()
         pendingNavDispatchJob = null
         pendingNavSnapshot = null
+        lastActiveSnapshot = null
         activeSessionStartMs = null
         lastSessionKey = null
         appContext?.let { DiscordRpcService.clearActivity(it) }
@@ -600,6 +716,7 @@ class DiscordRichPresenceManager(
             DiscordMediaType.MANGA -> preferences.showManga().get()
             DiscordMediaType.ANIME -> preferences.showAnime().get()
             DiscordMediaType.NOVEL -> preferences.showNovel().get()
+            DiscordMediaType.STREAMING -> preferences.showStreaming().get()
             DiscordMediaType.NAVIGATION -> preferences.showAppNavigation().get()
         }
         if (!mediaAllowed) return "media_type_disabled"
@@ -642,6 +759,23 @@ class DiscordRichPresenceManager(
         val activeAccount = DiscordAccountStore.getActiveAccount(preferences)
         val status = when {
             !snapshot.active -> appContext?.ctxStringResource(MR.strings.discord_status_inactive) ?: "Inactive"
+            activeAccount != null && appContext != null -> {
+                val live = DiscordRpcService.liveStatus.value
+                when (live.gatewayStatus) {
+                    DiscordGatewayStatus.READY ->
+                        appContext.ctxStringResource(MR.strings.discord_status_active_as, activeAccount.displayLabel) + " · Gateway READY"
+                    DiscordGatewayStatus.CONNECTING ->
+                        "Conectando como ${activeAccount.displayLabel}..."
+                    DiscordGatewayStatus.RECONNECTING ->
+                        "Reconectando ao Discord (${live.lastError ?: "aguardando"})"
+                    DiscordGatewayStatus.AUTH_REJECTED ->
+                        "Sessão Discord recusada (${live.lastError ?: "4004"}) — reconecte"
+                    DiscordGatewayStatus.ERROR ->
+                        "Erro no Discord (${live.lastError ?: "desconhecido"})"
+                    DiscordGatewayStatus.DISCONNECTED ->
+                        "Aguardando conexão ao Gateway (${activeAccount.displayLabel})"
+                }
+            }
             activeAccount != null -> appContext?.ctxStringResource(MR.strings.discord_status_active_as, activeAccount.displayLabel)
                 ?: "Active as ${activeAccount.displayLabel}"
             else -> appContext?.ctxStringResource(MR.strings.discord_status_local_preview)
@@ -652,6 +786,7 @@ class DiscordRichPresenceManager(
 
     private fun publishSnapshot(snapshot: DiscordActivitySnapshot): DiscordActivitySnapshot {
         val finalSnapshot = enrichDispatchStatus(snapshot)
+        if (finalSnapshot.active) lastActiveSnapshot = finalSnapshot
         _state.value = finalSnapshot
         dispatchActivity(finalSnapshot)
         return finalSnapshot
@@ -667,8 +802,15 @@ class DiscordRichPresenceManager(
                     val activity = buildGatewayActivity(
                         snapshot = snapshot,
                         configuredAppId = preferences.applicationId().get(),
+                        showButtons = preferences.showButtons().get(),
                     )
-                    DiscordRpcService.publishActivity(ctx, activity, snapshot.startTimestampMs, preferences)
+                    DiscordRpcService.publishActivity(
+                        context = ctx,
+                        activity = activity,
+                        startTimestampMs = snapshot.startTimestampMs,
+                        preferences = preferences,
+                        rawCoverFallback = snapshot.rawCoverUrl,
+                    )
                 } else {
                     DiscordRpcService.clearActivity(ctx)
                 }
@@ -756,13 +898,14 @@ class DiscordRichPresenceManager(
         internal fun buildGatewayActivity(
             snapshot: DiscordActivitySnapshot,
             configuredAppId: String = "",
+            showButtons: Boolean = false,
         ): Activity {
             val resolvedAppId = snapshot.applicationId
                 .takeIf { DiscordOAuthClient.isValidApplicationId(it) }
                 ?: DiscordOAuthClient.resolveRpcApplicationId(configuredAppId)
 
             val activityType = when (snapshot.mediaType) {
-                DiscordMediaType.ANIME -> ActivityType.WATCHING.value
+                DiscordMediaType.ANIME, DiscordMediaType.STREAMING -> ActivityType.WATCHING.value
                 DiscordMediaType.MANGA, DiscordMediaType.NOVEL, DiscordMediaType.NAVIGATION, null -> ActivityType.PLAYING.value
             }
 
@@ -776,7 +919,7 @@ class DiscordRichPresenceManager(
                 DiscordPresenceStyle.MINIMAL -> {
                     activityDetails = when (snapshot.mediaType) {
                         DiscordMediaType.MANGA -> if (isGenericPrivate) "Sessão privada" else "Lendo no Project Nox"
-                        DiscordMediaType.ANIME -> if (isGenericPrivate) "Sessão privada" else "Assistindo no Project Nox"
+                        DiscordMediaType.ANIME, DiscordMediaType.STREAMING -> if (isGenericPrivate) "Sessão privada" else "Assistindo no Project Nox"
                         DiscordMediaType.NOVEL -> if (isGenericPrivate) "Sessão privada" else "Lendo no Project Nox"
                         DiscordMediaType.NAVIGATION, null -> "Project Nox"
                     }
@@ -784,10 +927,10 @@ class DiscordRichPresenceManager(
                 }
                 DiscordPresenceStyle.COMPACT -> {
                     when (snapshot.mediaType) {
-                        DiscordMediaType.MANGA, DiscordMediaType.NOVEL, DiscordMediaType.ANIME -> {
+                        DiscordMediaType.MANGA, DiscordMediaType.NOVEL, DiscordMediaType.ANIME, DiscordMediaType.STREAMING -> {
                             activityDetails = if (isGenericPrivate) "Project Nox" else snapshot.details.ifBlank { "Project Nox" }
                             activityState = snapshot.state.takeIf { it.isNotBlank() } ?: when (snapshot.mediaType) {
-                                DiscordMediaType.ANIME -> "Assistindo no Project Nox"
+                                DiscordMediaType.ANIME, DiscordMediaType.STREAMING -> "Assistindo no Project Nox"
                                 else -> "Lendo no Project Nox"
                             }
                         }
@@ -807,7 +950,7 @@ class DiscordRichPresenceManager(
                             activityDetails = if (isGenericPrivate) "Sessão privada" else snapshot.details.ifBlank { "Lendo novel no Project Nox" }
                             activityState = snapshot.state.takeIf { it.isNotBlank() } ?: "Lendo no Project Nox"
                         }
-                        DiscordMediaType.ANIME -> {
+                        DiscordMediaType.ANIME, DiscordMediaType.STREAMING -> {
                             activityDetails = if (isGenericPrivate) "Sessão privada" else snapshot.details.ifBlank { "Assistindo no Project Nox" }
                             activityState = snapshot.state.takeIf { it.isNotBlank() } ?: "Assistindo no Project Nox"
                         }
@@ -837,6 +980,7 @@ class DiscordRichPresenceManager(
                 DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL
             }
 
+            val includeButtons = showButtons && !isGenericPrivate
             return Activity(
                 applicationId = resolvedAppId,
                 name = activityName,
@@ -857,8 +1001,13 @@ class DiscordRichPresenceManager(
                     smallImage = effectiveSmall,
                     smallText = effectiveSmall?.let { "Project Nox" },
                 ),
+                buttons = if (includeButtons) listOf(NOX_DOWNLOAD_BUTTON_LABEL) else null,
+                metadata = if (includeButtons) Activity.Metadata(buttonUrls = listOf(NOX_DOWNLOAD_BUTTON_URL)) else null,
             )
         }
+
+        const val NOX_DOWNLOAD_BUTTON_LABEL = "Baixar Project Nox"
+        const val NOX_DOWNLOAD_BUTTON_URL = "https://github.com/ProjectNox-org/project-nox-app"
 
         fun computeSmoothNovelProgressPercent(
             isAtBottom: Boolean,

@@ -547,9 +547,13 @@ class PlayerActivity : BaseActivity() {
         viewModel.saveCurrentEpisodeWatchingProgress()
 
         // AM (DISCORD) -->
-        if (isInPictureInPictureMode) {
+        if (isInPictureInPictureMode || !isFinishing) {
             updateDiscordRPC(exitingPlayer = false)
             super.onPause()
+            if (!isFinishing) {
+                player.isExiting = true
+                viewModel.pause()
+            }
             return
         }
         updateDiscordRPC(exitingPlayer = true)
