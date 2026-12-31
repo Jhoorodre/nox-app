@@ -23,6 +23,12 @@
   let pairPort = $state('49210');
   let pairCode = $state('');
   let pairing = $state(false);
+  let quickPairPeer = $state<any | null>(null);
+  let quickPairCode = $state('');
+  let lastSyncError = $state('');
+  let lastSyncSummary = $state<any | null>(null);
+  let codeRemainingSec = $state(0);
+  let autoScannedOnce = $state(false);
   let snapshots = $state<Array<{ snapshotId: string; fileName: string; sizeBytes: number }>>([]);
   let showSnapshots = $state(false);
   let peerDiffPreview = $state<Record<string, any>>({});
@@ -218,6 +224,10 @@
   $effect(() => {
     const info = syncInfo;
     if (!info) return;
+    if (!autoScannedOnce) {
+      autoScannedOnce = true;
+      void scanLan(true);
+    }
     const activePeers = info.trustedPeers.filter((p) => !p.revoked);
     if (activePeers.length > 0 && info.pendingOutbox === 0 && !info.lastSyncAt) {
       const pid = activePeers[0].deviceId;
@@ -228,16 +238,37 @@
     }
   });
 
-  async function scanLan() {
+  // Live pairing code expiry countdown + automatic renewal before it silently expires
+  $effect(() => {
+    const exp = Number(syncInfo?.pairingExpiresAtMs || 0);
+    if (!exp) { codeRemainingSec = 0; return; }
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((exp - Date.now()) / 1000));
+      codeRemainingSec = left;
+      if (left === 0 && !pairing) {
+        void invoke<SyncOverview>('nox_sync_renew_code').then(() => onRefresh()).catch(() => {});
+      }
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  });
+
+  async function scanLan(silent = false) {
+    if (scanning) return;
     scanning = true;
     try {
-      lanPeers = await invoke<any[]>('nox_sync_scan_lan').catch(() => []);
-      onNotify(
-        lanPeers.length > 0
-          ? `${lanPeers.length} ${lanPeers.length === 1 ? 'dispositivo encontrado' : 'dispositivos encontrados'} na rede local.`
-          : 'Nenhum dispositivo encontrado no momento. Verifique se ambos estão na mesma rede.',
-        'ok'
-      );
+      const found = await invoke<any[]>('nox_sync_scan_lan').catch(() => []);
+      const myId = syncInfo?.deviceId || '';
+      lanPeers = found.filter((p) => !myId || p?.deviceId !== myId);
+      if (!silent) {
+        onNotify(
+          lanPeers.length > 0
+            ? `${lanPeers.length} ${lanPeers.length === 1 ? 'dispositivo encontrado' : 'dispositivos encontrados'} na rede local.`
+            : 'Nenhum dispositivo encontrado no momento. Verifique se ambos estão na mesma rede.',
+          'ok'
+        );
+      }
     } finally {
       scanning = false;
     }
@@ -312,23 +343,36 @@
               ? 'Priorizar o computador'
               : 'Unificar os dispositivos';
         let extra = '';
+        let failed = false;
         if (activePeer?.deviceId) {
           try {
             const exec = await invoke<any>('nox_sync_execute_sync', {
               peerId: activePeer.deviceId,
               selection: buildSelectionPayload(),
             });
-            extra = ` (${exec.sentWorks ?? 0} obras enviadas, ${exec.receivedApplied ?? 0} recebidas)`;
+            lastSyncSummary = exec;
+            failed = Boolean(exec?.partialFailure) || exec?.ok === false;
+            lastSyncError = failed ? ((exec?.errors || []).join(' · ') || 'Sincronização incompleta.') : '';
+            extra = ` (${exec.sentWorks ?? 0} obras enviadas, ${exec.receivedApplied ?? 0} recebidas, ${exec.mediaReceived ?? 0} mídias recebidas)`;
             window.dispatchEvent(new CustomEvent('nox-sync-applied'));
-          } catch {}
+          } catch (syncErr) {
+            failed = true;
+            lastSyncError = typeof syncErr === 'string' ? syncErr : 'Falha ao executar sincronização com o dispositivo.';
+            extra = ` (Erro: ${lastSyncError})`;
+          }
         }
-        firstSyncStatus = `Tudo pronto! Cópia de segurança criada automaticamente antes de sincronizar (${label})${extra}.`;
-        onNotify('Primeira sincronização configurada com segurança.', 'ok');
+        if (failed) {
+          firstSyncStatus = `Sincronização parcial com falha${extra}. Verifique a conexão e tente novamente.`;
+          onNotify(lastSyncError || 'Sincronização incompleta.', 'err');
+        } else {
+          firstSyncStatus = `Tudo pronto! Cópia de segurança criada automaticamente antes de sincronizar (${label})${extra}.`;
+          onNotify('Primeira sincronização concluída com segurança.', 'ok');
+          setTimeout(() => {
+            showFirstSyncModal = false;
+            firstSyncStatus = '';
+          }, 1200);
+        }
         await onRefresh();
-        setTimeout(() => {
-          showFirstSyncModal = false;
-          firstSyncStatus = '';
-        }, 1200);
       } else {
         firstSyncStatus =
           'Os dois dispositivos escolheram opções diferentes. Escolha a mesma opção nos dois para continuar.';
@@ -387,6 +431,9 @@
                 <Icon name="refresh" size={15} />
               </button>
             </div>
+            {#if codeRemainingSec > 0}
+              <span class="sync-muted" style="font-size:11.5px">Válido por {codeRemainingSec}s (renova automaticamente)</span>
+            {/if}
             {#if syncInfo.qrUri}
               <button
                 type="button"
@@ -411,15 +458,23 @@
           {syncInfo.trustedPeers.filter((p) => !p.revoked).length} {syncInfo.trustedPeers.filter((p) => !p.revoked).length === 1 ? 'dispositivo conectado' : 'dispositivos conectados'}
         </div>
         <span class="sync-muted">
-          {syncInfo.pendingOutbox > 0
-            ? `${syncInfo.pendingOutbox} ${syncInfo.pendingOutbox === 1 ? 'alteração aguardando envio' : 'alterações aguardando envio'}`
-            : 'Tudo atualizado'}
+          {#if syncInfo.trustedPeers.filter((p) => !p.revoked).length === 0}
+            Nenhum dispositivo conectado ainda
+          {:else if lastSyncError}
+            Última tentativa com falha: {lastSyncError}
+          {:else if syncInfo.pendingOutbox > 0}
+            {syncInfo.pendingOutbox} {syncInfo.pendingOutbox === 1 ? 'alteração aguardando envio' : 'alterações aguardando envio'}
+          {:else if syncInfo.lastSyncAt}
+            Última sincronização concluída sem erros
+          {:else}
+            Aguardando primeira sincronização
+          {/if}
         </span>
       </div>
     </div>
 
     <div class="sync-actions">
-      <button type="button" class="btn btn-primary" onclick={scanLan} disabled={scanning}>
+      <button type="button" class="btn btn-primary" onclick={() => scanLan(false)} disabled={scanning}>
         <Icon name="search" size={16} />
         <span>{scanning ? 'Procurando...' : 'Procurar dispositivos próximos'}</span>
       </button>
@@ -460,13 +515,22 @@
               type="button"
               class="btn btn-accent btn-sm"
               onclick={() => {
+                quickPairPeer = peer;
+                quickPairCode = '';
                 pairHost = peer.host || '';
                 pairPort = String(peer.port || 49210);
-                showAdvanced = true;
               }}
             >Conectar</button>
           </div>
         {/each}
+        {#if quickPairPeer}
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;border-radius:10px;background:rgba(147,51,234,0.12);border:1px solid rgba(147,51,234,0.45)">
+            <span style="font-size:13px;flex:1;min-width:180px">Código exibido em <strong>{quickPairPeer.displayName || 'dispositivo'}</strong>:</span>
+            <input class="nox-input" style="max-width:140px;text-transform:uppercase;letter-spacing:0.12em" maxlength="6" placeholder="ABC123" bind:value={quickPairCode} />
+            <button type="button" class="btn btn-primary btn-sm" disabled={pairing || quickPairCode.trim().length < 6} onclick={async () => { await pairByAddress(quickPairPeer.host || '', Number(quickPairPeer.port || 49210), quickPairCode); quickPairPeer = null; quickPairCode = ''; }}>Parear</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => { quickPairPeer = null; quickPairCode = ''; }}>Cancelar</button>
+          </div>
+        {/if}
       </div>
     {/if}
 

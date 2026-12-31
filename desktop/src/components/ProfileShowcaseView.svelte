@@ -118,6 +118,7 @@
       showEdit = false;
       onNotify('Perfil atualizado com sucesso.', 'ok');
       await loadSnapshot();
+      window.dispatchEvent(new CustomEvent('nox-profile-updated'));
     } catch (e) {
       onNotify(String(e), 'err');
     }

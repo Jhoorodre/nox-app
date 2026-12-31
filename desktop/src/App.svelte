@@ -269,6 +269,7 @@
   const preResolvedAnimeVideos = new Map<string, { videos: any[]; ts: number }>();
   let retriedAnimeForceRefreshKey = '';
   let profileAvatarInitial = $state('N');
+  let profileAvatarDataUrl = $state('');
   let profileLevel = $state(1);
   let workOriginTab = $state<NavTab>('browse');
   let libCategories = $state<string[]>([]);
@@ -2658,15 +2659,23 @@
     invoke<any>('get_keiyoushi_status').then((v) => (keiyoushiInfo = v)).catch(() => {});
     const refreshProfileSummary = () => {
       invoke<any>('showcase_get_snapshot')
-        .then((s) => {
+        .then(async (s) => {
           const name = s?.profile?.displayName || s?.profile?.nickname || '';
           if (name) profileAvatarInitial = String(name).trim().slice(0, 1).toUpperCase() || 'N';
           if (s?.level) profileLevel = Number(s.level) || 1;
+          const ap = String(s?.profile?.avatarPath || '').trim();
+          if (ap) {
+            const url = await invoke<string>('load_local_image_data_url', { path: ap }).catch(() => '');
+            profileAvatarDataUrl = url || '';
+          } else {
+            profileAvatarDataUrl = '';
+          }
         })
         .catch(() => {});
     };
     refreshProfileSummary();
     window.addEventListener('nox-profile-updated', refreshProfileSummary);
+    window.addEventListener('nox-sync-applied', refreshProfileSummary);
 
     const onLibPref = (e: Event) => {
       const { key, value } = (e as CustomEvent).detail || {};
@@ -5466,12 +5475,15 @@
       : null;
 
     let displayDetail = detail;
-    if (isVideo && durSec > 0) {
-      const timeStr = `${formatDiscordDuration(posSec)}/${formatDiscordDuration(durSec)}`;
+    if (isVideo) {
       const base = detail || (kind === 'streaming' ? 'Streaming' : 'Episódio');
-      displayDetail = isPaused ? `Pausado · ${base} · ${timeStr}` : `${base} · ${timeStr}`;
-    } else if (isVideo && isPaused) {
-      displayDetail = `Pausado · ${detail || (kind === 'streaming' ? 'Streaming' : 'Episódio')}`;
+      // When Discord renders a native progress bar from start/endTimestamp, omit redundant textual timer.
+      if (isPaused) {
+        const timeStr = durSec > 0 ? ` · ${formatDiscordDuration(posSec)}/${formatDiscordDuration(durSec)}` : '';
+        displayDetail = `Pausado · ${base}${timeStr}`;
+      } else {
+        displayDetail = base;
+      }
     }
 
     const navLabel = (() => {
@@ -5868,8 +5880,8 @@
           title="Perfil (Nível {profileLevel})"
           aria-label="Perfil"
           onclick={() => (showShowcaseModal = true)}
-          style="width:36px;height:36px;flex-shrink:0;border-radius:999px;background:linear-gradient(145deg,#7e22ce,#581c87);border:1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.75);color:#fff;font-weight:800;font-size:0.86rem"
-        >{profileAvatarInitial}</button>
+          style="width:36px;height:36px;padding:0;overflow:hidden;flex-shrink:0;border-radius:999px;background:linear-gradient(145deg,#7e22ce,#581c87);border:1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.75);color:#fff;font-weight:800;font-size:0.86rem"
+        >{#if profileAvatarDataUrl}<img src={profileAvatarDataUrl} alt="" style="width:100%;height:100%;object-fit:cover;display:block" onerror={() => (profileAvatarDataUrl = '')} />{:else}{profileAvatarInitial}{/if}</button>
       </div>
       </div>
     </header>

@@ -95,8 +95,9 @@
     onNotify('Cache de estado e índices do Telegram redefinidos.', 'ok');
   }
 
-  // Shared friendly auth modal
-  let authStep = $state<'start' | 'phone' | 'code' | '2fa'>('start');
+  // Shared friendly auth modal (zero-config by default — phone -> code -> 2FA, matching Android)
+  let authStep = $state<'start' | 'phone' | 'code' | '2fa'>('phone');
+  let showCustomApiCreds = $state(false);
   let apiId = $state('');
   let apiHash = $state('');
   let phone = $state('');
@@ -162,25 +163,32 @@
         : namingTemplate.replace('{title}', 'Solo Leveling').replace('{chapter}', '12').replace('{ext}', 'cbz')
   );
 
-  async function startSharedAuth() {
-    if (!apiId.trim() || !apiHash.trim()) {
-      onNotify('Preencha o identificador do aplicativo para conectar.', 'err');
-      return;
-    }
+  async function startSharedAuth(): Promise<boolean> {
     busy = true;
     try {
-      await invoke('telegram_start_session', { apiId: Number(apiId), apiHash: apiHash.trim() });
+      const parsedId = apiId.trim() ? Number(apiId.trim()) : null;
+      const cleanedHash = apiHash.trim() || null;
+      await invoke('telegram_start_session', { apiId: parsedId, apiHash: cleanedHash });
       authStep = 'phone';
+      return true;
     } catch (e) {
       onNotify(String(e), 'err');
+      return false;
     } finally {
       busy = false;
     }
   }
 
   async function sendPhone() {
+    if (!phone.trim()) {
+      onNotify('Informe seu número de telefone com código do país (ex.: +55...).', 'err');
+      return;
+    }
     busy = true;
     try {
+      const parsedId = apiId.trim() ? Number(apiId.trim()) : null;
+      const cleanedHash = apiHash.trim() || null;
+      await invoke('telegram_start_session', { apiId: parsedId, apiHash: cleanedHash });
       await invoke('telegram_send', { request: { '@type': 'setAuthenticationPhoneNumber', phone_number: phone.trim() } });
       authStep = 'code';
       onNotify('Código enviado para o seu aplicativo Telegram.', 'info');
@@ -534,14 +542,17 @@
       {#if !tdlibReady}
         <p style="margin:0;color:#fbbf24;font-size:0.88rem">Aguardando módulo nativo do Telegram ({telegramInfo?.detail || 'indisponível'}). Você ainda pode configurar o bot normalmente.</p>
       {/if}
-      {#if authStep === 'start'}
-        <p style="margin:0;font-size:0.88rem;color:var(--text-dim)">Informe as credenciais do aplicativo obtidas em my.telegram.org (armazenadas somente no seu computador):</p>
-        <input class="nox-input" placeholder="App api_id" bind:value={apiId} />
-        <input class="nox-input" type="password" placeholder="App api_hash" bind:value={apiHash} />
-        <button class="btn btn-primary" disabled={busy || !tdlibReady} onclick={startSharedAuth}>Continuar</button>
-      {:else if authStep === 'phone'}
-        <input class="nox-input" placeholder="Telefone com código do país (ex.: +55...)" bind:value={phone} />
-        <button class="btn btn-primary" disabled={busy} onclick={sendPhone}>Enviar código</button>
+      {#if authStep === 'start' || authStep === 'phone'}
+        <p style="margin:0;font-size:0.88rem;color:var(--text-dim)">Entre diretamente com seu número do Telegram — igual ao Android. Não é necessário criar API ID ou API Hash.</p>
+        <input class="nox-input" placeholder="Telefone com código do país (ex.: +5511999999999)" bind:value={phone} onkeydown={(e) => { if (e.key === 'Enter' && !busy && tdlibReady) void sendPhone(); }} />
+        <button class="btn btn-primary" disabled={busy || !tdlibReady} onclick={sendPhone}>{busy ? 'Enviando...' : 'Enviar código'}</button>
+        <details bind:open={showCustomApiCreds} style="margin-top:4px">
+          <summary style="cursor:pointer;font-size:0.8rem;color:var(--text-dim)">Avançado: usar credenciais próprias (opcional)</summary>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+            <input class="nox-input" placeholder="App api_id (opcional)" bind:value={apiId} />
+            <input class="nox-input" type="password" placeholder="App api_hash (opcional)" bind:value={apiHash} />
+          </div>
+        </details>
       {:else if authStep === 'code'}
         <input class="nox-input" placeholder="Código recebido no Telegram" bind:value={code} />
         <button class="btn btn-primary" disabled={busy} onclick={sendCode}>Confirmar</button>

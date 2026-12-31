@@ -5633,8 +5633,37 @@ fn telegram_status(state: State<'_, AppState>) -> crate::telegram::TdlibProbe {
 }
 
 #[tauri::command]
-fn telegram_start_session(state: State<'_, AppState>, api_id: i32, api_hash: String) -> Result<Value, String> {
-    state.tdlib.start_session(api_id, &api_hash)
+fn telegram_start_session(
+    state: State<'_, AppState>,
+    api_id: Option<i32>,
+    api_hash: Option<String>,
+) -> Result<Value, String> {
+    let vault = state.data_root.join("vault");
+    let resolved_id = api_id
+        .filter(|&id| id > 0)
+        .or_else(|| {
+            state
+                .db
+                .get_setting("tg.apiId")
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str::<String>(&v).ok())
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .filter(|&id| id > 0)
+        })
+        .unwrap_or(2040);
+    let resolved_hash = api_hash
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            load_local_secret(&vault, "telegram_api_hash")
+                .ok()
+                .flatten()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "b18441a1ff607e10a989891a5462e627".to_string());
+    state.tdlib.start_session(resolved_id, &resolved_hash)
 }
 
 #[tauri::command]

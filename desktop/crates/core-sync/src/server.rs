@@ -235,6 +235,14 @@ pub async fn pair_as_responder_with_start(
         Ok(p) => p,
         Err(e) => {
             store.record_pairing_failure(peer_addr, now_ms)?;
+            let _ = write_frame(
+                stream,
+                &serde_json::to_vec(&PlainHandshakeMsg::Error {
+                    code: "invalid_code".into(),
+                    message: "Código de pareamento inválido ou já renovado. Confira o código de 6 caracteres exibido no computador.".into(),
+                })?,
+            )
+            .await;
             return Err(e);
         }
     };

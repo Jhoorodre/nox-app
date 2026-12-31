@@ -249,8 +249,19 @@ class NoxRodada034DiscordTest {
         assertEquals(ActivityType.WATCHING.value, animeActivity.type)
         assertEquals("Project Nox", animeActivity.name)
         assertEquals("Solo Leveling", animeActivity.details)
-        assertEquals("Episódio 08 · 12:35/24:00", animeActivity.state)
+        assertEquals("Episódio 08", animeActivity.state)
         assertEquals(DiscordCoverFraming.NOX_OFFICIAL_LOGO_URL, animeActivity.assets?.smallImage)
+
+        val animePausedSnap = mgr.updateAnimePresence(
+            title = "Solo Leveling",
+            episodeLabel = "Episódio 08",
+            positionMs = 755_000L,
+            durationMs = 1_440_000L,
+            isPaused = true,
+            coverUrl = "https://cdn.example.org/sl-anime.jpg",
+        )
+        val animePausedActivity = DiscordRichPresenceManager.buildGatewayActivity(animePausedSnap)
+        assertEquals("Pausado · Episódio 08 · 12:35/24:00", animePausedActivity.state)
 
         val restored = mgr.restoreLastNavigationPresence()
         assertEquals(DiscordMediaType.NAVIGATION, restored.mediaType)

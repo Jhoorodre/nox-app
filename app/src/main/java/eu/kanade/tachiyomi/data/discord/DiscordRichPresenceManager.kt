@@ -364,7 +364,8 @@ class DiscordRichPresenceManager(
             genericSafeNsfw -> "Sessão privada"
             !showProgress -> if (isPaused) "Pausado" else "Reproduzindo"
             isPaused -> "Pausado · $cleanEpisode · $posText/$durText"
-            else -> "$cleanEpisode · $posText/$durText"
+            endTs != null -> cleanEpisode
+            else -> cleanEpisode
         }
 
         return publishSnapshot(
@@ -451,7 +452,8 @@ class DiscordRichPresenceManager(
             genericSafeNsfw -> "Sessão privada"
             !showProgress -> if (isPaused) "Pausado" else "Assistindo"
             isPaused -> "Pausado · $label · $posText/$durText"
-            else -> "$label · $posText/$durText"
+            endTs != null -> label
+            else -> label
         }
         val src = (sourceName ?: metadata?.sourceName)?.trim().orEmpty()
         val finalState = if (!genericSafeNsfw && preferences.showSource().get() && src.isNotBlank() && !verdict.isNsfw) {

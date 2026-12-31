@@ -55,7 +55,7 @@
   ];
 
   const OCR_ENGINE_OPTIONS = [
-    { value: 9, label: 'Mega OCR / PP-OCRv6 (Local Recomendado)' },
+    { value: 9, label: 'Ultra OCR / PP-OCRv6 (Local Recomendado)' },
     { value: 0, label: 'OCR Local Leve (ONNX)' },
     { value: 1, label: 'PaddleOCR (Local)' },
     { value: 2, label: 'Auto Smart (Local)' },

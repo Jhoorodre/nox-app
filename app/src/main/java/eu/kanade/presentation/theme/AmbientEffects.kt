@@ -48,7 +48,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -129,7 +131,8 @@ internal fun effectClock(saving: Boolean = powerSaving()): State<Float> {
                     val now = withFrameNanos { it }
                     if (last != 0L) seconds.floatValue += (now - last).coerceAtMost(100_000_000L) / 1e9f
                     last = now
-                    delay(40)
+                    // Target native 60fps pacing (16ms) without spinning CPU on 120Hz idle screens
+                    delay(16L)
                 }
             }
         }
@@ -235,7 +238,11 @@ private fun Particles(effect: Int, level: Int, clock: State<Float>, preview: Boo
     val ink = colors.onBackground
     val accent = colors.primary
     val secondaryAccent = LocalNoxSecondaryAccent.current
-    Canvas(Modifier.fillMaxSize()) {
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
         if (size.minDimension <= 0f) return@Canvas
         val t = clock.value
         val w = size.width

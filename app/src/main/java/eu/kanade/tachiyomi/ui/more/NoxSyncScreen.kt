@@ -1487,6 +1487,8 @@ class NoxSyncScreen : Screen() {
                                 TextButton(onClick = {
                                     manualHost = peer.host
                                     manualPort = peer.port.toString()
+                                    isError = false
+                                    feedback = "Selecionado: ${formatSyncPeerLabel(peer.displayName, peer.deviceId)}. Digite o código de 6 caracteres e toque em Conectar."
                                 }) {
                                     Text(stringResource(MR.strings.nox_sync_use_device))
                                 }

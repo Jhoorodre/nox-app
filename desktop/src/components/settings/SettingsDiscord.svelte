@@ -64,6 +64,7 @@
   let ipcTesting = $state(false);
   let oauthConnected = $state(false);
   let oauthAwaiting = $state(false);
+  let oauthAuthorizeUrl = $state('');
   let oauthError = $state('');
   let oauthAccount = $state<{ id: string; username: string; globalName: string; avatarUrl: string } | null>(null);
   let customMessageDraft = $state('');
@@ -231,21 +232,40 @@
     }
   }
 
+  const hasCustomAppId = $derived(/^\d{17,22}$/.test(String(prefs['discord.applicationId'] || '').trim()));
+
   async function startDiscordOAuth() {
+    if (!hasCustomAppId) {
+      oauthError = '';
+      onNotify('O Rich Presence via IPC local já funciona automaticamente sem OAuth2. Configure um Application ID próprio em Avançado apenas se desejar login OAuth2 pelo navegador.', 'info');
+      return;
+    }
     oauthError = '';
     oauthAwaiting = true;
     try {
-      await invoke('discord_oauth_start', { appId: String(prefs['discord.applicationId'] || '').trim() || null });
+      const res = await invoke<{ authorizeUrl?: string }>('discord_oauth_start', { appId: String(prefs['discord.applicationId'] || '').trim() });
+      oauthAuthorizeUrl = String(res?.authorizeUrl || '');
       onNotify('Autorize o Project Nox no navegador que foi aberto.');
     } catch (e) {
       oauthAwaiting = false;
+      oauthAuthorizeUrl = '';
       oauthError = typeof e === 'string' ? e : 'Não foi possível iniciar o login oficial no Discord.';
       onNotify(oauthError, 'err');
     }
   }
 
+  async function reopenDiscordOAuth() {
+    if (!oauthAuthorizeUrl) return;
+    try {
+      await invoke('open_external_url', { url: oauthAuthorizeUrl });
+    } catch {
+      window.open(oauthAuthorizeUrl, '_blank', 'noopener');
+    }
+  }
+
   async function cancelDiscordOAuth() {
     oauthAwaiting = false;
+    oauthAuthorizeUrl = '';
     oauthError = '';
     await invoke('discord_oauth_cancel').catch(() => {});
   }
@@ -424,6 +444,8 @@
             {oauthAccount.globalName || oauthAccount.username} · Login oficial OAuth2 PKCE (token protegido fora de backups e Nox Sync).
           {:else if oauthAwaiting}
             Aguardando aprovação no navegador... Redirect local: 127.0.0.1:49219/discord/callback
+          {:else if !hasCustomAppId}
+            Não é necessário login OAuth2 para exibir sua atividade: o IPC local conecta automaticamente com o aplicativo Discord aberto. OAuth2 exige um Application ID próprio cadastrado em Avançado.
           {:else}
             Autenticação oficial pelo navegador (OAuth2 + PKCE S256). Nenhuma senha ou token local é coletado.
           {/if}
@@ -432,11 +454,14 @@
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       {#if oauthAwaiting}
+        {#if oauthAuthorizeUrl}
+          <button type="button" class="btn btn-tonal btn-sm" onclick={reopenDiscordOAuth}>Reabrir navegador</button>
+        {/if}
         <button type="button" class="btn btn-ghost btn-sm" onclick={cancelDiscordOAuth}>Cancelar</button>
       {:else if oauthConnected}
         <button type="button" class="btn btn-tonal btn-sm" onclick={startDiscordOAuth}>Reconectar</button>
         <button type="button" class="btn btn-ghost btn-sm" onclick={disconnectDiscordOAuth}>Desconectar</button>
-      {:else}
+      {:else if hasCustomAppId}
         <button type="button" class="btn btn-primary btn-sm" onclick={startDiscordOAuth} data-testid="discord-oauth-connect-btn">
           Conectar ao Discord
         </button>

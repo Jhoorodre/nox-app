@@ -74,6 +74,56 @@ type FnRenderCreate =
     unsafe extern "C" fn(*mut *mut MpvRenderContext, *mut MpvHandle, *mut MpvRenderParam) -> c_int;
 type FnRenderFree = unsafe extern "C" fn(*mut MpvRenderContext);
 type FnRender = unsafe extern "C" fn(*mut MpvRenderContext, *mut MpvRenderParam) -> c_int;
+type FnWaitEvent = unsafe extern "C" fn(*mut MpvHandle, f64) -> *mut MpvEvent;
+type FnRequestLogMessages = unsafe extern "C" fn(*mut MpvHandle, *const c_char) -> c_int;
+
+#[repr(C)]
+struct MpvEvent {
+    event_id: c_int,
+    error: c_int,
+    reply_userdata: u64,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvEventLogMessage {
+    prefix: *const c_char,
+    level: *const c_char,
+    text: *const c_char,
+    log_level: c_int,
+}
+
+#[repr(C)]
+struct MpvEventEndFile {
+    reason: c_int,
+    error: c_int,
+}
+
+const MPV_EVENT_NONE: c_int = 0;
+const MPV_EVENT_LOG_MESSAGE: c_int = 2;
+const MPV_EVENT_END_FILE: c_int = 7;
+const MPV_END_FILE_REASON_ERROR: c_int = 4;
+
+fn find_bundled_cacert() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in [
+                "resources/certs/cacert.pem",
+                "certs/cacert.pem",
+                "../share/project-nox-desktop/resources/certs/cacert.pem",
+            ] {
+                let p = dir.join(rel);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+const DEFAULT_HTTP_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// `libmpv` aborts `mpv_create()` returning NULL if `LC_NUMERIC` is not `"C"`.
 /// Called once at application startup AND right before `mpv_create()`.
@@ -1708,6 +1758,9 @@ impl EmbeddedMpvController {
             let fn_render_create: FnRenderCreate = *lib.get::<FnRenderCreate>(b"mpv_render_context_create\0").map_err(|e| e.to_string())?;
             let fn_render_free: FnRenderFree = *lib.get::<FnRenderFree>(b"mpv_render_context_free\0").map_err(|e| e.to_string())?;
             let fn_render: FnRender = *lib.get::<FnRender>(b"mpv_render_context_render\0").map_err(|e| e.to_string())?;
+            let fn_wait_event: Option<FnWaitEvent> = lib.get::<FnWaitEvent>(b"mpv_wait_event\0").ok().map(|s| *s);
+            let fn_req_log: Option<FnRequestLogMessages> =
+                lib.get::<FnRequestLogMessages>(b"mpv_request_log_messages\0").ok().map(|s| *s);
 
             let ctx = fn_create();
             if ctx.is_null() {
@@ -1755,7 +1808,13 @@ impl EmbeddedMpvController {
             set_opt("audio-display", "no");
             set_opt("keep-open", "yes");
             set_opt("terminal", "no");
-            set_opt("msg-level", "all=error");
+            set_opt("msg-level", "all=warn");
+            if let Some(ca_path) = find_bundled_cacert() {
+                set_opt("tls-verify", "yes");
+                set_opt("tls-ca-file", &ca_path.to_string_lossy());
+                eprintln!("[NOX-MPV] Using bundled TLS CA file: {}", ca_path.display());
+            }
+            set_opt("user-agent", DEFAULT_HTTP_USER_AGENT);
             set_opt("sub-auto", "fuzzy");
             set_opt("sub-visibility", "yes");
             set_opt("sub-pos", "80");
@@ -1767,13 +1826,13 @@ impl EmbeddedMpvController {
             set_opt("ytdl", "no");
             set_opt("cache", "yes");
             set_opt("demuxer-max-bytes", "64MiB");
-            set_opt("network-timeout", "10");
+            set_opt("network-timeout", "20");
             set_opt("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2");
-            // Fast first-frame startup (AD2-04/AD2-11): tighter lavf probe + multi-threaded decode.
+            // Fast first-frame startup with reliable remote MP4/HLS probing (Win10/Win11 parity).
             set_opt("cache-pause-initial", "no");
             set_opt("cache-pause-wait", "0.25");
-            set_opt("demuxer-lavf-probesize", "262144");
-            set_opt("demuxer-lavf-analyzeduration", "0.5");
+            set_opt("demuxer-lavf-probesize", "524288");
+            set_opt("demuxer-lavf-analyzeduration", "1.0");
             // Cap decoder threads so low-core laptops never saturate the UI compositor.
             let safe_threads = std::thread::available_parallelism()
                 .map(|n| (n.get() / 2).clamp(1, 4))
@@ -1790,6 +1849,12 @@ impl EmbeddedMpvController {
                     *g = Some(err.clone());
                 }
                 return Err(err);
+            }
+            if let Some(req_log) = fn_req_log {
+                let lvl = std::env::var("NOX_MPV_LOG_LEVEL").unwrap_or_else(|_| "warn".to_string());
+                if let Ok(clvl) = CString::new(lvl) {
+                    let _ = req_log(ctx, clvl.as_ptr());
+                }
             }
 
             let ctx_addr = ctx as usize;
@@ -1814,6 +1879,7 @@ impl EmbeddedMpvController {
             let hwdec_list_c = gpu_profile.hwdec_list.clone();
             let is_sw_fb_c = gpu_profile.is_software_fallback;
             let notes_c = self.notes.clone();
+            let last_error_c = self.last_error.clone();
             let hwdec_downgrade_cnt_c = self.hwdec_downgrade_count.clone();
             let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(String, String), String>>(1);
 
@@ -1933,6 +1999,72 @@ impl EmbeddedMpvController {
                     let wait_ms = if use_opengl { 12 } else { 20 };
 
                     while !stop_c.load(Ordering::SeqCst) {
+                        // Drain libmpv events & error/warning logs so failures never vanish silently.
+                        if let Some(wait_ev) = fn_wait_event {
+                            for _ in 0..32 {
+                                let ev_ptr = wait_ev(ctx_ptr, 0.0);
+                                if ev_ptr.is_null() {
+                                    break;
+                                }
+                                let ev = &*ev_ptr;
+                                if ev.event_id == MPV_EVENT_NONE {
+                                    break;
+                                }
+                                if ev.event_id == MPV_EVENT_LOG_MESSAGE && !ev.data.is_null() {
+                                    let lm = &*(ev.data as *const MpvEventLogMessage);
+                                    let lvl = if !lm.level.is_null() { CStr::from_ptr(lm.level).to_string_lossy() } else { "".into() };
+                                    let txt = if !lm.text.is_null() { CStr::from_ptr(lm.text).to_string_lossy().trim().to_string() } else { String::new() };
+                                    let pref = if !lm.prefix.is_null() { CStr::from_ptr(lm.prefix).to_string_lossy() } else { "".into() };
+                                    if !txt.is_empty() && (lvl == "error" || lvl == "fatal") {
+                                        let line = format!("[{pref}:{lvl}] {txt}");
+                                        eprintln!("[NOX-MPV-LOG] {line}");
+                                        if let Ok(mut g) = last_error_c.lock() {
+                                            *g = Some(line.clone());
+                                        }
+                                        if let Ok(mut ng) = notes_c.lock() {
+                                            if ng.len() >= 24 { ng.remove(0); }
+                                            ng.push(line);
+                                        }
+                                    }
+                                } else if ev.event_id == MPV_EVENT_END_FILE && !ev.data.is_null() {
+                                    let ef = &*(ev.data as *const MpvEventEndFile);
+                                    if ef.reason == MPV_END_FILE_REASON_ERROR {
+                                        let msg = format!("mpv end-file error (code={})", ef.error);
+                                        eprintln!("[NOX-MPV-LOG] {msg}");
+                                        if let Ok(mut g) = last_error_c.lock() {
+                                            *g = Some(msg.clone());
+                                        }
+                                        if let Ok(mut ng) = notes_c.lock() {
+                                            if ng.len() >= 24 { ng.remove(0); }
+                                            ng.push(msg);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // No-first-frame watchdog: if playing for >6s with zero decoded video width under hwdec,
+                        // automatically fall back to pure software decode (`hwdec=no`) — critical on Win10 VMs/QXL.
+                        if !hwdec_downgraded && rt_playing_c.load(Ordering::Acquire) && playing_c.load(Ordering::Acquire) {
+                            let elapsed_ms = load_started_c
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.map(|t| t.elapsed().as_millis()))
+                                .unwrap_or(0);
+                            if elapsed_ms > 6000 && t_first_frame_c.load(Ordering::Relaxed) == 0 {
+                                hwdec_downgraded = true;
+                                hwdec_downgrade_cnt_c.fetch_add(1, Ordering::Relaxed);
+                                let ck_hw = CString::new("hwdec").unwrap();
+                                let cv_no = CString::new("no").unwrap();
+                                fn_set_prop_str(ctx_ptr, ck_hw.as_ptr(), cv_no.as_ptr());
+                                if let Ok(mut ng) = notes_c.lock() {
+                                    if ng.len() >= 24 { ng.remove(0); }
+                                    ng.push(format!("Fallback automático para hwdec=no após {elapsed_ms}ms sem primeiro frame."));
+                                }
+                                eprintln!("[NOX-MPV] No-first-frame watchdog triggered hwdec=no after {elapsed_ms}ms");
+                            }
+                        }
+
                         let forced = force_once_c.swap(false, Ordering::AcqRel);
                         let is_live = rt_playing_c.load(Ordering::Acquire) && playing_c.load(Ordering::Acquire);
                         let is_paused = paused_c.load(Ordering::Acquire);
@@ -2554,6 +2686,9 @@ impl EmbeddedMpvController {
         self.open_base_seq.store(self.frame_seq.load(Ordering::Acquire), Ordering::Release);
         self.t_first_frame_ms.store(0, Ordering::Relaxed);
         self.t_loadfile_ms.store(0, Ordering::Relaxed);
+        if let Ok(mut le) = self.last_error.lock() {
+            *le = None;
+        }
         {
             let mut guard = self.runtime.lock().map_err(|_| "MPV lock poisoned")?;
             let rt = guard.as_mut().unwrap();
@@ -2563,9 +2698,10 @@ impl EmbeddedMpvController {
                         (rt.fn_set_prop_str)(rt.ctx, ck.as_ptr(), cv.as_ptr());
                     }
                 };
-                // Reset per-source HTTP headers so previous episode/host values never leak.
+                // Reset per-source HTTP headers so previous episode/host values never leak,
+                // while preserving a browser-like default User-Agent when none is provided.
                 set_str("referrer", "");
-                set_str("user-agent", "");
+                set_str("user-agent", DEFAULT_HTTP_USER_AGENT);
                 let mut extra_headers = Vec::new();
                 for (k, v) in headers {
                     let kl = k.to_ascii_lowercase();
@@ -2932,7 +3068,7 @@ impl EmbeddedMpvController {
                 sub_secondary_delay: get_f64("secondary-sub-delay"),
                 active_secondary_sub: get_i64("secondary-sid"),
                 last_screenshot_path: last_shot,
-                error: None,
+                error: self.last_error.lock().ok().and_then(|g| g.clone()),
                 t_loadfile_ms: self.t_loadfile_ms.load(Ordering::Relaxed),
                 t_first_frame_ms: self.t_first_frame_ms.load(Ordering::Relaxed),
             }

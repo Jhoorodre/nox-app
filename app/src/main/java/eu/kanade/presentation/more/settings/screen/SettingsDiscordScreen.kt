@@ -241,7 +241,7 @@ object SettingsDiscordScreen : SearchableSettings {
                                 displayName = activeAccount.displayLabel,
                                 username = activeAccount.username,
                                 avatarUrl = activeAccount.avatarUrl,
-                                active = enabled,
+                                active = enabled && liveRpc.gatewayStatus == eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.READY,
                                 onManageAccounts = { navigator.push(DiscordAccountsScreen) },
                                 onDisconnect = {
                                     DiscordAccountStore.disconnectAll(preferences)
@@ -303,7 +303,9 @@ object SettingsDiscordScreen : SearchableSettings {
                         enabled -> stringResource(MR.strings.discord_badge_preview)
                         else -> stringResource(MR.strings.discord_badge_disabled)
                     },
-                    badgeActive = enabled,
+                    badgeActive = enabled &&
+                        liveRpc.gatewayStatus != eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.AUTH_REJECTED &&
+                        liveRpc.gatewayStatus != eu.kanade.tachiyomi.data.discord.DiscordGatewayStatus.ERROR,
                     primaryActionLabel = if (activeAccount == null) {
                         stringResource(MR.strings.discord_action_connect)
                     } else {

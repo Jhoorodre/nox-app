@@ -75,6 +75,7 @@ pub struct NoxSyncOverviewDto {
     pub trusted_peers: Vec<NoxSyncPeerDto>,
     pub listen_port: u16,
     pub mdns_active: bool,
+    pub last_sync_at: Option<String>,
 }
 
 pub fn desktop_display_name() -> String {
@@ -121,6 +122,7 @@ fn is_source_pref_key(key: &str) -> bool {
 fn is_sync_internal_key(key: &str) -> bool {
     key.starts_with("sync.last_outbound_")
         || key == "sync.lastSyncTimestamp"
+        || key == "sync.lastSyncAt"
         || key == "sync.pending_extensions"
         || key == "sync.remote_connected_services_hint"
         || key == "extensions.reinstall_queue"
@@ -2053,7 +2055,14 @@ impl DesktopSyncService {
     }
 
     pub fn overview(&self) -> Result<NoxSyncOverviewDto, String> {
-        let code = self.active_code.lock().map_err(|_| "lock poisoned")?.clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let code = {
+            let mut guard = self.active_code.lock().map_err(|_| "lock poisoned")?;
+            if guard.expires_at_ms <= now_ms + 5_000 {
+                *guard = PairingCode::generate(6);
+            }
+            guard.clone()
+        };
         let port = *self.listen_port.lock().unwrap();
         let display_name = desktop_display_name();
         let lan_ips = list_lan_ipv4_candidates();
@@ -2083,6 +2092,10 @@ impl DesktopSyncService {
             })
             .collect();
         let mdns_active = self.mdns.lock().ok().map(|g| g.is_some()).unwrap_or(false);
+        let last_sync_at = crate::db::AppDb::open(&self.db_path)
+            .ok()
+            .and_then(|db| db.get_setting("sync.lastSyncAt").ok().flatten())
+            .filter(|s| !s.trim().is_empty());
         Ok(NoxSyncOverviewDto {
             device_id: self.identity.device_id.clone(),
             display_name,
@@ -2096,6 +2109,7 @@ impl DesktopSyncService {
             trusted_peers: peers,
             listen_port: port,
             mdns_active,
+            last_sync_at,
         })
     }
 
@@ -2275,27 +2289,36 @@ impl DesktopSyncService {
 
         let mut received_applied = 0usize;
         let mut store_received_applied = 0u64;
-        if let Ok(Ok((_bid, store_app, _fin, rx))) = tokio::time::timeout(
+        let mut sync_errors: Vec<String> = Vec::new();
+        match tokio::time::timeout(
             Duration::from_secs(15),
             recv_and_apply_delta_batch(&mut stream, &mut ch, &self.store),
         )
         .await
         {
-            store_received_applied = store_app;
-            received_applied = apply_delta_to_app_db_with_context(
-                &app_db,
-                Some(&self.data_root),
-                Some(&self.store),
-                &rx,
-                &selection,
-            );
-            refresh_outbound_digest_if_initialized(
-                &app_db,
-                &self.data_root,
-                &self.identity.device_id,
-                &self.store,
-                &selection,
-            );
+            Ok(Ok((_bid, store_app, _fin, rx))) => {
+                store_received_applied = store_app;
+                received_applied = apply_delta_to_app_db_with_context(
+                    &app_db,
+                    Some(&self.data_root),
+                    Some(&self.store),
+                    &rx,
+                    &selection,
+                );
+                refresh_outbound_digest_if_initialized(
+                    &app_db,
+                    &self.data_root,
+                    &self.identity.device_id,
+                    &self.store,
+                    &selection,
+                );
+            }
+            Ok(Err(e)) => {
+                sync_errors.push(format!("Falha recebendo resposta de delta: {e}"));
+            }
+            Err(_) => {
+                sync_errors.push("Tempo esgotado aguardando confirmação de delta do dispositivo remoto.".to_string());
+            }
         }
 
         let mut media_sent = 0usize;
@@ -2322,13 +2345,21 @@ impl DesktopSyncService {
             }
         }
 
-        let _ = self.store.mark_first_sync_done(peer_id);
+        let partial_failure = !sync_errors.is_empty();
+        let synced_at_iso = chrono::Utc::now().to_rfc3339();
         let synced_at_ms = chrono::Utc::now().timestamp_millis();
-        let _ = app_db.set_setting("sync.lastSyncTimestamp", &synced_at_ms.to_string());
+        if !partial_failure {
+            let _ = self.store.mark_first_sync_done(peer_id);
+            let _ = app_db.set_setting("sync.lastSyncTimestamp", &synced_at_ms.to_string());
+            let _ = app_db.set_setting("sync.lastSyncAt", &synced_at_iso);
+        }
         Ok(serde_json::json!({
-            "ok": true,
+            "ok": !partial_failure,
+            "partialFailure": partial_failure,
+            "errors": sync_errors,
             "peerId": peer_id,
             "lastSyncTimestamp": synced_at_ms,
+            "lastSyncAt": synced_at_iso,
             "snapshotId": snap.snapshot_id,
             "sentWorks": sent_works,
             "sentProgress": sent_progress,
@@ -2457,7 +2488,9 @@ impl DesktopSyncService {
     }
 
     pub fn scan_lan(&self) -> Result<Vec<DiscoveryPeer>, String> {
-        discover_lan_peers(Duration::from_millis(1200))
+        let my_id = self.identity.device_id.as_str();
+        let peers = discover_lan_peers(Duration::from_millis(1200))?;
+        Ok(peers.into_iter().filter(|p| p.device_id != my_id).collect())
     }
 
     pub fn revoke_peer(&self, device_id: &str) -> Result<(), String> {
