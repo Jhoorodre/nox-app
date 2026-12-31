@@ -634,6 +634,7 @@ fn build_discord_activity_value(safe: &SanitizedDiscordActivity) -> serde_json::
         serde_json::Value::Null
     } else {
         let mut obj = serde_json::Map::new();
+        obj.insert("name".into(), serde_json::Value::String("Project Nox".to_string()));
         obj.insert("type".into(), serde_json::Value::from(safe.activity_type));
         obj.insert("details".into(), serde_json::Value::String(safe.details.clone()));
         if !safe.state.is_empty() {
@@ -2335,6 +2336,8 @@ mod tests {
         }).unwrap();
         assert_eq!(r1.ipc_status, "SENT");
         assert!(r1.ipc_connected && r1.ipc_ack);
+        let built = build_discord_activity_value(&r1);
+        assert_eq!(built.get("name").and_then(|v| v.as_str()), Some("Project Nox"));
 
         // Second update MUST reuse the SAME socket (still 1 handshake!) and normalize ms -> seconds
         let r2 = mgr.update_presence_in_dir(tmp.path(), "962990036020756480", &DiscordPresencePayload {

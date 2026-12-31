@@ -82,9 +82,17 @@ class HistoryViewModel(
                                         getChaptersByMangaId.await(entry.mangaId).firstOrNull { it.id == entry.chapterId }
                                     }.getOrNull() ?: continue
                                     val manga = runCatching { getManga.await(entry.mangaId) }.getOrNull()
-                                    val src = manga?.let { runCatching { sourceManager.get(it.source) }.getOrNull() }
-                                    val isVideoEntry = src is eu.kanade.tachiyomi.animesource.AnimeSource ||
-                                        (ch.lastPageRead >= 1000L && ch.name.startsWith("Ep", ignoreCase = true))
+                                    val srcId = manga?.source ?: entry.coverData.sourceId
+                                    val fastBucket = runCatching { sourceManager.getFastSourceBucket(srcId) }.getOrNull()
+                                    val src = runCatching { sourceManager.get(srcId) }.getOrNull()
+                                    val isVideoEntry = fastBucket == "Anime" ||
+                                        src is eu.kanade.tachiyomi.animesource.AnimeSource ||
+                                        src?.javaClass?.name?.contains("anime", ignoreCase = true) == true ||
+                                        (ch.lastPageRead >= 1000L && (
+                                            ch.name.startsWith("Ep", ignoreCase = true) ||
+                                                ch.name.contains("Episódio", ignoreCase = true) ||
+                                                ch.name.contains("Episode", ignoreCase = true)
+                                            ))
                                     val badge = when {
                                         ch.read -> "Concluído"
                                         ch.lastPageRead > 0L && isVideoEntry -> {

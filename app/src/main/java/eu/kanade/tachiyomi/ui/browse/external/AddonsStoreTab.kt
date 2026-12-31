@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -1587,22 +1588,28 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                     }
                 } else if (!hasAnySource) {
                     item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             ) {
-                                Text("Nenhuma fonte de Streaming ativa", fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "Adicione um repositório ou instale extensões na aba Extensões.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Button(onClick = onOpenAddonsStore) {
-                                    Text("Abrir Extensões")
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text("Nenhuma fonte de Streaming ativa", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "Adicione um repositório ou instale extensões na aba Extensões.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Button(onClick = onOpenAddonsStore) {
+                                        Text("Abrir Extensões")
+                                    }
                                 }
                             }
                         }

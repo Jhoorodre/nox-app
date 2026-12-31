@@ -164,17 +164,17 @@ fun HistoryScreen(
         },
     ) { contentPadding ->
         val layoutDirection = LocalLayoutDirection.current
-        val listContentPadding = PaddingValues(
-            bottom = maxOf(
-                contentPadding.calculateBottomPadding(),
-                homeBottomBarPadding,
-            ) + 56.dp,
-        )
+        val bottomInset = maxOf(
+            contentPadding.calculateBottomPadding(),
+            homeBottomBarPadding,
+        ) + 56.dp
+        val listContentPadding = PaddingValues(bottom = bottomInset)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
                     top = contentPadding.calculateTopPadding(),
+                    bottom = if (homeBottomBarPadding == 0.dp) contentPadding.calculateBottomPadding() else 0.dp,
                     start = contentPadding.calculateStartPadding(layoutDirection),
                     end = contentPadding.calculateEndPadding(layoutDirection),
                 ),

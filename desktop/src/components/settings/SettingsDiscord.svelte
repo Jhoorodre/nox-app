@@ -268,6 +268,10 @@
         oauthConnected = true;
         oauthAccount = p.account;
         oauthError = '';
+        if (!prefs['discord.enabled']) {
+          void save('discord.enabled', true);
+        }
+        void probeDiscordIpc(false);
         onNotify(`Conta Discord conectada: @${p.account.username}`);
       } else if (p?.error) {
         oauthError = p.error;
@@ -448,7 +452,7 @@
   <!-- Rich Presence local (IPC separado da conta OAuth2) -->
   <div class="pref-row" style="gap:12px;flex-wrap:wrap" data-testid="discord-ipc-card">
     <div class="pref-copy">
-      <span class="pref-title">Discord Rich Presence (local IPC)</span>
+      <span class="pref-title">Discord Rich Presence (IPC local)</span>
       <span class="pref-sub">
         {#if ipcStatus === 'checking'}
           Procurando o aplicativo Discord neste computador...
@@ -670,7 +674,7 @@
       </label>
       <label style="font-size:13px;color:var(--text-dim)">Application ID personalizado (opcional)
         <input class="nox-input" style="width:100%;margin-top:4px" bind:value={appIdDraft} placeholder="Fallback público 962990036020756480" onblur={() => save('discord.applicationId', appIdDraft.trim())} />
-        <span style="font-size:11.5px;color:var(--text-dim);display:block;margin-top:3px">Sem ID próprio, o IPC usa o ID público de fallback (962990036020756480); informe um Application ID do Project Nox criado no Discord Developer Portal para exibir o cabeçalho oficial.</span>
+        <span style="font-size:11.5px;color:var(--text-dim);display:block;margin-top:3px">Funciona automaticamente com o ID público padrão (962990036020756480) e nome "Project Nox". Preencha apenas se desejar usar um Application ID próprio.</span>
       </label>
       <label style="font-size:13px;color:var(--text-dim)">Avatar URL (opcional)
         <input class="nox-input" style="width:100%;margin-top:4px" bind:value={avatarUrlDraft} placeholder="https://cdn.discordapp.com/avatars/..." onblur={saveAvatarUrl} />

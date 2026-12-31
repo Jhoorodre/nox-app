@@ -304,6 +304,10 @@ class DiscordLoginScreen : Screen() {
 
                     withContext(Dispatchers.Main) {
                         DiscordRpcService.restart(context, preferences)
+                        runCatching {
+                            Injekt.get<eu.kanade.tachiyomi.data.discord.DiscordRichPresenceManager>()
+                                .restoreActiveOrNavigationPresence()
+                        }
                         context.toast(MR.strings.login_success)
                     }
                 }
