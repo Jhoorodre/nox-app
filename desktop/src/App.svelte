@@ -5384,7 +5384,7 @@
   <AmbientOverlay effectId={ambientEffect} intensity={ambientIntensity} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || ((playerModalOpen || Boolean(playerOpenUrl)) && !playerMinimized) || novelReaderOpen} />
 
   <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
-  {#if !activeChapter && (!(playerModalOpen || playerOpenUrl) || playerMinimized) && !novelReaderOpen && !(activeTab === 'more' && (moreSection === 'settings' || moreSection === 'sync'))}
+  {#if !activeChapter && (!(playerModalOpen || playerOpenUrl) || playerMinimized) && !novelReaderOpen && !showShowcaseModal && !(activeTab === 'more' && (moreSection === 'settings' || moreSection === 'sync'))}
     <NavigationBar
       items={visibleTabs.map((v) => ({
         ...v,
@@ -7612,8 +7612,8 @@
   {/if}
 
   {#if showShowcaseModal}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;z-index:9999;background:rgba(4,2,10,0.82);backdrop-filter:blur(8px)">
-      <div class="modal-card" style="width:min(1160px,96%);max-height:92%;padding:0;overflow:hidden;border-radius:22px;background:var(--surface-glass);border:1px solid var(--outline-variant);display:flex;flex-direction:column">
+    <div class="modal-backdrop" role="dialog" aria-modal="true" style="padding:20px;z-index:9999;background:rgba(4,2,10,0.88);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)">
+      <div class="modal-card" style="width:min(1160px,96%);max-height:92%;padding:0;overflow:hidden;border-radius:22px;background:var(--surface-container);border:1px solid var(--outline-variant);display:flex;flex-direction:column">
         <div style="overflow-y:auto;margin:10px 6px 10px 0;padding:10px 16px 10px 22px;flex:1;min-height:0">
           <ProfileShowcaseView
             onBack={() => (showShowcaseModal = false)}

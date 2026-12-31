@@ -84,9 +84,11 @@ import eu.kanade.tachiyomi.ui.player.PlayerOrientation
 import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import `is`.xyz.mpv.MPV
 import `is`.xyz.mpv.MPVNode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -99,7 +101,11 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @Serializable
 data class StreamCandidate(
@@ -315,6 +321,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
         val caFile = File(mpvDir, "cacert.pem")
         Log.i(TAG, "NOX_EXT_STREAM_PLAYBACK ca_bundle exists=${caFile.exists()} bytes=${if (caFile.exists()) caFile.length() else 0}")
 
+        runCatching { activeCloseLatch.get()?.await(2500L, TimeUnit.MILLISECONDS) }
         mpv = MPV(applicationContext) {
             it.setOptionString("config", "no")
             it.setOptionString("config-dir", mpvDir.absolutePath)
@@ -390,6 +397,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 surfaceReady = false
+                if (isDestroying) return
                 runCatching { mpv.setPropertyString("vo", "null") }
             }
         })
@@ -398,18 +406,34 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
             var tickCount = 0
             while (isActive && !isDestroying) {
                 delay(250)
+                if (isDestroying) break
                 val now = SystemClock.elapsedRealtime()
-                val pos = runCatching { mpv.getPropertyDouble("time-pos") ?: 0.0 }.getOrDefault(0.0)
-                val dur = runCatching { mpv.getPropertyDouble("duration") ?: 0.0 }.getOrDefault(0.0)
-                val paused = runCatching { mpv.getPropertyBoolean("pause") ?: false }.getOrDefault(false)
-                val w = runCatching { mpv.getPropertyInt("video-params/w") ?: 0 }.getOrDefault(0)
-                val h = runCatching { mpv.getPropertyInt("video-params/h") ?: 0 }.getOrDefault(0)
-                val pfc = runCatching { mpv.getPropertyBoolean("paused-for-cache") ?: false }.getOrDefault(false)
-                val aid = runCatching { mpv.getPropertyString("aid") ?: "no" }.getOrDefault("no")
-                val hwCur = runCatching { mpv.getPropertyString("hwdec-current") ?: "" }.getOrDefault("")
+                val snap = withContext(Dispatchers.IO) {
+                    if (isDestroying) return@withContext null
+                    Triple(
+                        Triple(
+                            runCatching { mpv.getPropertyDouble("time-pos") ?: 0.0 }.getOrDefault(0.0),
+                            runCatching { mpv.getPropertyDouble("duration") ?: 0.0 }.getOrDefault(0.0),
+                            runCatching { mpv.getPropertyBoolean("pause") ?: false }.getOrDefault(false),
+                        ),
+                        Triple(
+                            runCatching { mpv.getPropertyInt("video-params/w") ?: 0 }.getOrDefault(0),
+                            runCatching { mpv.getPropertyInt("video-params/h") ?: 0 }.getOrDefault(0),
+                            runCatching { mpv.getPropertyBoolean("paused-for-cache") ?: false }.getOrDefault(false),
+                        ),
+                        Pair(
+                            runCatching { mpv.getPropertyString("aid") ?: "no" }.getOrDefault("no"),
+                            runCatching { mpv.getPropertyString("hwdec-current") ?: "" }.getOrDefault(""),
+                        ),
+                    )
+                } ?: break
+                if (isDestroying) break
+                val (pos, dur, paused) = snap.first
+                val (w, h, pfc) = snap.second
+                val (aid, hwCur) = snap.third
                 if (hwCur.isNotBlank()) activeHwdec = hwCur
 
-                if (!userPaused && loadIssued && dur > 0.0 && paused && errorText == null) {
+                if (!userPaused && loadIssued && dur > 0.0 && paused && errorText == null && !isDestroying) {
                     runCatching { mpv.setPropertyBoolean("pause", false) }
                 }
 
@@ -1204,14 +1228,21 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
         isDestroying = true
         savePosition(streamKey, positionSec, durationSec)
         playerView.isExiting = true
-        Thread({
-            runCatching { mpv.removeLogObserver(this) }
-            runCatching { mpv.removeObserver(this) }
-            runCatching { mpv.setPropertyBoolean("pause", true) }
-            runCatching { mpv.command("stop") }
-            runCatching { mpv.setPropertyString("vo", "null") }
-            runCatching { mpv.close() }
-        }, "nox-ext-mpv-close").apply { isDaemon = true }.start()
+        val latch = CountDownLatch(1)
+        activeCloseLatch.set(latch)
+        mpvTeardownExecutor.execute {
+            try {
+                runCatching { mpv.removeLogObserver(this) }
+                runCatching { mpv.removeObserver(this) }
+                runCatching { mpv.setPropertyBoolean("pause", true) }
+                runCatching { mpv.command("stop") }
+                runCatching { mpv.setPropertyString("vo", "null") }
+                runCatching { mpv.close() }
+            } finally {
+                latch.countDown()
+                activeCloseLatch.compareAndSet(latch, null)
+            }
+        }
     }
 
     override fun onResume() {
@@ -1239,6 +1270,10 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
     }
 
     companion object {
+        private val mpvTeardownExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "nox-ext-mpv-close").apply { isDaemon = true }
+        }
+        private val activeCloseLatch = AtomicReference<CountDownLatch?>(null)
         private const val TAG = "ExternalStreamPlayer"
         private const val PROGRESS_PREFS = "nox_external_stream_progress"
         private const val EXTRA_URL = "extra_url"

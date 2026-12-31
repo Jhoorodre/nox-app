@@ -65,12 +65,16 @@ assert.ok(videoPlayer.includes('grid-template-columns: minmax(0, 1fr) auto minma
 assert.ok(videoPlayer.includes('function compactStreamLabel('), 'VideoPlayer must compact multi-line stream labels');
 assert.ok(!streamingView.includes('</div>\n              {/if}\n              <div class="card-title sd-cover-title">'), 'StreamingView catalog must be cover-only when poster exists');
 
-// R15-CICLO-02 parity & visual polish: Android cover-only streaming posters, player error button contrast, desktop modal/dock polish
+// R15-CICLO-02/03 parity & visual polish: Android cover-only streaming posters, player error contrast, ANR fix, desktop opaque modal/dock polish
 const androidAddonsStore = fs.readFileSync(path.join(root, '../app/src/main/java/eu/kanade/tachiyomi/ui/browse/external/AddonsStoreTab.kt'), 'utf8');
 const androidStreamPlayer = fs.readFileSync(path.join(root, '../app/src/main/java/eu/kanade/tachiyomi/ui/browse/external/ExternalStreamPlayerActivity.kt'), 'utf8');
 assert.ok(androidAddonsStore.includes('if (coverUrl.isBlank()) {'), 'Android AddonsStoreTab must only render poster title overlay when coverUrl is blank');
 assert.ok(androidStreamPlayer.includes('contentColor = Color.White'), 'Android ExternalStreamPlayerActivity must give Trocar servidor high-contrast white text');
-assert.ok(appSvelte.includes('z-index:9999;background:rgba(4,2,10,0.82);backdrop-filter:blur(8px)'), 'Desktop showcase modal must sit above floating dock with opaque backdrop');
+assert.ok(androidStreamPlayer.includes('withContext(Dispatchers.IO)'), 'Android ExternalStreamPlayerActivity must poll MPV properties off Dispatchers.Main');
+assert.ok(androidStreamPlayer.includes('activeCloseLatch'), 'Android ExternalStreamPlayerActivity must serialize MPV teardown before reopen');
+assert.ok(appSvelte.includes('&& !showShowcaseModal'), 'Desktop NavigationBar must hide while showcase modal is open');
+assert.ok(appSvelte.includes('z-index:9999;background:rgba(4,2,10,0.88)'), 'Desktop showcase modal must sit above floating dock with opaque backdrop');
+assert.ok(appSvelte.includes('background:var(--surface-container);border:1px solid var(--outline-variant)'), 'Desktop showcase modal card must use solid theme-aware surface');
 assert.ok(appSvelte.includes('min-height:240px;margin-bottom:108px'), 'Desktop Browse empty-state must clear floating dock');
 
 console.log('ADENDO04_DESKTOP_REGRESSION=PASS');
