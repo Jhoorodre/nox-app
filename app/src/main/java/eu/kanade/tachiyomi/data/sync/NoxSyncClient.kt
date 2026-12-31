@@ -439,17 +439,111 @@ class NoxSyncClient(
 }
 
 /**
- * Android NSD/mDNS discovery helper for `_projectnox._tcp.` LAN peers.
+ * Android NSD/mDNS + UDP broadcast (49211) discovery helper for `_projectnox._tcp.` LAN peers.
+ * Acquires a MulticastLock on real Wi-Fi hardware so multicast packets are not dropped silently.
  */
-class NoxSyncNsdDiscovery(context: Context) {
-    private val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+class NoxSyncNsdDiscovery(
+    context: Context,
+    private val selfDeviceId: String = "",
+) {
+    private val appContext = context.applicationContext
+    private val nsd = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
     private val _peers = MutableStateFlow<List<DiscoveredLanPeer>>(emptyList())
     val peers: StateFlow<List<DiscoveredLanPeer>> = _peers.asStateFlow()
     private var listener: NsdManager.DiscoveryListener? = null
+    private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
+    @Volatile private var udpRunning = false
+    private var udpThread: Thread? = null
+    private val serviceNameToDeviceId = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun upsertPeer(entry: DiscoveredLanPeer) {
+        if (entry.deviceId.isBlank() || entry.deviceId == selfDeviceId) return
+        if (entry.host.isBlank() || entry.host == "127.0.0.1") return
+        _peers.value = (_peers.value.filterNot { it.deviceId == entry.deviceId } + entry)
+    }
+
+    private fun startUdpProbeLoop() {
+        udpRunning = true
+        val t = Thread({
+            val magic = "NOX_DISCOVER_V1".toByteArray(StandardCharsets.UTF_8)
+            val udpPort = 49211
+            while (udpRunning) {
+                var sock: java.net.DatagramSocket? = null
+                try {
+                    sock = java.net.DatagramSocket().apply {
+                        broadcast = true
+                        soTimeout = 1000
+                    }
+                    val targets = linkedSetOf("255.255.255.255")
+                    runCatching {
+                        val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
+                        while (ifaces != null && ifaces.hasMoreElements()) {
+                            val ni = ifaces.nextElement()
+                            if (!ni.isUp || ni.isLoopback) continue
+                            for (ia in ni.interfaceAddresses) {
+                                ia.broadcast?.hostAddress?.let { targets.add(it) }
+                            }
+                        }
+                    }
+                    for (host in targets) {
+                        runCatching {
+                            val addr = java.net.InetAddress.getByName(host)
+                            sock.send(java.net.DatagramPacket(magic, magic.size, addr, udpPort))
+                        }
+                    }
+                    val deadline = System.currentTimeMillis() + 1800L
+                    val buf = ByteArray(2048)
+                    while (udpRunning && System.currentTimeMillis() < deadline) {
+                        try {
+                            val pkt = java.net.DatagramPacket(buf, buf.size)
+                            sock.receive(pkt)
+                            val body = String(pkt.data, pkt.offset, pkt.length, StandardCharsets.UTF_8)
+                            val obj = noxSyncJson.parseToJsonElement(body).jsonObject
+                            val id = obj["device_id"]?.jsonPrimitive?.content.orEmpty()
+                            if (id.isBlank() || id == selfDeviceId) continue
+                            val name = obj["display_name"]?.jsonPrimitive?.content.orEmpty().ifBlank { "Project Nox" }
+                            val plat = obj["platform"]?.jsonPrimitive?.content.orEmpty().ifBlank { "desktop" }
+                            val port = obj["port"]?.jsonPrimitive?.content?.toIntOrNull() ?: 49210
+                            var host = obj["host"]?.jsonPrimitive?.content.orEmpty()
+                            if (host.isBlank() || host == "127.0.0.1") {
+                                host = pkt.address?.hostAddress.orEmpty()
+                            }
+                            upsertPeer(DiscoveredLanPeer(id, name, plat, host, port))
+                        } catch (_: java.net.SocketTimeoutException) {
+                            break
+                        } catch (_: Exception) {
+                            // Ignore malformed foreign packets on LAN
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Best-effort UDP fallback
+                } finally {
+                    runCatching { sock?.close() }
+                }
+                if (!udpRunning) break
+                try {
+                    Thread.sleep(3500L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "nox-sync-udp-discover").apply { isDaemon = true }
+        udpThread = t
+        t.start()
+    }
 
     fun start() {
-        val mgr = nsd ?: return
         stop()
+        runCatching {
+            val lock = wifiManager?.createMulticastLock("nox_sync_mdns")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            multicastLock = lock
+        }
+        startUdpProbeLoop()
+        val mgr = nsd ?: return
         val dl = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String?) {}
             override fun onServiceFound(service: NsdServiceInfo) {
@@ -464,15 +558,20 @@ class NoxSyncNsdDiscovery(context: Context) {
                                 val name = attrs["name"]?.toString(StandardCharsets.UTF_8).orEmpty().ifBlank { info.serviceName }
                                 val plat = attrs["plat"]?.toString(StandardCharsets.UTF_8).orEmpty().ifBlank { "desktop" }
                                 val host = info.host?.hostAddress ?: return
-                                val entry = DiscoveredLanPeer(id, name, plat, host, info.port)
-                                _peers.value = (_peers.value.filterNot { it.deviceId == id } + entry)
+                                serviceNameToDeviceId[info.serviceName] = id
+                                upsertPeer(DiscoveredLanPeer(id, name, plat, host, info.port))
                             }
                         },
                     )
                 }
             }
             override fun onServiceLost(service: NsdServiceInfo) {
-                _peers.value = _peers.value.filterNot { it.displayName == service.serviceName }
+                val lostId = serviceNameToDeviceId.remove(service.serviceName)
+                if (lostId != null) {
+                    _peers.value = _peers.value.filterNot { it.deviceId == lostId }
+                } else {
+                    _peers.value = _peers.value.filterNot { it.displayName == service.serviceName }
+                }
             }
             override fun onDiscoveryStopped(serviceType: String?) {}
             override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) { listener = null }
@@ -483,8 +582,19 @@ class NoxSyncNsdDiscovery(context: Context) {
     }
 
     fun stop() {
-        val dl = listener ?: return
+        udpRunning = false
+        udpThread?.interrupt()
+        udpThread = null
+        val dl = listener
         listener = null
-        runCatching { nsd?.stopServiceDiscovery(dl) }
+        if (dl != null) {
+            runCatching { nsd?.stopServiceDiscovery(dl) }
+        }
+        serviceNameToDeviceId.clear()
+        val lock = multicastLock
+        multicastLock = null
+        if (lock != null && lock.isHeld) {
+            runCatching { lock.release() }
+        }
     }
 }

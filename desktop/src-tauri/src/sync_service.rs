@@ -36,7 +36,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 const PROFILE_ASSET_BASES: &[&str] = &["avatar", "banner", "wallpaper"];
 const PROFILE_ASSET_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
-const MAX_MEDIA_FILES_PER_SYNC: usize = 8;
+const MAX_MEDIA_FILES_PER_SYNC: usize = 64;
 const MAX_PROFILE_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 const EXT_REPO_PREFIX: &str = "ext::";
 

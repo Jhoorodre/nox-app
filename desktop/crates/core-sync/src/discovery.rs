@@ -245,74 +245,84 @@ fn discover_udp_peers(timeout: Duration) -> Vec<DiscoveryPeer> {
     found.into_values().collect()
 }
 
-/// Performs a bounded mDNS + UDP broadcast LAN discovery for `_projectnox._tcp.local.` peers.
+/// Performs a bounded parallel mDNS + UDP broadcast LAN discovery for `_projectnox._tcp.local.` peers.
 pub fn discover_lan_peers(timeout: Duration) -> Result<Vec<DiscoveryPeer>, String> {
     let mut found: HashMap<String, DiscoveryPeer> = HashMap::new();
-    let mdns_budget = timeout.saturating_mul(2) / 3;
-    let udp_budget = timeout.saturating_sub(mdns_budget).max(Duration::from_millis(250));
+    let budget = timeout.max(Duration::from_millis(300));
 
-    if let Ok(daemon) = ServiceDaemon::new() {
-        if let Ok(rx) = daemon.browse(MDNS_SERVICE_TYPE) {
-            let deadline = std::time::Instant::now() + mdns_budget;
-            while std::time::Instant::now() < deadline {
-                let rem = deadline.saturating_duration_since(std::time::Instant::now());
-                match rx.recv_timeout(rem.min(Duration::from_millis(200))) {
-                    Ok(ServiceEvent::ServiceResolved(info)) => {
-                        let props = info.get_properties();
-                        let device_id = props.get_property_val_str("id").unwrap_or("").to_string();
-                        if device_id.is_empty() {
-                            continue;
+    let (mdns_peers, udp_peers) = std::thread::scope(|s| {
+        let h_udp = s.spawn(|| discover_udp_peers(budget));
+        let h_mdns = s.spawn(|| {
+            let mut local: Vec<DiscoveryPeer> = Vec::new();
+            if let Ok(daemon) = ServiceDaemon::new() {
+                if let Ok(rx) = daemon.browse(MDNS_SERVICE_TYPE) {
+                    let deadline = std::time::Instant::now() + budget;
+                    while std::time::Instant::now() < deadline {
+                        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                        match rx.recv_timeout(rem.min(Duration::from_millis(150))) {
+                            Ok(ServiceEvent::ServiceResolved(info)) => {
+                                let props = info.get_properties();
+                                let device_id = props.get_property_val_str("id").unwrap_or("").to_string();
+                                if device_id.is_empty() {
+                                    continue;
+                                }
+                                let display_name = props
+                                    .get_property_val_str("name")
+                                    .unwrap_or("Project Nox")
+                                    .to_string();
+                                let platform = props
+                                    .get_property_val_str("plat")
+                                    .unwrap_or("unknown")
+                                    .to_string();
+                                let protocol_version = props
+                                    .get_property_val_str("ver")
+                                    .and_then(|s| s.parse::<u16>().ok())
+                                    .unwrap_or(PROTOCOL_VERSION);
+                                let fp = props.get_property_val_str("fp").unwrap_or("").to_string();
+                                let caps = props
+                                    .get_property_val_str("caps")
+                                    .map(|s| s.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect())
+                                    .unwrap_or_default();
+                                let host = info
+                                    .get_addresses()
+                                    .iter()
+                                    .find(|ip| is_usable_lan_ip(ip))
+                                    .or_else(|| info.get_addresses().iter().next())
+                                    .map(|ip| ip.to_string())
+                                    .unwrap_or_default();
+                                if host.is_empty() {
+                                    continue;
+                                }
+                                local.push(DiscoveryPeer {
+                                    device_id,
+                                    display_name,
+                                    platform,
+                                    protocol_version,
+                                    host,
+                                    port: info.get_port(),
+                                    capabilities: caps,
+                                    fingerprint_short: fp,
+                                });
+                            }
+                            Ok(_) => {}
+                            Err(_) => break,
                         }
-                        let display_name = props
-                            .get_property_val_str("name")
-                            .unwrap_or("Project Nox")
-                            .to_string();
-                        let platform = props
-                            .get_property_val_str("plat")
-                            .unwrap_or("unknown")
-                            .to_string();
-                        let protocol_version = props
-                            .get_property_val_str("ver")
-                            .and_then(|s| s.parse::<u16>().ok())
-                            .unwrap_or(PROTOCOL_VERSION);
-                        let fp = props.get_property_val_str("fp").unwrap_or("").to_string();
-                        let caps = props
-                            .get_property_val_str("caps")
-                            .map(|s| s.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect())
-                            .unwrap_or_default();
-                        let host = info
-                            .get_addresses()
-                            .iter()
-                            .find(|ip| is_usable_lan_ip(ip))
-                            .or_else(|| info.get_addresses().iter().next())
-                            .map(|ip| ip.to_string())
-                            .unwrap_or_default();
-                        if host.is_empty() {
-                            continue;
-                        }
-                        found.insert(
-                            device_id.clone(),
-                            DiscoveryPeer {
-                                device_id,
-                                display_name,
-                                platform,
-                                protocol_version,
-                                host,
-                                port: info.get_port(),
-                                capabilities: caps,
-                                fingerprint_short: fp,
-                            },
-                        );
                     }
-                    Ok(_) => {}
-                    Err(_) => break,
                 }
+                let _ = daemon.shutdown();
             }
-        }
-        let _ = daemon.shutdown();
-    }
+            local
+        });
+        (
+            h_mdns.join().unwrap_or_default(),
+            h_udp.join().unwrap_or_default(),
+        )
+    });
 
-    for peer in discover_udp_peers(udp_budget) {
+    for peer in mdns_peers {
+        found.insert(peer.device_id.clone(), peer);
+    }
+    for peer in udp_peers {
         found.entry(peer.device_id.clone()).or_insert(peer);
     }
     Ok(found.into_values().collect())

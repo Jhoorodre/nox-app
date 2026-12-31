@@ -4825,8 +4825,20 @@
     }
   }
 
+  function findPkgForSourceId(sid: string | undefined): string {
+    if (!sid || sid === 'local' || sid === '0') return '';
+    for (const e of installed) {
+      if (e.sources?.some((s) => String(s.id) === String(sid))) {
+        return e.pkgName;
+      }
+    }
+    return '';
+  }
+
   function coverRefForDb(rawUrl: string | undefined): string | null {
     if (!rawUrl) return null;
+    // R17 §2.6/§8.2: Keep portable HTTPS/HTTP URLs in DB so Nox Sync & cache misses stay valid across devices!
+    if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
     const cached = coverCache.get(`f:${rawUrl}`) || coverCache.get(`t:${rawUrl}`);
     if (cached && (cached.startsWith('noxcover://') || cached.startsWith('noxthumb://') || cached.includes('noxcover.localhost') || cached.includes('noxthumb.localhost'))) {
       const key = cached.split('/').pop() || '';
@@ -4837,22 +4849,23 @@
 
   $effect(() => {
     if (searchLoading || isScrolling) return; // P0-07 / AD2-01: never compete with active source search or scroll
-    // Hydrate remote HTTP, un-offloaded data:, and local ebook covers inside Library & History lazily
+    // Hydrate remote HTTP, noxcover://, un-offloaded data:, and local ebook covers inside Library & History lazily
     const libBatch = filteredLibrary
       .slice(0, visibleLibCount)
-      .filter((x) => x.coverUrl && /^(?:https?:\/\/|data:image\/|\/|[A-Za-z]:[\\/])/i.test(x.coverUrl) && !hydratedCovers.has(`t:${x.coverUrl}`));
-    for (const it of libBatch.slice(0, 8)) {
+      .filter((x) => x.coverUrl && /^(?:https?:\/\/|noxcover:\/\/|noxthumb:\/\/|data:image\/|\/|[A-Za-z]:[\\/])/i.test(x.coverUrl) && !hydratedCovers.has(`t:${x.coverUrl}`));
+    for (const it of libBatch.slice(0, 60)) {
       if (!it.coverUrl) continue;
       hydratedCovers.add(`t:${it.coverUrl}`);
-      fetchCoverLazy(it.coverUrl, '', it.sourceIdStr || String(it.sourceId || 'local'), true);
+      const sid = it.sourceIdStr || String(it.sourceId || 'local');
+      fetchCoverLazy(it.coverUrl, findPkgForSourceId(sid), sid, true);
     }
     const histBatch = historyItems
       .slice(0, visibleHistCount)
-      .filter((h) => h.coverUrl && /^(?:https?:\/\/|\/|[A-Za-z]:[\\/])/i.test(h.coverUrl) && !hydratedCovers.has(`t:${h.coverUrl}`));
-    for (const h of histBatch.slice(0, 8)) {
+      .filter((h) => h.coverUrl && /^(?:https?:\/\/|noxcover:\/\/|noxthumb:\/\/|\/|[A-Za-z]:[\\/])/i.test(h.coverUrl) && !hydratedCovers.has(`t:${h.coverUrl}`));
+    for (const h of histBatch.slice(0, 24)) {
       if (!h.coverUrl) continue;
       hydratedCovers.add(`t:${h.coverUrl}`);
-      fetchCoverLazy(h.coverUrl, h.sourcePkg, h.sourceId, true);
+      fetchCoverLazy(h.coverUrl, h.sourcePkg || findPkgForSourceId(h.sourceId), h.sourceId, true);
     }
   });
 
@@ -6085,7 +6098,7 @@
               {@const libSrc = coverDisplaySrc(item.coverUrl, true)}
               <button class="chapter-row history-clickable" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => openLibraryWork(item)}>
                 <div style="width:42px;height:58px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--surface-high);display:flex;align-items:center;justify-content:center">
-                  {#if libSrc}<img src={libSrc} alt={item.title} style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />{:else}{item.title.slice(0, 1).toUpperCase()}{/if}
+                  {#if libSrc}<img src={libSrc} alt={item.title} style="width:100%;height:100%;object-fit:cover" loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, findPkgForSourceId(item.sourceIdStr || String(item.sourceId || 'local')), item.sourceIdStr || String(item.sourceId || 'local'), true)} />{:else}{item.title.slice(0, 1).toUpperCase()}{/if}
                 </div>
                 <div style="flex:1;min-width:0;text-align:start"><strong>{item.title}</strong><div style="font-size:12px;color:var(--text-dim)">{(item.category || 'Default') === 'Default' ? 'Padrão' : item.category}</div></div>
                 {#if libOverlays.unreadBadge && libShowUnreadBadge && item.chaptersTotal > item.chaptersRead}<span class="unread-badge" style="position:static">{item.chaptersTotal - item.chaptersRead}</span>{/if}
@@ -6114,7 +6127,7 @@
               <button class="media-card" class:comfortable-card={libDisplayMode === 'comfortable_grid'} style="width:100%;height:100%;display:flex;flex-direction:column" oncontextmenu={(e) => { e.preventDefault(); libCtxItem = item; }} onclick={() => openLibraryWork(item)}>
                 <div class="cover-wrap">
                   {#if libSrc}
-                    <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, '', String(item.sourceId || 'local'), true)} />
+                    <img src={libSrc} alt={item.title} loading="lazy" decoding="async" onerror={() => handleCoverError(item.coverUrl, findPkgForSourceId(item.sourceIdStr || String(item.sourceId || 'local')), item.sourceIdStr || String(item.sourceId || 'local'), true)} />
                   {:else}
                     <div class="cover-fallback">{item.title.slice(0, 1).toUpperCase()}</div>
                   {/if}

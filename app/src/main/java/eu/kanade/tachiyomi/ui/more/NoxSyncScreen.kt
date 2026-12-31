@@ -249,7 +249,7 @@ class NoxSyncScreen : Screen() {
         val status by store.status.collectAsState()
         val lastError by store.lastError.collectAsState()
 
-        val nsd = remember { NoxSyncNsdDiscovery(context) }
+        val nsd = remember(identity.deviceId) { NoxSyncNsdDiscovery(context, identity.deviceId) }
         val lanPeers by nsd.peers.collectAsState()
 
         DisposableEffect(state.enabled) {
@@ -260,6 +260,7 @@ class NoxSyncScreen : Screen() {
         var manualHost by remember { mutableStateOf("") }
         var manualPort by remember { mutableStateOf("49210") }
         var pairingCode by remember { mutableStateOf("") }
+        var showAdvancedConnection by remember { mutableStateOf(false) }
         var isBusy by remember { mutableStateOf(false) }
         var feedback by remember { mutableStateOf<String?>(null) }
         var isError by remember { mutableStateOf(false) }
@@ -1189,7 +1190,7 @@ class NoxSyncScreen : Screen() {
                         }
                         val mediaDestDir = File(context.applicationContext.filesDir, "nox_sync/media").apply { mkdirs() }
                         val profDestDir = File(mediaDestDir, "profile")
-                        for (idx in 0 until 8) {
+                        for (idx in 0 until 64) {
                             val got = runCatching { client.recvMediaResumable(session, mediaDestDir) }.getOrDefault(false)
                             if (!got) break
                             mediaCount += 1
@@ -1355,49 +1356,60 @@ class NoxSyncScreen : Screen() {
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = manualHost,
-                                    onValueChange = { manualHost = it },
-                                    label = { Text(stringResource(MR.strings.nox_sync_field_host)) },
-                                    placeholder = { Text("192.168.1.50") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1.6f),
-                                )
-                                OutlinedTextField(
-                                    value = manualPort,
-                                    onValueChange = { manualPort = it.filter(Char::isDigit) },
-                                    label = { Text(stringResource(MR.strings.nox_sync_field_port)) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(0.9f),
-                                )
-                            }
                             OutlinedTextField(
                                 value = pairingCode,
-                                onValueChange = { pairingCode = it.uppercase() },
-                                label = { Text(stringResource(MR.strings.nox_sync_pair_code_hint)) },
+                                onValueChange = { pairingCode = it.uppercase().take(8) },
+                                label = { Text("Código de 6 caracteres exibido no PC") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                                    val parsed = parseNoxPairingInput(clip)
-                                    if (parsed != null) {
-                                        manualHost = parsed.host
-                                        manualPort = parsed.port.toString()
-                                        pairingCode = parsed.code
-                                        isError = false
-                                        feedback = "Dados do QR preenchidos (${parsed.host}:${parsed.port}). Toque em conectar."
-                                    } else {
-                                        isError = true
-                                        feedback = "Copie o link do QR Code (projectnox://pair?...) no computador e tente novamente."
-                                    }
-                                },
+                            TextButton(
+                                onClick = { showAdvancedConnection = !showAdvancedConnection },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Colar link do QR Code")
+                                Text(
+                                    if (showAdvancedConnection) "Ocultar opções avançadas (IP / Porta / QR)"
+                                    else "Opções avançadas (IP / Porta / Link do QR)",
+                                )
+                            }
+                            if (showAdvancedConnection) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = manualHost,
+                                        onValueChange = { manualHost = it },
+                                        label = { Text(stringResource(MR.strings.nox_sync_field_host)) },
+                                        placeholder = { Text("192.168.1.50") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1.6f),
+                                    )
+                                    OutlinedTextField(
+                                        value = manualPort,
+                                        onValueChange = { manualPort = it.filter(Char::isDigit) },
+                                        label = { Text(stringResource(MR.strings.nox_sync_field_port)) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(0.9f),
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                        val parsed = parseNoxPairingInput(clip)
+                                        if (parsed != null) {
+                                            manualHost = parsed.host
+                                            manualPort = parsed.port.toString()
+                                            pairingCode = parsed.code
+                                            isError = false
+                                            feedback = "Dados do QR preenchidos (${parsed.host}:${parsed.port}). Toque em conectar."
+                                        } else {
+                                            isError = true
+                                            feedback = "Copie o link do QR Code (projectnox://pair?...) no computador e tente novamente."
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Colar link do QR Code")
+                                }
                             }
                             Button(
                                 onClick = {
