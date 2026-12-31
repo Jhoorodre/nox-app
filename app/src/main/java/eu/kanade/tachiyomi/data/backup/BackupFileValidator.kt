@@ -31,18 +31,10 @@ class BackupFileValidator(
         }
 
         val sources = summary.sources.associate { it.sourceId to it.name }
-        val missingSources = sources
-            .filter { sourceManager.get(it.key) == null }
-            .values.map {
-                val id = it.toLongOrNull()
-                if (id == null) {
-                    it
-                } else {
-                    sourceManager.getOrStub(id).toString()
-                }
-            }
-            .distinct()
-            .sorted()
+        val missingSources = sanitizeMissingSources(
+            rawEntries = sources.filterKeys { sourceManager.get(it) == null },
+            resolveStubName = { id -> sourceManager.getOrStub(id).name },
+        )
 
         val missingTrackers = summary.trackerIds
             .distinct()
@@ -69,4 +61,31 @@ class BackupFileValidator(
         val missingTrackers: List<String>,
         val summary: BackupInspectionSummary? = null,
     )
+
+    companion object {
+        internal fun sanitizeMissingSources(
+            rawEntries: Map<Long, String>,
+            resolveStubName: (Long) -> String,
+        ): List<String> {
+            return rawEntries
+                .map { (sourceId, rawName) ->
+                    val cleaned = rawName.trim().takeIf { it.isNotEmpty() && it != "-" && it != "—" }
+                    val id = cleaned?.toLongOrNull() ?: sourceId
+                    when {
+                        cleaned != null && cleaned.toLongOrNull() == null -> cleaned
+                        else -> {
+                            val stubName = resolveStubName(id).trim()
+                            if (stubName.isNotEmpty() && stubName != "-" && stubName != "—") {
+                                stubName
+                            } else {
+                                "Fonte desconhecida ($id)"
+                            }
+                        }
+                    }
+                }
+                .filter { it.isNotBlank() && it.trim() != "-" && it.trim() != "—" }
+                .distinct()
+                .sorted()
+        }
+    }
 }

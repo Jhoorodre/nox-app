@@ -242,7 +242,7 @@ private fun LibraryHeaderOverlay(
                     TopMediaSelector(
                         selectedMedia = selectedMedia,
                         onSelectMedia = onSelectMedia,
-                        showAll = true,
+                        showAll = false,
                         showMangas = !hideMangas,
                         showAnimes = !hideAnimes,
                         showNovels = !hideNovels,

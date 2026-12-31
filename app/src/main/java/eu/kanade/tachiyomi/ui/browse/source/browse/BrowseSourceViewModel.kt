@@ -662,7 +662,6 @@ class BrowseSourceViewModel(
 
     fun onOfficialNoxAuthObserved(state: eu.kanade.domain.nox.NoxDeviceAuthState) {
         if (state !is eu.kanade.domain.nox.NoxDeviceAuthState.Authorized) {
-            lastObservedNoxAuthToken = null
             return
         }
         val token = runCatching {

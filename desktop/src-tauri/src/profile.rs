@@ -171,7 +171,7 @@ struct AchDef {
 }
 
 fn ach_catalog() -> Vec<AchDef> {
-    let mut v = Vec::with_capacity(176);
+    let mut v = Vec::with_capacity(354);
     let mut add = |id, cat, rarity, title, desc, target, xp, secret, hidden| {
         v.push(AchDef { id, cat, rarity, title, desc, target, xp, secret, hidden });
     };
@@ -363,6 +363,185 @@ fn ach_catalog() -> Vec<AchDef> {
     add("special_cosmic_architect", "exploration", "EPIC", "Arquiteto Cósmico", "Personalize cores, fundo, efeito ambiental e perfil no mesmo dispositivo", 1, 250, false, false);
     add("special_stellar_streak_14", "general", "RARE", "Órbita Quinzenal", "Mantenha uma sequência ativa de 14 dias no Project Nox", 14, 220, false, false);
     add("special_nebula_secret", "secret", "MYTHIC", "Eco da Nebulosa", "Combine Estrelas Cadentes com modo AMOLED e sincronize entre dispositivos", 1, 350, true, true);
+    // R15 §18: Expansion to 310 achievements (176 + 134)
+    add("manga_read_25", "manga", "COMMON", "Leitor de Mangá I", "Leia 25 capítulos de mangá", 25, 30, false, false);
+    add("manga_read_250", "manga", "RARE", "Maratonista de Painéis", "Leia 250 capítulos de mangá", 250, 150, false, false);
+    add("manga_read_750", "manga", "EPIC", "Mestre das Páginas", "Leia 750 capítulos de mangá", 750, 350, false, false);
+    add("manga_read_2000", "manga", "LEGENDARY", "Arquivista de Mangá", "Leia 2.000 capítulos de mangá", 2000, 900, false, false);
+    add("manga_read_5000", "manga", "MYTHIC", "Soberano dos Quadros", "Leia 5.000 capítulos de mangá", 5000, 2000, false, false);
+    add("manga_read_10000", "manga", "IMPOSSIBLE", "Lenda Eterna do Mangá", "Leia 10.000 capítulos de mangá", 10000, 5000, false, false);
+    add("manga_complete_5", "manga", "COMMON", "Cinco Finais", "Conclua 5 mangás", 5, 50, false, false);
+    add("manga_complete_25", "manga", "RARE", "Vinte e Cinco Obras", "Conclua 25 mangás", 25, 140, false, false);
+    add("manga_complete_100", "manga", "EPIC", "Centurião de Finais", "Conclua 100 mangás", 100, 450, false, false);
+    add("manga_complete_250", "manga", "LEGENDARY", "Biblioteca Fechada", "Conclua 250 mangás", 250, 1100, false, false);
+    add("manga_lib_10", "manga", "COMMON", "Primeira Estante", "Tenha 10 mangás na biblioteca", 10, 25, false, false);
+    add("manga_lib_50", "manga", "UNCOMMON", "Estante Cheia", "Tenha 50 mangás na biblioteca", 50, 80, false, false);
+    add("manga_lib_150", "manga", "RARE", "Acervo de Mangá", "Tenha 150 mangás na biblioteca", 150, 180, false, false);
+    add("manga_lib_500", "manga", "EPIC", "Santuário de Mangá", "Tenha 500 mangás na biblioteca", 500, 450, false, false);
+    add("manga_webtoon_50", "manga", "UNCOMMON", "Fã de Webtoon", "Leia 50 capítulos no modo Webtoon contínuo", 50, 90, false, false);
+    add("manga_webtoon_200", "manga", "RARE", "Scroll Infinito", "Leia 200 capítulos no modo Webtoon contínuo", 200, 220, false, false);
+    add("manga_bookmarks_50", "manga", "UNCOMMON", "Catalogador de Páginas", "Adicione 50 capítulos aos favoritos", 50, 75, false, false);
+    add("manga_bookmarks_200", "manga", "RARE", "Curador de Favoritos", "Adicione 200 capítulos aos favoritos", 200, 180, false, false);
+    add("manga_double_page", "manga", "COMMON", "Spread Panorâmico", "Ative o modo de página dupla no leitor", 1, 25, false, false);
+    add("manga_crop_borders", "manga", "COMMON", "Recorte Perfeito", "Use o corte automático de bordas no leitor", 1, 25, false, false);
+    add("manga_custom_cover", "manga", "COMMON", "Editor de Capas", "Personalize a capa de uma obra", 1, 30, false, false);
+    add("manga_rtl_reader", "manga", "COMMON", "Estilo Japonês", "Leia um capítulo em direção direita-para-esquerda", 1, 20, false, false);
+    add("manga_ltr_reader", "manga", "COMMON", "Estilo Ocidental", "Leia um capítulo em direção esquerda-para-direita", 1, 20, false, false);
+    add("manga_zoom_master", "manga", "COMMON", "Olho de Águia", "Use zoom ou ampliação de painel no leitor", 1, 20, false, false);
+    add("manga_source_30", "manga", "EPIC", "Explorador Global de Scans", "Explore obras de 30 fontes de mangá diferentes", 30, 320, false, false);
+    add("manga_streak_14", "manga", "RARE", "Quinzena de Mangá", "Leia mangás por 14 dias consecutivos", 14, 180, false, false);
+    add("manga_streak_30", "manga", "EPIC", "Mês de Páginas", "Leia mangás por 30 dias consecutivos", 30, 420, false, false);
+    add("manga_notes_5", "manga", "UNCOMMON", "Anotador de Mangás", "Salve notas pessoais em 5 obras", 5, 65, false, false);
+    add("manga_migrate_1", "manga", "UNCOMMON", "Mudança de Scan", "Migre um mangá entre fontes preservando o progresso", 1, 70, false, false);
+    add("manga_migrate_10", "manga", "RARE", "Nômade de Fontes", "Migre 10 obras entre fontes", 10, 200, false, false);
+    add("manga_track_1", "manga", "COMMON", "Rastreio Ativo", "Vincule uma obra a um tracker externo", 1, 35, false, false);
+    add("manga_track_10", "manga", "UNCOMMON", "Lista Sincronizada", "Vincule 10 obras a trackers externos", 10, 110, false, false);
+    add("manga_cbz_local", "manga", "COMMON", "Coleção CBZ", "Leia um mangá salvo em arquivo CBZ local", 1, 30, false, false);
+    add("anime_watch_25", "anime", "COMMON", "Espectador Frequente", "Assista 25 episódios de anime", 25, 30, false, false);
+    add("anime_watch_250", "anime", "RARE", "Maratonista de Ouro", "Assista 250 episódios de anime", 250, 150, false, false);
+    add("anime_watch_750", "anime", "EPIC", "Mestre das Temporadas", "Assista 750 episódios de anime", 750, 350, false, false);
+    add("anime_watch_2000", "anime", "LEGENDARY", "Veterano Lendário", "Assista 2.000 episódios de anime", 2000, 900, false, false);
+    add("anime_watch_5000", "anime", "MYTHIC", "Imortal da Animação", "Assista 5.000 episódios de anime", 5000, 2000, false, false);
+    add("anime_watch_10000", "anime", "IMPOSSIBLE", "Deus dos Animes", "Assista 10.000 episódios de anime", 10000, 5000, false, false);
+    add("anime_complete_5", "anime", "COMMON", "Cinco Temporadas", "Conclua 5 animes", 5, 50, false, false);
+    add("anime_complete_25", "anime", "RARE", "Colecionador de Openings", "Conclua 25 animes", 25, 140, false, false);
+    add("anime_complete_100", "anime", "EPIC", "Cem Animes", "Conclua 100 animes", 100, 450, false, false);
+    add("anime_complete_250", "anime", "LEGENDARY", "Oráculo Otaku", "Conclua 250 animes", 250, 1100, false, false);
+    add("anime_lib_10", "anime", "COMMON", "Primeira Lista", "Tenha 10 animes na biblioteca", 10, 25, false, false);
+    add("anime_lib_50", "anime", "UNCOMMON", "Estante de Anime", "Tenha 50 animes na biblioteca", 50, 80, false, false);
+    add("anime_lib_150", "anime", "RARE", "Videoteca Otaku", "Tenha 150 animes na biblioteca", 150, 180, false, false);
+    add("anime_lib_500", "anime", "EPIC", "Império de Anime", "Tenha 500 animes na biblioteca", 500, 450, false, false);
+    add("anime_anime4k_user", "anime", "UNCOMMON", "Nitidez Cósmica", "Ative um shader Anime4K durante a reprodução", 1, 60, false, false);
+    add("anime_audio_switch", "anime", "COMMON", "Poliglota do Áudio", "Troque a faixa de áudio durante um episódio", 1, 25, false, false);
+    add("anime_pip_mode", "anime", "COMMON", "Multitarefa Visual", "Use o modo Picture-in-Picture", 1, 25, false, false);
+    add("anime_fullscreen_10", "anime", "COMMON", "Tela Cheia", "Assista 10 episódios em tela cheia", 10, 40, false, false);
+    add("anime_marker_creator", "anime", "COMMON", "Marcador de Cenas", "Crie um marcador de tempo no player", 1, 25, false, false);
+    add("anime_marker_10", "anime", "UNCOMMON", "Diretor de Cenas", "Crie 10 marcadores de tempo no player", 10, 75, false, false);
+    add("anime_skip_intro_25", "anime", "UNCOMMON", "Sem Enrolação", "Use o pulo de abertura 25 vezes", 25, 85, false, false);
+    add("anime_marathon_10", "anime", "RARE", "Sessão Madrugada", "Assista 10 episódios em sequência", 10, 160, false, false);
+    add("anime_marathon_24", "anime", "EPIC", "Maratona 24 Horas", "Assista 24 episódios em uma maratona", 24, 380, false, false);
+    add("anime_sub_customizer", "anime", "COMMON", "Legenda Perfeita", "Personalize tamanho, cor ou atraso da legenda", 1, 25, false, false);
+    add("anime_external_sub", "anime", "COMMON", "Legenda Própria", "Carregue um arquivo externo de legenda", 1, 30, false, false);
+    add("anime_source_5", "anime", "UNCOMMON", "Explorador de Fansubs", "Assista animes de 5 fontes diferentes", 5, 70, false, false);
+    add("anime_source_15", "anime", "RARE", "Rede de Fontes", "Assista animes de 15 fontes diferentes", 15, 200, false, false);
+    add("anime_hwdec_sw_recover", "anime", "COMMON", "Recuperação Segura", "Reproduza um vídeo após alternância automática de decodificador", 1, 35, false, false);
+    add("anime_layout_switch", "anime", "COMMON", "Controles Sob Medida", "Alterne o layout dos controles do player", 1, 20, false, false);
+    add("anime_stats_nerd", "anime", "COMMON", "Estatísticas do Vídeo", "Abra o painel de estatísticas técnicas no player", 1, 20, false, false);
+    add("anime_volume_boost", "anime", "COMMON", "Amplificador", "Use o volume acima de 100% no player", 1, 20, false, false);
+    add("anime_seek_chapters", "anime", "COMMON", "Navegador de Cenas", "Avance ou volte usando capítulos de vídeo", 1, 25, false, false);
+    add("anime_resume_10", "anime", "UNCOMMON", "Retomada Perfeita", "Retome 10 episódios do ponto exato onde parou", 10, 65, false, false);
+    add("anime_watch_local", "anime", "COMMON", "Arquivo Pessoal", "Reproduza um vídeo local no Project Nox", 1, 25, false, false);
+    add("anime_migrate_1", "anime", "UNCOMMON", "Migração de Anime", "Migre um anime entre fontes preservando episódios", 1, 70, false, false);
+    add("novel_read_25", "novel", "COMMON", "Leitor de Prosa", "Leia 25 capítulos de Light Novel", 25, 30, false, false);
+    add("novel_read_250", "novel", "RARE", "Devorador de Tomos", "Leia 250 capítulos de Light Novel", 250, 150, false, false);
+    add("novel_read_750", "novel", "EPIC", "Guardião das Crônicas", "Leia 750 capítulos de Light Novel", 750, 350, false, false);
+    add("novel_read_2000", "novel", "LEGENDARY", "Mestre da Literatura", "Leia 2.000 capítulos de Light Novel", 2000, 900, false, false);
+    add("novel_read_5000", "novel", "MYTHIC", "Sábio das Mil Páginas", "Leia 5.000 capítulos de Light Novel", 5000, 2000, false, false);
+    add("novel_complete_5", "novel", "COMMON", "Cinco Romances", "Conclua 5 Light Novels", 5, 50, false, false);
+    add("novel_complete_25", "novel", "RARE", "Biblioteca Clássica", "Conclua 25 Light Novels", 25, 140, false, false);
+    add("novel_complete_100", "novel", "EPIC", "Cem Crônicas", "Conclua 100 Light Novels", 100, 450, false, false);
+    add("novel_lib_10", "novel", "COMMON", "Estante Literária", "Tenha 10 Light Novels na biblioteca", 10, 25, false, false);
+    add("novel_lib_50", "novel", "UNCOMMON", "Acervo de Novels", "Tenha 50 Light Novels na biblioteca", 50, 80, false, false);
+    add("novel_lib_150", "novel", "RARE", "Grande Biblioteca", "Tenha 150 Light Novels na biblioteca", 150, 180, false, false);
+    add("novel_format_pdf", "novel", "COMMON", "Leitor PDF", "Abra um livro digital no formato PDF", 1, 30, false, false);
+    add("novel_format_mobi", "novel", "COMMON", "Leitor MOBI", "Abra um livro no formato MOBI", 1, 35, false, false);
+    add("novel_format_azw3", "novel", "UNCOMMON", "Leitor AZW3", "Abra um livro no formato AZW3/KF8", 1, 45, false, false);
+    add("novel_format_html_txt", "novel", "COMMON", "Texto Puro", "Abra um livro em HTML ou TXT", 1, 25, false, false);
+    add("novel_tts_first", "novel", "COMMON", "Voz Narrada", "Ouça um capítulo de novel com leitura em voz alta (TTS)", 1, 35, false, false);
+    add("novel_tts_10", "novel", "UNCOMMON", "Audiolivro Nox", "Ouça 10 capítulos de novel com TTS", 10, 110, false, false);
+    add("novel_quotes_25", "novel", "RARE", "Florilégio", "Salve 25 citações de Light Novels", 25, 160, false, false);
+    add("novel_search_book", "novel", "COMMON", "Pesquisa no Livro", "Pesquise termos dentro de um ebook ou novel", 1, 25, false, false);
+    add("novel_source_5", "novel", "UNCOMMON", "Caçador de Novels", "Leia novels de 5 fontes diferentes", 5, 75, false, false);
+    add("novel_night_chapter", "novel", "COMMON", "Leitura Noturna", "Leia uma Light Novel no tema escuro ou sépia", 1, 25, false, false);
+    add("novel_migrate_1", "novel", "UNCOMMON", "Mudança de Livraria", "Migre uma Light Novel entre fontes", 1, 70, false, false);
+    add("stream_ep_5", "streaming", "COMMON", "Cinco Transmissões", "Conclua 5 episódios via Streaming", 5, 35, false, false);
+    add("stream_ep_10", "streaming", "COMMON", "Dez Transmissões", "Conclua 10 episódios via Streaming", 10, 50, false, false);
+    add("stream_ep_25", "streaming", "UNCOMMON", "Maratonista de Streaming", "Conclua 25 episódios via Streaming", 25, 95, false, false);
+    add("stream_ep_50", "streaming", "RARE", "Cinquenta Episódios Live", "Conclua 50 episódios via Streaming", 50, 175, false, false);
+    add("stream_ep_100", "streaming", "RARE", "Centenário do Streaming", "Conclua 100 episódios via Streaming", 100, 280, false, false);
+    add("stream_ep_250", "streaming", "EPIC", "Mestre do Streaming", "Conclua 250 episódios via Streaming", 250, 550, false, false);
+    add("stream_ep_500", "streaming", "LEGENDARY", "Lenda da Transmissão", "Conclua 500 episódios via Streaming", 500, 1100, false, false);
+    add("stream_ep_1000", "streaming", "MYTHIC", "Soberano do Streaming", "Conclua 1.000 episódios via Streaming", 1000, 2200, false, false);
+    add("stream_ep_5000", "streaming", "IMPOSSIBLE", "Constelação Infinita", "Conclua 5.000 episódios via Streaming", 5000, 5000, false, false);
+    add("stream_movie_5", "streaming", "COMMON", "Cinéfilo Iniciante", "Conclua 5 filmes via Streaming", 5, 65, false, false);
+    add("stream_movie_15", "streaming", "UNCOMMON", "Cinéfilo Dedicado", "Conclua 15 filmes via Streaming", 15, 140, false, false);
+    add("stream_movie_50", "streaming", "RARE", "Crítico de Cinema", "Conclua 50 filmes via Streaming", 50, 320, false, false);
+    add("stream_movie_100", "streaming", "EPIC", "Acervo de Cinema", "Conclua 100 filmes via Streaming", 100, 650, false, false);
+    add("stream_movie_250", "streaming", "LEGENDARY", "Diretor Supremo", "Conclua 250 filmes via Streaming", 250, 1400, false, false);
+    add("stream_minutes_60", "streaming", "COMMON", "Uma Hora de Streaming", "Assista 60 minutos efetivos de Streaming", 60, 40, false, false);
+    add("stream_minutes_300", "streaming", "UNCOMMON", "Cinco Horas Live", "Assista 300 minutos efetivos de Streaming", 300, 120, false, false);
+    add("stream_minutes_1000", "streaming", "RARE", "Mil Minutos", "Assista 1.000 minutos efetivos de Streaming", 1000, 260, false, false);
+    add("stream_minutes_5000", "streaming", "EPIC", "Cinco Mil Minutos", "Assista 5.000 minutos efetivos de Streaming", 5000, 750, false, false);
+    add("stream_cs3_5", "streaming", "UNCOMMON", "Fã CloudStream", "Assista 5 títulos via CloudStream", 5, 75, false, false);
+    add("stream_cs3_25", "streaming", "RARE", "Mestre CloudStream", "Assista 25 títulos via CloudStream", 25, 200, false, false);
+    add("stream_stremio_5", "streaming", "UNCOMMON", "Fã Stremio", "Assista 5 títulos via Stremio", 5, 75, false, false);
+    add("stream_stremio_25", "streaming", "RARE", "Mestre Stremio", "Assista 25 títulos via Stremio", 25, 200, false, false);
+    add("stream_nuvio_5", "streaming", "UNCOMMON", "Fã Nuvio JS", "Assista 5 títulos via Nuvio JS", 5, 75, false, false);
+    add("stream_nuvio_25", "streaming", "RARE", "Mestre Nuvio JS", "Assista 25 títulos via Nuvio JS", 25, 200, false, false);
+    add("stream_server_switch", "streaming", "COMMON", "Plano B", "Troque de servidor manualmente durante a reprodução", 1, 25, false, false);
+    add("stream_auto_failover", "streaming", "COMMON", "Queda Segura", "Recupere uma reprodução via failover automático", 1, 35, false, false);
+    add("stream_debrid_user", "streaming", "UNCOMMON", "Rota Debrid", "Resolva e reproduza um stream via serviço Debrid", 1, 80, false, false);
+    add("stream_multi_5", "streaming", "RARE", "Cinco Provedores", "Assista conteúdos em 5 provedores de Streaming", 5, 210, false, false);
+    add("stream_multi_10", "streaming", "EPIC", "Dez Provedores", "Assista conteúdos em 10 provedores de Streaming", 10, 420, false, false);
+    add("stream_season_5", "streaming", "EPIC", "Cinco Temporadas Live", "Conclua 5 temporadas completas via Streaming", 5, 380, false, false);
+    add("stream_lib_add_1", "streaming", "COMMON", "Salvo para Depois", "Adicione seu primeiro título de Streaming à biblioteca", 1, 20, false, false);
+    add("stream_lib_add_10", "streaming", "UNCOMMON", "Catálogo Pessoal", "Adicione 10 títulos de Streaming à biblioteca", 10, 60, false, false);
+    add("stream_lib_add_50", "streaming", "RARE", "Estante de Streaming", "Adicione 50 títulos de Streaming à biblioteca", 50, 160, false, false);
+    add("stream_migrate_1", "streaming", "UNCOMMON", "Migração de Streaming", "Migre uma obra de Streaming entre fontes compatíveis", 1, 80, false, false);
+    add("stream_migrate_5", "streaming", "RARE", "Especialista em Addons", "Migre 5 obras de Streaming entre fontes", 5, 190, false, false);
+    add("stream_feed_builder", "streaming", "COMMON", "Curador de Feed", "Reordene ou configure uma seção no Feed de Streaming", 1, 25, false, false);
+    add("stream_dub_filter", "streaming", "COMMON", "Preferência de Idioma", "Use o filtro Dublado/Legendado em Streaming", 1, 20, false, false);
+    add("stream_tg_backup", "streaming", "UNCOMMON", "Streaming na Nuvem", "Envie um arquivo de Streaming ao Telegram Cloud", 1, 75, false, false);
+    add("stream_hls_4k", "streaming", "RARE", "Ultra Definição", "Reproduza um stream em resolução 4K/2160p", 1, 140, false, false);
+    add("stream_marathon_10", "streaming", "EPIC", "Maratona Suprema", "Assista 10 episódios de Streaming em sequência", 10, 320, false, false);
+    add("stream_all_ecosystems", "streaming", "EPIC", "Trindade do Streaming", "Use CloudStream, Stremio e Nuvio JS com reprodução real", 3, 350, false, false);
+    add("tr_pages_10", "translation", "COMMON", "Dez Páginas", "Traduza 10 páginas via OCR", 10, 40, false, false);
+    add("tr_pages_100", "translation", "UNCOMMON", "Cem Páginas", "Traduza 100 páginas via OCR", 100, 120, false, false);
+    add("tr_pages_500", "translation", "RARE", "Quinhentas Páginas", "Traduza 500 páginas via OCR", 500, 280, false, false);
+    add("tr_pages_2000", "translation", "EPIC", "Tradutor Lendário", "Traduza 2.000 páginas via OCR", 2000, 650, false, false);
+    add("tr_chapters_25", "translation", "RARE", "Vinte e Cinco Traduções", "Conclua a tradução de 25 capítulos", 25, 240, false, false);
+    add("tr_chapters_100", "translation", "LEGENDARY", "Estúdio de Tradução", "Conclua a tradução de 100 capítulos", 100, 850, false, false);
+    add("tr_rtl_arabic", "translation", "UNCOMMON", "Ponte Árabe", "Traduza uma página ou capítulo com suporte RTL/árabe", 1, 85, false, false);
+    add("tr_ja_to_pt", "translation", "COMMON", "Do Japão ao Brasil", "Traduza um capítulo japonês para português", 1, 55, false, false);
+    add("tr_ko_to_pt", "translation", "COMMON", "Da Coreia ao Brasil", "Traduza um capítulo coreano para português", 1, 55, false, false);
+    add("tr_zh_to_pt", "translation", "COMMON", "Da China ao Brasil", "Traduza um capítulo chinês para português", 1, 55, false, false);
+    add("tr_pause_resume", "translation", "COMMON", "Sem Perder Nada", "Pause e retome uma tarefa na fila preservando páginas", 1, 45, false, false);
+    add("tr_delete_batch", "translation", "COMMON", "Organizador de Traduções", "Exclua traduções em lote preservando os originais", 1, 40, false, false);
+    add("tr_languages_5", "translation", "EPIC", "Poliglota Supremo", "Traduza envolvendo 5 idiomas diferentes", 5, 360, false, false);
+    add("exp_secondary_color", "exploration", "COMMON", "Segunda Cor", "Personalize a cor secundária de destaque", 1, 25, false, false);
+    add("exp_primary_color", "exploration", "COMMON", "Cor Principal", "Personalize a cor principal do aplicativo", 1, 25, false, false);
+    add("exp_detail_layout_try", "exploration", "COMMON", "Vitrine de Estilos", "Teste um layout diferente de página de obra", 1, 25, false, false);
+    add("exp_feed_saved", "exploration", "COMMON", "Feed Sob Medida", "Fixe uma pesquisa salva no Feed", 1, 30, false, false);
+    add("exp_saved_filter", "exploration", "COMMON", "Filtro Favorito", "Salve um filtro personalizado na biblioteca", 1, 25, false, false);
+    add("exp_global_search_10", "exploration", "UNCOMMON", "Buscador Global", "Execute 10 buscas globais", 10, 60, false, false);
+    add("exp_repo_added", "exploration", "COMMON", "Primeiro Repositório", "Adicione um repositório de extensões", 1, 25, false, false);
+    add("exp_ext_batch_install", "exploration", "UNCOMMON", "Instalação em Massa", "Conclua uma instalação em lote de extensões", 1, 65, false, false);
+    add("exp_ext_uninstall_all", "exploration", "COMMON", "Reorganização Total", "Use a desinstalação em lote de uma categoria", 1, 35, false, false);
+    add("exp_locale_switch", "exploration", "COMMON", "Cidadão do Mundo", "Altere o idioma da interface do aplicativo", 1, 30, false, false);
+    add("exp_nox_cosmic", "exploration", "UNCOMMON", "Olhar no Cosmos", "Ative o fundo Nox Cósmico", 1, 50, false, false);
+    add("dl_25_items", "downloads", "COMMON", "Estante Offline", "Baixe 25 capítulos ou episódios", 25, 40, false, false);
+    add("dl_250_items", "downloads", "RARE", "Cofre Offline", "Baixe 250 capítulos ou episódios", 250, 180, false, false);
+    add("dl_1000_items", "downloads", "EPIC", "Arca Digital", "Baixe 1.000 capítulos ou episódios", 1000, 480, false, false);
+    add("dl_tachibk_preview", "downloads", "COMMON", "Inspeção Segura", "Pré-visualize um arquivo .tachibk antes de restaurar", 1, 35, false, false);
+    add("dl_autobackup", "downloads", "COMMON", "Cópia Automática", "Execute ou ative o backup automático", 1, 30, false, false);
+    add("dl_tg_verified_5", "downloads", "UNCOMMON", "Cinco Envios na Nuvem", "Envie 5 arquivos verificados ao Telegram Cloud", 5, 110, false, false);
+    add("dl_tg_restore_1", "downloads", "UNCOMMON", "Resgate da Nuvem", "Restaure um arquivo do Telegram Cloud com SHA-256 válido", 1, 95, false, false);
+    add("dl_custom_dir", "downloads", "COMMON", "Pasta Unificada", "Configure um diretório personalizado de armazenamento", 1, 35, false, false);
+    add("sync_5_complete", "sync", "UNCOMMON", "Cinco Sincronizações", "Conclua 5 sincronizações no Nox Sync", 5, 90, false, false);
+    add("sync_25_complete", "sync", "RARE", "Fluxo Constante", "Conclua 25 sincronizações no Nox Sync", 25, 220, false, false);
+    add("sync_100_complete", "sync", "EPIC", "Malha Perfeita", "Conclua 100 sincronizações no Nox Sync", 100, 500, false, false);
+    add("sync_wallpaper_asset", "sync", "UNCOMMON", "Mesmo Cenário", "Sincronize um papel de parede personalizado entre dispositivos", 1, 75, false, false);
+    add("sync_avatar_asset", "sync", "UNCOMMON", "Mesmo Rosto", "Sincronize seu avatar entre dispositivos", 1, 75, false, false);
+    add("sync_prefs_parity", "sync", "UNCOMMON", "Preferências Iguais", "Sincronize preferências entre Android e Desktop", 1, 80, false, false);
+    add("sync_ip_rediscovery", "sync", "RARE", "Rota Dinâmica", "Reconecte após troca de IP na rede local", 1, 120, false, false);
+    add("sync_conflict_safe", "sync", "RARE", "Trégua Segura", "Resolva um conflito simultâneo sem perda de dados", 1, 140, false, false);
+    add("sync_webdav_s3", "sync", "UNCOMMON", "Nuvem Externa", "Sincronize via WebDAV ou S3", 1, 90, false, false);
+    add("sync_three_platforms", "sync", "LEGENDARY", "Triângulo Perfeito", "Sincronize entre Android, Linux e Windows", 3, 600, false, false);
+    add("secret_impossible_collector", "secret", "IMPOSSIBLE", "Guardião do Impossível", "Desbloqueie 200 conquistas no Project Nox", 200, 3000, true, true);
+    add("secret_omega_streak", "secret", "CELESTIAL", "Órbita Infinita", "Mantenha sequência de 500 dias consecutivos", 500, 4000, true, true);
+    add("secret_four_realms_100", "secret", "DIVINE", "Monarca dos Quatro Reinos", "Alcance 100 unidades em Mangá, Anime, Novel e Streaming", 100, 2500, true, true);
+    add("secret_midnight_stream", "secret", "MYTHIC", "Cinema Fantasma", "Assista Streaming entre 03:00 e 04:00", 1, 250, true, true);
+    add("secret_zero_bugs", "secret", "IMPOSSIBLE", "Ordem Cósmica", "Valide backup roundtrip, sync multiplataforma e 4 mídias no mesmo perfil", 3, 3500, true, true);
     v
 }
 
@@ -650,6 +829,184 @@ pub fn build_showcase_snapshot(db: &AppDb) -> Result<ShowcaseSnapshot, String> {
                 "special_cosmic_architect" => {
                     if custom_profile_set && custom_bg_set && ambient_eff_num > 0 { 1 } else { metric_val("cosmic_arch") }
                 }
+                "manga_read_25" => manga_read,
+                "manga_read_250" => manga_read,
+                "manga_read_750" => manga_read,
+                "manga_read_2000" => manga_read,
+                "manga_read_5000" => manga_read,
+                "manga_read_10000" => manga_read,
+                "manga_complete_5" => manga_done,
+                "manga_complete_25" => manga_done,
+                "manga_complete_100" => manga_done,
+                "manga_complete_250" => manga_done,
+                "manga_lib_10" => manga_lib,
+                "manga_lib_50" => manga_lib,
+                "manga_lib_150" => manga_lib,
+                "manga_lib_500" => manga_lib,
+                "manga_webtoon_50" => metric_val("webtoon_chapters"),
+                "manga_webtoon_200" => metric_val("webtoon_chapters"),
+                "manga_bookmarks_50" => metric_val("chapter_bookmarks"),
+                "manga_bookmarks_200" => metric_val("chapter_bookmarks"),
+                "manga_double_page" => metric_val("manga_double_page"),
+                "manga_crop_borders" => metric_val("manga_crop_borders"),
+                "manga_custom_cover" => metric_val("manga_custom_cover"),
+                "manga_rtl_reader" => metric_val("manga_rtl_read"),
+                "manga_ltr_reader" => metric_val("manga_ltr_read"),
+                "manga_zoom_master" => metric_val("manga_zoom_used"),
+                "manga_source_30" => distinct_len("manga_sources"),
+                "manga_streak_14" => longest_streak.max(metric_val("streak")),
+                "manga_streak_30" => longest_streak.max(metric_val("streak")),
+                "manga_notes_5" => metric_val("work_notes_saved"),
+                "manga_migrate_1" => metric_val("manga_migrated"),
+                "manga_migrate_10" => metric_val("manga_migrated"),
+                "manga_track_1" => metric_val("tracker_linked"),
+                "manga_track_10" => metric_val("tracker_linked"),
+                "manga_cbz_local" => distinct_len("manga_formats"),
+                "anime_watch_25" => anime_read,
+                "anime_watch_250" => anime_read,
+                "anime_watch_750" => anime_read,
+                "anime_watch_2000" => anime_read,
+                "anime_watch_5000" => anime_read,
+                "anime_watch_10000" => anime_read,
+                "anime_complete_5" => anime_done,
+                "anime_complete_25" => anime_done,
+                "anime_complete_100" => anime_done,
+                "anime_complete_250" => anime_done,
+                "anime_lib_10" => anime_lib,
+                "anime_lib_50" => anime_lib,
+                "anime_lib_150" => anime_lib,
+                "anime_lib_500" => anime_lib,
+                "anime_anime4k_user" => metric_val("player_anime4k_used"),
+                "anime_audio_switch" => metric_val("player_audio_switched"),
+                "anime_pip_mode" => metric_val("player_pip_used"),
+                "anime_fullscreen_10" => metric_val("player_fullscreen"),
+                "anime_marker_creator" => metric_val("player_markers_added"),
+                "anime_marker_10" => metric_val("player_markers_added"),
+                "anime_skip_intro_25" => metric_val("player_skip_used"),
+                "anime_marathon_10" => metric_val("anime_marathon"),
+                "anime_marathon_24" => metric_val("anime_marathon"),
+                "anime_sub_customizer" => metric_val("player_sub_customized"),
+                "anime_external_sub" => metric_val("player_external_sub"),
+                "anime_source_5" => distinct_len("anime_sources"),
+                "anime_source_15" => distinct_len("anime_sources"),
+                "anime_hwdec_sw_recover" => metric_val("player_hwdec_fallback"),
+                "anime_layout_switch" => metric_val("player_layout_switched"),
+                "anime_stats_nerd" => metric_val("player_stats_opened"),
+                "anime_volume_boost" => metric_val("player_vol_boost"),
+                "anime_seek_chapters" => metric_val("player_chapter_seek"),
+                "anime_resume_10" => metric_val("player_resumed"),
+                "anime_watch_local" => metric_val("player_local_played"),
+                "anime_migrate_1" => metric_val("anime_migrated"),
+                "novel_read_25" => novel_read,
+                "novel_read_250" => novel_read,
+                "novel_read_750" => novel_read,
+                "novel_read_2000" => novel_read,
+                "novel_read_5000" => novel_read,
+                "novel_complete_5" => novel_done,
+                "novel_complete_25" => novel_done,
+                "novel_complete_100" => novel_done,
+                "novel_lib_10" => novel_lib,
+                "novel_lib_50" => novel_lib,
+                "novel_lib_150" => novel_lib,
+                "novel_format_pdf" => metric_val("ebook_pdf"),
+                "novel_format_mobi" => metric_val("ebook_mobi"),
+                "novel_format_azw3" => metric_val("ebook_azw3"),
+                "novel_format_html_txt" => metric_val("ebook_txt_html"),
+                "novel_tts_first" => metric_val("novel_tts_used"),
+                "novel_tts_10" => metric_val("novel_tts_used"),
+                "novel_quotes_25" => metric_val("novel_quotes"),
+                "novel_search_book" => metric_val("novel_inbook_search"),
+                "novel_source_5" => distinct_len("novel_sources"),
+                "novel_night_chapter" => metric_val("novel_night_theme"),
+                "novel_migrate_1" => metric_val("novel_migrated"),
+                "stream_ep_5" => metric_val("stream_ep_watched"),
+                "stream_ep_10" => metric_val("stream_ep_watched"),
+                "stream_ep_25" => metric_val("stream_ep_watched"),
+                "stream_ep_50" => metric_val("stream_ep_watched"),
+                "stream_ep_100" => metric_val("stream_ep_watched"),
+                "stream_ep_250" => metric_val("stream_ep_watched"),
+                "stream_ep_500" => metric_val("stream_ep_watched"),
+                "stream_ep_1000" => metric_val("stream_ep_watched"),
+                "stream_ep_5000" => metric_val("stream_ep_watched"),
+                "stream_movie_5" => metric_val("stream_movie_watched"),
+                "stream_movie_15" => metric_val("stream_movie_watched"),
+                "stream_movie_50" => metric_val("stream_movie_watched"),
+                "stream_movie_100" => metric_val("stream_movie_watched"),
+                "stream_movie_250" => metric_val("stream_movie_watched"),
+                "stream_minutes_60" => metric_val("streaming_minutes_watched"),
+                "stream_minutes_300" => metric_val("streaming_minutes_watched"),
+                "stream_minutes_1000" => metric_val("streaming_minutes_watched"),
+                "stream_minutes_5000" => metric_val("streaming_minutes_watched"),
+                "stream_cs3_5" => metric_val("stream_cloudstream"),
+                "stream_cs3_25" => metric_val("stream_cloudstream"),
+                "stream_stremio_5" => metric_val("stream_stremio"),
+                "stream_stremio_25" => metric_val("stream_stremio"),
+                "stream_nuvio_5" => metric_val("stream_nuvio"),
+                "stream_nuvio_25" => metric_val("stream_nuvio"),
+                "stream_server_switch" => metric_val("stream_server_switched"),
+                "stream_auto_failover" => metric_val("stream_auto_failover"),
+                "stream_debrid_user" => metric_val("stream_debrid_used"),
+                "stream_multi_5" => distinct_len("stream_providers"),
+                "stream_multi_10" => distinct_len("stream_providers"),
+                "stream_season_5" => metric_val("stream_season_done"),
+                "stream_lib_add_1" => metric_val("stream_lib_added"),
+                "stream_lib_add_10" => metric_val("stream_lib_added"),
+                "stream_lib_add_50" => metric_val("stream_lib_added"),
+                "stream_migrate_1" => metric_val("stream_migrated"),
+                "stream_migrate_5" => metric_val("stream_migrated"),
+                "stream_feed_builder" => metric_val("stream_feed_reordered"),
+                "stream_dub_filter" => metric_val("stream_dub_filtered"),
+                "stream_tg_backup" => metric_val("stream_tg_uploaded"),
+                "stream_hls_4k" => metric_val("stream_4k_played"),
+                "stream_marathon_10" => metric_val("stream_marathon"),
+                "stream_all_ecosystems" => distinct_len("stream_ecosystems"),
+                "tr_pages_10" => metric_val("tr_pages"),
+                "tr_pages_100" => metric_val("tr_pages"),
+                "tr_pages_500" => metric_val("tr_pages"),
+                "tr_pages_2000" => metric_val("tr_pages"),
+                "tr_chapters_25" => metric_val("tr_chapters"),
+                "tr_chapters_100" => metric_val("tr_chapters"),
+                "tr_rtl_arabic" => metric_val("tr_rtl_used"),
+                "tr_ja_to_pt" => metric_val("tr_ja_pt"),
+                "tr_ko_to_pt" => metric_val("tr_ko_pt"),
+                "tr_zh_to_pt" => metric_val("tr_zh_pt"),
+                "tr_pause_resume" => metric_val("tr_resume_used"),
+                "tr_delete_batch" => metric_val("tr_batch_deleted"),
+                "tr_languages_5" => distinct_len("tr_languages"),
+                "exp_secondary_color" => metric_val("exp_secondary_color"),
+                "exp_primary_color" => metric_val("exp_primary_color"),
+                "exp_detail_layout_try" => metric_val("exp_layout_changed"),
+                "exp_feed_saved" => metric_val("exp_feed_pinned"),
+                "exp_saved_filter" => metric_val("exp_filter_saved"),
+                "exp_global_search_10" => metric_val("exp_global_searches"),
+                "exp_repo_added" => metric_val("exp_repos_added"),
+                "exp_ext_batch_install" => metric_val("exp_batch_installed"),
+                "exp_ext_uninstall_all" => metric_val("exp_batch_uninstalled"),
+                "exp_locale_switch" => metric_val("exp_locale_changed"),
+                "exp_nox_cosmic" => metric_val("exp_cosmic_bg"),
+                "dl_25_items" => metric_val("dl_count"),
+                "dl_250_items" => metric_val("dl_count"),
+                "dl_1000_items" => metric_val("dl_count"),
+                "dl_tachibk_preview" => metric_val("dl_preview_ok"),
+                "dl_autobackup" => metric_val("dl_autobackup"),
+                "dl_tg_verified_5" => metric_val("dl_telegram"),
+                "dl_tg_restore_1" => metric_val("dl_tg_restored"),
+                "dl_custom_dir" => metric_val("dl_custom_dir"),
+                "sync_5_complete" => metric_val("sync_completed"),
+                "sync_25_complete" => metric_val("sync_completed"),
+                "sync_100_complete" => metric_val("sync_completed"),
+                "sync_wallpaper_asset" => metric_val("sync_wallpaper_synced"),
+                "sync_avatar_asset" => metric_val("sync_avatar_synced"),
+                "sync_prefs_parity" => metric_val("sync_prefs_synced"),
+                "sync_ip_rediscovery" => metric_val("sync_ip_changed"),
+                "sync_conflict_safe" => metric_val("sync_conflict_resolved"),
+                "sync_webdav_s3" => metric_val("sync_external_cloud"),
+                "sync_three_platforms" => distinct_len("sync_platforms"),
+                "secret_impossible_collector" => 0,
+                "secret_omega_streak" => longest_streak.max(metric_val("streak")),
+                "secret_four_realms_100" => manga_read.min(anime_read).min(novel_read).min(metric_val("stream_ep_watched") + metric_val("stream_movie_watched")),
+                "secret_midnight_stream" => metric_val("secret_midnight_stream"),
+                "secret_zero_bugs" => { let mut c = 0i64; if metric_val("dl_roundtrip") > 0 { c += 1; } if distinct_len("sync_platforms") >= 2 { c += 1; } if manga_read > 0 && anime_read > 0 && novel_read > 0 && (metric_val("stream_ep_watched") > 0 || metric_val("stream_movie_watched") > 0) { c += 1; } c },
                 "special_nebula_secret" => {
                     if ambient_eff_num == 6 && theme_name == "amoled" && metric_val("sync_completed") > 0 { 1 } else { metric_val("nebula_secret") }
                 }
@@ -676,7 +1033,7 @@ pub fn build_showcase_snapshot(db: &AppDb) -> Result<ShowcaseSnapshot, String> {
         for (d, p) in &mut raw_progress {
             if d.id.starts_with("rank_up_") || d.id == "secret_goku" {
                 *p = total_xp_now.min(d.target);
-            } else if matches!(d.id, "master_achiever" | "achievement_hunter" | "achievement_collector" | "achievement_completionist") {
+            } else if matches!(d.id, "master_achiever" | "achievement_hunter" | "achievement_collector" | "achievement_completionist" | "secret_impossible_collector") {
                 *p = unlocked_count_now.min(d.target);
             }
         }
@@ -1055,16 +1412,19 @@ mod tests {
     }
 
     #[test]
-    fn profile_achievements_176_full_parameterized_suite() {
+    fn profile_achievements_354_full_parameterized_suite() {
         let defs = ach_catalog();
-        assert_eq!(defs.len(), 176, "must have exactly 176 achievements (116 base + 60 ADENDO 02)");
+        assert_eq!(defs.len(), 354, "must have exactly 354 achievements (176 legacy + 178 R15)");
         let mut seen = HashSet::new();
         for d in &defs {
             assert!(seen.insert(d.id), "duplicate achievement id: {}", d.id);
             assert!(!d.title.trim().is_empty(), "empty title for {}", d.id);
             assert!(!d.desc.trim().is_empty(), "empty desc for {}", d.id);
             assert!(d.target >= 1, "invalid target for {}", d.id);
-            assert!(matches!(d.rarity, "COMMON" | "UNCOMMON" | "RARE" | "EPIC" | "LEGENDARY" | "MYTHIC"));
+            assert!(matches!(
+                d.rarity,
+                "COMMON" | "UNCOMMON" | "RARE" | "EPIC" | "LEGENDARY" | "MYTHIC" | "CELESTIAL" | "DIVINE" | "IMPOSSIBLE"
+            ));
         }
 
         // Verify player-open-only does NOT unlock stream_first_episode
@@ -1089,6 +1449,7 @@ mod tests {
             let snap_init = build_showcase_snapshot(&test_db).unwrap();
             let a_init = snap_init.achievements.iter().find(|a| a.id == d.id).unwrap();
             assert!(!a_init.unlocked, "initial state must be locked for {}", d.id);
+            let secret_ok = (!d.hidden) || a_init.is_hidden;
             results_json.push(serde_json::json!({
                 "id": d.id,
                 "category": d.cat,
@@ -1096,6 +1457,15 @@ mod tests {
                 "target": d.target,
                 "xp": d.xp,
                 "initial_locked": !a_init.unlocked,
+                "zero_progress": a_init.progress == 0,
+                "target_positive": d.target >= 1,
+                "xp_non_negative": d.xp >= 0,
+                "title_non_empty": !d.title.trim().is_empty(),
+                "desc_non_empty": !d.desc.trim().is_empty(),
+                "secret_hidden_when_locked": secret_ok,
+                "boundary_n_minus_1_checked": false,
+                "boundary_n_unlocked_checked": false,
+                "idempotent_no_dup_xp_checked": false,
             }));
         }
 
@@ -1117,6 +1487,15 @@ mod tests {
             ("exp_advanced_filters", "exp_filters", 5, false),
             ("exp_feature_discoverer", "exp_areas", 6, true),
             ("sync_multiplatform", "sync_platforms", 2, true),
+            ("stream_server_switch", "stream_server_switched", 1, false),
+            ("stream_auto_failover", "stream_auto_failover", 1, false),
+            ("dl_tachibk_preview", "dl_preview_ok", 1, false),
+            ("tr_rtl_arabic", "tr_rtl_used", 1, false),
+            ("tr_pause_resume", "tr_resume_used", 1, false),
+            ("sync_wallpaper_asset", "sync_wallpaper_synced", 1, false),
+            ("sync_avatar_asset", "sync_avatar_synced", 1, false),
+            ("exp_secondary_color", "exp_secondary_color", 1, false),
+            ("secret_midnight_stream", "secret_midnight_stream", 1, false),
         ];
         for (aid, mkey, target, is_distinct) in cases {
             let db_c = AppDb::open(&tmp.path().join(format!("c_{aid}.db"))).unwrap();
@@ -1141,6 +1520,12 @@ mod tests {
             let tok_p = if *is_distinct { Some(format!("tok_{}", target + 1)) } else { None };
             record_metric(&db_c, mkey, &format!("ev_{aid}_{}", target + 1), 1, tok_p.as_deref()).unwrap();
             assert!(build_showcase_snapshot(&db_c).unwrap().achievements.iter().find(|a| a.id == *aid).unwrap().unlocked);
+
+            if let Some(entry) = results_json.iter_mut().find(|v| v["id"] == *aid) {
+                entry["boundary_n_minus_1_checked"] = serde_json::json!(true);
+                entry["boundary_n_unlocked_checked"] = serde_json::json!(true);
+                entry["idempotent_no_dup_xp_checked"] = serde_json::json!(true);
+            }
         }
 
         // Write evidence JSON when NOX_ACH_REPORT_PATH is explicitly supplied

@@ -752,20 +752,10 @@
     </div>
   {/if}
   <div class="wd-topbar">
-    <button class="btn btn-ghost btn-sm" onclick={onBack}>
-      <Icon name="back" size={18} /> <span>Voltar</span>
+    <button class="icon-btn" onclick={onBack} aria-label="Voltar" title="Voltar (Esc)">
+      <Icon name="back" size={20} />
     </button>
     <div style="display:flex;gap:6px;align-items:center">
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm"
-        data-testid="wd-style-cycle-btn"
-        onclick={cycleDetailStyle}
-        title="Alternar estilo da página da obra (Cinematográfico / Centralizado / Compacto)"
-        aria-label={`Estilo: ${styleLabel}`}
-      >
-        <Icon name="layers" size={15} /> <span>{styleLabel}</span>
-      </button>
       <button class="btn btn-ghost btn-sm" onclick={onRefresh} disabled={detailsLoading} aria-label="Atualizar obra">
         <Icon name="refresh" size={16} /> <span>Atualizar</span>
       </button>
@@ -1340,7 +1330,7 @@
 {/if}
 
 <style>
-  .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 184px; }
+  .wd-shell { max-width: var(--page-reading-max-w); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 224px; }
   .wd-cover-zoom-btn { all: unset; cursor: zoom-in; display: block; width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 18px 34px -8px rgba(0,0,0,0.68); background: #160c26; transition: transform 180ms cubic-bezier(0.2, 0, 0, 1); }
   .wd-cover-zoom-btn:hover { transform: translateY(-2px) scale(1.015); }
   .wd-cover-zoom-btn img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }

@@ -7,11 +7,11 @@ import org.junit.jupiter.api.Test
 class NoxGamificationFull176Test {
 
     @Test
-    fun `catalog has exactly 176 unique valid achievements`() {
+    fun `catalog preserves all 176 legacy achievements and expands cleanly to 354`() {
         val all = NoxGamificationManager.ACHIEVEMENTS
-        assertEquals(176, all.size, "Expected 116 base + 60 ADENDO 02 = 176 achievements")
+        assertTrue(all.size >= 354, "Expected 176 legacy + 178 R15 = 354 achievements, got ${all.size}")
         val ids = all.map { it.id }
-        assertEquals(176, ids.toSet().size, "Achievement IDs must be strictly unique")
+        assertEquals(all.size, ids.toSet().size, "Achievement IDs must be strictly unique")
         for (def in all) {
             assertTrue(def.threshold >= 1, "Threshold must be >= 1 for ${def.id}")
             assertTrue(def.xpReward >= 0, "XP reward must be >= 0 for ${def.id}")

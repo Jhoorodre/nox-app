@@ -111,13 +111,12 @@ data object BrowseTab : Tab {
         val hideStreaming by uiPreferences.hideStreaming.collectAsState()
         val hideFeedTab by uiPreferences.hideFeedTab.collectAsState()
         val visibleMediaList = remember(hideMangas, hideAnimes, hideNovels, hideStreaming) {
-            val cats = buildList {
+            buildList {
                 if (!hideMangas) add("Manga")
                 if (!hideAnimes) add("Anime")
                 if (!hideNovels) add("Novel")
                 if (!hideStreaming) add("Streaming")
             }.ifEmpty { listOf("Manga") }
-            if (cats.size > 1) listOf("All") + cats else cats
         }
         val rawSelectedMedia by uiPreferences.lastUsedBrowseMedia.collectAsState()
         val selectedMedia = if (rawSelectedMedia in visibleMediaList) rawSelectedMedia else visibleMediaList.first()
@@ -336,7 +335,7 @@ data object BrowseTab : Tab {
                 TopMediaSelector(
                     selectedMedia = selectedMedia,
                     onSelectMedia = { uiPreferences.lastUsedBrowseMedia.set(it) },
-                    showAll = true,
+                    showAll = false,
                     showMangas = !hideMangas,
                     showAnimes = !hideAnimes,
                     showNovels = !hideNovels,

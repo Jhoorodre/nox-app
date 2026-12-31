@@ -941,13 +941,13 @@
     {/if}
 
   {:else}
-    <!-- TELA DEDICADA DA FONTE (AD1-06) -->
-    <div class="toolbar-row">
-      <button type="button" class="btn btn-ghost btn-sm" onclick={backToSources} data-testid="streaming-source-back">
-        <Icon name="back" size={18} />
-        <span>{selectedMeta ? activeProvider.name : 'Fontes'}</span>
-      </button>
-      {#if !selectedMeta}
+    <!-- TELA DEDICADA DA FONTE (AD1-06 / R15 §14.3) -->
+    {#if !selectedMeta}
+      <div class="toolbar-row">
+        <button type="button" class="btn btn-ghost btn-sm" onclick={backToSources} data-testid="streaming-source-back">
+          <Icon name="back" size={18} />
+          <span>Fontes</span>
+        </button>
         <div class="search-box">
           <Icon name="search" size={18} />
           <input
@@ -960,8 +960,14 @@
         <button type="button" class="btn btn-primary" disabled={loading} onclick={runSearch}>
           <Icon name="search" size={16} /> <span>Buscar</span>
         </button>
-      {/if}
-    </div>
+      </div>
+    {:else}
+      <div class="toolbar-row" style="justify-content:flex-start">
+        <button type="button" class="icon-btn" onclick={backToSources} data-testid="streaming-source-back" aria-label="Voltar" title="Voltar (Esc)">
+          <Icon name="back" size={20} />
+        </button>
+      </div>
+    {/if}
 
     {#if !selectedMeta && activeProvider.format === 'Stremio' && catalogs.length > 0}
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
@@ -1071,10 +1077,6 @@
                   <Icon name="bookmark" size={15} />
                   <span>Adicionar à Biblioteca</span>
                 </button>
-                <button type="button" class="chip" data-testid="sd-layout-cycle-btn" onclick={cycleDetailStyle}>
-                  <Icon name="layers" size={14} />
-                  <span>{detailStyleLabel}</span>
-                </button>
               </div>
             </div>
           </div>
@@ -1172,22 +1174,24 @@
         </div>
       </div>
     {:else if items.length > 0}
-      <div class="ext-grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">
+      <div class="grid sd-cover-grid" data-testid="streaming-catalog-grid">
         {#each items as it (it.id || it.url)}
           <button
             type="button"
-            class="surface-card"
-            style="padding:8px;display:flex;flex-direction:column;gap:6px;text-align:start;cursor:pointer"
+            class="card sd-cover-card"
             onclick={() => openItem(it)}
+            aria-label={it.name}
           >
-            {#if getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)}
-              <img src={getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)} alt={it.name} loading="lazy" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px" onerror={() => markStreamingImgFailed(it.poster || it.posterUrl || '', activeProviderReferer, true)} />
-            {:else}
-              <div style="width:100%;aspect-ratio:2/3;border-radius:8px;background:rgba(139,92,246,0.12);display:flex;align-items:center;justify-content:center">
-                <Icon name="streaming" size={26} />
-              </div>
-            {/if}
-            <div style="font-size:0.82rem;font-weight:600;line-height:1.25">{it.name}</div>
+            <div class="cover sd-cover-box">
+              {#if getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)}
+                <img src={getStreamingImg(it.poster || it.posterUrl || '', activeProviderReferer, true)} alt={it.name} loading="lazy" onerror={() => markStreamingImgFailed(it.poster || it.posterUrl || '', activeProviderReferer, true)} />
+              {:else}
+                <div class="sd-cover-placeholder">
+                  <Icon name="streaming" size={28} />
+                </div>
+              {/if}
+              <div class="card-title sd-cover-title">{it.name}</div>
+            </div>
           </button>
         {/each}
       </div>
@@ -1363,4 +1367,59 @@
   }
   .sd-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
   .sd-hero.style-centered .sd-actions { justify-content: center; margin-top: 2px; }
+  .sd-cover-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+    gap: 14px;
+  }
+  .sd-cover-card {
+    all: unset;
+    cursor: pointer;
+    display: block;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .sd-cover-box {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 2/3;
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--surface-high, rgba(139, 92, 246, 0.12));
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .sd-cover-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .sd-cover-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-dim);
+  }
+  .sd-cover-title {
+    position: absolute;
+    inset: auto 0 0 0;
+    padding: 22px 8px 8px;
+    font-size: 0.8rem;
+    font-weight: 650;
+    line-height: 1.25;
+    color: #fff;
+    background: linear-gradient(to top, rgba(8, 5, 16, 0.92), transparent);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  @media (max-width: 640px) {
+    .sd-cover-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+  }
 </style>

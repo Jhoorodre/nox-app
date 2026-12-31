@@ -158,6 +158,17 @@ object ExternalStreamPlayerPolicy {
         val ratio = posSec / durSec
         return if (ratio >= 0.94 || posSec < 5.0) 0.0 else posSec
     }
+
+    fun nextUntriedCandidateIndex(
+        candidatesCount: Int,
+        currentIndex: Int,
+        triedIndices: Set<Int>,
+        isUrlValid: (Int) -> Boolean = { true },
+    ): Int? {
+        if (candidatesCount <= 1) return null
+        val visited = triedIndices + currentIndex
+        return (0 until candidatesCount).firstOrNull { it !in visited && isUrlValid(it) }
+    }
 }
 
 /**
@@ -218,6 +229,7 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
     private var userPaused = false
     @Volatile
     private var hwFallbackAttempted = false
+    private val triedCandidateIndices = mutableSetOf<Int>()
     @Volatile
     private var pendingSeekSec: Double = 0.0
     @Volatile
@@ -427,15 +439,30 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
                             mpv.command("loadfile", activeUrl, "replace", "0", "pause=no")
                         }
                     } else if (sinceLoad >= ExternalStreamPlayerPolicy.LOAD_TIMEOUT_MS) {
-                        val cause = if (lastMpvError.isNotBlank()) {
-                            ExternalStreamPlayerPolicy.classifyPlaybackError(lastMpvError)
+                        val nextIdx = findNextUntriedCandidate()
+                        if (nextIdx != null) {
+                            triedCandidateIndices.add(currentCandidateIndex)
+                            runCatching {
+                                Injekt.get<NoxGamificationManager>().recordMetric(
+                                    metricKey = "stream_auto_failover",
+                                    eventKey = "failover:${streamKey}:$currentCandidateIndex->$nextIdx",
+                                    delta = 1,
+                                )
+                            }
+                            loadingStage = "Servidor indisponível — tentando servidor ${nextIdx + 1}/${candidates.size}..."
+                            Log.w(TAG, "NOX_EXT_STREAM_PLAYBACK auto_failover_timeout from=$currentCandidateIndex to=$nextIdx total=${candidates.size}")
+                            switchCandidate(nextIdx, autoFailover = true)
                         } else {
-                            "Tempo limite esgotado ao carregar o stream (18s). Tente novamente ou escolha outro servidor/qualidade."
+                            val cause = if (lastMpvError.isNotBlank()) {
+                                ExternalStreamPlayerPolicy.classifyPlaybackError(lastMpvError)
+                            } else {
+                                "Tempo limite esgotado ao carregar o stream (18s). Tente novamente ou escolha outro servidor/qualidade."
+                            }
+                            errorText = cause
+                            isBuffering = false
+                            controlsVisible = true
+                            Log.e(TAG, "NOX_EXT_STREAM_PLAYBACK timeout_ms=$sinceLoad cause='$cause'")
                         }
-                        errorText = cause
-                        isBuffering = false
-                        controlsVisible = true
-                        Log.e(TAG, "NOX_EXT_STREAM_PLAYBACK timeout_ms=$sinceLoad cause='$cause'")
                     } else if (fileLoadedAtMs > 0L) {
                         loadingStage = "Carregando vídeo e áudio..."
                     } else if (pfc) {
@@ -947,12 +974,29 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
     }
 
     private fun retryCurrentStream() {
+        triedCandidateIndices.clear()
         loadIssued = false
         issueLoad(activeUrl, activeHeadersJson, activeSubsJson)
     }
 
-    private fun switchCandidate(index: Int) {
+    private fun findNextUntriedCandidate(): Int? {
+        if (candidates.size <= 1) return null
+        val visited = triedCandidateIndices + currentCandidateIndex
+        return candidates.indices.firstOrNull { it !in visited && candidates[it].url.isNotBlank() }
+    }
+
+    private fun switchCandidate(index: Int, autoFailover: Boolean = false) {
         val cand = candidates.getOrNull(index) ?: return
+        if (!autoFailover) {
+            triedCandidateIndices.clear()
+            runCatching {
+                Injekt.get<NoxGamificationManager>().recordMetric(
+                    metricKey = "stream_server_switched",
+                    eventKey = "srv_switch:${streamKey}:$index",
+                    delta = 1,
+                )
+            }
+        }
         currentCandidateIndex = index
         activeUrl = cand.url
         activeLabel = cand.label
@@ -1098,11 +1142,26 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
             MPV.mpvEvent.MPV_EVENT_END_FILE -> {
                 val endReason = data.toString()
                 if (!isDestroying && !firstFrameLogged && loadIssued) {
-                    val msg = lastMpvError.ifBlank { endReason }
-                    errorText = ExternalStreamPlayerPolicy.classifyPlaybackError(msg)
-                    isBuffering = false
-                    controlsVisible = true
-                    Log.e(TAG, "NOX_EXT_STREAM_PLAYBACK end_file_before_frame reason='$msg'")
+                    val nextIdx = findNextUntriedCandidate()
+                    if (nextIdx != null) {
+                        triedCandidateIndices.add(currentCandidateIndex)
+                        runCatching {
+                            Injekt.get<NoxGamificationManager>().recordMetric(
+                                metricKey = "stream_auto_failover",
+                                eventKey = "failover_ef:${streamKey}:$currentCandidateIndex->$nextIdx",
+                                delta = 1,
+                            )
+                        }
+                        loadingStage = "Servidor indisponível — tentando servidor ${nextIdx + 1}/${candidates.size}..."
+                        Log.w(TAG, "NOX_EXT_STREAM_PLAYBACK auto_failover_end_file from=$currentCandidateIndex to=$nextIdx total=${candidates.size}")
+                        switchCandidate(nextIdx, autoFailover = true)
+                    } else {
+                        val msg = lastMpvError.ifBlank { endReason }
+                        errorText = ExternalStreamPlayerPolicy.classifyPlaybackError(msg)
+                        isBuffering = false
+                        controlsVisible = true
+                        Log.e(TAG, "NOX_EXT_STREAM_PLAYBACK end_file_before_frame reason='$msg'")
+                    }
                 }
             }
         }
@@ -1146,7 +1205,13 @@ class ExternalStreamPlayerActivity : ComponentActivity(), MPV.EventObserver, MPV
         super.onStop()
     }
 
+    override fun finish() {
+        runCatching { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        super.finish()
+    }
+
     override fun onDestroy() {
+        runCatching { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
         releasePlayerAsync()
         super.onDestroy()
     }

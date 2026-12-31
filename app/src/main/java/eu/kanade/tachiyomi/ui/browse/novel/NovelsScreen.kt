@@ -133,12 +133,14 @@ fun NovelsScreen(
 
         if (state.isEmpty) {
             item(key = "novel-empty-state", contentType = "emptyState") {
+                val msg = when {
+                    !searchQuery.isNullOrBlank() -> "Nenhuma extensão de Light Novel encontrada para \"$searchQuery\"."
+                    state.selectedRepoUrl != null -> "Nenhuma extensão disponível neste repositório de Light Novels."
+                    state.availableRepos.isEmpty() -> "Nenhum repositório de Light Novels configurado. Adicione um repositório no menu ⋮ → Repositórios."
+                    else -> "Nenhuma extensão de Light Novel disponível com os filtros atuais."
+                }
                 EmptyScreen(
-                    stringRes = if (!searchQuery.isNullOrBlank()) {
-                        MR.strings.no_results_found
-                    } else {
-                        MR.strings.empty_screen
-                    },
+                    message = msg,
                     modifier = Modifier.fillParentMaxHeight(0.65f),
                 )
             }

@@ -80,16 +80,16 @@ class NoxRodada021UnitTest {
     }
 
     @Test
-    fun `tadami full 176 achievements and rarities are registered cleanly`() {
-        assertEquals(176, NoxGamificationManager.ACHIEVEMENTS.size)
+    fun `tadami full 354 achievements and all 9 rarities are registered cleanly`() {
+        assertEquals(354, NoxGamificationManager.ACHIEVEMENTS.size)
         val ids = NoxGamificationManager.ACHIEVEMENTS.map { it.id }.toSet()
-        assertEquals(176, ids.size)
+        assertEquals(354, ids.size)
 
         val rarities = NoxGamificationManager.ACHIEVEMENTS.map { it.rarity }.toSet()
         assertEquals(AchievementRarity.entries.toSet(), rarities)
 
         val secrets = NoxGamificationManager.ACHIEVEMENTS.filter { it.category == AchievementCategory.SECRET }
-        assertTrue(secrets.size >= 18)
+        assertTrue(secrets.size >= 25)
     }
 
     @Test

@@ -401,7 +401,13 @@
       activeHeaders = headers || {};
       startedNotified = false;
       lastFrameSeq = 0;
-      openMedia(sourceUrl, episodeName ? `${title} — ${episodeName}` : title || 'Project Nox Video', activeHeaders, initialPositionSec);
+      const cleanTitle = (title || '').trim();
+      const cleanEp = (episodeName || '').trim();
+      const displayTitle =
+        cleanEp && cleanEp.toLowerCase() !== cleanTitle.toLowerCase()
+          ? `${cleanTitle} — ${cleanEp}`
+          : cleanTitle || cleanEp || 'Project Nox Video';
+      openMedia(sourceUrl, displayTitle, activeHeaders, initialPositionSec);
     }
   });
 
@@ -1227,7 +1233,7 @@
       {/if}
       <div class="hud-title-col">
         <span class="hud-title">{status.title || title || 'Reproduzindo'}</span>
-        {#if prefShowCurrentChapter && episodeName}
+        {#if prefShowCurrentChapter && episodeName && episodeName.trim().toLowerCase() !== (title || '').trim().toLowerCase() && episodeName.trim().toLowerCase() !== (status.title || '').trim().toLowerCase()}
           <span class="hud-sub">{episodeName}</span>
         {/if}
       </div>
@@ -1526,7 +1532,7 @@
 
           <NoxSelect
             compact
-            minWidth="78px"
+            minWidth="98px"
             ariaLabel="Decodificação"
             value={hwdecMode}
             options={[
@@ -1716,6 +1722,17 @@
     gap: 12px;
     background: linear-gradient(to bottom, rgba(0, 0, 0, 0.86), transparent);
   }
+  .hud-top .icon-btn,
+  .hud-top .btn-ghost {
+    background: rgba(10, 6, 18, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(8px);
+    color: #fff;
+  }
+  .hud-top .icon-btn:hover,
+  .hud-top .btn-ghost:hover {
+    background: rgba(24, 16, 40, 0.82);
+  }
   .hud-title-col {
     flex: 1;
     min-width: 0;
@@ -1726,13 +1743,15 @@
     font-size: 15px;
     font-weight: 700;
     color: #fff;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.88);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .hud-sub {
     font-size: 12.5px;
-    color: rgba(255, 255, 255, 0.72);
+    color: rgba(255, 255, 255, 0.82);
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.88);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1808,10 +1827,13 @@
     width: 100%;
   }
   .hud-controls.bottom-centered {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.35fr);
+    position: relative;
+    display: flex;
     align-items: center;
-    gap: 8px 12px;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 54px;
+    flex-wrap: nowrap;
   }
   .hud-left {
     display: flex;
@@ -1820,11 +1842,14 @@
     min-width: 0;
   }
   .hud-center-transport {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 12px;
-    justify-self: center;
+    z-index: 2;
   }
   .hud-right {
     display: flex;
@@ -1914,14 +1939,21 @@
     pointer-events: none;
     letter-spacing: -0.04em;
   }
-  @media (max-width: 900px) {
+  @media (max-width: 1080px) {
     .hud-controls.bottom-centered {
-      grid-template-columns: 1fr;
-      justify-items: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    .hud-center-transport {
+      position: static;
+      transform: none;
     }
     .hud-left,
     .hud-right {
       justify-content: center;
+      flex-wrap: wrap;
     }
   }
   .seek-bar {
@@ -1945,6 +1977,7 @@
     height: 4px;
     border-radius: 999px;
     overflow: hidden;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.65);
     transition: height 120ms ease, box-shadow 120ms ease;
   }
   .seek-bar:hover .seek-rail,

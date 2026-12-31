@@ -112,6 +112,25 @@ class Adendo03RegressionTest {
     }
 
     @Test
+    fun `external stream player auto failover traverses candidates without infinite loop`() {
+        val tried = mutableSetOf<Int>()
+        var current = 0
+        val visited = mutableListOf(current)
+        while (true) {
+            val next = ExternalStreamPlayerPolicy.nextUntriedCandidateIndex(
+                candidatesCount = 3,
+                currentIndex = current,
+                triedIndices = tried,
+            ) ?: break
+            tried.add(current)
+            current = next
+            visited.add(current)
+            assertTrue(visited.size <= 3, "Failover must never loop infinitely")
+        }
+        assertEquals(listOf(0, 1, 2), visited)
+    }
+
+    @Test
     fun `streaming migration is atomic and preserves user state on success and failure`() {
         val original = StreamingMigrationRecord(
             itemId = "old:movie:tt1",

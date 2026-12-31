@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -28,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.FilterList
@@ -1590,35 +1592,68 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                             }
                         }
                     } else {
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                TextButton(onClick = {
-                                    selectedSourceKey = null
-                                    selectedManifest = null
-                                    selectedCatalog = null
-                                    stremioSkip = 0
-                                    stremioHasMore = false
-                                    selectedPlugin = null
-                                    stremioItems = emptyList(); stremioMeta = null; stremioStreams = emptyList()
-                                    cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
-                                    statusMsg = null
-                                }) { Text("← Fontes", color = MaterialTheme.colorScheme.onSurface) }
-                                Text(
-                                    selectedManifest?.name ?: selectedPlugin?.name.orEmpty(),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                        val isInWorkDetails = stremioMeta != null || cs3Details != null
+                        if (!isInWorkDetails) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(onClick = {
+                                        selectedSourceKey = null
+                                        selectedManifest = null
+                                        selectedCatalog = null
+                                        stremioSkip = 0
+                                        stremioHasMore = false
+                                        selectedPlugin = null
+                                        stremioItems = emptyList(); stremioMeta = null; stremioStreams = emptyList()
+                                        cs3Items = emptyList(); cs3Details = null; cs3Links = emptyList()
+                                        statusMsg = null
+                                    }) { Text("← Fontes", color = MaterialTheme.colorScheme.onSurface) }
+                                    Text(
+                                        selectedManifest?.name ?: selectedPlugin?.name.orEmpty(),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        } else {
+                            item(key = "streaming-details-native-back") {
+                                BackHandler(enabled = true) {
+                                    when {
+                                        stremioMeta != null -> {
+                                            stremioMeta = null; stremioStreams = emptyList(); stremioVideo = null
+                                        }
+                                        cs3Details != null -> {
+                                            cs3Details = null; cs3Links = emptyList(); cs3DubFilter = "ALL"; cs3SeasonFilter = null
+                                        }
+                                    }
+                                }
+                                androidx.compose.material3.IconButton(
+                                    onClick = {
+                                        when {
+                                            stremioMeta != null -> {
+                                                stremioMeta = null; stremioStreams = emptyList(); stremioVideo = null
+                                            }
+                                            cs3Details != null -> {
+                                                cs3Details = null; cs3Links = emptyList(); cs3DubFilter = "ALL"; cs3SeasonFilter = null
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                        contentDescription = "Voltar",
+                                    )
+                                }
                             }
                         }
                     }
 
-                    if (selectedManifest != null || selectedPlugin != null) {
+                    if ((selectedManifest != null && stremioMeta == null) || (selectedPlugin != null && cs3Details == null)) {
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1788,14 +1823,6 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             Text(if (isSavedInLib) "Na biblioteca" else "Biblioteca", maxLines = 1, softWrap = false)
-                                        }
-                                        FilterChip(
-                                            selected = false,
-                                            onClick = cycleStyle,
-                                            label = { Text(styleLabel, maxLines = 1, softWrap = false) },
-                                        )
-                                        TextButton(onClick = { stremioMeta = null; stremioStreams = emptyList(); stremioVideo = null }) {
-                                            Text("Voltar")
                                         }
                                     }
                                 }
@@ -2035,9 +2062,9 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                     }
                                 }
                             }
-                            // AD03-02: Responsive Poster Cover Grid (3 cols phone / 5 cols tablet) matching Anime & Desktop!
+                            // R15 §14.2: Standardized cover-only grid (2 cols phone / 4 cols tablet) matching Manga/Anime/Novel!
                             val isWide = context.resources.configuration.screenWidthDp >= 600
-                            val cols = if (isWide) 5 else 3
+                            val cols = if (isWide) 4 else 2
                             val rows = stremioItems.chunked(cols)
                             itemsIndexed(rows, key = { rIdx, row -> "stremio_row_${rIdx}_${row.firstOrNull()?.id}" }) { _, rowItems ->
                                 Row(
@@ -2159,7 +2186,6 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Text(details.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                            TextButton(onClick = { cs3Details = null; cs3Links = emptyList(); cs3DubFilter = "ALL"; cs3SeasonFilter = null }) { Text("Voltar") }
                                         }
                                         if (details.plot.isNotBlank()) Text(details.plot, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         if (dubOptions.size > 1) {
@@ -2274,84 +2300,113 @@ fun streamingSourcesTab(onOpenAddonsStore: () -> Unit): TabContent {
                                 }
                             }
                         } else {
-                            itemsIndexed(cs3Items, key = { idx, item -> "cs3_item_${idx}_${item.url}" }) { _, item ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        if (plugin.format == "CloudStream") {
-                                            loading = true
-                                            scope.launch {
-                                                val res = withContext(Dispatchers.IO) {
-                                                    runCatching {
-                                                        val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
-                                                            context = context,
-                                                            localPath = plugin.localPath,
-                                                            providerNames = plugin.providerNames,
-                                                            fallbackName = plugin.name,
-                                                        ) ?: error("Não foi possível iniciar esta fonte.")
-                                                        CloudStreamRuntimeShim.loadDetails(provider, item.url)
+                            // R15 §14.2: Cover-only grid for CloudStream / Nuvio JS matching Manga/Anime/Novel (2 cols phone / 4 cols tablet)
+                            val isWideCs = context.resources.configuration.screenWidthDp >= 600
+                            val colsCs = if (isWideCs) 4 else 2
+                            val rowsCs = cs3Items.chunked(colsCs)
+                            itemsIndexed(rowsCs, key = { rIdx, row -> "cs3_row_${rIdx}_${row.firstOrNull()?.url}" }) { _, rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    rowItems.forEach { item ->
+                                        val ref = remember(item.url) {
+                                            runCatching {
+                                                val u = java.net.URI(item.url)
+                                                if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else null
+                                            }.getOrNull()
+                                        }
+                                        val imgModel = remember(item.posterUrl, ref) {
+                                            ImageRequest.Builder(context)
+                                                .data(item.posterUrl)
+                                                .apply {
+                                                    if (!ref.isNullOrBlank()) {
+                                                        httpHeaders(NetworkHeaders.Builder().set("Referer", ref).build())
                                                     }
                                                 }
-                                                loading = false
-                                                res.onSuccess { cs3Details = it }.onFailure { statusMsg = it.message }
-                                            }
-                                        } else {
-                                            cs3Details = Cs3LoadDetails(
-                                                name = item.name,
-                                                url = item.url,
-                                                posterUrl = item.posterUrl,
-                                                episodes = listOf(Cs3EpisodeItem(item.name, item.url, null, 1)),
-                                            )
+                                                .build()
                                         }
-                                    },
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        if (item.posterUrl.isNotBlank()) {
-                                            val ref = remember(item.url) {
-                                                runCatching {
-                                                    val u = java.net.URI(item.url)
-                                                    if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else null
-                                                }.getOrNull()
-                                            }
-                                            val imgModel = remember(item.posterUrl, ref) {
-                                                ImageRequest.Builder(context)
-                                                    .data(item.posterUrl)
-                                                    .apply {
-                                                        if (!ref.isNullOrBlank()) {
-                                                            httpHeaders(NetworkHeaders.Builder().set("Referer", ref).build())
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    if (plugin.format == "CloudStream") {
+                                                        loading = true
+                                                        scope.launch {
+                                                            val res = withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    val provider = CloudStreamRuntimeShim.ensureCs3PluginLoaded(
+                                                                        context = context,
+                                                                        localPath = plugin.localPath,
+                                                                        providerNames = plugin.providerNames,
+                                                                        fallbackName = plugin.name,
+                                                                    ) ?: error("Não foi possível iniciar esta fonte.")
+                                                                    CloudStreamRuntimeShim.loadDetails(provider, item.url)
+                                                                }
+                                                            }
+                                                            loading = false
+                                                            res.onSuccess { cs3Details = it }.onFailure { statusMsg = it.message }
                                                         }
+                                                    } else {
+                                                        cs3Details = Cs3LoadDetails(
+                                                            name = item.name,
+                                                            url = item.url,
+                                                            posterUrl = item.posterUrl,
+                                                            episodes = listOf(Cs3EpisodeItem(item.name, item.url, null, 1)),
+                                                        )
                                                     }
-                                                    .build()
-                                            }
-                                            AsyncImage(
-                                                model = imgModel,
-                                                contentDescription = item.name,
-                                                contentScale = ContentScale.Crop,
+                                                },
+                                        ) {
+                                            Box(
                                                 modifier = Modifier
-                                                    .size(width = 52.dp, height = 74.dp)
-                                                    .clip(RoundedCornerShape(8.dp)),
-                                            )
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                item.name,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (item.type.isNotBlank()) {
-                                                Text(
-                                                    item.type,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(2f / 3f)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                            ) {
+                                                if (item.posterUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = imgModel,
+                                                        contentDescription = item.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                } else {
+                                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            Icons.Outlined.Movie,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(32.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .fillMaxWidth()
+                                                        .background(
+                                                            Brush.verticalGradient(
+                                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f), Color.Black.copy(alpha = 0.94f)),
+                                                            ),
+                                                        )
+                                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = item.name,
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
+                                            Spacer(Modifier.height(2.dp))
                                         }
+                                    }
+                                    repeat(colsCs - rowItems.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }

@@ -865,7 +865,7 @@
     migrateResults = [];
     const found: typeof migrateResults = [];
     try {
-      // AD04-04: Full cross-provider Streaming migration search (Stremio + CloudStream + Nuvio JS)
+      // AD04-04 / R15 §17: Full cross-provider Streaming migration search (Stremio + CloudStream + Nuvio JS)
       if (mt === 'streaming') {
         const activeRepos = externalRepos.filter((r) => r.enabled && r.format === 'Stremio');
         for (const repo of activeRepos) {
@@ -907,6 +907,26 @@
                   sourceName: `${pl.name} (CloudStream)`,
                   mediaType: 'streaming',
                   item: { url: it.url || it.id, title: it.name || it.title || it.id, thumbnailUrl: it.posterUrl || it.poster || '' },
+                });
+              }
+            } else if (pl.format === 'Nuvio JS') {
+              const res = await invoke<any>('nuvio_run_plugin', {
+                pluginId: pl.id,
+                action: 'search',
+                payload: { query: q },
+              }).catch(() => null);
+              const items = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : (Array.isArray(res?.results) ? res.results : []));
+              for (const it of items.slice(0, 5)) {
+                found.push({
+                  extPkg: pl.id,
+                  sourceId: pl.id,
+                  sourceName: `${pl.name} (Nuvio JS)`,
+                  mediaType: 'streaming',
+                  item: {
+                    url: `streaming://${pl.id}/${it.type || 'series'}/${encodeURIComponent(String(it.url || it.id || ''))}`,
+                    title: it.title || it.name || String(it.id || q),
+                    thumbnailUrl: it.poster || it.posterUrl || it.cover || '',
+                  },
                 });
               }
             }
@@ -3355,6 +3375,14 @@
     }
   }
 
+  function isRtlLangCode(code: string): boolean {
+    return /^(ar|fa|he|ur|ps|yi)\b/i.test(String(code || '').trim());
+  }
+
+  function needsArabicFont(code: string): boolean {
+    return /^(ar|fa|ur|ps)\b/i.test(String(code || '').trim());
+  }
+
   async function runDesktopTranslationWorker() {
     if (trWorkerRunning) return;
     trWorkerRunning = true;
@@ -3368,7 +3396,10 @@
         const workTitle = String(next.workTitle || 'Obra');
         const chName = String(next.chapterName || 'Capítulo');
         const chUrl = String(next.chapterUrl || '');
-        const targetLang = String(next.targetLang || 'pt-BR');
+        const sourceLang = String(next.sourceLang || 'auto');
+        const targetLang = String(next.targetLang || targetLangCode || 'pt-BR');
+        const pageIsRtl = isRtlLangCode(sourceLang) || isRtlLangCode(targetLang) || /^(ja|jp)\b/i.test(sourceLang);
+        const useArabic = needsArabicFont(targetLang);
         try {
           await invoke('translation_queue_set_state', { id: jobId, nextState: 'PREPARING', errorMsg: '' });
           let offlinePath = String(next.inputPath || '');
@@ -3379,14 +3410,14 @@
               workTitle,
               itemName: chName,
               itemUrl: chUrl,
-            }).catch(() => null);
+            });
             offlinePath = offline?.path || '';
           }
           if (!offlinePath) {
             await invoke('translation_queue_set_state', { id: jobId, nextState: 'FAILED', errorMsg: 'Capítulo ainda não está disponível localmente.' });
             continue;
           }
-          const pages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>('read_offline_chapter', { path: offlinePath }).catch(() => []);
+          const pages = await invoke<Array<{ index: number; name: string; mime: string; dataBase64: string }>>('read_offline_chapter', { path: offlinePath });
           if (!pages.length) {
             await invoke('translation_queue_set_state', { id: jobId, nextState: 'FAILED', errorMsg: 'Nenhuma página legível encontrada no arquivo.' });
             continue;
@@ -3394,6 +3425,7 @@
           const renderedPages: Array<[string, string]> = [];
           let interruptedState: string | null = null;
           for (const pg of pages) {
+            const pageIdx = Number(pg.index);
             if (batchTranslateCancel) {
               interruptedState = 'CANCELLED';
               break;
@@ -3404,37 +3436,68 @@
               interruptedState = curJob.state;
               break;
             }
-            if (donePages.has(Number(pg.index))) {
-              renderedPages.push([`${String(pg.index + 1).padStart(3, '0')}.jpg`, pg.dataBase64]);
-              continue;
+            if (donePages.has(pageIdx)) {
+              const cached = await invoke<{ ext?: string; dataBase64?: string } | null>('translation_stage_read_page', {
+                jobId,
+                pageIndex: pageIdx,
+              }).catch(() => null);
+              if (cached?.dataBase64) {
+                const cachedExt = cached.ext === 'jpg' || cached.ext === 'jpeg' || cached.ext === 'webp' ? cached.ext : 'png';
+                renderedPages.push([`${String(pageIdx + 1).padStart(3, '0')}.${cachedExt}`, cached.dataBase64]);
+                continue;
+              }
+              // Se o cache da página renderizada não existir no disco, reprocessa a página em vez de usar o original sem tradução.
             }
             await invoke('translation_queue_set_state', { id: jobId, nextState: 'EXTRACTING_OCR', errorMsg: '' });
-            const regs = await invoke<any[]>('ocr_recognize_page', { imageBase64: `data:${pg.mime};base64,${pg.dataBase64}`, isRtl: false }).catch(() => []);
+            const regs = await invoke<any[]>('ocr_recognize_page', {
+              imageBase64: `data:${pg.mime};base64,${pg.dataBase64}`,
+              isRtl: pageIsRtl,
+            });
+            if (!Array.isArray(regs)) {
+              throw new Error(`Falha ao reconhecer texto na página ${pageIdx + 1}.`);
+            }
             let outB64 = pg.dataBase64;
             let ext = 'jpg';
             if (regs.length > 0) {
               await invoke('translation_queue_set_state', { id: jobId, nextState: 'TRANSLATING', errorMsg: '' });
               const trRes = await invoke<any>('ocr_translate_batch', {
-                request: { texts: regs.map((r) => r.originalText || r.text || ''), targetLang },
-              }).catch(() => null);
-              if (Array.isArray(trRes?.translations)) {
-                regs.forEach((r, i) => { r.translatedText = trRes.translations[i] || r.originalText; });
+                request: {
+                  texts: regs.map((r) => r.originalText || r.text || ''),
+                  sourceLang: sourceLang === 'auto' ? undefined : sourceLang,
+                  targetLang,
+                },
+              });
+              if (!Array.isArray(trRes?.translations) || trRes.translations.length !== regs.length) {
+                throw new Error(`Falha ao traduzir balões da página ${pageIdx + 1}.`);
               }
+              regs.forEach((r, i) => {
+                r.translatedText = trRes.translations[i];
+              });
               await invoke('translation_queue_set_state', { id: jobId, nextState: 'RENDERING', errorMsg: '' });
               outB64 = await invoke<string>('ocr_render_page', {
                 imageBase64: `data:${pg.mime};base64,${pg.dataBase64}`,
                 regions: regs,
-                useArabicFont: false,
-              }).catch(() => pg.dataBase64);
+                useArabicFont: useArabic,
+              });
+              if (!outB64 || !outB64.length) {
+                throw new Error(`Falha ao renderizar tradução na página ${pageIdx + 1}.`);
+              }
               ext = 'png';
             }
-            renderedPages.push([`${String(pg.index + 1).padStart(3, '0')}.${ext}`, outB64]);
-            donePages.add(Number(pg.index));
-            await invoke('translation_queue_mark_page', { id: jobId, pageIndex: Number(pg.index), totalPages: pages.length });
+            await invoke('translation_stage_write_page', {
+              jobId,
+              pageIndex: pageIdx,
+              ext,
+              dataBase64: outB64,
+            });
+            renderedPages.push([`${String(pageIdx + 1).padStart(3, '0')}.${ext}`, outB64]);
+            donePages.add(pageIdx);
+            await invoke('translation_queue_mark_page', { id: jobId, pageIndex: pageIdx, totalPages: pages.length });
           }
           if (interruptedState) {
             if (interruptedState === 'CANCELLED') {
               await invoke('translation_queue_set_state', { id: jobId, nextState: 'CANCELLED', errorMsg: '' });
+              await invoke('translation_stage_clear', { jobId }).catch(() => {});
             } else {
               await invoke('translation_queue_set_state', { id: jobId, nextState: 'PAUSED', errorMsg: '' });
             }
@@ -3443,6 +3506,7 @@
           const safeName = `${workTitle}_${chName}_traduzido_[${targetLang}].cbz`;
           await invoke('ocr_export_cbz_managed', { pages: renderedPages, fileName: safeName });
           await invoke('translation_queue_set_state', { id: jobId, nextState: 'COMPLETED', errorMsg: '' });
+          await invoke('translation_stage_clear', { jobId }).catch(() => {});
           await refreshVerifiedTranslations();
         } catch (err) {
           await invoke('translation_queue_set_state', { id: jobId, nextState: 'FAILED', errorMsg: String(err || 'Erro na tradução.') });
@@ -3461,6 +3525,9 @@
     if (batchTranslateStatus?.running) return;
     batchTranslateCancel = false;
     const workTitle = selectedWork.title || 'Obra';
+    const configuredSourceLang = String(gp('tr.sourceLang') || 'auto');
+    const configuredTargetLang = String(gp('tr.targetLang') || targetLangCode || 'pt-BR');
+    const configuredEngine = String(gp('tr.engine') || 'offline');
     const alreadyRows = await invoke<Array<{ chapter: string }>>('list_work_translated_chapters', {
       workTitle,
       chapters: chapters.map((c) => String(c.name || '')).filter(Boolean),
@@ -3504,9 +3571,9 @@
             chapterName: chName,
             chapterUrl: ch.url || null,
             sourceId: activeSourceId || null,
-            sourceLang: 'auto',
-            targetLang: 'pt-BR',
-            engine: 'offline',
+            sourceLang: configuredSourceLang,
+            targetLang: configuredTargetLang,
+            engine: configuredEngine,
             origin: 'BATCH_WORK',
             inputPath: offline?.path || null,
             totalPages: 0,
@@ -5424,10 +5491,6 @@
             <button class="media-btn" class:selected={updatesMediaFilter === 'all'} onclick={() => (updatesMediaFilter = 'all')}>
               <Icon name="layers" size={16} /> <span>Todos</span>
             </button>
-          {:else if activeTab === 'library'}
-            <button class="media-btn" class:selected={libraryAllMedia} onclick={() => (libraryAllMedia = true)}>
-              <Icon name="layers" size={16} /> <span>Todos</span>
-            </button>
           {:else if activeTab === 'history'}
             <button class="media-btn" class:selected={historyAllMedia} onclick={() => (historyAllMedia = true)}>
               <Icon name="layers" size={16} /> <span>Todos</span>
@@ -5735,8 +5798,9 @@
           onUploadTelegramCloud={(ch) => {
             const lp = ch?.localPath;
             if (!lp) { notify('Baixe este item antes de enviar para o Telegram Cloud.', 'err'); return; }
+            const effectiveMedia = String(selectedWork?.contentType || mediaTab || 'manga').toUpperCase();
             invoke('telegram_cloud_enqueue_upload', {
-              mediaType: mediaTab.toUpperCase(),
+              mediaType: effectiveMedia,
               workTitle: selectedWork?.title || 'Obra',
               itemName: ch?.name || 'Capítulo',
               variant: 'ORIGINAL',

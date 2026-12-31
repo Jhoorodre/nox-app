@@ -33,6 +33,9 @@
     EPIC: '#c084fc',
     LEGENDARY: '#fbbf24',
     MYTHIC: '#f43f5e',
+    CELESTIAL: '#38bdf8',
+    DIVINE: '#e879f9',
+    IMPOSSIBLE: '#14b8a6',
   };
 
   const RARITY_LABEL: Record<string, string> = {
@@ -42,6 +45,9 @@
     EPIC: 'ÉPICO',
     LEGENDARY: 'LENDÁRIO',
     MYTHIC: 'MÍTICO',
+    CELESTIAL: 'CELESTIAL',
+    DIVINE: 'DIVINO',
+    IMPOSSIBLE: 'IMPOSSÍVEL',
   };
 
   async function loadSnapshot() {

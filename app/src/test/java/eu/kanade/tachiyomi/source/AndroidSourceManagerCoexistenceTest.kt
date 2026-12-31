@@ -141,4 +141,31 @@ class AndroidSourceManagerCoexistenceTest {
         assertEquals(anime, resolved.sources[uniqueId])
         assertTrue(resolved.aliasedAnimeIds.isEmpty())
     }
+
+    @Test
+    fun `duplicate identical manga sources by name lang and baseUrl are deduplicated`() {
+        val makeHttp = { id: Long, name: String, url: String ->
+            object : eu.kanade.tachiyomi.source.online.HttpSource() {
+                override val id = id
+                override val name = name
+                override val lang = "pt-BR"
+                override val baseUrl = url
+                override val supportsLatest = true
+                override fun popularMangaRequest(page: Int): Request = throw UnsupportedOperationException()
+                override fun popularMangaParse(response: Response) = throw UnsupportedOperationException()
+                override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
+                override fun latestUpdatesParse(response: Response) = throw UnsupportedOperationException()
+                override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = throw UnsupportedOperationException()
+                override fun searchMangaParse(response: Response) = throw UnsupportedOperationException()
+                override fun mangaDetailsParse(response: Response) = throw UnsupportedOperationException()
+                override fun chapterListParse(response: Response) = throw UnsupportedOperationException()
+                override fun pageListParse(response: Response) = throw UnsupportedOperationException()
+                override fun imageUrlParse(response: Response) = throw UnsupportedOperationException()
+            }
+        }
+        val kuroA = makeHttp(1001L, "KuroMangas", "https://kuromangas.com")
+        val kuroB = makeHttp(2002L, "KuroMangas", "https://kuromangas.com/")
+        val resolved = resolveRegisteredSources(listOf(kuroA, kuroB))
+        assertEquals(1, resolved.sources.values.count { it.name == "KuroMangas" })
+    }
 }

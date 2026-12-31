@@ -223,20 +223,20 @@
             Seção indisponível ({sec.error.slice(0, 90)}) — demais fontes seguem funcionando normalmente.
           </div>
         {:else if sec.items.length > 0}
-          <div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px">
+          <div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;align-items:flex-start">
             {#each sec.items as it (`${sec.id}_${it.id}`)}
               <button
                 type="button"
                 onclick={() => onOpenSource(sec.repoId)}
-                style="flex:0 0 120px;border:none;background:none;padding:0;text-align:start;cursor:pointer;color:inherit"
+                style="flex:0 0 120px;display:flex;flex-direction:column;align-items:stretch;border:none;background:none;padding:0;text-align:start;cursor:pointer;color:inherit"
               >
-                <div style="width:120px;aspect-ratio:2/3;border-radius:10px;overflow:hidden;background:var(--surface-high);position:relative">
+                <div style="width:120px;aspect-ratio:2/3;border-radius:10px;overflow:hidden;background:var(--surface-high);position:relative;flex-shrink:0">
                   {#if it.poster && getStreamingImg(it.poster, '', true)}
                     <img
                       src={getStreamingImg(it.poster, '', true)}
                       alt={it.name}
                       loading="lazy"
-                      style="width:100%;height:100%;object-fit:cover"
+                      style="width:100%;height:100%;object-fit:cover;display:block"
                       onerror={() => it.poster && markStreamingImgFailed(it.poster, '', true)}
                     />
                   {:else}
@@ -245,7 +245,7 @@
                     </div>
                   {/if}
                 </div>
-                <div style="font-size:0.78rem;font-weight:600;margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">
+                <div style="font-size:0.78rem;font-weight:600;line-height:1.3;min-height:2.6em;margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">
                   {it.name}
                 </div>
               </button>

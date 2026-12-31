@@ -49,6 +49,9 @@
     EPIC: 3,
     LEGENDARY: 4,
     MYTHIC: 5,
+    CELESTIAL: 6,
+    DIVINE: 7,
+    IMPOSSIBLE: 8,
   };
 
   const RARITY_LABEL: Record<string, string> = {
@@ -58,6 +61,9 @@
     EPIC: 'ÉPICO',
     LEGENDARY: 'LENDÁRIO',
     MYTHIC: 'MÍTICO',
+    CELESTIAL: 'CELESTIAL',
+    DIVINE: 'DIVINO',
+    IMPOSSIBLE: 'IMPOSSÍVEL',
   };
 
   const RARITY_STYLE: Record<string, string> = {
@@ -73,6 +79,12 @@
       '--banner-rarity:var(--accent);--banner-bg-tint:rgba(var(--accent-rgb, 251, 191, 36), 0.24);--banner-border:rgba(var(--accent-rgb, 251, 191, 36), 0.72);--banner-pill:var(--accent-soft);',
     MYTHIC:
       '--banner-rarity:#ef4444;--banner-bg-tint:rgba(239,68,68,0.26);--banner-border:rgba(239,68,68,0.72);--banner-pill:rgba(239,68,68,0.22);',
+    CELESTIAL:
+      '--banner-rarity:#38bdf8;--banner-bg-tint:rgba(56,189,248,0.24);--banner-border:rgba(56,189,248,0.7);--banner-pill:rgba(56,189,248,0.22);',
+    DIVINE:
+      '--banner-rarity:#e879f9;--banner-bg-tint:rgba(232,121,249,0.24);--banner-border:rgba(232,121,249,0.7);--banner-pill:rgba(232,121,249,0.22);',
+    IMPOSSIBLE:
+      '--banner-rarity:#14b8a6;--banner-bg-tint:rgba(20,184,166,0.26);--banner-border:rgba(20,184,166,0.78);--banner-pill:rgba(20,184,166,0.24);',
   };
 
   let { listenEvent = true }: Props = $props();

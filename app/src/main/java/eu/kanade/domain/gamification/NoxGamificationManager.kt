@@ -330,6 +330,365 @@ import tachiyomi.i18n.ach_exp_profile_customized_t_title
 import tachiyomi.i18n.ach_exp_profile_customized_t_desc
 import tachiyomi.i18n.ach_exp_custom_wallpaper_t_title
 import tachiyomi.i18n.ach_exp_custom_wallpaper_t_desc
+import tachiyomi.i18n.rarity_celestial
+import tachiyomi.i18n.rarity_divine
+import tachiyomi.i18n.rarity_impossible
+import tachiyomi.i18n.ach_manga_read_25_t_title
+import tachiyomi.i18n.ach_manga_read_25_t_desc
+import tachiyomi.i18n.ach_manga_read_250_t_title
+import tachiyomi.i18n.ach_manga_read_250_t_desc
+import tachiyomi.i18n.ach_manga_read_750_t_title
+import tachiyomi.i18n.ach_manga_read_750_t_desc
+import tachiyomi.i18n.ach_manga_read_2000_t_title
+import tachiyomi.i18n.ach_manga_read_2000_t_desc
+import tachiyomi.i18n.ach_manga_read_5000_t_title
+import tachiyomi.i18n.ach_manga_read_5000_t_desc
+import tachiyomi.i18n.ach_manga_read_10000_t_title
+import tachiyomi.i18n.ach_manga_read_10000_t_desc
+import tachiyomi.i18n.ach_manga_complete_5_t_title
+import tachiyomi.i18n.ach_manga_complete_5_t_desc
+import tachiyomi.i18n.ach_manga_complete_25_t_title
+import tachiyomi.i18n.ach_manga_complete_25_t_desc
+import tachiyomi.i18n.ach_manga_complete_100_t_title
+import tachiyomi.i18n.ach_manga_complete_100_t_desc
+import tachiyomi.i18n.ach_manga_complete_250_t_title
+import tachiyomi.i18n.ach_manga_complete_250_t_desc
+import tachiyomi.i18n.ach_manga_lib_10_t_title
+import tachiyomi.i18n.ach_manga_lib_10_t_desc
+import tachiyomi.i18n.ach_manga_lib_50_t_title
+import tachiyomi.i18n.ach_manga_lib_50_t_desc
+import tachiyomi.i18n.ach_manga_lib_150_t_title
+import tachiyomi.i18n.ach_manga_lib_150_t_desc
+import tachiyomi.i18n.ach_manga_lib_500_t_title
+import tachiyomi.i18n.ach_manga_lib_500_t_desc
+import tachiyomi.i18n.ach_manga_webtoon_50_t_title
+import tachiyomi.i18n.ach_manga_webtoon_50_t_desc
+import tachiyomi.i18n.ach_manga_webtoon_200_t_title
+import tachiyomi.i18n.ach_manga_webtoon_200_t_desc
+import tachiyomi.i18n.ach_manga_bookmarks_50_t_title
+import tachiyomi.i18n.ach_manga_bookmarks_50_t_desc
+import tachiyomi.i18n.ach_manga_bookmarks_200_t_title
+import tachiyomi.i18n.ach_manga_bookmarks_200_t_desc
+import tachiyomi.i18n.ach_manga_double_page_t_title
+import tachiyomi.i18n.ach_manga_double_page_t_desc
+import tachiyomi.i18n.ach_manga_crop_borders_t_title
+import tachiyomi.i18n.ach_manga_crop_borders_t_desc
+import tachiyomi.i18n.ach_manga_custom_cover_t_title
+import tachiyomi.i18n.ach_manga_custom_cover_t_desc
+import tachiyomi.i18n.ach_manga_rtl_reader_t_title
+import tachiyomi.i18n.ach_manga_rtl_reader_t_desc
+import tachiyomi.i18n.ach_manga_ltr_reader_t_title
+import tachiyomi.i18n.ach_manga_ltr_reader_t_desc
+import tachiyomi.i18n.ach_manga_zoom_master_t_title
+import tachiyomi.i18n.ach_manga_zoom_master_t_desc
+import tachiyomi.i18n.ach_manga_source_30_t_title
+import tachiyomi.i18n.ach_manga_source_30_t_desc
+import tachiyomi.i18n.ach_manga_streak_14_t_title
+import tachiyomi.i18n.ach_manga_streak_14_t_desc
+import tachiyomi.i18n.ach_manga_streak_30_t_title
+import tachiyomi.i18n.ach_manga_streak_30_t_desc
+import tachiyomi.i18n.ach_manga_notes_5_t_title
+import tachiyomi.i18n.ach_manga_notes_5_t_desc
+import tachiyomi.i18n.ach_manga_migrate_1_t_title
+import tachiyomi.i18n.ach_manga_migrate_1_t_desc
+import tachiyomi.i18n.ach_manga_migrate_10_t_title
+import tachiyomi.i18n.ach_manga_migrate_10_t_desc
+import tachiyomi.i18n.ach_manga_track_1_t_title
+import tachiyomi.i18n.ach_manga_track_1_t_desc
+import tachiyomi.i18n.ach_manga_track_10_t_title
+import tachiyomi.i18n.ach_manga_track_10_t_desc
+import tachiyomi.i18n.ach_manga_cbz_local_t_title
+import tachiyomi.i18n.ach_manga_cbz_local_t_desc
+import tachiyomi.i18n.ach_anime_watch_25_t_title
+import tachiyomi.i18n.ach_anime_watch_25_t_desc
+import tachiyomi.i18n.ach_anime_watch_250_t_title
+import tachiyomi.i18n.ach_anime_watch_250_t_desc
+import tachiyomi.i18n.ach_anime_watch_750_t_title
+import tachiyomi.i18n.ach_anime_watch_750_t_desc
+import tachiyomi.i18n.ach_anime_watch_2000_t_title
+import tachiyomi.i18n.ach_anime_watch_2000_t_desc
+import tachiyomi.i18n.ach_anime_watch_5000_t_title
+import tachiyomi.i18n.ach_anime_watch_5000_t_desc
+import tachiyomi.i18n.ach_anime_watch_10000_t_title
+import tachiyomi.i18n.ach_anime_watch_10000_t_desc
+import tachiyomi.i18n.ach_anime_complete_5_t_title
+import tachiyomi.i18n.ach_anime_complete_5_t_desc
+import tachiyomi.i18n.ach_anime_complete_25_t_title
+import tachiyomi.i18n.ach_anime_complete_25_t_desc
+import tachiyomi.i18n.ach_anime_complete_100_t_title
+import tachiyomi.i18n.ach_anime_complete_100_t_desc
+import tachiyomi.i18n.ach_anime_complete_250_t_title
+import tachiyomi.i18n.ach_anime_complete_250_t_desc
+import tachiyomi.i18n.ach_anime_lib_10_t_title
+import tachiyomi.i18n.ach_anime_lib_10_t_desc
+import tachiyomi.i18n.ach_anime_lib_50_t_title
+import tachiyomi.i18n.ach_anime_lib_50_t_desc
+import tachiyomi.i18n.ach_anime_lib_150_t_title
+import tachiyomi.i18n.ach_anime_lib_150_t_desc
+import tachiyomi.i18n.ach_anime_lib_500_t_title
+import tachiyomi.i18n.ach_anime_lib_500_t_desc
+import tachiyomi.i18n.ach_anime_anime4k_user_t_title
+import tachiyomi.i18n.ach_anime_anime4k_user_t_desc
+import tachiyomi.i18n.ach_anime_audio_switch_t_title
+import tachiyomi.i18n.ach_anime_audio_switch_t_desc
+import tachiyomi.i18n.ach_anime_pip_mode_t_title
+import tachiyomi.i18n.ach_anime_pip_mode_t_desc
+import tachiyomi.i18n.ach_anime_fullscreen_10_t_title
+import tachiyomi.i18n.ach_anime_fullscreen_10_t_desc
+import tachiyomi.i18n.ach_anime_marker_creator_t_title
+import tachiyomi.i18n.ach_anime_marker_creator_t_desc
+import tachiyomi.i18n.ach_anime_marker_10_t_title
+import tachiyomi.i18n.ach_anime_marker_10_t_desc
+import tachiyomi.i18n.ach_anime_skip_intro_25_t_title
+import tachiyomi.i18n.ach_anime_skip_intro_25_t_desc
+import tachiyomi.i18n.ach_anime_marathon_10_t_title
+import tachiyomi.i18n.ach_anime_marathon_10_t_desc
+import tachiyomi.i18n.ach_anime_marathon_24_t_title
+import tachiyomi.i18n.ach_anime_marathon_24_t_desc
+import tachiyomi.i18n.ach_anime_sub_customizer_t_title
+import tachiyomi.i18n.ach_anime_sub_customizer_t_desc
+import tachiyomi.i18n.ach_anime_external_sub_t_title
+import tachiyomi.i18n.ach_anime_external_sub_t_desc
+import tachiyomi.i18n.ach_anime_source_5_t_title
+import tachiyomi.i18n.ach_anime_source_5_t_desc
+import tachiyomi.i18n.ach_anime_source_15_t_title
+import tachiyomi.i18n.ach_anime_source_15_t_desc
+import tachiyomi.i18n.ach_anime_hwdec_sw_recover_t_title
+import tachiyomi.i18n.ach_anime_hwdec_sw_recover_t_desc
+import tachiyomi.i18n.ach_anime_layout_switch_t_title
+import tachiyomi.i18n.ach_anime_layout_switch_t_desc
+import tachiyomi.i18n.ach_anime_stats_nerd_t_title
+import tachiyomi.i18n.ach_anime_stats_nerd_t_desc
+import tachiyomi.i18n.ach_anime_volume_boost_t_title
+import tachiyomi.i18n.ach_anime_volume_boost_t_desc
+import tachiyomi.i18n.ach_anime_seek_chapters_t_title
+import tachiyomi.i18n.ach_anime_seek_chapters_t_desc
+import tachiyomi.i18n.ach_anime_resume_10_t_title
+import tachiyomi.i18n.ach_anime_resume_10_t_desc
+import tachiyomi.i18n.ach_anime_watch_local_t_title
+import tachiyomi.i18n.ach_anime_watch_local_t_desc
+import tachiyomi.i18n.ach_anime_migrate_1_t_title
+import tachiyomi.i18n.ach_anime_migrate_1_t_desc
+import tachiyomi.i18n.ach_novel_read_25_t_title
+import tachiyomi.i18n.ach_novel_read_25_t_desc
+import tachiyomi.i18n.ach_novel_read_250_t_title
+import tachiyomi.i18n.ach_novel_read_250_t_desc
+import tachiyomi.i18n.ach_novel_read_750_t_title
+import tachiyomi.i18n.ach_novel_read_750_t_desc
+import tachiyomi.i18n.ach_novel_read_2000_t_title
+import tachiyomi.i18n.ach_novel_read_2000_t_desc
+import tachiyomi.i18n.ach_novel_read_5000_t_title
+import tachiyomi.i18n.ach_novel_read_5000_t_desc
+import tachiyomi.i18n.ach_novel_complete_5_t_title
+import tachiyomi.i18n.ach_novel_complete_5_t_desc
+import tachiyomi.i18n.ach_novel_complete_25_t_title
+import tachiyomi.i18n.ach_novel_complete_25_t_desc
+import tachiyomi.i18n.ach_novel_complete_100_t_title
+import tachiyomi.i18n.ach_novel_complete_100_t_desc
+import tachiyomi.i18n.ach_novel_lib_10_t_title
+import tachiyomi.i18n.ach_novel_lib_10_t_desc
+import tachiyomi.i18n.ach_novel_lib_50_t_title
+import tachiyomi.i18n.ach_novel_lib_50_t_desc
+import tachiyomi.i18n.ach_novel_lib_150_t_title
+import tachiyomi.i18n.ach_novel_lib_150_t_desc
+import tachiyomi.i18n.ach_novel_format_pdf_t_title
+import tachiyomi.i18n.ach_novel_format_pdf_t_desc
+import tachiyomi.i18n.ach_novel_format_mobi_t_title
+import tachiyomi.i18n.ach_novel_format_mobi_t_desc
+import tachiyomi.i18n.ach_novel_format_azw3_t_title
+import tachiyomi.i18n.ach_novel_format_azw3_t_desc
+import tachiyomi.i18n.ach_novel_format_html_txt_t_title
+import tachiyomi.i18n.ach_novel_format_html_txt_t_desc
+import tachiyomi.i18n.ach_novel_tts_first_t_title
+import tachiyomi.i18n.ach_novel_tts_first_t_desc
+import tachiyomi.i18n.ach_novel_tts_10_t_title
+import tachiyomi.i18n.ach_novel_tts_10_t_desc
+import tachiyomi.i18n.ach_novel_quotes_25_t_title
+import tachiyomi.i18n.ach_novel_quotes_25_t_desc
+import tachiyomi.i18n.ach_novel_search_book_t_title
+import tachiyomi.i18n.ach_novel_search_book_t_desc
+import tachiyomi.i18n.ach_novel_source_5_t_title
+import tachiyomi.i18n.ach_novel_source_5_t_desc
+import tachiyomi.i18n.ach_novel_night_chapter_t_title
+import tachiyomi.i18n.ach_novel_night_chapter_t_desc
+import tachiyomi.i18n.ach_novel_migrate_1_t_title
+import tachiyomi.i18n.ach_novel_migrate_1_t_desc
+import tachiyomi.i18n.ach_stream_ep_5_t_title
+import tachiyomi.i18n.ach_stream_ep_5_t_desc
+import tachiyomi.i18n.ach_stream_ep_10_t_title
+import tachiyomi.i18n.ach_stream_ep_10_t_desc
+import tachiyomi.i18n.ach_stream_ep_25_t_title
+import tachiyomi.i18n.ach_stream_ep_25_t_desc
+import tachiyomi.i18n.ach_stream_ep_50_t_title
+import tachiyomi.i18n.ach_stream_ep_50_t_desc
+import tachiyomi.i18n.ach_stream_ep_100_t_title
+import tachiyomi.i18n.ach_stream_ep_100_t_desc
+import tachiyomi.i18n.ach_stream_ep_250_t_title
+import tachiyomi.i18n.ach_stream_ep_250_t_desc
+import tachiyomi.i18n.ach_stream_ep_500_t_title
+import tachiyomi.i18n.ach_stream_ep_500_t_desc
+import tachiyomi.i18n.ach_stream_ep_1000_t_title
+import tachiyomi.i18n.ach_stream_ep_1000_t_desc
+import tachiyomi.i18n.ach_stream_ep_5000_t_title
+import tachiyomi.i18n.ach_stream_ep_5000_t_desc
+import tachiyomi.i18n.ach_stream_movie_5_t_title
+import tachiyomi.i18n.ach_stream_movie_5_t_desc
+import tachiyomi.i18n.ach_stream_movie_15_t_title
+import tachiyomi.i18n.ach_stream_movie_15_t_desc
+import tachiyomi.i18n.ach_stream_movie_50_t_title
+import tachiyomi.i18n.ach_stream_movie_50_t_desc
+import tachiyomi.i18n.ach_stream_movie_100_t_title
+import tachiyomi.i18n.ach_stream_movie_100_t_desc
+import tachiyomi.i18n.ach_stream_movie_250_t_title
+import tachiyomi.i18n.ach_stream_movie_250_t_desc
+import tachiyomi.i18n.ach_stream_minutes_60_t_title
+import tachiyomi.i18n.ach_stream_minutes_60_t_desc
+import tachiyomi.i18n.ach_stream_minutes_300_t_title
+import tachiyomi.i18n.ach_stream_minutes_300_t_desc
+import tachiyomi.i18n.ach_stream_minutes_1000_t_title
+import tachiyomi.i18n.ach_stream_minutes_1000_t_desc
+import tachiyomi.i18n.ach_stream_minutes_5000_t_title
+import tachiyomi.i18n.ach_stream_minutes_5000_t_desc
+import tachiyomi.i18n.ach_stream_cs3_5_t_title
+import tachiyomi.i18n.ach_stream_cs3_5_t_desc
+import tachiyomi.i18n.ach_stream_cs3_25_t_title
+import tachiyomi.i18n.ach_stream_cs3_25_t_desc
+import tachiyomi.i18n.ach_stream_stremio_5_t_title
+import tachiyomi.i18n.ach_stream_stremio_5_t_desc
+import tachiyomi.i18n.ach_stream_stremio_25_t_title
+import tachiyomi.i18n.ach_stream_stremio_25_t_desc
+import tachiyomi.i18n.ach_stream_nuvio_5_t_title
+import tachiyomi.i18n.ach_stream_nuvio_5_t_desc
+import tachiyomi.i18n.ach_stream_nuvio_25_t_title
+import tachiyomi.i18n.ach_stream_nuvio_25_t_desc
+import tachiyomi.i18n.ach_stream_server_switch_t_title
+import tachiyomi.i18n.ach_stream_server_switch_t_desc
+import tachiyomi.i18n.ach_stream_auto_failover_t_title
+import tachiyomi.i18n.ach_stream_auto_failover_t_desc
+import tachiyomi.i18n.ach_stream_debrid_user_t_title
+import tachiyomi.i18n.ach_stream_debrid_user_t_desc
+import tachiyomi.i18n.ach_stream_multi_5_t_title
+import tachiyomi.i18n.ach_stream_multi_5_t_desc
+import tachiyomi.i18n.ach_stream_multi_10_t_title
+import tachiyomi.i18n.ach_stream_multi_10_t_desc
+import tachiyomi.i18n.ach_stream_season_5_t_title
+import tachiyomi.i18n.ach_stream_season_5_t_desc
+import tachiyomi.i18n.ach_stream_lib_add_1_t_title
+import tachiyomi.i18n.ach_stream_lib_add_1_t_desc
+import tachiyomi.i18n.ach_stream_lib_add_10_t_title
+import tachiyomi.i18n.ach_stream_lib_add_10_t_desc
+import tachiyomi.i18n.ach_stream_lib_add_50_t_title
+import tachiyomi.i18n.ach_stream_lib_add_50_t_desc
+import tachiyomi.i18n.ach_stream_migrate_1_t_title
+import tachiyomi.i18n.ach_stream_migrate_1_t_desc
+import tachiyomi.i18n.ach_stream_migrate_5_t_title
+import tachiyomi.i18n.ach_stream_migrate_5_t_desc
+import tachiyomi.i18n.ach_stream_feed_builder_t_title
+import tachiyomi.i18n.ach_stream_feed_builder_t_desc
+import tachiyomi.i18n.ach_stream_dub_filter_t_title
+import tachiyomi.i18n.ach_stream_dub_filter_t_desc
+import tachiyomi.i18n.ach_stream_tg_backup_t_title
+import tachiyomi.i18n.ach_stream_tg_backup_t_desc
+import tachiyomi.i18n.ach_stream_hls_4k_t_title
+import tachiyomi.i18n.ach_stream_hls_4k_t_desc
+import tachiyomi.i18n.ach_stream_marathon_10_t_title
+import tachiyomi.i18n.ach_stream_marathon_10_t_desc
+import tachiyomi.i18n.ach_stream_all_ecosystems_t_title
+import tachiyomi.i18n.ach_stream_all_ecosystems_t_desc
+import tachiyomi.i18n.ach_tr_pages_10_t_title
+import tachiyomi.i18n.ach_tr_pages_10_t_desc
+import tachiyomi.i18n.ach_tr_pages_100_t_title
+import tachiyomi.i18n.ach_tr_pages_100_t_desc
+import tachiyomi.i18n.ach_tr_pages_500_t_title
+import tachiyomi.i18n.ach_tr_pages_500_t_desc
+import tachiyomi.i18n.ach_tr_pages_2000_t_title
+import tachiyomi.i18n.ach_tr_pages_2000_t_desc
+import tachiyomi.i18n.ach_tr_chapters_25_t_title
+import tachiyomi.i18n.ach_tr_chapters_25_t_desc
+import tachiyomi.i18n.ach_tr_chapters_100_t_title
+import tachiyomi.i18n.ach_tr_chapters_100_t_desc
+import tachiyomi.i18n.ach_tr_rtl_arabic_t_title
+import tachiyomi.i18n.ach_tr_rtl_arabic_t_desc
+import tachiyomi.i18n.ach_tr_ja_to_pt_t_title
+import tachiyomi.i18n.ach_tr_ja_to_pt_t_desc
+import tachiyomi.i18n.ach_tr_ko_to_pt_t_title
+import tachiyomi.i18n.ach_tr_ko_to_pt_t_desc
+import tachiyomi.i18n.ach_tr_zh_to_pt_t_title
+import tachiyomi.i18n.ach_tr_zh_to_pt_t_desc
+import tachiyomi.i18n.ach_tr_pause_resume_t_title
+import tachiyomi.i18n.ach_tr_pause_resume_t_desc
+import tachiyomi.i18n.ach_tr_delete_batch_t_title
+import tachiyomi.i18n.ach_tr_delete_batch_t_desc
+import tachiyomi.i18n.ach_tr_languages_5_t_title
+import tachiyomi.i18n.ach_tr_languages_5_t_desc
+import tachiyomi.i18n.ach_exp_secondary_color_t_title
+import tachiyomi.i18n.ach_exp_secondary_color_t_desc
+import tachiyomi.i18n.ach_exp_primary_color_t_title
+import tachiyomi.i18n.ach_exp_primary_color_t_desc
+import tachiyomi.i18n.ach_exp_detail_layout_try_t_title
+import tachiyomi.i18n.ach_exp_detail_layout_try_t_desc
+import tachiyomi.i18n.ach_exp_feed_saved_t_title
+import tachiyomi.i18n.ach_exp_feed_saved_t_desc
+import tachiyomi.i18n.ach_exp_saved_filter_t_title
+import tachiyomi.i18n.ach_exp_saved_filter_t_desc
+import tachiyomi.i18n.ach_exp_global_search_10_t_title
+import tachiyomi.i18n.ach_exp_global_search_10_t_desc
+import tachiyomi.i18n.ach_exp_repo_added_t_title
+import tachiyomi.i18n.ach_exp_repo_added_t_desc
+import tachiyomi.i18n.ach_exp_ext_batch_install_t_title
+import tachiyomi.i18n.ach_exp_ext_batch_install_t_desc
+import tachiyomi.i18n.ach_exp_ext_uninstall_all_t_title
+import tachiyomi.i18n.ach_exp_ext_uninstall_all_t_desc
+import tachiyomi.i18n.ach_exp_locale_switch_t_title
+import tachiyomi.i18n.ach_exp_locale_switch_t_desc
+import tachiyomi.i18n.ach_exp_nox_cosmic_t_title
+import tachiyomi.i18n.ach_exp_nox_cosmic_t_desc
+import tachiyomi.i18n.ach_dl_25_items_t_title
+import tachiyomi.i18n.ach_dl_25_items_t_desc
+import tachiyomi.i18n.ach_dl_250_items_t_title
+import tachiyomi.i18n.ach_dl_250_items_t_desc
+import tachiyomi.i18n.ach_dl_1000_items_t_title
+import tachiyomi.i18n.ach_dl_1000_items_t_desc
+import tachiyomi.i18n.ach_dl_tachibk_preview_t_title
+import tachiyomi.i18n.ach_dl_tachibk_preview_t_desc
+import tachiyomi.i18n.ach_dl_autobackup_t_title
+import tachiyomi.i18n.ach_dl_autobackup_t_desc
+import tachiyomi.i18n.ach_dl_tg_verified_5_t_title
+import tachiyomi.i18n.ach_dl_tg_verified_5_t_desc
+import tachiyomi.i18n.ach_dl_tg_restore_1_t_title
+import tachiyomi.i18n.ach_dl_tg_restore_1_t_desc
+import tachiyomi.i18n.ach_dl_custom_dir_t_title
+import tachiyomi.i18n.ach_dl_custom_dir_t_desc
+import tachiyomi.i18n.ach_sync_5_complete_t_title
+import tachiyomi.i18n.ach_sync_5_complete_t_desc
+import tachiyomi.i18n.ach_sync_25_complete_t_title
+import tachiyomi.i18n.ach_sync_25_complete_t_desc
+import tachiyomi.i18n.ach_sync_100_complete_t_title
+import tachiyomi.i18n.ach_sync_100_complete_t_desc
+import tachiyomi.i18n.ach_sync_wallpaper_asset_t_title
+import tachiyomi.i18n.ach_sync_wallpaper_asset_t_desc
+import tachiyomi.i18n.ach_sync_avatar_asset_t_title
+import tachiyomi.i18n.ach_sync_avatar_asset_t_desc
+import tachiyomi.i18n.ach_sync_prefs_parity_t_title
+import tachiyomi.i18n.ach_sync_prefs_parity_t_desc
+import tachiyomi.i18n.ach_sync_ip_rediscovery_t_title
+import tachiyomi.i18n.ach_sync_ip_rediscovery_t_desc
+import tachiyomi.i18n.ach_sync_conflict_safe_t_title
+import tachiyomi.i18n.ach_sync_conflict_safe_t_desc
+import tachiyomi.i18n.ach_sync_webdav_s3_t_title
+import tachiyomi.i18n.ach_sync_webdav_s3_t_desc
+import tachiyomi.i18n.ach_sync_three_platforms_t_title
+import tachiyomi.i18n.ach_sync_three_platforms_t_desc
+import tachiyomi.i18n.ach_secret_impossible_collector_t_title
+import tachiyomi.i18n.ach_secret_impossible_collector_t_desc
+import tachiyomi.i18n.ach_secret_omega_streak_t_title
+import tachiyomi.i18n.ach_secret_omega_streak_t_desc
+import tachiyomi.i18n.ach_secret_four_realms_100_t_title
+import tachiyomi.i18n.ach_secret_four_realms_100_t_desc
+import tachiyomi.i18n.ach_secret_midnight_stream_t_title
+import tachiyomi.i18n.ach_secret_midnight_stream_t_desc
+import tachiyomi.i18n.ach_secret_zero_bugs_t_title
+import tachiyomi.i18n.ach_secret_zero_bugs_t_desc
 import tachiyomi.i18n.ach_exp_ambient_explorer_t_title
 import tachiyomi.i18n.ach_exp_ambient_explorer_t_desc
 import tachiyomi.i18n.ach_exp_shooting_stars_t_title
@@ -440,6 +799,9 @@ enum class AchievementRarity(
     EPIC(MR.strings.rarity_epic, 0xFFA855F7L),
     LEGENDARY(MR.strings.rarity_legendary, 0xFFF59E0BL),
     MYTHIC(MR.strings.rarity_mythic, 0xFFEF4444L),
+    CELESTIAL(MR.strings.rarity_celestial, 0xFF38BDF8L),
+    DIVINE(MR.strings.rarity_divine, 0xFFE879F9L),
+    IMPOSSIBLE(MR.strings.rarity_impossible, 0xFF14B8A6L),
     ;
 
     val isCelebrated: Boolean get() = ordinal >= RARE.ordinal
@@ -961,158 +1323,8 @@ class NoxGamificationManager(
         return cur to newlyUnlocked
     }
 
-    fun progressFor(def: AchievementDef, state: GamificationState): Int = when (def.id) {
-        "first_chapter", "read_10_chapters", "read_50_chapters", "read_100_chapters", "read_500_chapters", "read_1000_chapters" -> state.chaptersRead
-        "complete_1_manga", "complete_10_manga", "complete_50_manga" -> state.mangaCompleted
-        "read_long_manga" -> if (state.longMangaReached) 1 else 0
-
-        "first_novel_chapter", "read_10_novel_chapters", "read_50_novel_chapters", "read_100_novel_chapters", "read_500_novel_chapters", "read_1000_novel_chapters" -> state.novelChaptersRead
-        "complete_1_novel", "complete_10_novel", "complete_50_novel" -> state.novelCompleted
-        "read_long_novel" -> if (state.longNovelReached) 1 else 0
-        "save_5_quotes" -> state.quotesSaved
-
-        "first_episode", "watch_10_episodes", "watch_50_episodes", "watch_100_episodes", "watch_500_episodes", "watch_1000_episodes" -> state.episodesWatched
-        "complete_1_anime", "complete_10_anime", "complete_50_anime" -> state.animeCompleted
-
-        "genre_explorer", "genre_explorer_complete", "genre_explorer_ultimate" -> state.distinctGenresCount
-        "week_warrior", "month_master", "season_champion", "yearly_devotee" -> maxOf(state.currentStreak, state.longestStreak)
-        "library_collector", "library_hoarder", "library_titan", "library_god" -> state.libraryCount
-        "content_master", "content_god", "content_overlord" -> state.chaptersRead + state.episodesWatched + state.novelChaptersRead
-
-        "master_achiever", "achievement_hunter", "achievement_collector", "achievement_completionist" -> state.unlockedAt.size
-        "balanced_fan", "hybrid_connoisseur", "perfect_balance" -> minOf(state.chaptersRead, state.episodesWatched)
-        "trinity_initiate", "trinity_master", "trinity_legend" -> minOf(state.chaptersRead, state.episodesWatched, state.novelChaptersRead)
-        "three_realms_collector", "secret_weeb_awakening" -> {
-            if (def.id == "three_realms_collector") {
-                minOf(state.mangaLibraryCount, state.animeLibraryCount, state.novelLibraryCount)
-            } else {
-                if (state.mangaLibraryCount > 0 && state.animeLibraryCount > 0 && state.novelLibraryCount > 0) state.libraryCount else 0
-            }
-        }
-        "anime_novel_hybrid_bronze", "anime_novel_hybrid_silver", "anime_novel_hybrid_gold" -> minOf(state.episodesWatched, state.novelChaptersRead)
-        "cross_media_champion_bronze", "cross_media_champion_silver", "cross_media_champion_gold" -> {
-            val activeMedia = listOf(state.chaptersRead > 0, state.episodesWatched > 0, state.novelChaptersRead > 0).count { it }
-            if (activeMedia >= 2) (state.chaptersRead + state.episodesWatched + state.novelChaptersRead) else 0
-        }
-
-        "event_horizon_cartographer" -> {
-            val pM = (state.mangaLibraryCount.coerceAtMost(12) * 25) / 12
-            val pA = (state.animeLibraryCount.coerceAtMost(12) * 25) / 12
-            val pN = (state.novelLibraryCount.coerceAtMost(12) * 25) / 12
-            val pS = (state.distinctSourcesCount.coerceAtMost(12) * 25) / 12
-            pM + pA + pN + pS
-        }
-        "the_finisher" -> if (state.libraryCount >= 10) ((state.totalCompleted * 100) / state.libraryCount.coerceAtLeast(1)) else 0
-        "the_closer" -> if (state.libraryCount >= 25) ((state.totalCompleted * 100) / state.libraryCount.coerceAtLeast(1)) else 0
-
-        "romance_devotee" -> state.romanceCount
-        "horror_aficionado" -> state.horrorCount
-        "isekai_addict", "secret_isekai_truck" -> state.isekaiCount
-        "slice_of_life_zen" -> state.sliceOfLifeCount
-
-        "night_owl" -> if (state.nightOwlTriggered) 1 else 0
-        "early_bird" -> if (state.earlyBirdTriggered) 1 else 0
-        "marathon_reader" -> if (state.maxSessionMinutes >= 120) 1 else 0
-        "reading_immersion_bronze", "reading_immersion_silver", "reading_immersion_gold", "reading_immersion_platinum" -> state.maxSessionMinutes
-
-        "download_starter", "chapter_collector", "trophy_hunter" -> state.downloadsCount
-        "search_user" -> state.searchCount
-        "advanced_explorer" -> state.advancedSearchCount
-        "filter_master" -> state.filterCount
-        "backup_master" -> state.backupCount
-        "settings_explorer" -> state.settingsVisits
-        "stats_viewer" -> state.statsVisits
-        "theme_changer" -> state.themeChanges
-        "persistent_clicker" -> state.persistentClicks
-        "secret_hall_unlocked" -> if (state.secretHallVisited) 1 else 0
-
-        "secret_crybaby" -> if (state.completedCrybaby) 1 else 0
-        "secret_harem_king" -> state.haremCount
-        "secret_chad" -> if (state.chaptersRead >= 1000) 1 else 0
-        "secret_shonen" -> state.shonenCount
-        "secret_deku" -> if (state.completedDeku) 1 else 0
-        "secret_eren" -> if (state.completedEren) 1 else 0
-        "secret_lelouch" -> if (state.completedLelouch) 1 else 0
-        "secret_saitama" -> if (state.mangaLibraryCount == 1 && state.animeLibraryCount == 1 && state.novelLibraryCount == 1) 1 else 0
-        "secret_jojo" -> if (state.hasJojoInLibrary) 1 else 0
-        "secret_onepiece" -> state.chaptersRead + state.novelChaptersRead
-        "secret_goku" -> state.totalXp
-        "secret_shadow_monarch" -> if (state.darkFantasyUnlocked) 1 else 0
-
-        "rank_up_1", "rank_up_2", "rank_up_3", "rank_up_4", "rank_up_5",
-        "rank_up_6", "rank_up_7", "rank_up_8", "rank_up_9", "rank_up_10" -> state.totalXp
-
-        "time_paradox" -> if (state.timeParadoxTriggered) 1 else 0
-        "void_broadcast_unlocked" -> if (state.voidBroadcastTriggered) 1 else 0
-        "aurora_heart" -> if (state.auroraHeartTriggered) 1 else 0
-        "lattice_resonance" -> if (state.latticeResonanceTriggered) 1 else 0
-        "crystal_memorial_v1" -> if (state.crystalMemorialTriggered) 1 else 0
-        // ADENDO 02 §04: 60 New Achievements
-        "manga_streak_5", "special_stellar_streak_14" -> maxOf(state.currentStreak, state.longestStreak, state.counters["streak"] ?: 0)
-        "manga_multi_format" -> state.distinctSets["manga_formats"]?.size ?: 0
-        "manga_source_explorer", "manga_source_master" -> maxOf(state.distinctSourcesCount, state.distinctSets["manga_sources"]?.size ?: 0)
-        "manga_webtoon_reader" -> state.counters["webtoon_chapters"] ?: 0
-        "manga_bookmarks_10" -> state.counters["chapter_bookmarks"] ?: 0
-        "manga_midnight_marathon" -> state.counters["marathon_manga"] ?: 0
-        "anime_marathon_5" -> state.counters["anime_marathon"] ?: 0
-        "anime_subtitle_user" -> state.counters["player_sub_used"] ?: 0
-        "anime_dual_sub" -> state.counters["player_dual_sub"] ?: 0
-        "anime_speed_control" -> state.counters["player_speed_used"] ?: 0
-        "anime_skip_intro" -> state.counters["player_skip_used"] ?: 0
-        "anime_hd_hwdec" -> state.counters["player_hwdec_used"] ?: 0
-        "novel_first_started" -> maxOf(state.counters["novel_started"] ?: 0, if (state.novelChaptersRead > 0) 1 else 0)
-        "novel_consecutive_5" -> state.counters["novel_consecutive"] ?: 0
-        "novel_format_epub" -> state.counters["ebook_epub"] ?: 0
-        "novel_format_kindle" -> state.counters["ebook_kindle"] ?: 0
-        "novel_format_multi" -> state.distinctSets["ebook_formats"]?.size ?: 0
-        "novel_offline_reader" -> state.counters["novel_offline"] ?: 0
-        "novel_reader_customizer" -> state.counters["novel_customizer"] ?: 0
-        "stream_first_episode" -> state.counters["stream_ep_watched"] ?: 0
-        "stream_first_movie" -> state.counters["stream_movie_watched"] ?: 0
-        "stream_cloudstream_user" -> state.counters["stream_cloudstream"] ?: 0
-        "stream_stremio_user" -> state.counters["stream_stremio"] ?: 0
-        "stream_nuvio_user" -> state.counters["stream_nuvio"] ?: 0
-        "stream_authorized_torrent" -> state.counters["stream_torrent"] ?: 0
-        "stream_multi_provider" -> state.distinctSets["stream_providers"]?.size ?: 0
-        "stream_marathon_3" -> state.counters["stream_marathon"] ?: 0
-        "stream_season_complete" -> state.counters["stream_season_done"] ?: 0
-        "tr_first_page" -> state.counters["tr_pages"] ?: 0
-        "tr_first_chapter" -> state.counters["tr_chapters"] ?: 0
-        "tr_offline_engine" -> state.counters["tr_offline_chapters"] ?: 0
-        "tr_multi_language" -> state.distinctSets["tr_languages"]?.size ?: 0
-        "tr_queue_user" -> state.counters["tr_queue_jobs"] ?: 0
-        "tr_batch_10" -> state.counters["tr_batch_done"] ?: 0
-        "tr_read_translated" -> state.counters["tr_read"] ?: 0
-        "dl_first_download" -> maxOf(state.counters["dl_count"] ?: 0, state.downloadsCount)
-        "dl_first_offline_read" -> state.counters["dl_offline_read"] ?: 0
-        "dl_first_offline_watch" -> state.counters["dl_offline_watch"] ?: 0
-        "dl_storage_organizer" -> state.counters["dl_cleanup"] ?: 0
-        "dl_first_restore" -> state.counters["dl_restore"] ?: 0
-        "dl_telegram_cloud" -> state.counters["dl_telegram"] ?: 0
-        "dl_backup_roundtrip" -> state.counters["dl_roundtrip"] ?: 0
-        "exp_profile_customized" -> state.counters["exp_profile"] ?: 0
-        "exp_custom_wallpaper" -> state.counters["exp_wallpaper"] ?: 0
-        "exp_ambient_explorer" -> state.distinctSets["exp_ambient_effects"]?.size ?: 0
-        "exp_shooting_stars" -> state.counters["exp_shooting_stars"] ?: 0
-        "exp_big_picture" -> state.counters["exp_big_picture"] ?: 0
-        "exp_category_creator" -> state.counters["exp_category"] ?: 0
-        "exp_advanced_filters" -> maxOf(state.counters["exp_filters"] ?: 0, state.filterCount)
-        "exp_feature_discoverer" -> state.distinctSets["exp_areas"]?.size ?: 0
-        "sync_first_pair" -> state.counters["sync_paired"] ?: 0
-        "sync_first_complete" -> state.counters["sync_completed"] ?: 0
-        "sync_continue_reading" -> state.counters["sync_continue_read"] ?: 0
-        "sync_continue_watching" -> state.counters["sync_continue_watch"] ?: 0
-        "sync_multiplatform" -> state.distinctSets["sync_platforms"]?.size ?: 0
-        "special_four_realms" -> listOf(
-            state.chaptersRead > 0,
-            state.episodesWatched > 0,
-            state.novelChaptersRead > 0,
-            (state.counters["stream_ep_watched"] ?: 0) > 0 || (state.counters["stream_movie_watched"] ?: 0) > 0,
-        ).count { it }
-        "special_cosmic_architect" -> state.counters["cosmic_arch"] ?: 0
-        "special_nebula_secret" -> state.counters["nebula_secret"] ?: 0
-        else -> 0
-    }
+    fun progressFor(def: AchievementDef, state: GamificationState): Int =
+        computeProgressFor(def, state)
 
     fun recordMetric(metricKey: String, eventKey: String, delta: Int = 1, distinctToken: String? = null) {
         if (!enabledPref.get() || basePreferences.incognitoMode.get()) return
@@ -1323,6 +1535,337 @@ class NoxGamificationManager(
     }
 
     companion object {
+        internal fun computeProgressFor(def: AchievementDef, state: GamificationState): Int = when (def.id) {
+        "first_chapter", "read_10_chapters", "read_50_chapters", "read_100_chapters", "read_500_chapters", "read_1000_chapters" -> state.chaptersRead
+            "complete_1_manga", "complete_10_manga", "complete_50_manga" -> state.mangaCompleted
+            "read_long_manga" -> if (state.longMangaReached) 1 else 0
+
+            "first_novel_chapter", "read_10_novel_chapters", "read_50_novel_chapters", "read_100_novel_chapters", "read_500_novel_chapters", "read_1000_novel_chapters" -> state.novelChaptersRead
+            "complete_1_novel", "complete_10_novel", "complete_50_novel" -> state.novelCompleted
+            "read_long_novel" -> if (state.longNovelReached) 1 else 0
+            "save_5_quotes" -> state.quotesSaved
+
+            "first_episode", "watch_10_episodes", "watch_50_episodes", "watch_100_episodes", "watch_500_episodes", "watch_1000_episodes" -> state.episodesWatched
+            "complete_1_anime", "complete_10_anime", "complete_50_anime" -> state.animeCompleted
+
+            "genre_explorer", "genre_explorer_complete", "genre_explorer_ultimate" -> state.distinctGenresCount
+            "week_warrior", "month_master", "season_champion", "yearly_devotee" -> maxOf(state.currentStreak, state.longestStreak)
+            "library_collector", "library_hoarder", "library_titan", "library_god" -> state.libraryCount
+            "content_master", "content_god", "content_overlord" -> state.chaptersRead + state.episodesWatched + state.novelChaptersRead
+
+            "master_achiever", "achievement_hunter", "achievement_collector", "achievement_completionist" -> state.unlockedAt.size
+            "balanced_fan", "hybrid_connoisseur", "perfect_balance" -> minOf(state.chaptersRead, state.episodesWatched)
+            "trinity_initiate", "trinity_master", "trinity_legend" -> minOf(state.chaptersRead, state.episodesWatched, state.novelChaptersRead)
+            "three_realms_collector", "secret_weeb_awakening" -> {
+                if (def.id == "three_realms_collector") {
+                    minOf(state.mangaLibraryCount, state.animeLibraryCount, state.novelLibraryCount)
+                } else {
+                    if (state.mangaLibraryCount > 0 && state.animeLibraryCount > 0 && state.novelLibraryCount > 0) state.libraryCount else 0
+                }
+            }
+            "anime_novel_hybrid_bronze", "anime_novel_hybrid_silver", "anime_novel_hybrid_gold" -> minOf(state.episodesWatched, state.novelChaptersRead)
+            "cross_media_champion_bronze", "cross_media_champion_silver", "cross_media_champion_gold" -> {
+                val activeMedia = listOf(state.chaptersRead > 0, state.episodesWatched > 0, state.novelChaptersRead > 0).count { it }
+                if (activeMedia >= 2) (state.chaptersRead + state.episodesWatched + state.novelChaptersRead) else 0
+            }
+
+            "event_horizon_cartographer" -> {
+                val pM = (state.mangaLibraryCount.coerceAtMost(12) * 25) / 12
+                val pA = (state.animeLibraryCount.coerceAtMost(12) * 25) / 12
+                val pN = (state.novelLibraryCount.coerceAtMost(12) * 25) / 12
+                val pS = (state.distinctSourcesCount.coerceAtMost(12) * 25) / 12
+                pM + pA + pN + pS
+            }
+            "the_finisher" -> if (state.libraryCount >= 10) ((state.totalCompleted * 100) / state.libraryCount.coerceAtLeast(1)) else 0
+            "the_closer" -> if (state.libraryCount >= 25) ((state.totalCompleted * 100) / state.libraryCount.coerceAtLeast(1)) else 0
+
+            "romance_devotee" -> state.romanceCount
+            "horror_aficionado" -> state.horrorCount
+            "isekai_addict", "secret_isekai_truck" -> state.isekaiCount
+            "slice_of_life_zen" -> state.sliceOfLifeCount
+
+            "night_owl" -> if (state.nightOwlTriggered) 1 else 0
+            "early_bird" -> if (state.earlyBirdTriggered) 1 else 0
+            "marathon_reader" -> if (state.maxSessionMinutes >= 120) 1 else 0
+            "reading_immersion_bronze", "reading_immersion_silver", "reading_immersion_gold", "reading_immersion_platinum" -> state.maxSessionMinutes
+
+            "download_starter", "chapter_collector", "trophy_hunter" -> state.downloadsCount
+            "search_user" -> state.searchCount
+            "advanced_explorer" -> state.advancedSearchCount
+            "filter_master" -> state.filterCount
+            "backup_master" -> state.backupCount
+            "settings_explorer" -> state.settingsVisits
+            "stats_viewer" -> state.statsVisits
+            "theme_changer" -> state.themeChanges
+            "persistent_clicker" -> state.persistentClicks
+            "secret_hall_unlocked" -> if (state.secretHallVisited) 1 else 0
+
+            "secret_crybaby" -> if (state.completedCrybaby) 1 else 0
+            "secret_harem_king" -> state.haremCount
+            "secret_chad" -> if (state.chaptersRead >= 1000) 1 else 0
+            "secret_shonen" -> state.shonenCount
+            "secret_deku" -> if (state.completedDeku) 1 else 0
+            "secret_eren" -> if (state.completedEren) 1 else 0
+            "secret_lelouch" -> if (state.completedLelouch) 1 else 0
+            "secret_saitama" -> if (state.mangaLibraryCount == 1 && state.animeLibraryCount == 1 && state.novelLibraryCount == 1) 1 else 0
+            "secret_jojo" -> if (state.hasJojoInLibrary) 1 else 0
+            "secret_onepiece" -> state.chaptersRead + state.novelChaptersRead
+            "secret_goku" -> state.totalXp
+            "secret_shadow_monarch" -> if (state.darkFantasyUnlocked) 1 else 0
+
+            "rank_up_1", "rank_up_2", "rank_up_3", "rank_up_4", "rank_up_5",
+            "rank_up_6", "rank_up_7", "rank_up_8", "rank_up_9", "rank_up_10" -> state.totalXp
+
+            "time_paradox" -> if (state.timeParadoxTriggered) 1 else 0
+            "void_broadcast_unlocked" -> if (state.voidBroadcastTriggered) 1 else 0
+            "aurora_heart" -> if (state.auroraHeartTriggered) 1 else 0
+            "lattice_resonance" -> if (state.latticeResonanceTriggered) 1 else 0
+            "crystal_memorial_v1" -> if (state.crystalMemorialTriggered) 1 else 0
+            // ADENDO 02 §04: 60 New Achievements
+            "manga_streak_5", "special_stellar_streak_14" -> maxOf(state.currentStreak, state.longestStreak, state.counters["streak"] ?: 0)
+            "manga_multi_format" -> state.distinctSets["manga_formats"]?.size ?: 0
+            "manga_source_explorer", "manga_source_master" -> maxOf(state.distinctSourcesCount, state.distinctSets["manga_sources"]?.size ?: 0)
+            "manga_webtoon_reader" -> state.counters["webtoon_chapters"] ?: 0
+            "manga_bookmarks_10" -> state.counters["chapter_bookmarks"] ?: 0
+            "manga_midnight_marathon" -> state.counters["marathon_manga"] ?: 0
+            "anime_marathon_5" -> state.counters["anime_marathon"] ?: 0
+            "anime_subtitle_user" -> state.counters["player_sub_used"] ?: 0
+            "anime_dual_sub" -> state.counters["player_dual_sub"] ?: 0
+            "anime_speed_control" -> state.counters["player_speed_used"] ?: 0
+            "anime_skip_intro" -> state.counters["player_skip_used"] ?: 0
+            "anime_hd_hwdec" -> state.counters["player_hwdec_used"] ?: 0
+            "novel_first_started" -> maxOf(state.counters["novel_started"] ?: 0, if (state.novelChaptersRead > 0) 1 else 0)
+            "novel_consecutive_5" -> state.counters["novel_consecutive"] ?: 0
+            "novel_format_epub" -> state.counters["ebook_epub"] ?: 0
+            "novel_format_kindle" -> state.counters["ebook_kindle"] ?: 0
+            "novel_format_multi" -> state.distinctSets["ebook_formats"]?.size ?: 0
+            "novel_offline_reader" -> state.counters["novel_offline"] ?: 0
+            "novel_reader_customizer" -> state.counters["novel_customizer"] ?: 0
+            "stream_first_episode" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_first_movie" -> state.counters["stream_movie_watched"] ?: 0
+            "stream_cloudstream_user" -> state.counters["stream_cloudstream"] ?: 0
+            "stream_stremio_user" -> state.counters["stream_stremio"] ?: 0
+            "stream_nuvio_user" -> state.counters["stream_nuvio"] ?: 0
+            "stream_authorized_torrent" -> state.counters["stream_torrent"] ?: 0
+            "stream_multi_provider" -> state.distinctSets["stream_providers"]?.size ?: 0
+            "stream_marathon_3" -> state.counters["stream_marathon"] ?: 0
+            "stream_season_complete" -> state.counters["stream_season_done"] ?: 0
+            "tr_first_page" -> state.counters["tr_pages"] ?: 0
+            "tr_first_chapter" -> state.counters["tr_chapters"] ?: 0
+            "tr_offline_engine" -> state.counters["tr_offline_chapters"] ?: 0
+            "tr_multi_language" -> state.distinctSets["tr_languages"]?.size ?: 0
+            "tr_queue_user" -> state.counters["tr_queue_jobs"] ?: 0
+            "tr_batch_10" -> state.counters["tr_batch_done"] ?: 0
+            "tr_read_translated" -> state.counters["tr_read"] ?: 0
+            "dl_first_download" -> maxOf(state.counters["dl_count"] ?: 0, state.downloadsCount)
+            "dl_first_offline_read" -> state.counters["dl_offline_read"] ?: 0
+            "dl_first_offline_watch" -> state.counters["dl_offline_watch"] ?: 0
+            "dl_storage_organizer" -> state.counters["dl_cleanup"] ?: 0
+            "dl_first_restore" -> state.counters["dl_restore"] ?: 0
+            "dl_telegram_cloud" -> state.counters["dl_telegram"] ?: 0
+            "dl_backup_roundtrip" -> state.counters["dl_roundtrip"] ?: 0
+            "exp_profile_customized" -> state.counters["exp_profile"] ?: 0
+            "exp_custom_wallpaper" -> state.counters["exp_wallpaper"] ?: 0
+            "exp_ambient_explorer" -> state.distinctSets["exp_ambient_effects"]?.size ?: 0
+            "exp_shooting_stars" -> state.counters["exp_shooting_stars"] ?: 0
+            "exp_big_picture" -> state.counters["exp_big_picture"] ?: 0
+            "exp_category_creator" -> state.counters["exp_category"] ?: 0
+            "exp_advanced_filters" -> maxOf(state.counters["exp_filters"] ?: 0, state.filterCount)
+            "exp_feature_discoverer" -> state.distinctSets["exp_areas"]?.size ?: 0
+            "sync_first_pair" -> state.counters["sync_paired"] ?: 0
+            "sync_first_complete" -> state.counters["sync_completed"] ?: 0
+            "sync_continue_reading" -> state.counters["sync_continue_read"] ?: 0
+            "sync_continue_watching" -> state.counters["sync_continue_watch"] ?: 0
+            "sync_multiplatform" -> state.distinctSets["sync_platforms"]?.size ?: 0
+            "special_four_realms" -> listOf(
+                state.chaptersRead > 0,
+                state.episodesWatched > 0,
+                state.novelChaptersRead > 0,
+                (state.counters["stream_ep_watched"] ?: 0) > 0 || (state.counters["stream_movie_watched"] ?: 0) > 0,
+            ).count { it }
+            "special_cosmic_architect" -> state.counters["cosmic_arch"] ?: 0
+            "special_nebula_secret" -> state.counters["nebula_secret"] ?: 0
+            "manga_read_25" -> state.chaptersRead
+            "manga_read_250" -> state.chaptersRead
+            "manga_read_750" -> state.chaptersRead
+            "manga_read_2000" -> state.chaptersRead
+            "manga_read_5000" -> state.chaptersRead
+            "manga_read_10000" -> state.chaptersRead
+            "manga_complete_5" -> state.mangaCompleted
+            "manga_complete_25" -> state.mangaCompleted
+            "manga_complete_100" -> state.mangaCompleted
+            "manga_complete_250" -> state.mangaCompleted
+            "manga_lib_10" -> state.mangaLibraryCount
+            "manga_lib_50" -> state.mangaLibraryCount
+            "manga_lib_150" -> state.mangaLibraryCount
+            "manga_lib_500" -> state.mangaLibraryCount
+            "manga_webtoon_50" -> state.counters["webtoon_chapters"] ?: 0
+            "manga_webtoon_200" -> state.counters["webtoon_chapters"] ?: 0
+            "manga_bookmarks_50" -> state.counters["chapter_bookmarks"] ?: 0
+            "manga_bookmarks_200" -> state.counters["chapter_bookmarks"] ?: 0
+            "manga_double_page" -> state.counters["manga_double_page"] ?: 0
+            "manga_crop_borders" -> state.counters["manga_crop_borders"] ?: 0
+            "manga_custom_cover" -> state.counters["manga_custom_cover"] ?: 0
+            "manga_rtl_reader" -> state.counters["manga_rtl_read"] ?: 0
+            "manga_ltr_reader" -> state.counters["manga_ltr_read"] ?: 0
+            "manga_zoom_master" -> state.counters["manga_zoom_used"] ?: 0
+            "manga_source_30" -> state.distinctSets["manga_sources"]?.size ?: 0
+            "manga_streak_14" -> maxOf(state.currentStreak, state.longestStreak, state.counters["streak"] ?: 0)
+            "manga_streak_30" -> maxOf(state.currentStreak, state.longestStreak, state.counters["streak"] ?: 0)
+            "manga_notes_5" -> state.counters["work_notes_saved"] ?: 0
+            "manga_migrate_1" -> state.counters["manga_migrated"] ?: 0
+            "manga_migrate_10" -> state.counters["manga_migrated"] ?: 0
+            "manga_track_1" -> state.counters["tracker_linked"] ?: 0
+            "manga_track_10" -> state.counters["tracker_linked"] ?: 0
+            "manga_cbz_local" -> state.distinctSets["manga_formats"]?.size ?: 0
+            "anime_watch_25" -> state.episodesWatched
+            "anime_watch_250" -> state.episodesWatched
+            "anime_watch_750" -> state.episodesWatched
+            "anime_watch_2000" -> state.episodesWatched
+            "anime_watch_5000" -> state.episodesWatched
+            "anime_watch_10000" -> state.episodesWatched
+            "anime_complete_5" -> state.animeCompleted
+            "anime_complete_25" -> state.animeCompleted
+            "anime_complete_100" -> state.animeCompleted
+            "anime_complete_250" -> state.animeCompleted
+            "anime_lib_10" -> state.animeLibraryCount
+            "anime_lib_50" -> state.animeLibraryCount
+            "anime_lib_150" -> state.animeLibraryCount
+            "anime_lib_500" -> state.animeLibraryCount
+            "anime_anime4k_user" -> state.counters["player_anime4k_used"] ?: 0
+            "anime_audio_switch" -> state.counters["player_audio_switched"] ?: 0
+            "anime_pip_mode" -> state.counters["player_pip_used"] ?: 0
+            "anime_fullscreen_10" -> state.counters["player_fullscreen"] ?: 0
+            "anime_marker_creator" -> state.counters["player_markers_added"] ?: 0
+            "anime_marker_10" -> state.counters["player_markers_added"] ?: 0
+            "anime_skip_intro_25" -> state.counters["player_skip_used"] ?: 0
+            "anime_marathon_10" -> state.counters["anime_marathon"] ?: 0
+            "anime_marathon_24" -> state.counters["anime_marathon"] ?: 0
+            "anime_sub_customizer" -> state.counters["player_sub_customized"] ?: 0
+            "anime_external_sub" -> state.counters["player_external_sub"] ?: 0
+            "anime_source_5" -> state.distinctSets["anime_sources"]?.size ?: 0
+            "anime_source_15" -> state.distinctSets["anime_sources"]?.size ?: 0
+            "anime_hwdec_sw_recover" -> state.counters["player_hwdec_fallback"] ?: 0
+            "anime_layout_switch" -> state.counters["player_layout_switched"] ?: 0
+            "anime_stats_nerd" -> state.counters["player_stats_opened"] ?: 0
+            "anime_volume_boost" -> state.counters["player_vol_boost"] ?: 0
+            "anime_seek_chapters" -> state.counters["player_chapter_seek"] ?: 0
+            "anime_resume_10" -> state.counters["player_resumed"] ?: 0
+            "anime_watch_local" -> state.counters["player_local_played"] ?: 0
+            "anime_migrate_1" -> state.counters["anime_migrated"] ?: 0
+            "novel_read_25" -> state.novelChaptersRead
+            "novel_read_250" -> state.novelChaptersRead
+            "novel_read_750" -> state.novelChaptersRead
+            "novel_read_2000" -> state.novelChaptersRead
+            "novel_read_5000" -> state.novelChaptersRead
+            "novel_complete_5" -> state.novelCompleted
+            "novel_complete_25" -> state.novelCompleted
+            "novel_complete_100" -> state.novelCompleted
+            "novel_lib_10" -> state.novelLibraryCount
+            "novel_lib_50" -> state.novelLibraryCount
+            "novel_lib_150" -> state.novelLibraryCount
+            "novel_format_pdf" -> state.counters["ebook_pdf"] ?: 0
+            "novel_format_mobi" -> state.counters["ebook_mobi"] ?: 0
+            "novel_format_azw3" -> state.counters["ebook_azw3"] ?: 0
+            "novel_format_html_txt" -> state.counters["ebook_txt_html"] ?: 0
+            "novel_tts_first" -> state.counters["novel_tts_used"] ?: 0
+            "novel_tts_10" -> state.counters["novel_tts_used"] ?: 0
+            "novel_quotes_25" -> state.counters["novel_quotes"] ?: 0
+            "novel_search_book" -> state.counters["novel_inbook_search"] ?: 0
+            "novel_source_5" -> state.distinctSets["novel_sources"]?.size ?: 0
+            "novel_night_chapter" -> state.counters["novel_night_theme"] ?: 0
+            "novel_migrate_1" -> state.counters["novel_migrated"] ?: 0
+            "stream_ep_5" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_ep_10" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_ep_25" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_ep_50" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_ep_100" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_ep_250" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_ep_500" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_ep_1000" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_ep_5000" -> state.counters["stream_ep_watched"] ?: 0
+            "stream_movie_5" -> state.counters["stream_movie_watched"] ?: 0
+            "stream_movie_15" -> state.counters["stream_movie_watched"] ?: 0
+            "stream_movie_50" -> state.counters["stream_movie_watched"] ?: 0
+            "stream_movie_100" -> state.counters["stream_movie_watched"] ?: 0
+            "stream_movie_250" -> state.counters["stream_movie_watched"] ?: 0
+            "stream_minutes_60" -> state.counters["streaming_minutes_watched"] ?: 0
+            "stream_minutes_300" -> state.counters["streaming_minutes_watched"] ?: 0
+            "stream_minutes_1000" -> state.counters["streaming_minutes_watched"] ?: 0
+            "stream_minutes_5000" -> state.counters["streaming_minutes_watched"] ?: 0
+            "stream_cs3_5" -> state.counters["stream_cloudstream"] ?: 0
+            "stream_cs3_25" -> state.counters["stream_cloudstream"] ?: 0
+            "stream_stremio_5" -> state.counters["stream_stremio"] ?: 0
+            "stream_stremio_25" -> state.counters["stream_stremio"] ?: 0
+            "stream_nuvio_5" -> state.counters["stream_nuvio"] ?: 0
+            "stream_nuvio_25" -> state.counters["stream_nuvio"] ?: 0
+            "stream_server_switch" -> state.counters["stream_server_switched"] ?: 0
+            "stream_auto_failover" -> state.counters["stream_auto_failover"] ?: 0
+            "stream_debrid_user" -> state.counters["stream_debrid_used"] ?: 0
+            "stream_multi_5" -> state.distinctSets["stream_providers"]?.size ?: 0
+            "stream_multi_10" -> state.distinctSets["stream_providers"]?.size ?: 0
+            "stream_season_5" -> state.counters["stream_season_done"] ?: 0
+            "stream_lib_add_1" -> state.counters["stream_lib_added"] ?: 0
+            "stream_lib_add_10" -> state.counters["stream_lib_added"] ?: 0
+            "stream_lib_add_50" -> state.counters["stream_lib_added"] ?: 0
+            "stream_migrate_1" -> state.counters["stream_migrated"] ?: 0
+            "stream_migrate_5" -> state.counters["stream_migrated"] ?: 0
+            "stream_feed_builder" -> state.counters["stream_feed_reordered"] ?: 0
+            "stream_dub_filter" -> state.counters["stream_dub_filtered"] ?: 0
+            "stream_tg_backup" -> state.counters["stream_tg_uploaded"] ?: 0
+            "stream_hls_4k" -> state.counters["stream_4k_played"] ?: 0
+            "stream_marathon_10" -> state.counters["stream_marathon"] ?: 0
+            "stream_all_ecosystems" -> state.distinctSets["stream_ecosystems"]?.size ?: 0
+            "tr_pages_10" -> state.counters["tr_pages"] ?: 0
+            "tr_pages_100" -> state.counters["tr_pages"] ?: 0
+            "tr_pages_500" -> state.counters["tr_pages"] ?: 0
+            "tr_pages_2000" -> state.counters["tr_pages"] ?: 0
+            "tr_chapters_25" -> state.counters["tr_chapters"] ?: 0
+            "tr_chapters_100" -> state.counters["tr_chapters"] ?: 0
+            "tr_rtl_arabic" -> state.counters["tr_rtl_used"] ?: 0
+            "tr_ja_to_pt" -> state.counters["tr_ja_pt"] ?: 0
+            "tr_ko_to_pt" -> state.counters["tr_ko_pt"] ?: 0
+            "tr_zh_to_pt" -> state.counters["tr_zh_pt"] ?: 0
+            "tr_pause_resume" -> state.counters["tr_resume_used"] ?: 0
+            "tr_delete_batch" -> state.counters["tr_batch_deleted"] ?: 0
+            "tr_languages_5" -> state.distinctSets["tr_languages"]?.size ?: 0
+            "exp_secondary_color" -> state.counters["exp_secondary_color"] ?: 0
+            "exp_primary_color" -> state.counters["exp_primary_color"] ?: 0
+            "exp_detail_layout_try" -> state.counters["exp_layout_changed"] ?: 0
+            "exp_feed_saved" -> state.counters["exp_feed_pinned"] ?: 0
+            "exp_saved_filter" -> state.counters["exp_filter_saved"] ?: 0
+            "exp_global_search_10" -> state.counters["exp_global_searches"] ?: 0
+            "exp_repo_added" -> state.counters["exp_repos_added"] ?: 0
+            "exp_ext_batch_install" -> state.counters["exp_batch_installed"] ?: 0
+            "exp_ext_uninstall_all" -> state.counters["exp_batch_uninstalled"] ?: 0
+            "exp_locale_switch" -> state.counters["exp_locale_changed"] ?: 0
+            "exp_nox_cosmic" -> state.counters["exp_cosmic_bg"] ?: 0
+            "dl_25_items" -> maxOf(state.counters["dl_count"] ?: 0, state.downloadsCount)
+            "dl_250_items" -> maxOf(state.counters["dl_count"] ?: 0, state.downloadsCount)
+            "dl_1000_items" -> maxOf(state.counters["dl_count"] ?: 0, state.downloadsCount)
+            "dl_tachibk_preview" -> state.counters["dl_preview_ok"] ?: 0
+            "dl_autobackup" -> state.counters["dl_autobackup"] ?: 0
+            "dl_tg_verified_5" -> state.counters["dl_telegram"] ?: 0
+            "dl_tg_restore_1" -> state.counters["dl_tg_restored"] ?: 0
+            "dl_custom_dir" -> state.counters["dl_custom_dir"] ?: 0
+            "sync_5_complete" -> state.counters["sync_completed"] ?: 0
+            "sync_25_complete" -> state.counters["sync_completed"] ?: 0
+            "sync_100_complete" -> state.counters["sync_completed"] ?: 0
+            "sync_wallpaper_asset" -> state.counters["sync_wallpaper_synced"] ?: 0
+            "sync_avatar_asset" -> state.counters["sync_avatar_synced"] ?: 0
+            "sync_prefs_parity" -> state.counters["sync_prefs_synced"] ?: 0
+            "sync_ip_rediscovery" -> state.counters["sync_ip_changed"] ?: 0
+            "sync_conflict_safe" -> state.counters["sync_conflict_resolved"] ?: 0
+            "sync_webdav_s3" -> state.counters["sync_external_cloud"] ?: 0
+            "sync_three_platforms" -> state.distinctSets["sync_platforms"]?.size ?: 0
+            "secret_impossible_collector" -> state.unlockedAt.size
+            "secret_omega_streak" -> maxOf(state.currentStreak, state.longestStreak, state.counters["streak"] ?: 0)
+            "secret_four_realms_100" -> minOf(state.chaptersRead, state.episodesWatched, state.novelChaptersRead, (state.counters["stream_ep_watched"] ?: 0) + (state.counters["stream_movie_watched"] ?: 0))
+            "secret_midnight_stream" -> state.counters["secret_midnight_stream"] ?: 0
+            "secret_zero_bugs" -> listOf((state.counters["dl_roundtrip"] ?: 0) > 0, (state.distinctSets["sync_platforms"]?.size ?: 0) >= 2, (state.chaptersRead > 0 && state.episodesWatched > 0 && state.novelChaptersRead > 0 && ((state.counters["stream_ep_watched"] ?: 0) > 0 || (state.counters["stream_movie_watched"] ?: 0) > 0))).count { it }
+            else -> 0
+        }
+
         private const val XP_PER_CHAPTER = 10
         private const val MAX_AWARDED_KEYS = 10000
         private const val MAX_STREAK_DATES = 400
@@ -1622,6 +2165,185 @@ class NoxGamificationManager(
             AchievementDef("special_cosmic_architect", AchievementCategory.EXPLORATION, AchievementRarity.EPIC, MR.strings.ach_special_cosmic_architect_t_title, MR.strings.ach_special_cosmic_architect_t_desc, 1, 250, "ic_badge_crystal_memorial", isSecret = false, isHidden = false),
             AchievementDef("special_stellar_streak_14", AchievementCategory.GENERAL, AchievementRarity.RARE, MR.strings.ach_special_stellar_streak_14_t_title, MR.strings.ach_special_stellar_streak_14_t_desc, 14, 220, "ic_badge_week_warrior", isSecret = false, isHidden = false),
             AchievementDef("special_nebula_secret", AchievementCategory.SECRET, AchievementRarity.MYTHIC, MR.strings.ach_special_nebula_secret_t_title, MR.strings.ach_special_nebula_secret_t_desc, 1, 350, "ic_badge_void_broadcast_red", isSecret = true, isHidden = true),
+            // R15 §18: Expansion to 310 achievements (176 + 134)
+            AchievementDef("manga_read_25", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_read_25_t_title, MR.strings.ach_manga_read_25_t_desc, 25, 30, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_read_250", AchievementCategory.MANGA, AchievementRarity.RARE, MR.strings.ach_manga_read_250_t_title, MR.strings.ach_manga_read_250_t_desc, 250, 150, "ic_badge_100_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_read_750", AchievementCategory.MANGA, AchievementRarity.EPIC, MR.strings.ach_manga_read_750_t_title, MR.strings.ach_manga_read_750_t_desc, 750, 350, "ic_badge_100_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_read_2000", AchievementCategory.MANGA, AchievementRarity.LEGENDARY, MR.strings.ach_manga_read_2000_t_title, MR.strings.ach_manga_read_2000_t_desc, 2000, 900, "ic_badge_100_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_read_5000", AchievementCategory.MANGA, AchievementRarity.MYTHIC, MR.strings.ach_manga_read_5000_t_title, MR.strings.ach_manga_read_5000_t_desc, 5000, 2000, "ic_badge_100_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_read_10000", AchievementCategory.MANGA, AchievementRarity.IMPOSSIBLE, MR.strings.ach_manga_read_10000_t_title, MR.strings.ach_manga_read_10000_t_desc, 10000, 5000, "ic_badge_100_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_complete_5", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_complete_5_t_title, MR.strings.ach_manga_complete_5_t_desc, 5, 50, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("manga_complete_25", AchievementCategory.MANGA, AchievementRarity.RARE, MR.strings.ach_manga_complete_25_t_title, MR.strings.ach_manga_complete_25_t_desc, 25, 140, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("manga_complete_100", AchievementCategory.MANGA, AchievementRarity.EPIC, MR.strings.ach_manga_complete_100_t_title, MR.strings.ach_manga_complete_100_t_desc, 100, 450, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("manga_complete_250", AchievementCategory.MANGA, AchievementRarity.LEGENDARY, MR.strings.ach_manga_complete_250_t_title, MR.strings.ach_manga_complete_250_t_desc, 250, 1100, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("manga_lib_10", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_lib_10_t_title, MR.strings.ach_manga_lib_10_t_desc, 10, 25, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_lib_50", AchievementCategory.MANGA, AchievementRarity.UNCOMMON, MR.strings.ach_manga_lib_50_t_title, MR.strings.ach_manga_lib_50_t_desc, 50, 80, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_lib_150", AchievementCategory.MANGA, AchievementRarity.RARE, MR.strings.ach_manga_lib_150_t_title, MR.strings.ach_manga_lib_150_t_desc, 150, 180, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_lib_500", AchievementCategory.MANGA, AchievementRarity.EPIC, MR.strings.ach_manga_lib_500_t_title, MR.strings.ach_manga_lib_500_t_desc, 500, 450, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_webtoon_50", AchievementCategory.MANGA, AchievementRarity.UNCOMMON, MR.strings.ach_manga_webtoon_50_t_title, MR.strings.ach_manga_webtoon_50_t_desc, 50, 90, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_webtoon_200", AchievementCategory.MANGA, AchievementRarity.RARE, MR.strings.ach_manga_webtoon_200_t_title, MR.strings.ach_manga_webtoon_200_t_desc, 200, 220, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_bookmarks_50", AchievementCategory.MANGA, AchievementRarity.UNCOMMON, MR.strings.ach_manga_bookmarks_50_t_title, MR.strings.ach_manga_bookmarks_50_t_desc, 50, 75, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_bookmarks_200", AchievementCategory.MANGA, AchievementRarity.RARE, MR.strings.ach_manga_bookmarks_200_t_title, MR.strings.ach_manga_bookmarks_200_t_desc, 200, 180, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("manga_double_page", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_double_page_t_title, MR.strings.ach_manga_double_page_t_desc, 1, 25, "ic_badge_first_chapter", isSecret = false, isHidden = false),
+            AchievementDef("manga_crop_borders", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_crop_borders_t_title, MR.strings.ach_manga_crop_borders_t_desc, 1, 25, "ic_badge_first_chapter", isSecret = false, isHidden = false),
+            AchievementDef("manga_custom_cover", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_custom_cover_t_title, MR.strings.ach_manga_custom_cover_t_desc, 1, 30, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("manga_rtl_reader", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_rtl_reader_t_title, MR.strings.ach_manga_rtl_reader_t_desc, 1, 20, "ic_badge_first_chapter", isSecret = false, isHidden = false),
+            AchievementDef("manga_ltr_reader", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_ltr_reader_t_title, MR.strings.ach_manga_ltr_reader_t_desc, 1, 20, "ic_badge_first_chapter", isSecret = false, isHidden = false),
+            AchievementDef("manga_zoom_master", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_zoom_master_t_title, MR.strings.ach_manga_zoom_master_t_desc, 1, 20, "ic_badge_first_chapter", isSecret = false, isHidden = false),
+            AchievementDef("manga_source_30", AchievementCategory.MANGA, AchievementRarity.EPIC, MR.strings.ach_manga_source_30_t_title, MR.strings.ach_manga_source_30_t_desc, 30, 320, "ic_badge_advanced_explorer", isSecret = false, isHidden = false),
+            AchievementDef("manga_streak_14", AchievementCategory.MANGA, AchievementRarity.RARE, MR.strings.ach_manga_streak_14_t_title, MR.strings.ach_manga_streak_14_t_desc, 14, 180, "ic_badge_week_warrior", isSecret = false, isHidden = false),
+            AchievementDef("manga_streak_30", AchievementCategory.MANGA, AchievementRarity.EPIC, MR.strings.ach_manga_streak_30_t_title, MR.strings.ach_manga_streak_30_t_desc, 30, 420, "ic_badge_week_warrior", isSecret = false, isHidden = false),
+            AchievementDef("manga_notes_5", AchievementCategory.MANGA, AchievementRarity.UNCOMMON, MR.strings.ach_manga_notes_5_t_title, MR.strings.ach_manga_notes_5_t_desc, 5, 65, "ic_badge_settings_explorer", isSecret = false, isHidden = false),
+            AchievementDef("manga_migrate_1", AchievementCategory.MANGA, AchievementRarity.UNCOMMON, MR.strings.ach_manga_migrate_1_t_title, MR.strings.ach_manga_migrate_1_t_desc, 1, 70, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("manga_migrate_10", AchievementCategory.MANGA, AchievementRarity.RARE, MR.strings.ach_manga_migrate_10_t_title, MR.strings.ach_manga_migrate_10_t_desc, 10, 200, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("manga_track_1", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_track_1_t_title, MR.strings.ach_manga_track_1_t_desc, 1, 35, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("manga_track_10", AchievementCategory.MANGA, AchievementRarity.UNCOMMON, MR.strings.ach_manga_track_10_t_title, MR.strings.ach_manga_track_10_t_desc, 10, 110, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("manga_cbz_local", AchievementCategory.MANGA, AchievementRarity.COMMON, MR.strings.ach_manga_cbz_local_t_title, MR.strings.ach_manga_cbz_local_t_desc, 1, 30, "ic_badge_download_starter", isSecret = false, isHidden = false),
+            AchievementDef("anime_watch_25", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_watch_25_t_title, MR.strings.ach_anime_watch_25_t_desc, 25, 30, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("anime_watch_250", AchievementCategory.ANIME, AchievementRarity.RARE, MR.strings.ach_anime_watch_250_t_title, MR.strings.ach_anime_watch_250_t_desc, 250, 150, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("anime_watch_750", AchievementCategory.ANIME, AchievementRarity.EPIC, MR.strings.ach_anime_watch_750_t_title, MR.strings.ach_anime_watch_750_t_desc, 750, 350, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("anime_watch_2000", AchievementCategory.ANIME, AchievementRarity.LEGENDARY, MR.strings.ach_anime_watch_2000_t_title, MR.strings.ach_anime_watch_2000_t_desc, 2000, 900, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("anime_watch_5000", AchievementCategory.ANIME, AchievementRarity.MYTHIC, MR.strings.ach_anime_watch_5000_t_title, MR.strings.ach_anime_watch_5000_t_desc, 5000, 2000, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("anime_watch_10000", AchievementCategory.ANIME, AchievementRarity.IMPOSSIBLE, MR.strings.ach_anime_watch_10000_t_title, MR.strings.ach_anime_watch_10000_t_desc, 10000, 5000, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("anime_complete_5", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_complete_5_t_title, MR.strings.ach_anime_complete_5_t_desc, 5, 50, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("anime_complete_25", AchievementCategory.ANIME, AchievementRarity.RARE, MR.strings.ach_anime_complete_25_t_title, MR.strings.ach_anime_complete_25_t_desc, 25, 140, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("anime_complete_100", AchievementCategory.ANIME, AchievementRarity.EPIC, MR.strings.ach_anime_complete_100_t_title, MR.strings.ach_anime_complete_100_t_desc, 100, 450, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("anime_complete_250", AchievementCategory.ANIME, AchievementRarity.LEGENDARY, MR.strings.ach_anime_complete_250_t_title, MR.strings.ach_anime_complete_250_t_desc, 250, 1100, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("anime_lib_10", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_lib_10_t_title, MR.strings.ach_anime_lib_10_t_desc, 10, 25, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_lib_50", AchievementCategory.ANIME, AchievementRarity.UNCOMMON, MR.strings.ach_anime_lib_50_t_title, MR.strings.ach_anime_lib_50_t_desc, 50, 80, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_lib_150", AchievementCategory.ANIME, AchievementRarity.RARE, MR.strings.ach_anime_lib_150_t_title, MR.strings.ach_anime_lib_150_t_desc, 150, 180, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_lib_500", AchievementCategory.ANIME, AchievementRarity.EPIC, MR.strings.ach_anime_lib_500_t_title, MR.strings.ach_anime_lib_500_t_desc, 500, 450, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_anime4k_user", AchievementCategory.ANIME, AchievementRarity.UNCOMMON, MR.strings.ach_anime_anime4k_user_t_title, MR.strings.ach_anime_anime4k_user_t_desc, 1, 60, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_audio_switch", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_audio_switch_t_title, MR.strings.ach_anime_audio_switch_t_desc, 1, 25, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_pip_mode", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_pip_mode_t_title, MR.strings.ach_anime_pip_mode_t_desc, 1, 25, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_fullscreen_10", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_fullscreen_10_t_title, MR.strings.ach_anime_fullscreen_10_t_desc, 10, 40, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_marker_creator", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_marker_creator_t_title, MR.strings.ach_anime_marker_creator_t_desc, 1, 25, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_marker_10", AchievementCategory.ANIME, AchievementRarity.UNCOMMON, MR.strings.ach_anime_marker_10_t_title, MR.strings.ach_anime_marker_10_t_desc, 10, 75, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_skip_intro_25", AchievementCategory.ANIME, AchievementRarity.UNCOMMON, MR.strings.ach_anime_skip_intro_25_t_title, MR.strings.ach_anime_skip_intro_25_t_desc, 25, 85, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_marathon_10", AchievementCategory.ANIME, AchievementRarity.RARE, MR.strings.ach_anime_marathon_10_t_title, MR.strings.ach_anime_marathon_10_t_desc, 10, 160, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("anime_marathon_24", AchievementCategory.ANIME, AchievementRarity.EPIC, MR.strings.ach_anime_marathon_24_t_title, MR.strings.ach_anime_marathon_24_t_desc, 24, 380, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("anime_sub_customizer", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_sub_customizer_t_title, MR.strings.ach_anime_sub_customizer_t_desc, 1, 25, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("anime_external_sub", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_external_sub_t_title, MR.strings.ach_anime_external_sub_t_desc, 1, 30, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_source_5", AchievementCategory.ANIME, AchievementRarity.UNCOMMON, MR.strings.ach_anime_source_5_t_title, MR.strings.ach_anime_source_5_t_desc, 5, 70, "ic_badge_advanced_explorer", isSecret = false, isHidden = false),
+            AchievementDef("anime_source_15", AchievementCategory.ANIME, AchievementRarity.RARE, MR.strings.ach_anime_source_15_t_title, MR.strings.ach_anime_source_15_t_desc, 15, 200, "ic_badge_advanced_explorer", isSecret = false, isHidden = false),
+            AchievementDef("anime_hwdec_sw_recover", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_hwdec_sw_recover_t_title, MR.strings.ach_anime_hwdec_sw_recover_t_desc, 1, 35, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_layout_switch", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_layout_switch_t_title, MR.strings.ach_anime_layout_switch_t_desc, 1, 20, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("anime_stats_nerd", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_stats_nerd_t_title, MR.strings.ach_anime_stats_nerd_t_desc, 1, 20, "ic_badge_settings_explorer", isSecret = false, isHidden = false),
+            AchievementDef("anime_volume_boost", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_volume_boost_t_title, MR.strings.ach_anime_volume_boost_t_desc, 1, 20, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_seek_chapters", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_seek_chapters_t_title, MR.strings.ach_anime_seek_chapters_t_desc, 1, 25, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_resume_10", AchievementCategory.ANIME, AchievementRarity.UNCOMMON, MR.strings.ach_anime_resume_10_t_title, MR.strings.ach_anime_resume_10_t_desc, 10, 65, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("anime_watch_local", AchievementCategory.ANIME, AchievementRarity.COMMON, MR.strings.ach_anime_watch_local_t_title, MR.strings.ach_anime_watch_local_t_desc, 1, 25, "ic_badge_download_starter", isSecret = false, isHidden = false),
+            AchievementDef("anime_migrate_1", AchievementCategory.ANIME, AchievementRarity.UNCOMMON, MR.strings.ach_anime_migrate_1_t_title, MR.strings.ach_anime_migrate_1_t_desc, 1, 70, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("novel_read_25", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_read_25_t_title, MR.strings.ach_novel_read_25_t_desc, 25, 30, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_read_250", AchievementCategory.NOVEL, AchievementRarity.RARE, MR.strings.ach_novel_read_250_t_title, MR.strings.ach_novel_read_250_t_desc, 250, 150, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_read_750", AchievementCategory.NOVEL, AchievementRarity.EPIC, MR.strings.ach_novel_read_750_t_title, MR.strings.ach_novel_read_750_t_desc, 750, 350, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_read_2000", AchievementCategory.NOVEL, AchievementRarity.LEGENDARY, MR.strings.ach_novel_read_2000_t_title, MR.strings.ach_novel_read_2000_t_desc, 2000, 900, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_read_5000", AchievementCategory.NOVEL, AchievementRarity.MYTHIC, MR.strings.ach_novel_read_5000_t_title, MR.strings.ach_novel_read_5000_t_desc, 5000, 2000, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_complete_5", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_complete_5_t_title, MR.strings.ach_novel_complete_5_t_desc, 5, 50, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_complete_25", AchievementCategory.NOVEL, AchievementRarity.RARE, MR.strings.ach_novel_complete_25_t_title, MR.strings.ach_novel_complete_25_t_desc, 25, 140, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_complete_100", AchievementCategory.NOVEL, AchievementRarity.EPIC, MR.strings.ach_novel_complete_100_t_title, MR.strings.ach_novel_complete_100_t_desc, 100, 450, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_lib_10", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_lib_10_t_title, MR.strings.ach_novel_lib_10_t_desc, 10, 25, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_lib_50", AchievementCategory.NOVEL, AchievementRarity.UNCOMMON, MR.strings.ach_novel_lib_50_t_title, MR.strings.ach_novel_lib_50_t_desc, 50, 80, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_lib_150", AchievementCategory.NOVEL, AchievementRarity.RARE, MR.strings.ach_novel_lib_150_t_title, MR.strings.ach_novel_lib_150_t_desc, 150, 180, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_format_pdf", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_format_pdf_t_title, MR.strings.ach_novel_format_pdf_t_desc, 1, 30, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_format_mobi", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_format_mobi_t_title, MR.strings.ach_novel_format_mobi_t_desc, 1, 35, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_format_azw3", AchievementCategory.NOVEL, AchievementRarity.UNCOMMON, MR.strings.ach_novel_format_azw3_t_title, MR.strings.ach_novel_format_azw3_t_desc, 1, 45, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_format_html_txt", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_format_html_txt_t_title, MR.strings.ach_novel_format_html_txt_t_desc, 1, 25, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_tts_first", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_tts_first_t_title, MR.strings.ach_novel_tts_first_t_desc, 1, 35, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_tts_10", AchievementCategory.NOVEL, AchievementRarity.UNCOMMON, MR.strings.ach_novel_tts_10_t_title, MR.strings.ach_novel_tts_10_t_desc, 10, 110, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_quotes_25", AchievementCategory.NOVEL, AchievementRarity.RARE, MR.strings.ach_novel_quotes_25_t_title, MR.strings.ach_novel_quotes_25_t_desc, 25, 160, "ic_badge_long_manga", isSecret = false, isHidden = false),
+            AchievementDef("novel_search_book", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_search_book_t_title, MR.strings.ach_novel_search_book_t_desc, 1, 25, "ic_badge_settings_explorer", isSecret = false, isHidden = false),
+            AchievementDef("novel_source_5", AchievementCategory.NOVEL, AchievementRarity.UNCOMMON, MR.strings.ach_novel_source_5_t_title, MR.strings.ach_novel_source_5_t_desc, 5, 75, "ic_badge_advanced_explorer", isSecret = false, isHidden = false),
+            AchievementDef("novel_night_chapter", AchievementCategory.NOVEL, AchievementRarity.COMMON, MR.strings.ach_novel_night_chapter_t_title, MR.strings.ach_novel_night_chapter_t_desc, 1, 25, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("novel_migrate_1", AchievementCategory.NOVEL, AchievementRarity.UNCOMMON, MR.strings.ach_novel_migrate_1_t_title, MR.strings.ach_novel_migrate_1_t_desc, 1, 70, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_5", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_ep_5_t_title, MR.strings.ach_stream_ep_5_t_desc, 5, 35, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_10", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_ep_10_t_title, MR.strings.ach_stream_ep_10_t_desc, 10, 50, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_25", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_ep_25_t_title, MR.strings.ach_stream_ep_25_t_desc, 25, 95, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_50", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_ep_50_t_title, MR.strings.ach_stream_ep_50_t_desc, 50, 175, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_100", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_ep_100_t_title, MR.strings.ach_stream_ep_100_t_desc, 100, 280, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_250", AchievementCategory.STREAMING, AchievementRarity.EPIC, MR.strings.ach_stream_ep_250_t_title, MR.strings.ach_stream_ep_250_t_desc, 250, 550, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_500", AchievementCategory.STREAMING, AchievementRarity.LEGENDARY, MR.strings.ach_stream_ep_500_t_title, MR.strings.ach_stream_ep_500_t_desc, 500, 1100, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_1000", AchievementCategory.STREAMING, AchievementRarity.MYTHIC, MR.strings.ach_stream_ep_1000_t_title, MR.strings.ach_stream_ep_1000_t_desc, 1000, 2200, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_ep_5000", AchievementCategory.STREAMING, AchievementRarity.IMPOSSIBLE, MR.strings.ach_stream_ep_5000_t_title, MR.strings.ach_stream_ep_5000_t_desc, 5000, 5000, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_movie_5", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_movie_5_t_title, MR.strings.ach_stream_movie_5_t_desc, 5, 65, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("stream_movie_15", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_movie_15_t_title, MR.strings.ach_stream_movie_15_t_desc, 15, 140, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("stream_movie_50", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_movie_50_t_title, MR.strings.ach_stream_movie_50_t_desc, 50, 320, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("stream_movie_100", AchievementCategory.STREAMING, AchievementRarity.EPIC, MR.strings.ach_stream_movie_100_t_title, MR.strings.ach_stream_movie_100_t_desc, 100, 650, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("stream_movie_250", AchievementCategory.STREAMING, AchievementRarity.LEGENDARY, MR.strings.ach_stream_movie_250_t_title, MR.strings.ach_stream_movie_250_t_desc, 250, 1400, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("stream_minutes_60", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_minutes_60_t_title, MR.strings.ach_stream_minutes_60_t_desc, 60, 40, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_minutes_300", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_minutes_300_t_title, MR.strings.ach_stream_minutes_300_t_desc, 300, 120, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_minutes_1000", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_minutes_1000_t_title, MR.strings.ach_stream_minutes_1000_t_desc, 1000, 260, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_minutes_5000", AchievementCategory.STREAMING, AchievementRarity.EPIC, MR.strings.ach_stream_minutes_5000_t_title, MR.strings.ach_stream_minutes_5000_t_desc, 5000, 750, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_cs3_5", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_cs3_5_t_title, MR.strings.ach_stream_cs3_5_t_desc, 5, 75, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_cs3_25", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_cs3_25_t_title, MR.strings.ach_stream_cs3_25_t_desc, 25, 200, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_stremio_5", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_stremio_5_t_title, MR.strings.ach_stream_stremio_5_t_desc, 5, 75, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_stremio_25", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_stremio_25_t_title, MR.strings.ach_stream_stremio_25_t_desc, 25, 200, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_nuvio_5", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_nuvio_5_t_title, MR.strings.ach_stream_nuvio_5_t_desc, 5, 75, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_nuvio_25", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_nuvio_25_t_title, MR.strings.ach_stream_nuvio_25_t_desc, 25, 200, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_server_switch", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_server_switch_t_title, MR.strings.ach_stream_server_switch_t_desc, 1, 25, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_auto_failover", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_auto_failover_t_title, MR.strings.ach_stream_auto_failover_t_desc, 1, 35, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_debrid_user", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_debrid_user_t_title, MR.strings.ach_stream_debrid_user_t_desc, 1, 80, "ic_badge_advanced_explorer", isSecret = false, isHidden = false),
+            AchievementDef("stream_multi_5", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_multi_5_t_title, MR.strings.ach_stream_multi_5_t_desc, 5, 210, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("stream_multi_10", AchievementCategory.STREAMING, AchievementRarity.EPIC, MR.strings.ach_stream_multi_10_t_title, MR.strings.ach_stream_multi_10_t_desc, 10, 420, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("stream_season_5", AchievementCategory.STREAMING, AchievementRarity.EPIC, MR.strings.ach_stream_season_5_t_title, MR.strings.ach_stream_season_5_t_desc, 5, 380, "ic_badge_complete_1_anime", isSecret = false, isHidden = false),
+            AchievementDef("stream_lib_add_1", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_lib_add_1_t_title, MR.strings.ach_stream_lib_add_1_t_desc, 1, 20, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_lib_add_10", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_lib_add_10_t_title, MR.strings.ach_stream_lib_add_10_t_desc, 10, 60, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_lib_add_50", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_lib_add_50_t_title, MR.strings.ach_stream_lib_add_50_t_desc, 50, 160, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_migrate_1", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_migrate_1_t_title, MR.strings.ach_stream_migrate_1_t_desc, 1, 80, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("stream_migrate_5", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_migrate_5_t_title, MR.strings.ach_stream_migrate_5_t_desc, 5, 190, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("stream_feed_builder", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_feed_builder_t_title, MR.strings.ach_stream_feed_builder_t_desc, 1, 25, "ic_badge_settings_explorer", isSecret = false, isHidden = false),
+            AchievementDef("stream_dub_filter", AchievementCategory.STREAMING, AchievementRarity.COMMON, MR.strings.ach_stream_dub_filter_t_title, MR.strings.ach_stream_dub_filter_t_desc, 1, 20, "ic_badge_filter_master", isSecret = false, isHidden = false),
+            AchievementDef("stream_tg_backup", AchievementCategory.STREAMING, AchievementRarity.UNCOMMON, MR.strings.ach_stream_tg_backup_t_title, MR.strings.ach_stream_tg_backup_t_desc, 1, 75, "ic_badge_backup_master", isSecret = false, isHidden = false),
+            AchievementDef("stream_hls_4k", AchievementCategory.STREAMING, AchievementRarity.RARE, MR.strings.ach_stream_hls_4k_t_title, MR.strings.ach_stream_hls_4k_t_desc, 1, 140, "ic_badge_first_episode", isSecret = false, isHidden = false),
+            AchievementDef("stream_marathon_10", AchievementCategory.STREAMING, AchievementRarity.EPIC, MR.strings.ach_stream_marathon_10_t_title, MR.strings.ach_stream_marathon_10_t_desc, 10, 320, "ic_badge_10_episodes", isSecret = false, isHidden = false),
+            AchievementDef("stream_all_ecosystems", AchievementCategory.STREAMING, AchievementRarity.EPIC, MR.strings.ach_stream_all_ecosystems_t_title, MR.strings.ach_stream_all_ecosystems_t_desc, 3, 350, "ic_reward_badge_trinity", isSecret = false, isHidden = false),
+            AchievementDef("tr_pages_10", AchievementCategory.TRANSLATION, AchievementRarity.COMMON, MR.strings.ach_tr_pages_10_t_title, MR.strings.ach_tr_pages_10_t_desc, 10, 40, "ic_badge_first_chapter", isSecret = false, isHidden = false),
+            AchievementDef("tr_pages_100", AchievementCategory.TRANSLATION, AchievementRarity.UNCOMMON, MR.strings.ach_tr_pages_100_t_title, MR.strings.ach_tr_pages_100_t_desc, 100, 120, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("tr_pages_500", AchievementCategory.TRANSLATION, AchievementRarity.RARE, MR.strings.ach_tr_pages_500_t_title, MR.strings.ach_tr_pages_500_t_desc, 500, 280, "ic_badge_100_chapters", isSecret = false, isHidden = false),
+            AchievementDef("tr_pages_2000", AchievementCategory.TRANSLATION, AchievementRarity.EPIC, MR.strings.ach_tr_pages_2000_t_title, MR.strings.ach_tr_pages_2000_t_desc, 2000, 650, "ic_badge_100_chapters", isSecret = false, isHidden = false),
+            AchievementDef("tr_chapters_25", AchievementCategory.TRANSLATION, AchievementRarity.RARE, MR.strings.ach_tr_chapters_25_t_title, MR.strings.ach_tr_chapters_25_t_desc, 25, 240, "ic_badge_10_chapters", isSecret = false, isHidden = false),
+            AchievementDef("tr_chapters_100", AchievementCategory.TRANSLATION, AchievementRarity.LEGENDARY, MR.strings.ach_tr_chapters_100_t_title, MR.strings.ach_tr_chapters_100_t_desc, 100, 850, "ic_badge_100_chapters", isSecret = false, isHidden = false),
+            AchievementDef("tr_rtl_arabic", AchievementCategory.TRANSLATION, AchievementRarity.UNCOMMON, MR.strings.ach_tr_rtl_arabic_t_title, MR.strings.ach_tr_rtl_arabic_t_desc, 1, 85, "ic_badge_genres", isSecret = false, isHidden = false),
+            AchievementDef("tr_ja_to_pt", AchievementCategory.TRANSLATION, AchievementRarity.COMMON, MR.strings.ach_tr_ja_to_pt_t_title, MR.strings.ach_tr_ja_to_pt_t_desc, 1, 55, "ic_badge_genres", isSecret = false, isHidden = false),
+            AchievementDef("tr_ko_to_pt", AchievementCategory.TRANSLATION, AchievementRarity.COMMON, MR.strings.ach_tr_ko_to_pt_t_title, MR.strings.ach_tr_ko_to_pt_t_desc, 1, 55, "ic_badge_genres", isSecret = false, isHidden = false),
+            AchievementDef("tr_zh_to_pt", AchievementCategory.TRANSLATION, AchievementRarity.COMMON, MR.strings.ach_tr_zh_to_pt_t_title, MR.strings.ach_tr_zh_to_pt_t_desc, 1, 55, "ic_badge_genres", isSecret = false, isHidden = false),
+            AchievementDef("tr_pause_resume", AchievementCategory.TRANSLATION, AchievementRarity.COMMON, MR.strings.ach_tr_pause_resume_t_title, MR.strings.ach_tr_pause_resume_t_desc, 1, 45, "ic_badge_settings_explorer", isSecret = false, isHidden = false),
+            AchievementDef("tr_delete_batch", AchievementCategory.TRANSLATION, AchievementRarity.COMMON, MR.strings.ach_tr_delete_batch_t_title, MR.strings.ach_tr_delete_batch_t_desc, 1, 40, "ic_badge_download_starter", isSecret = false, isHidden = false),
+            AchievementDef("tr_languages_5", AchievementCategory.TRANSLATION, AchievementRarity.EPIC, MR.strings.ach_tr_languages_5_t_title, MR.strings.ach_tr_languages_5_t_desc, 5, 360, "ic_badge_genres", isSecret = false, isHidden = false),
+            AchievementDef("exp_secondary_color", AchievementCategory.EXPLORATION, AchievementRarity.COMMON, MR.strings.ach_exp_secondary_color_t_title, MR.strings.ach_exp_secondary_color_t_desc, 1, 25, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("exp_primary_color", AchievementCategory.EXPLORATION, AchievementRarity.COMMON, MR.strings.ach_exp_primary_color_t_title, MR.strings.ach_exp_primary_color_t_desc, 1, 25, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("exp_detail_layout_try", AchievementCategory.EXPLORATION, AchievementRarity.COMMON, MR.strings.ach_exp_detail_layout_try_t_title, MR.strings.ach_exp_detail_layout_try_t_desc, 1, 25, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("exp_feed_saved", AchievementCategory.EXPLORATION, AchievementRarity.COMMON, MR.strings.ach_exp_feed_saved_t_title, MR.strings.ach_exp_feed_saved_t_desc, 1, 30, "ic_badge_advanced_explorer", isSecret = false, isHidden = false),
+            AchievementDef("exp_saved_filter", AchievementCategory.EXPLORATION, AchievementRarity.COMMON, MR.strings.ach_exp_saved_filter_t_title, MR.strings.ach_exp_saved_filter_t_desc, 1, 25, "ic_badge_filter_master", isSecret = false, isHidden = false),
+            AchievementDef("exp_global_search_10", AchievementCategory.EXPLORATION, AchievementRarity.UNCOMMON, MR.strings.ach_exp_global_search_10_t_title, MR.strings.ach_exp_global_search_10_t_desc, 10, 60, "ic_badge_advanced_explorer", isSecret = false, isHidden = false),
+            AchievementDef("exp_repo_added", AchievementCategory.EXPLORATION, AchievementRarity.COMMON, MR.strings.ach_exp_repo_added_t_title, MR.strings.ach_exp_repo_added_t_desc, 1, 25, "ic_badge_advanced_explorer", isSecret = false, isHidden = false),
+            AchievementDef("exp_ext_batch_install", AchievementCategory.EXPLORATION, AchievementRarity.UNCOMMON, MR.strings.ach_exp_ext_batch_install_t_title, MR.strings.ach_exp_ext_batch_install_t_desc, 1, 65, "ic_badge_download_starter", isSecret = false, isHidden = false),
+            AchievementDef("exp_ext_uninstall_all", AchievementCategory.EXPLORATION, AchievementRarity.COMMON, MR.strings.ach_exp_ext_uninstall_all_t_title, MR.strings.ach_exp_ext_uninstall_all_t_desc, 1, 35, "ic_badge_settings_explorer", isSecret = false, isHidden = false),
+            AchievementDef("exp_locale_switch", AchievementCategory.EXPLORATION, AchievementRarity.COMMON, MR.strings.ach_exp_locale_switch_t_title, MR.strings.ach_exp_locale_switch_t_desc, 1, 30, "ic_badge_genres", isSecret = false, isHidden = false),
+            AchievementDef("exp_nox_cosmic", AchievementCategory.EXPLORATION, AchievementRarity.UNCOMMON, MR.strings.ach_exp_nox_cosmic_t_title, MR.strings.ach_exp_nox_cosmic_t_desc, 1, 50, "ic_badge_aurora_heart", isSecret = false, isHidden = false),
+            AchievementDef("dl_25_items", AchievementCategory.DOWNLOADS, AchievementRarity.COMMON, MR.strings.ach_dl_25_items_t_title, MR.strings.ach_dl_25_items_t_desc, 25, 40, "ic_badge_download_starter", isSecret = false, isHidden = false),
+            AchievementDef("dl_250_items", AchievementCategory.DOWNLOADS, AchievementRarity.RARE, MR.strings.ach_dl_250_items_t_title, MR.strings.ach_dl_250_items_t_desc, 250, 180, "ic_badge_chapter_collector", isSecret = false, isHidden = false),
+            AchievementDef("dl_1000_items", AchievementCategory.DOWNLOADS, AchievementRarity.EPIC, MR.strings.ach_dl_1000_items_t_title, MR.strings.ach_dl_1000_items_t_desc, 1000, 480, "ic_badge_trophy_hunter", isSecret = false, isHidden = false),
+            AchievementDef("dl_tachibk_preview", AchievementCategory.DOWNLOADS, AchievementRarity.COMMON, MR.strings.ach_dl_tachibk_preview_t_title, MR.strings.ach_dl_tachibk_preview_t_desc, 1, 35, "ic_badge_backup_master", isSecret = false, isHidden = false),
+            AchievementDef("dl_autobackup", AchievementCategory.DOWNLOADS, AchievementRarity.COMMON, MR.strings.ach_dl_autobackup_t_title, MR.strings.ach_dl_autobackup_t_desc, 1, 30, "ic_badge_backup_master", isSecret = false, isHidden = false),
+            AchievementDef("dl_tg_verified_5", AchievementCategory.DOWNLOADS, AchievementRarity.UNCOMMON, MR.strings.ach_dl_tg_verified_5_t_title, MR.strings.ach_dl_tg_verified_5_t_desc, 5, 110, "ic_badge_backup_master", isSecret = false, isHidden = false),
+            AchievementDef("dl_tg_restore_1", AchievementCategory.DOWNLOADS, AchievementRarity.UNCOMMON, MR.strings.ach_dl_tg_restore_1_t_title, MR.strings.ach_dl_tg_restore_1_t_desc, 1, 95, "ic_badge_backup_master", isSecret = false, isHidden = false),
+            AchievementDef("dl_custom_dir", AchievementCategory.DOWNLOADS, AchievementRarity.COMMON, MR.strings.ach_dl_custom_dir_t_title, MR.strings.ach_dl_custom_dir_t_desc, 1, 35, "ic_badge_settings_explorer", isSecret = false, isHidden = false),
+            AchievementDef("sync_5_complete", AchievementCategory.SYNC, AchievementRarity.UNCOMMON, MR.strings.ach_sync_5_complete_t_title, MR.strings.ach_sync_5_complete_t_desc, 5, 90, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("sync_25_complete", AchievementCategory.SYNC, AchievementRarity.RARE, MR.strings.ach_sync_25_complete_t_title, MR.strings.ach_sync_25_complete_t_desc, 25, 220, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("sync_100_complete", AchievementCategory.SYNC, AchievementRarity.EPIC, MR.strings.ach_sync_100_complete_t_title, MR.strings.ach_sync_100_complete_t_desc, 100, 500, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("sync_wallpaper_asset", AchievementCategory.SYNC, AchievementRarity.UNCOMMON, MR.strings.ach_sync_wallpaper_asset_t_title, MR.strings.ach_sync_wallpaper_asset_t_desc, 1, 75, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("sync_avatar_asset", AchievementCategory.SYNC, AchievementRarity.UNCOMMON, MR.strings.ach_sync_avatar_asset_t_title, MR.strings.ach_sync_avatar_asset_t_desc, 1, 75, "ic_badge_theme_changer", isSecret = false, isHidden = false),
+            AchievementDef("sync_prefs_parity", AchievementCategory.SYNC, AchievementRarity.UNCOMMON, MR.strings.ach_sync_prefs_parity_t_title, MR.strings.ach_sync_prefs_parity_t_desc, 1, 80, "ic_badge_settings_explorer", isSecret = false, isHidden = false),
+            AchievementDef("sync_ip_rediscovery", AchievementCategory.SYNC, AchievementRarity.RARE, MR.strings.ach_sync_ip_rediscovery_t_title, MR.strings.ach_sync_ip_rediscovery_t_desc, 1, 120, "ic_badge_hybrid", isSecret = false, isHidden = false),
+            AchievementDef("sync_conflict_safe", AchievementCategory.SYNC, AchievementRarity.RARE, MR.strings.ach_sync_conflict_safe_t_title, MR.strings.ach_sync_conflict_safe_t_desc, 1, 140, "ic_badge_backup_master", isSecret = false, isHidden = false),
+            AchievementDef("sync_webdav_s3", AchievementCategory.SYNC, AchievementRarity.UNCOMMON, MR.strings.ach_sync_webdav_s3_t_title, MR.strings.ach_sync_webdav_s3_t_desc, 1, 90, "ic_badge_backup_master", isSecret = false, isHidden = false),
+            AchievementDef("sync_three_platforms", AchievementCategory.SYNC, AchievementRarity.LEGENDARY, MR.strings.ach_sync_three_platforms_t_title, MR.strings.ach_sync_three_platforms_t_desc, 3, 600, "ic_reward_badge_trinity", isSecret = false, isHidden = false),
+            AchievementDef("secret_impossible_collector", AchievementCategory.SECRET, AchievementRarity.IMPOSSIBLE, MR.strings.ach_secret_impossible_collector_t_title, MR.strings.ach_secret_impossible_collector_t_desc, 200, 3000, "ic_badge_crystal_memorial", isSecret = true, isHidden = true),
+            AchievementDef("secret_omega_streak", AchievementCategory.SECRET, AchievementRarity.CELESTIAL, MR.strings.ach_secret_omega_streak_t_title, MR.strings.ach_secret_omega_streak_t_desc, 500, 4000, "ic_badge_week_warrior", isSecret = true, isHidden = true),
+            AchievementDef("secret_four_realms_100", AchievementCategory.SECRET, AchievementRarity.DIVINE, MR.strings.ach_secret_four_realms_100_t_title, MR.strings.ach_secret_four_realms_100_t_desc, 100, 2500, "ic_reward_badge_trinity", isSecret = true, isHidden = true),
+            AchievementDef("secret_midnight_stream", AchievementCategory.SECRET, AchievementRarity.MYTHIC, MR.strings.ach_secret_midnight_stream_t_title, MR.strings.ach_secret_midnight_stream_t_desc, 1, 250, "ic_badge_void_broadcast_red", isSecret = true, isHidden = true),
+            AchievementDef("secret_zero_bugs", AchievementCategory.SECRET, AchievementRarity.IMPOSSIBLE, MR.strings.ach_secret_zero_bugs_t_title, MR.strings.ach_secret_zero_bugs_t_desc, 3, 3500, "ic_badge_crystal_memorial", isSecret = true, isHidden = true),
         )
     }
 }

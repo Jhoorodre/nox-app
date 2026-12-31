@@ -18,6 +18,7 @@ mod single_instance;
 mod startup_guard;
 mod storage;
 mod sync_service;
+mod tachibk;
 mod telegram;
 mod telegram_cloud;
 mod trackers;
@@ -6594,6 +6595,84 @@ fn translation_queue_mark_page(
     state.tr_queue.mark_page_completed(&id, page_index, total_pages)
 }
 
+fn validate_stage_job_id(job_id: &str) -> Result<String, String> {
+    let trimmed = job_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("ID de tarefa inválido para cache de tradução.".into());
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        || trimmed.contains("..")
+    {
+        return Err("ID de tarefa contém caracteres não permitidos.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn stage_page_path(data_root: &std::path::Path, job_id: &str, page_index: i64) -> Result<PathBuf, String> {
+    if page_index < 0 || page_index > 100_000 {
+        return Err("Índice de página inválido.".into());
+    }
+    let safe_id = validate_stage_job_id(job_id)?;
+    Ok(data_root
+        .join("translation_staging")
+        .join(safe_id)
+        .join(format!("{page_index:05}.bin")))
+}
+
+#[tauri::command]
+fn translation_stage_write_page(
+    state: State<'_, AppState>,
+    job_id: String,
+    page_index: i64,
+    ext: String,
+    data_base64: String,
+) -> Result<String, String> {
+    let clean_ext = match ext.trim().to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "webp" => ext.trim().to_ascii_lowercase(),
+        _ => "png".to_string(),
+    };
+    let p = stage_page_path(&state.data_root, &job_id, page_index)?;
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Falha criando cache de página traduzida: {e}"))?;
+    }
+    let payload = json!({ "ext": clean_ext, "dataBase64": data_base64 }).to_string();
+    std::fs::write(&p, payload.as_bytes())
+        .map_err(|e| format!("Falha salvando página traduzida em disco: {e}"))?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn translation_stage_read_page(
+    state: State<'_, AppState>,
+    job_id: String,
+    page_index: i64,
+) -> Result<Option<Value>, String> {
+    let p = stage_page_path(&state.data_root, &job_id, page_index)?;
+    if !p.is_file() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(&p)
+        .map_err(|e| format!("Falha lendo página traduzida em cache: {e}"))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Cache de página traduzida corrompido: {e}"))?;
+    Ok(Some(val))
+}
+
+#[tauri::command]
+fn translation_stage_clear(state: State<'_, AppState>, job_id: String) -> Result<bool, String> {
+    let safe_id = validate_stage_job_id(&job_id)?;
+    let dir = state.data_root.join("translation_staging").join(safe_id);
+    if dir.is_dir() {
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| format!("Falha limpando cache da tarefa: {e}"))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 #[tauri::command]
 fn translation_queue_pause_all(state: State<'_, AppState>) -> Result<usize, String> {
     state.tr_queue.pause_all()
@@ -6819,18 +6898,12 @@ fn import_full_backup(state: State<'_, AppState>, path: String) -> Result<Value,
         return Err("Informe o caminho do arquivo de backup.".into());
     }
     let p = PathBuf::from(trimmed);
-    if trimmed.to_ascii_lowercase().ends_with(".tachibk") || trimmed.to_ascii_lowercase().ends_with(".proto.gz") {
-        let sz = validate_backup_archive(&p)?;
-        return Ok(json!({
-            "kind": "tachibk_validated",
-            "path": trimmed,
-            "bytes": sz,
-            "message": "Arquivo .tachibk validado com sucesso.",
-        }));
-    }
     let raw = std::fs::read(&p).map_err(|e| format!("Falha lendo arquivo de backup: {e}"))?;
-    let val: Value = serde_json::from_slice(&raw).map_err(|e| format!("JSON de backup inválido: {e}"))?;
     let db_path = state.data_root.join("nox_desktop.db");
+    if tachibk::is_tachibk_path_or_bytes(trimmed, &raw) {
+        return tachibk::import_tachibk(&state.db, &raw, &db_path);
+    }
+    let val: Value = serde_json::from_slice(&raw).map_err(|e| format!("JSON de backup inválido: {e}"))?;
     let mut res = state.db.import_backup_payload(&val, &db_path)?;
     if let Ok(all) = state.db.get_all_settings() {
         apply_network_settings(&all);
@@ -7025,8 +7098,17 @@ fn preview_backup_import(state: State<'_, AppState>, path: String) -> Result<Val
         return Err("Informe o caminho do arquivo de backup.".into());
     }
     let raw = std::fs::read(trimmed).map_err(|e| format!("Falha lendo arquivo de backup: {e}"))?;
+    if tachibk::is_tachibk_path_or_bytes(trimmed, &raw) {
+        let prev = tachibk::preview_tachibk(&state.db, &raw)?;
+        let _ = profile::record_metric(&state.db, "dl_preview_ok", &format!("preview:{}", trimmed.len()), 1, None);
+        return Ok(prev);
+    }
     let val: Value = serde_json::from_slice(&raw).map_err(|e| format!("JSON de backup inválido: {e}"))?;
-    state.db.preview_backup_import_with_roots(&val, &state.data_root)
+    let mut prev = state.db.preview_backup_import_with_roots(&val, &state.data_root)?;
+    if let Some(obj) = prev.as_object_mut() {
+        obj.insert("previewOk".into(), json!(true));
+    }
+    Ok(prev)
 }
 
 #[tauri::command]
@@ -8689,6 +8771,9 @@ pub fn run() {
             translation_queue_list,
             translation_queue_set_state,
             translation_queue_mark_page,
+            translation_stage_write_page,
+            translation_stage_read_page,
+            translation_stage_clear,
             translation_queue_pause_all,
             translation_queue_resume_all,
             translation_queue_retry_failed,
@@ -9121,5 +9206,25 @@ mod tests {
         assert!(cache.put_cover_if_higher_res(&key, "image/png", &png_400x600).unwrap());
         assert_eq!(cache.cover_dimensions(&key), Some((400, 600)));
         assert_eq!(cache.get_sync("covers", &key).unwrap().bytes, png_400x600);
+    }
+
+    #[test]
+    fn translation_stage_write_read_clear_and_rejects_traversal() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let data_root = tmp.path();
+        assert!(stage_page_path(data_root, "../escape", 0).is_err());
+        assert!(stage_page_path(data_root, "ok/bad", 0).is_err());
+        assert!(stage_page_path(data_root, "job_1", -1).is_err());
+        let p = stage_page_path(data_root, "job-r15_01", 2).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let payload = serde_json::json!({"ext":"png","dataBase64":"iVBORw0KGgo="}).to_string();
+        std::fs::write(&p, payload.as_bytes()).unwrap();
+        assert!(p.is_file());
+        let parsed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(parsed["ext"], "png");
+        assert_eq!(parsed["dataBase64"], "iVBORw0KGgo=");
+        let dir = data_root.join("translation_staging").join("job-r15_01");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!p.exists());
     }
 }

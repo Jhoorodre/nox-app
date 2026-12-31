@@ -72,9 +72,21 @@ internal fun resolveRegisteredSources(
     val aliasedNovelIds = HashSet<Long>()
 
     // 1. Register non-anime extension sources (Manga) first so existing Manga IDs stay untouched.
+    // R15 §11: Deduplicate identical (id) or (canonical name + lang + baseUrl) entries to prevent duplicate cards (e.g. KuroMangas).
+    val seenMangaSignatures = HashSet<String>()
     extensionsSources
         .filterNot { it is AnimeSource }
         .forEach { source ->
+            val httpBase = (source as? eu.kanade.tachiyomi.source.online.HttpSource)?.baseUrl
+                ?.trim()?.lowercase()?.trimEnd('/').orEmpty()
+            val sig = if (httpBase.isNotEmpty()) {
+                "${source.name.trim().lowercase()}|${source.lang.trim().lowercase()}|$httpBase"
+            } else {
+                ""
+            }
+            if (sig.isNotEmpty() && !seenMangaSignatures.add(sig)) {
+                return@forEach
+            }
             result[source.id] = source
         }
 
