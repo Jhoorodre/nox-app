@@ -4648,7 +4648,7 @@ dependencies = [
 
 [[package]]
 name = "project-nox-desktop"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

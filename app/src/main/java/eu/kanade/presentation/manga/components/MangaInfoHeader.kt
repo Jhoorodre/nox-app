@@ -1234,18 +1234,15 @@ private fun RowScope.MangaActionButton(
 
     val containerColor = when {
         isHighlighted -> if (isDarkSurface) highlightBg.copy(alpha = if (glassEnabled) 0.82f else 0.88f) else highlightBg
-        isLibraryAction -> if (isDarkSurface) inactiveLibraryBg.copy(alpha = if (glassEnabled) 0.80f else 0.88f) else inactiveLibraryBg
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glassEnabled) 0.62f else 0.50f)
     }
     val contentColor = when {
         isHighlighted -> highlightContent
-        isLibraryAction -> highlightContent
         isActive -> MaterialTheme.colorScheme.onSurface
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val borderColor = when {
         isHighlighted -> highlightContent.copy(alpha = 0.62f)
-        isLibraryAction -> primaryColor.copy(alpha = 0.42f)
         glassEnabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
         else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
     }
@@ -1273,8 +1270,8 @@ private fun RowScope.MangaActionButton(
         onLongClick = onLongClick,
         interactionSource = interactionSource,
         shape = RoundedCornerShape(999.dp),
-        color = if (isHighlighted || isLibraryAction) containerColor else Color.Transparent,
-        border = if (isHighlighted || isLibraryAction) BorderStroke(1.dp, borderColor) else null,
+        color = if (isHighlighted) containerColor else Color.Transparent,
+        border = if (isHighlighted) BorderStroke(1.dp, borderColor) else null,
     ) {
         Column(
             modifier = Modifier
@@ -1290,7 +1287,6 @@ private fun RowScope.MangaActionButton(
                     .background(
                         when {
                             isHighlighted -> highlightContent.copy(alpha = 0.18f)
-                            isLibraryAction -> primaryColor.copy(alpha = 0.22f)
                             else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                         },
                     ),

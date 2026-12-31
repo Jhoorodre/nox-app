@@ -907,7 +907,7 @@
       </div>
     {/if}
 
-    {#if emptyStateKind !== 'ready'}
+    {#if emptyStateKind !== 'ready' && emptyStateKind !== 'no_addons'}
       {#if !animeOnly}
         <div class="empty-state" style="min-height:170px;padding:18px 20px" data-state={emptyStateKind}>
           <div class="empty-icon-ring"><Icon name="streaming" size={32} /></div>

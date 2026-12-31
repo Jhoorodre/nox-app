@@ -1,6 +1,6 @@
 [package]
 name = "project-nox-desktop"
-version = "0.4.1"
+version = "0.4.2"
 description = "Project Nox Desktop - Marco 1 vertical proof"
 authors = ["Project Nox"]
 edition = "2021"
