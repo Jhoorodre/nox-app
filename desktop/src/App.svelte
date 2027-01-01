@@ -1102,6 +1102,11 @@
   const t = $derived(LOCALES[locale]);
   const isRtl = $derived(t.dir === 'rtl');
 
+  $effect(() => {
+    document.documentElement.dir = isRtl ? 'rtl' : 'ltr';
+    document.documentElement.lang = locale;
+  });
+
   function computeAutoScale(): number {
     // Consider viewport size AND OS devicePixelRatio (never double-scale when OS DPR is already > 1!).
     const w = window.innerWidth || 1280;
@@ -5917,7 +5922,7 @@
           title="Perfil (Nível {profileLevel})"
           aria-label="Perfil"
           onclick={() => (showShowcaseModal = true)}
-          style="width:36px;height:36px;padding:0;overflow:hidden;flex-shrink:0;border-radius:999px;background:linear-gradient(145deg,var(--primary),var(--primary-container, var(--surface-high)));border:1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.75);color:var(--on-primary);font-weight:800;font-size:0.86rem"
+          style="width:36px;height:36px;padding:0;overflow:hidden;flex-shrink:0;border-radius:999px;background:var(--primary);border:1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.75);color:var(--on-primary);font-weight:800;font-size:0.86rem"
         >{#if profileAvatarDataUrl}<img src={profileAvatarDataUrl} alt="" style="width:100%;height:100%;object-fit:cover;display:block" onerror={() => (profileAvatarDataUrl = '')} />{:else}{profileAvatarInitial}{/if}</button>
       </div>
       </div>
@@ -6226,7 +6231,7 @@
           <div class="empty-state">
             <div class="empty-icon-ring"><Icon name="history" size={34} /></div>
             <h3>{t.noHistoryTitle}</h3>
-            <p>{mediaTab === 'anime' ? 'Seus episódios assistidos aparecerão aqui.' : mediaTab === 'novel' ? 'Suas leituras de light novel aparecerão aqui.' : 'Seus capítulos lidos de mangá aparecerão aqui.'}</p>
+            <p>{mediaTab === 'anime' ? 'Seus episódios assistidos aparecerão aqui.' : mediaTab === 'novel' ? 'Suas leituras de light novel aparecerão aqui.' : mediaTab === 'streaming' ? 'Seus filmes e séries assistidos aparecerão aqui.' : 'Seus capítulos lidos de mangá aparecerão aqui.'}</p>
           </div>
         {:else}
           {@const nowMs = Date.now()}
@@ -7011,7 +7016,7 @@
             <div class="more-header">
               <img src="/nox-logo.png" alt="Project Nox" class="more-logo" />
               <div style="font-size:1.35rem;font-weight:800;letter-spacing:-0.01em">Project Nox</div>
-              <span class="more-ver-pill">v{appInfo.version}</span>
+              <span class="more-ver-pill">v{appInfo.version}-Preview</span>
             </div>
 
             <!-- Direct access to Profile Showcase (08_perfil_vitrine) -->
@@ -7140,7 +7145,7 @@
                 <span class="pref-icon"><Icon name="info" size={24} /></span>
                 <span class="pref-copy">
                   <span class="pref-title">{t.about}</span>
-                  <span class="pref-sub">Project Nox v{appInfo.version}</span>
+                  <span class="pref-sub">Project Nox v{appInfo.version}-Preview</span>
                 </span>
                 <Icon name="forward" size={18} />
               </button>

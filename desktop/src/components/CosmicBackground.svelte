@@ -729,12 +729,14 @@
     decoding="async"
     aria-hidden="true"
   />
-  <div
-    class="nox-custom-scrim"
-    class:light={theme === 'light'}
-    style={`background:${theme === 'light' ? `rgba(255,255,255,${Math.max(0.25, customDimAlpha / 100)})` : `rgba(0,0,0,${customDimAlpha / 100})`};`}
-    aria-hidden="true"
-  ></div>
+  {#if customDimAlpha > 0}
+    <div
+      class="nox-custom-scrim"
+      class:light={theme === 'light'}
+      style={`background:${theme === 'light' ? `rgba(255,255,255,${customDimAlpha / 100})` : `rgba(0,0,0,${customDimAlpha / 100})`};`}
+      aria-hidden="true"
+    ></div>
+  {/if}
 {:else if STATIC_GRAD[bgStyle]}
   <div class="nox-custom-bg" style={`background:${STATIC_GRAD[bgStyle]}`} aria-hidden="true"></div>
 {:else}

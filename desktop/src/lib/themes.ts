@@ -3725,6 +3725,50 @@ function mixHexColors(baseHex: string, targetHex: string, ratio: number): string
   return `#${hx(bl(ra, rb))}${hx(bl(ga, gb))}${hx(bl(ba, bb))}`;
 }
 
+function ensureMinContrastAgainst(
+  colorHex: string,
+  bgHexes: string[],
+  minRatio: number,
+  preferLight: boolean,
+): string {
+  if (bgHexes.every((bg) => contrastRatio(colorHex, bg) >= minRatio)) return colorHex;
+  const primaryTarget = preferLight ? '#ffffff' : '#0a0a0e';
+  const fallbackTarget = preferLight ? '#0a0a0e' : '#ffffff';
+  for (let step = 1; step <= 25; step++) {
+    const cand = mixHexColors(colorHex, primaryTarget, step * 0.04);
+    if (bgHexes.every((bg) => contrastRatio(cand, bg) >= minRatio)) return cand;
+  }
+  for (let step = 1; step <= 25; step++) {
+    const cand = mixHexColors(colorHex, fallbackTarget, step * 0.04);
+    if (bgHexes.every((bg) => contrastRatio(cand, bg) >= minRatio)) return cand;
+  }
+  const minP = Math.min(...bgHexes.map((bg) => contrastRatio(primaryTarget, bg)));
+  const minF = Math.min(...bgHexes.map((bg) => contrastRatio(fallbackTarget, bg)));
+  return minP >= minF ? primaryTarget : fallbackTarget;
+}
+
+function ensurePairContrast(
+  fgHex: string,
+  bgHex: string,
+  minRatio: number,
+  preferLightBgAdjust: boolean,
+): [string, string] {
+  if (contrastRatio(fgHex, bgHex) >= minRatio) return [fgHex, bgHex];
+  const darkTarget = '#11111b';
+  const lightTarget = '#ffffff';
+  const bestFg = contrastRatio(darkTarget, bgHex) >= contrastRatio(lightTarget, bgHex) ? darkTarget : lightTarget;
+  if (contrastRatio(bestFg, bgHex) >= minRatio) return [bestFg, bgHex];
+  const targets = preferLightBgAdjust ? [lightTarget, darkTarget] : [darkTarget, lightTarget];
+  for (const target of targets) {
+    for (let step = 1; step <= 20; step++) {
+      const adjBg = mixHexColors(bgHex, target, step * 0.04);
+      const adjFg = contrastRatio(darkTarget, adjBg) >= contrastRatio(lightTarget, adjBg) ? darkTarget : lightTarget;
+      if (contrastRatio(adjFg, adjBg) >= minRatio) return [adjFg, adjBg];
+    }
+  }
+  return [bestFg, bgHex];
+}
+
 function rgbaFromHex(hex: string, alpha: number): string {
   return `rgba(${hexToRgbTuple(hex)}, ${alpha})`;
 }
@@ -3776,46 +3820,53 @@ export function resolveEffectivePalette(
     base.onTertiaryContainer = isDark ? sCustom : (contrastRatio(sCustom, base.tertiaryContainer) >= 4.5 ? sCustom : base.onSurface);
   }
 
-  // WCAG AA foreground guard: preserve 100% of Android theme hues/surfaces while ensuring
-  // button/body labels never drop below 4.5:1 when a theme palette ships low-contrast pairs
-  // (e.g., Dracula #ffffff on #bd93f9 = 2.41:1, Void Red #4a0028 on #e0407e = 3.94:1,
-  // Nox Light #ffffff on #d97706 = 3.19:1).
-  if (contrastRatio(base.onBackground, base.background) < 4.5) {
-    base.onBackground = pickReadableForeground(base.background);
-  }
-  if (contrastRatio(base.onSurface, base.surface) < 4.5) {
-    base.onSurface = pickReadableForeground(base.surface);
-  }
-  if (contrastRatio(base.onPrimary, base.primary) < 4.5) {
-    const cand = pickReadableForeground(base.primary);
-    if (contrastRatio(cand, base.primary) > contrastRatio(base.onPrimary, base.primary)) {
-      base.onPrimary = cand;
-    }
-  }
-  if (contrastRatio(base.onSecondary, base.secondary) < 4.5) {
-    const cand = pickReadableForeground(base.secondary);
-    if (contrastRatio(cand, base.secondary) > contrastRatio(base.onSecondary, base.secondary)) {
-      base.onSecondary = cand;
-    }
-  }
-  if (contrastRatio(base.onTertiary, base.tertiary) < 4.5) {
-    const cand = pickReadableForeground(base.tertiary);
-    if (contrastRatio(cand, base.tertiary) > contrastRatio(base.onTertiary, base.tertiary)) {
-      base.onTertiary = cand;
-    }
-  }
-  if (contrastRatio(base.onSurfaceVariant, base.surfaceContainer) < 4.5) {
-    const target = contrastRatio('#000000', base.surfaceContainer) > contrastRatio('#ffffff', base.surfaceContainer)
-      ? '#000000'
-      : '#ffffff';
-    for (let step = 1; step <= 10; step++) {
-      const cand = mixHexColors(base.onSurfaceVariant, target, step * 0.08);
-      if (contrastRatio(cand, base.surfaceContainer) >= 4.5) {
-        base.onSurfaceVariant = cand;
-        break;
-      }
-    }
-  }
+  // Non-destructive WCAG 2.1 AA guard (full parity with Android enforceWcagContrast):
+  // preserves 100% of compliant theme tokens (including NOX_OBSIDIAN_PURPLE dark) untouched.
+  const bgRefs = [base.background, base.surfaceContainer];
+  base.onBackground = ensureMinContrastAgainst(base.onBackground, [base.background], 4.5, isDark);
+  base.onSurface = ensureMinContrastAgainst(base.onSurface, [base.surface, base.surfaceContainer], 4.5, isDark);
+  base.onSurfaceVariant = ensureMinContrastAgainst(
+    base.onSurfaceVariant,
+    [base.surface, base.surfaceVariant, base.surfaceContainer, base.surfaceContainerHigh],
+    4.5,
+    isDark,
+  );
+
+  const adjPrimaryBase = ensureMinContrastAgainst(base.primary, bgRefs, 3.05, isDark);
+  const rawTertiaryBase = contrastRatio(base.tertiary, base.background) < 1.15 ? adjPrimaryBase : base.tertiary;
+  const adjTertiaryBase = ensureMinContrastAgainst(rawTertiaryBase, bgRefs, 3.05, isDark);
+  base.outline = ensureMinContrastAgainst(base.outline, [base.surfaceContainer], 3.0, isDark);
+
+  const [onPri, pri] = ensurePairContrast(base.onPrimary, adjPrimaryBase, 4.5, isDark);
+  const [onSec, sec] = ensurePairContrast(base.onSecondary, base.secondary, 4.5, isDark);
+  const [onTer, ter] = ensurePairContrast(base.onTertiary, adjTertiaryBase, 4.5, isDark);
+  const [onErr, err] = ensurePairContrast(base.onError, base.error, 4.5, isDark);
+
+  const [onPriC, priC] = ensurePairContrast(base.onPrimaryContainer, base.primaryContainer, 4.5, !isDark);
+  const [onSecC, secC] = ensurePairContrast(base.onSecondaryContainer, base.secondaryContainer, 4.5, !isDark);
+  const [onTerC, terC] = ensurePairContrast(base.onTertiaryContainer, base.tertiaryContainer, 4.5, !isDark);
+  const [onErrC, errC] = ensurePairContrast(base.onErrorContainer, base.errorContainer, 4.5, !isDark);
+
+  base.primary = bgRefs.every((bg) => contrastRatio(pri, bg) >= 3.0) ? pri : adjPrimaryBase;
+  base.onPrimary = base.primary === pri
+    ? onPri
+    : (contrastRatio('#11111b', base.primary) >= contrastRatio('#ffffff', base.primary) ? '#11111b' : '#ffffff');
+  base.secondary = sec;
+  base.onSecondary = onSec;
+  base.tertiary = bgRefs.every((bg) => contrastRatio(ter, bg) >= 3.0) ? ter : adjTertiaryBase;
+  base.onTertiary = base.tertiary === ter
+    ? onTer
+    : (contrastRatio('#11111b', base.tertiary) >= contrastRatio('#ffffff', base.tertiary) ? '#11111b' : '#ffffff');
+  base.error = err;
+  base.onError = onErr;
+  base.primaryContainer = priC;
+  base.onPrimaryContainer = onPriC;
+  base.secondaryContainer = secC;
+  base.onSecondaryContainer = onSecC;
+  base.tertiaryContainer = terC;
+  base.onTertiaryContainer = onTerC;
+  base.errorContainer = errC;
+  base.onErrorContainer = onErrC;
 
   return { tokens: base, isDark, isAmoled };
 }
@@ -3851,17 +3902,22 @@ export function applyFullThemeToDocument(
   const infoColor = isDark ? '#60a5fa' : '#2563eb';
   const infoContainer = isDark ? 'rgba(30, 58, 138, 0.45)' : '#dbeafe';
   const activeColor = isDark ? t.tertiary : (appThemeId === 'NOX_OBSIDIAN_PURPLE' ? t.tertiary : t.primary);
-  let accentText = t.tertiary;
-  if (contrastRatio(accentText, t.background) < 4.5 || contrastRatio(accentText, t.surfaceContainer) < 4.5) {
-    const shadeTarget = isDark ? '#ffffff' : '#000000';
-    for (let step = 1; step <= 12; step++) {
-      const cand = mixHexColors(t.tertiary, shadeTarget, step * 0.08);
-      if (contrastRatio(cand, t.background) >= 4.5 && contrastRatio(cand, t.surfaceContainer) >= 4.5) {
-        accentText = cand;
-        break;
-      }
-    }
-  }
+  const accentText = ensureMinContrastAgainst(
+    t.tertiary,
+    isDark
+      ? [t.background, t.surfaceContainer, t.surfaceContainerHigh, '#1e0f38', '#241242']
+      : [t.background, t.surfaceContainer, t.surfaceContainerHigh],
+    4.5,
+    isDark,
+  );
+  const textDim = ensureMinContrastAgainst(
+    mixHexColors(t.onSurfaceVariant, t.surfaceContainer, isDark ? 0.16 : 0.12),
+    isDark
+      ? [t.background, t.surfaceContainer, '#1e0f38']
+      : [t.background, t.surfaceContainer],
+    4.5,
+    isDark,
+  );
   const actionBgSolid = isDark
     ? (contrastRatio(mixHexColors(t.surfaceContainer, t.primary, 0.44), t.tertiary) >= 3.0
         ? mixHexColors(t.surfaceContainer, t.primary, 0.44)
@@ -3894,7 +3950,7 @@ export function applyFullThemeToDocument(
       : `linear-gradient(135deg, rgba(255, 255, 255, 0.65) 0%, rgba(${priRgb}, 0.06) 50%, rgba(255, 255, 255, 0.25) 100%)`,
     '--text': t.onSurface,
     '--text-muted': t.onSurfaceVariant,
-    '--text-dim': mixHexColors(t.onSurfaceVariant, t.surfaceContainer, isDark ? 0.24 : 0.20),
+    '--text-dim': textDim,
     '--primary': t.primary,
     '--primary-rgb': priRgb,
     '--primary-hover': isDark ? lightenHex(t.primary, 0.12) : mixHexColors(t.primary, '#000000', 0.12),

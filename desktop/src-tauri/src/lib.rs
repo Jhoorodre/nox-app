@@ -3243,34 +3243,33 @@ async fn pick_image_as_data_url(
     };
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     // Downscale oversized static images (>2560px max edge) preserving exact aspect ratio and alpha channel
-    // so custom wallpapers do not balloon RAM or IPC base64 payloads. Keep animated GIFs untouched.
+    // so custom wallpapers do not balloon RAM or IPC base64 payloads. Validate all static and GIF files
+    // strictly so corrupted payloads with valid magic headers are rejected clearly.
     let (out_bytes, out_ext, out_mime) = if ext != "gif" {
-        if let Ok(img) = image::load_from_memory(&bytes) {
-            let max_edge: u32 = match kind.as_str() {
-                "avatar" => 1024,
-                _ => 2560,
+        let img = image::load_from_memory(&bytes)
+            .map_err(|e| format!("Imagem inválida ou corrompida: {e}"))?;
+        let max_edge: u32 = match kind.as_str() {
+            "avatar" => 1024,
+            _ => 2560,
+        };
+        if img.width() > max_edge || img.height() > max_edge {
+            let resized = img.resize(max_edge, max_edge, image::imageops::FilterType::Lanczos3);
+            let mut buf = std::io::Cursor::new(Vec::new());
+            let (enc_ok, chosen_ext, chosen_mime) = if ext == "jpg" {
+                (
+                    resized.to_rgb8().write_to(&mut buf, image::ImageFormat::Jpeg).is_ok(),
+                    "jpg",
+                    "image/jpeg",
+                )
+            } else {
+                (
+                    resized.write_to(&mut buf, image::ImageFormat::Png).is_ok(),
+                    "png",
+                    "image/png",
+                )
             };
-            if img.width() > max_edge || img.height() > max_edge {
-                let resized = img.resize(max_edge, max_edge, image::imageops::FilterType::Lanczos3);
-                let mut buf = std::io::Cursor::new(Vec::new());
-                let (enc_ok, chosen_ext, chosen_mime) = if ext == "jpg" {
-                    (
-                        resized.to_rgb8().write_to(&mut buf, image::ImageFormat::Jpeg).is_ok(),
-                        "jpg",
-                        "image/jpeg",
-                    )
-                } else {
-                    (
-                        resized.write_to(&mut buf, image::ImageFormat::Png).is_ok(),
-                        "png",
-                        "image/png",
-                    )
-                };
-                if enc_ok {
-                    (buf.into_inner(), chosen_ext, chosen_mime)
-                } else {
-                    (bytes, ext, mime)
-                }
+            if enc_ok {
+                (buf.into_inner(), chosen_ext, chosen_mime)
             } else {
                 (bytes, ext, mime)
             }
@@ -3278,6 +3277,18 @@ async fn pick_image_as_data_url(
             (bytes, ext, mime)
         }
     } else {
+        // Verify GIF decodes cleanly (header + at least first frame) before accepting
+        let gif_valid = {
+            let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes))
+                .map_err(|e| format!("GIF inválido ou corrompido: {e}"))?;
+            let _ = image::ImageDecoder::dimensions(&decoder);
+            use image::AnimationDecoder;
+            let mut frames = decoder.into_frames();
+            frames.next().and_then(|r| r.ok()).is_some()
+        };
+        if !gif_valid {
+            return Err("GIF inválido ou sem quadros decodificáveis.".into());
+        }
         (bytes, ext, mime)
     };
     let dest = folder.join(format!("{kind}.{out_ext}"));
@@ -3298,20 +3309,42 @@ fn load_local_image_data_url(path: String) -> Result<String, String> {
     if !p.is_file() {
         return Ok(String::new());
     }
-    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
-    if bytes.len() > 24 * 1024 * 1024 {
-        return Err("Imagem excede 24 MB.".into());
+    let bytes = match std::fs::read(p) {
+        Ok(b) => b,
+        Err(_) => return Ok(String::new()),
+    };
+    if bytes.is_empty() || bytes.len() > 24 * 1024 * 1024 {
+        return Ok(String::new());
     }
-    let mime = if bytes.starts_with(b"GIF8") {
+    let mime = if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        let valid = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes))
+            .ok()
+            .and_then(|d| {
+                use image::AnimationDecoder;
+                d.into_frames().next().and_then(|r| r.ok())
+            })
+            .is_some();
+        if !valid {
+            return Ok(String::new());
+        }
         "image/gif"
     } else if bytes.starts_with(b"\x89PNG") {
+        if image::load_from_memory(&bytes).is_err() {
+            return Ok(String::new());
+        }
         "image/png"
     } else if bytes.starts_with(b"\xFF\xD8\xFF") {
+        if image::load_from_memory(&bytes).is_err() {
+            return Ok(String::new());
+        }
         "image/jpeg"
     } else if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        if image::load_from_memory(&bytes).is_err() {
+            return Ok(String::new());
+        }
         "image/webp"
     } else {
-        "image/png"
+        return Ok(String::new());
     };
     use base64::Engine;
     Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)))

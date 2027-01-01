@@ -275,32 +275,32 @@
   });
 
   // Exact Android SettingsMainScreen.kt 4 groups (Yōmotsu v0.24.0, Apache-2.0) keeping all 16 Nox categories
-  const GROUP_ORDER: Array<{ id: 'personalization' | 'content' | 'services' | 'system'; label: string }> = [
-    { id: 'personalization', label: 'Personalização' },
-    { id: 'content', label: 'Conteúdo' },
-    { id: 'services', label: 'Serviços' },
-    { id: 'system', label: 'Sistema' },
-  ];
-  const CATEGORIES: Array<{ id: SettingsCategory | 'profile' | 'sync'; group: 'personalization' | 'content' | 'services' | 'system'; icon: string; title: string; subtitle: string }> = [
-    { id: 'appearance', group: 'personalization', icon: 'palette', title: 'Aparência', subtitle: 'Tema AMOLED, Liquid Glass, efeitos, layout e escala' },
-    { id: 'performance', group: 'personalization', icon: 'speed', title: 'Desempenho', subtitle: 'Escala automática, animações e aceleração gráfica' },
-    { id: 'profile', group: 'personalization', icon: 'user', title: 'Perfil', subtitle: 'Personalize seu perfil, nível e conquistas' },
-    { id: 'library', group: 'content', icon: 'books', title: 'Biblioteca', subtitle: 'Duplicatas, categorias e atualização' },
-    { id: 'reader', group: 'content', icon: 'manga', title: 'Leitor', subtitle: 'Modos de leitura, direção e ajuste de página' },
-    { id: 'player', group: 'content', icon: 'play', title: 'Player', subtitle: 'Preferências de vídeo, legendas, áudio e atalhos' },
-    { id: 'downloads', group: 'content', icon: 'download', title: 'Downloads', subtitle: 'Formato CBZ, filas e organização de arquivos' },
-    { id: 'browse', group: 'content', icon: 'browse', title: 'Explorar', subtitle: 'Fontes, extensões, filtro +18 e atualizações automáticas' },
-    { id: 'telegram', group: 'services', icon: 'cloud', title: 'Telegram', subtitle: 'Backup em nuvem e fontes Telegram' },
-    { id: 'translation', group: 'services', icon: 'translate', title: 'Traduções e OCR', subtitle: 'OCR local, provedores IA, glossário e detecção de idioma' },
-    { id: 'tracking', group: 'services', icon: 'sync', title: 'Rastreamento', subtitle: 'AniList, MyAnimeList, Kitsu e mais 12 serviços' },
-    { id: 'discord', group: 'services', icon: 'shield', title: 'Discord', subtitle: 'Rich Presence e escudo de privacidade +18' },
-    { id: 'debrid', group: 'services', icon: 'cloud', title: 'Serviços Debrid', subtitle: 'TorBox, Real-Debrid, AllDebrid, Premiumize e Debrid-Link (opcional)' },
-    { id: 'data', group: 'system', icon: 'storage', title: 'Dados e armazenamento', subtitle: 'Pastas, cache, migração e backups' },
-    { id: 'sync', group: 'system', icon: 'sync', title: 'Sincronização', subtitle: 'Sincronize biblioteca, histórico e progresso na rede local' },
-    { id: 'security', group: 'system', icon: 'lock', title: 'Segurança e privacidade', subtitle: 'Cofre local, modo anônimo e isolamento' },
-    { id: 'advanced', group: 'system', icon: 'settings', title: 'Avançado', subtitle: 'Atualizações do aplicativo e atalhos de teclado' },
-    { id: 'about', group: 'system', icon: 'info', title: 'Sobre', subtitle: `Project Nox Desktop v${appInfo?.version ?? '0.4.1'}` },
-  ];
+  const GROUP_ORDER: Array<{ id: 'personalization' | 'content' | 'services' | 'system'; label: string }> = $derived([
+    { id: 'personalization', label: t.setGrpPersonalization || 'Personalização' },
+    { id: 'content', label: t.setGrpContent || 'Conteúdo' },
+    { id: 'services', label: t.setGrpServices || 'Serviços' },
+    { id: 'system', label: t.setGrpSystem || 'Sistema' },
+  ]);
+  const CATEGORIES: Array<{ id: SettingsCategory | 'profile' | 'sync'; group: 'personalization' | 'content' | 'services' | 'system'; icon: string; title: string; subtitle: string }> = $derived([
+    { id: 'appearance', group: 'personalization', icon: 'palette', title: t.setCatAppearance || 'Aparência', subtitle: t.setCatAppearanceSub || 'Tema AMOLED, Liquid Glass, efeitos, layout e escala' },
+    { id: 'performance', group: 'personalization', icon: 'speed', title: t.setCatPerformance || 'Desempenho', subtitle: t.setCatPerformanceSub || 'Escala automática, animações e aceleração gráfica' },
+    { id: 'profile', group: 'personalization', icon: 'user', title: t.setCatProfile || 'Perfil', subtitle: t.setCatProfileSub || 'Personalize seu perfil, nível e conquistas' },
+    { id: 'library', group: 'content', icon: 'books', title: t.setCatLibrary || 'Biblioteca', subtitle: t.setCatLibrarySub || 'Duplicatas, categorias e atualização' },
+    { id: 'reader', group: 'content', icon: 'manga', title: t.setCatReader || 'Leitor', subtitle: t.setCatReaderSub || 'Modos de leitura, direção e ajuste de página' },
+    { id: 'player', group: 'content', icon: 'play', title: t.setCatPlayer || 'Player', subtitle: t.setCatPlayerSub || 'Preferências de vídeo, legendas, áudio e atalhos' },
+    { id: 'downloads', group: 'content', icon: 'download', title: t.setCatDownloads || 'Downloads', subtitle: t.setCatDownloadsSub || 'Formato CBZ, filas e organização de arquivos' },
+    { id: 'browse', group: 'content', icon: 'browse', title: t.setCatBrowse || 'Explorar', subtitle: t.setCatBrowseSub || 'Fontes, extensões, filtro +18 e atualizações automáticas' },
+    { id: 'telegram', group: 'services', icon: 'cloud', title: t.setCatTelegram || 'Telegram', subtitle: t.setCatTelegramSub || 'Backup em nuvem e fontes Telegram' },
+    { id: 'translation', group: 'services', icon: 'translate', title: t.setCatTranslation || 'Traduções e OCR', subtitle: t.setCatTranslationSub || 'OCR local, provedores IA, glossário e detecção de idioma' },
+    { id: 'tracking', group: 'services', icon: 'sync', title: t.setCatTracking || 'Rastreamento', subtitle: t.setCatTrackingSub || 'AniList, MyAnimeList, Kitsu e mais 12 serviços' },
+    { id: 'discord', group: 'services', icon: 'shield', title: t.setCatDiscord || 'Discord', subtitle: t.setCatDiscordSub || 'Rich Presence e escudo de privacidade +18' },
+    { id: 'debrid', group: 'services', icon: 'cloud', title: t.setCatDebrid || 'Serviços Debrid', subtitle: t.setCatDebridSub || 'TorBox, Real-Debrid, AllDebrid, Premiumize e Debrid-Link (opcional)' },
+    { id: 'data', group: 'system', icon: 'storage', title: t.setCatData || 'Dados e armazenamento', subtitle: t.setCatDataSub || 'Pastas, cache, migração e backups' },
+    { id: 'sync', group: 'system', icon: 'sync', title: t.setCatSync || 'Sincronização', subtitle: t.setCatSyncSub || 'Sincronize biblioteca, histórico e progresso na rede local' },
+    { id: 'security', group: 'system', icon: 'lock', title: t.setCatSecurity || 'Segurança e privacidade', subtitle: t.setCatSecuritySub || 'Cofre local, modo anônimo e isolamento' },
+    { id: 'advanced', group: 'system', icon: 'settings', title: t.setCatAdvanced || 'Avançado', subtitle: t.setCatAdvancedSub || 'Atualizações do aplicativo e atalhos de teclado' },
+    { id: 'about', group: 'system', icon: 'info', title: t.setCatAbout || 'Sobre', subtitle: `Project Nox Desktop v${appInfo?.version ?? '0.4.1'}-Preview` },
+  ]);
 
   const groupedCategories = $derived(
     GROUP_ORDER.map((g) => ({
@@ -331,7 +331,7 @@
     <div class="settings-search-row">
       <div class="search-box" style="width:100%;max-width:620px">
         <Icon name="search" size={18} />
-        <input type="text" placeholder="Pesquisar nas configurações..." bind:value={searchQuery} />
+        <input type="text" placeholder={t.setSearchPlaceholder || 'Pesquisar nas configurações...'} bind:value={searchQuery} />
         {#if searchQuery}
           <button class="icon-btn" style="width:28px;height:28px" onclick={() => (searchQuery = '')}>
             <Icon name="close" size={14} />
@@ -341,7 +341,7 @@
     </div>
 
     {#if groupedCategories.length === 0}
-      <div class="more-group-card settings-list-card" style="padding:28px;text-align:center;color:var(--text-dim)">Nenhuma configuração encontrada.</div>
+      <div class="more-group-card settings-list-card" style="padding:28px;text-align:center;color:var(--text-dim)">{t.setNoResults || 'Nenhuma configuração encontrada.'}</div>
     {:else}
       {#each groupedCategories as grp (grp.id)}
         <div class="settings-group-heading" role="heading" aria-level="3">{grp.label}</div>
@@ -367,13 +367,14 @@
     <div class="settings-sub-header">
       <button class="btn btn-ghost btn-sm" onclick={() => onCategoryChange('main')}>
         <Icon name="back" size={16} />
-        <span>Todas as categorias</span>
+        <span>{t.setAllCategories || 'Todas as categorias'}</span>
       </button>
-      <h2>{activeCategoryMeta?.title ?? 'Configurações'}</h2>
+      <h2>{activeCategoryMeta?.title ?? (t.settings || 'Configurações')}</h2>
     </div>
 
     {#if category === 'appearance'}
       <SettingsAppearance
+        {t}
         {theme} {onThemeChange}
         {layout} {onLayoutChange}
         {navPosition} {onNavPositionChange}

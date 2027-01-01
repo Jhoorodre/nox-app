@@ -18,6 +18,7 @@
   viewBox={name === 'nox' ? '0 0 240 240' : '0 0 24 24'}
   fill="currentColor"
   class="nox-icon {className}"
+  data-icon={name}
   aria-hidden="true"
   style="flex-shrink: 0; display: block;"
 >

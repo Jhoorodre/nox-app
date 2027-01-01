@@ -32,16 +32,45 @@
   let ambientResumeFn: (() => void) | null = null;
   let ambientStopFn: (() => void) | null = null;
   let frameTimes: number[] = [];
+  let motionStepCount = 0;
+  let lastMotionX: number | null = null;
+  let lastMotionY: number | null = null;
+  let motionDeltaAccum = 0;
+  let droppedFrames25ms = 0;
+  let droppedFrames50ms = 0;
+  let systemReduceMotion = $state(false);
+
+  $effect(() => {
+    const mq = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : undefined;
+    if (!mq) return;
+    systemReduceMotion = mq.matches;
+    const onChange = (e: MediaQueryListEvent) => { systemReduceMotion = e.matches; };
+    mq.addEventListener?.('change', onChange);
+    return () => { mq.removeEventListener?.('change', onChange); };
+  });
 
   function updateAmbientTelemetry(effId: number, sampleX: number, sampleY: number, dtMs?: number) {
     if (preview || typeof window === 'undefined') return;
     if (typeof dtMs === 'number' && dtMs > 0 && dtMs < 500) {
       frameTimes.push(dtMs);
-      if (frameTimes.length > 180) frameTimes.shift();
+      if (frameTimes.length > 360) frameTimes.shift();
+      if (dtMs > 25) droppedFrames25ms += 1;
+      if (dtMs > 50) droppedFrames50ms += 1;
     }
+    if (lastMotionX !== null && lastMotionY !== null) {
+      const dist = Math.hypot(sampleX - lastMotionX, sampleY - lastMotionY);
+      if (dist > 0.05) {
+        motionStepCount += 1;
+        motionDeltaAccum += dist;
+      }
+    }
+    lastMotionX = sampleX;
+    lastMotionY = sampleY;
     const sorted = frameTimes.length > 0 ? [...frameTimes].sort((a, b) => a - b) : [16.67];
     const avgMs = sorted.reduce((s, v) => s + v, 0) / sorted.length;
+    const p50Ms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.50))];
     const p95Ms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+    const p99Ms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))];
     const w = window as any;
     const prev = w.__noxAnimTelemetry || {};
     w.__noxAnimTelemetry = {
@@ -51,7 +80,13 @@
       ambientFrames,
       ambientFps: Number((1000 / Math.max(1, avgMs)).toFixed(1)),
       ambientAvgFrameMs: Number(avgMs.toFixed(2)),
+      ambientP50FrameMs: Number(p50Ms.toFixed(2)),
       ambientP95FrameMs: Number(p95Ms.toFixed(2)),
+      ambientP99FrameMs: Number(p99Ms.toFixed(2)),
+      droppedFrames25ms,
+      droppedFrames50ms,
+      motionStepCount,
+      avgMotionDeltaPx: Number((motionStepCount > 0 ? motionDeltaAccum / motionStepCount : 0).toFixed(2)),
       ambientResetCount,
       ambientPaused: ambientIsPaused,
       ambientSampleX: Number(sampleX.toFixed(2)),
@@ -117,7 +152,7 @@
   }
 
   $effect(() => {
-    const nextPaused = paused;
+    const nextPaused = paused || (!preview && systemReduceMotion);
     ambientIsPaused = nextPaused;
     if (nextPaused) ambientStopFn?.();
     else ambientResumeFn?.();
@@ -138,6 +173,13 @@
     if (ambientSeedKey && ambientSeedKey !== nextKey) {
       ambientResetCount += 1;
       ambientElapsed = 0;
+      frameTimes = [];
+      droppedFrames25ms = 0;
+      droppedFrames50ms = 0;
+      motionStepCount = 0;
+      lastMotionX = null;
+      lastMotionY = null;
+      motionDeltaAccum = 0;
     }
     ambientSeedKey = nextKey;
 
@@ -149,7 +191,16 @@
     let hidden = typeof document !== 'undefined' && document.hidden;
     let accentRgb = parseAccentRgb(el);
 
-    const refreshAccent = () => { accentRgb = parseAccentRgb(el); };
+    const auroraSprites: HTMLCanvasElement[] = [
+      createAuroraStrip([52, 211, 153]),
+      createAuroraStrip([accentRgb[0], accentRgb[1], accentRgb[2]]),
+      createAuroraStrip([56, 189, 248]),
+    ];
+
+    const refreshAccent = () => {
+      accentRgb = parseAccentRgb(el);
+      auroraSprites[1] = createAuroraStrip([accentRgb[0], accentRgb[1], accentRgb[2]]);
+    };
     const observer = typeof MutationObserver !== 'undefined'
       ? new MutationObserver(refreshAccent)
       : null;
@@ -157,11 +208,6 @@
 
     const lite = typeof document !== 'undefined' && document.documentElement.dataset.noxPerfLite === 'true';
     const fireflySprite = createFireflySprite();
-    const auroraSprites: HTMLCanvasElement[] = [
-      createAuroraStrip([52, 211, 153]),
-      createAuroraStrip([accentRgb[0], accentRgb[1], accentRgb[2]]),
-      createAuroraStrip([56, 189, 248]),
-    ];
 
     const resize = () => {
       const rect = preview
@@ -266,24 +312,50 @@
         }
         ctx.stroke();
       } else if (effectId === 6) {
-        // Shooting stars
-        const stars = preview ? 2 : 4;
-        for (let i = 0; i < stars; i++) {
-          const cycle = (t * 0.32 + i * 0.37) % 1;
-          if (cycle > 0.42) continue;
-          const prog = cycle / 0.42;
-          const x = width * (0.15 + i * 0.22 + prog * 0.45);
-          const y = height * (0.08 + (i % 2) * 0.18 + prog * 0.35);
-          const tail = (preview ? 36 : 95) * (1 - prog * 0.35);
-          const grad = ctx.createLinearGradient(x - tail, y - tail * 0.6, x, y);
-          grad.addColorStop(0, 'rgba(255,255,255,0)');
-          grad.addColorStop(1, `rgba(255,255,255,${(1 - prog) * 0.85 * a})`);
-          ctx.strokeStyle = grad;
-          ctx.lineWidth = preview ? 1.4 : 2.1;
+        // Twinkling starfield + glowing meteors (visual parity with Android AmbientEffects.kt)
+        const starCount = preview ? 12 : count;
+        for (let i = 0; i < starCount; i++) {
+          const p = seed[i % seed.length];
+          const twinkle = 0.4 + 0.6 * Math.abs(Math.sin(t * (1.1 + p.s * 1.1) + p.p));
+          const sr = (preview ? 0.8 : 1.0) + (p.s - 0.55) * (preview ? 0.8 : 1.2);
+          ctx.fillStyle = `rgba(241,245,255,${Math.min(1, 0.72 * twinkle * a)})`;
           ctx.beginPath();
-          ctx.moveTo(x - tail, y - tail * 0.6);
+          ctx.arc(p.x * width, p.y * height, sr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        const meteorCount = preview ? 2 : Math.min(6, 2 + intensity + 1);
+        for (let i = 0; i < meteorCount; i++) {
+          const cycle = (t * 0.36 + i * 0.29) % 1;
+          if (cycle > 0.64) continue;
+          const prog = cycle / 0.64;
+          const fade = Math.sin(Math.min(1, prog) * Math.PI);
+          const x = width * (0.12 + ((i * 0.21) % 0.56) + prog * 0.44);
+          const y = height * (0.06 + (i % 3) * 0.16 + prog * 0.36);
+          const tail = (preview ? 46 : 135 + intensity * 18) * (1 - prog * 0.25);
+          const dx = tail;
+          const dy = tail * 0.62;
+          const isSec = i % 3 === 2;
+          const col = isSec ? `${accentRgb[0]},${accentRgb[1]},${accentRgb[2]}` : '255,255,255';
+          const grad = ctx.createLinearGradient(x - dx, y - dy, x, y);
+          grad.addColorStop(0, `rgba(${col},0)`);
+          grad.addColorStop(0.7, `rgba(${col},${fade * 0.48 * Math.max(0.7, a)})`);
+          grad.addColorStop(1, `rgba(${col},${fade * 0.96 * Math.max(0.78, a)})`);
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = preview ? 1.8 : 2.6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(x - dx, y - dy);
           ctx.lineTo(x, y);
           ctx.stroke();
+          // Soft outer glow + bright meteor head orb
+          ctx.fillStyle = `rgba(${col},${fade * 0.32 * Math.max(0.75, a)})`;
+          ctx.beginPath();
+          ctx.arc(x, y, preview ? 4.2 : 7.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = `rgba(255,255,255,${fade * 0.95})`;
+          ctx.beginPath();
+          ctx.arc(x, y, preview ? 1.8 : 2.9, 0, Math.PI * 2);
+          ctx.fill();
         }
       } else if (effectId === 7) {
         // Embers
@@ -299,31 +371,64 @@
           ctx.fill();
         }
       } else if (effectId === 8) {
-        // Fireworks
-        const bursts = preview ? 2 : 3;
+        // Fireworks — radial glowing streaks & spark tips (visual parity with Android AmbientEffects.kt)
+        const bursts = preview ? 2 : Math.min(5, intensity + 2);
+        const rays = preview ? 12 : 12 + intensity * 6;
+        const maxRad = Math.min(width, height) * (preview ? 0.30 : 0.20 + intensity * 0.03);
+        const palette = ['251,191,36', '192,132,252', '96,165,250', `${accentRgb[0]},${accentRgb[1]},${accentRgb[2]}`, '251,113,133'];
         for (let b = 0; b < bursts; b++) {
-          const cycle = (t * 0.45 + b * 0.33) % 1;
-          const cx = width * (0.24 + b * 0.28);
-          const cy = height * (0.26 + (b % 2) * 0.16);
-          const radius = cycle * (preview ? 26 : 86);
-          const alpha = (1 - cycle) * 0.85 * a;
-          const rgb = b === 0 ? '251,191,36' : b === 1 ? '192,132,252' : '96,165,250';
-          ctx.fillStyle = `rgba(${rgb},${alpha})`;
-          const rays = preview ? 10 : 18;
-          for (let r = 0; r < rays; r++) {
-            const ang = (r / rays) * Math.PI * 2 + b * 0.3;
-            const px = cx + Math.cos(ang) * radius;
-            const py = cy + Math.sin(ang) * radius + cycle * cycle * (preview ? 12 : 36);
+          const cycle = (t * 0.42 + b * (1 / bursts)) % 1;
+          if (cycle > 0.78) continue;
+          const f = cycle / 0.78;
+          const radius = maxRad * Math.sqrt(f);
+          const innerFrac = Math.max(0.15, 0.72 * f + 0.06);
+          const cx = width * (0.16 + ((b * 0.23 + 0.07) % 0.68));
+          const cy = height * (0.16 + ((b * 0.31) % 0.48) + 0.10 * f * f);
+          const alpha = (1 - f) * Math.max(0.72, a);
+          const rgb = palette[b % palette.length];
+          if (f < 0.22) {
+            ctx.fillStyle = `rgba(${rgb},${(1 - f / 0.22) * 0.45 * alpha})`;
             ctx.beginPath();
-            ctx.arc(px, py, preview ? 1.5 : 2.3, 0, Math.PI * 2);
+            ctx.arc(cx, cy, (preview ? 8 : 22) * (1 - f), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.strokeStyle = `rgba(${rgb},${alpha})`;
+          ctx.lineWidth = preview ? 1.3 : 1.9;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          for (let r = 0; r < rays; r++) {
+            const ang = (r / rays) * Math.PI * 2 + b * 0.41;
+            const px0 = cx + Math.cos(ang) * radius * innerFrac;
+            const py0 = cy + Math.sin(ang) * radius * innerFrac;
+            const px1 = cx + Math.cos(ang) * radius;
+            const py1 = cy + Math.sin(ang) * radius;
+            ctx.moveTo(px0, py0);
+            ctx.lineTo(px1, py1);
+          }
+          ctx.stroke();
+          ctx.fillStyle = `rgba(255,255,255,${alpha * 0.9})`;
+          for (let r = 0; r < rays; r++) {
+            const ang = (r / rays) * Math.PI * 2 + b * 0.41;
+            ctx.beginPath();
+            ctx.arc(cx + Math.cos(ang) * radius, cy + Math.sin(ang) * radius, preview ? 1.0 : 1.7, 0, Math.PI * 2);
             ctx.fill();
           }
         }
       }
       if (!preview && seed.length > 0) {
         const sp = seed[0];
-        const sy = ((sp.y + t * (0.045 + sp.s * 0.04)) % 1) * height;
-        const sx = (sp.x * width + Math.sin(t * 1.1 + sp.p) * 22 + width) % width;
+        let sx = 0;
+        let sy = 0;
+        if (effectId === 5) {
+          sy = ((sp.y + t * (0.85 + sp.s * 0.4)) % 1) * height;
+          sx = ((sp.x * width + sy * 0.14) % width + width) % width;
+        } else if (effectId === 7) {
+          sy = (1 - ((sp.y + t * (0.08 + sp.s * 0.06)) % 1)) * height;
+          sx = (sp.x * width + Math.sin(t * 1.9 + sp.p) * 18 + width) % width;
+        } else {
+          sy = ((sp.y + t * (0.045 + sp.s * 0.04)) % 1) * height;
+          sx = (sp.x * width + Math.sin(t * 1.1 + sp.p) * 22 + width) % width;
+        }
         updateAmbientTelemetry(effectId, sx, sy, lastDtMs);
       }
     };

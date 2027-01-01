@@ -120,7 +120,9 @@
     onkeydown={onKey}
   >
     <span class="nox-dd-label">{selectedLabel}</span>
-    <span class="nox-dd-chev" aria-hidden="true">▾</span>
+    <svg class="nox-dd-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
   </button>
 
   {#if open}
@@ -192,9 +194,9 @@
   }
   .nox-dd-chev {
     color: var(--text-dim);
-    font-size: 0.78rem;
     flex-shrink: 0;
-    transition: transform 140ms ease;
+    display: block;
+    transition: transform 140ms ease, color 140ms ease;
   }
   .nox-dd.open .nox-dd-chev {
     transform: rotate(180deg);

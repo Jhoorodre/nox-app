@@ -58,7 +58,7 @@
   <div class="pref-row">
     <div class="pref-copy">
       <span class="pref-title">Proteção de tela / janela</span>
-      <span class="pref-sub">Preferência salva; no Linux (Wayland/X11) o bloqueio de captura via FLAG_SECURE não é garantido pelo compositor</span>
+      <span class="pref-sub">Preferência salva; no Desktop o bloqueio de captura de tela depende do compositor gráfico do sistema</span>
     </div>
     <NoxSelect
       value={prefs['security.secureScreenMode']}
@@ -74,7 +74,7 @@
   <div class="pref-row">
     <div class="pref-copy">
       <span class="pref-title">Bloquear aplicativo após inatividade</span>
-      <span class="pref-sub">Timer local em memória no Desktop (sem timestamp persistente de fechamento Android)</span>
+      <span class="pref-sub">Temporizador local de inatividade em memória durante a sessão do aplicativo</span>
     </div>
     <NoxSelect
       value={prefs['security.lockAppAfterMinutes']}
@@ -97,7 +97,7 @@
   <div class="pref-row">
     <div class="pref-copy">
       <span class="pref-title">Autenticação do sistema ao desbloquear</span>
-      <span class="pref-sub">Preferência salva; prompt biométrico nativo ainda depende de integração específica do SO</span>
+      <span class="pref-sub">Preferência salva; a solicitação de autenticação do sistema depende do suporte nativo da plataforma</span>
     </div>
     <button role="switch" aria-checked={prefs['security.useSystemAuth']} type="button" aria-label="Autenticação do sistema" class="nox-switch" class:on={prefs['security.useSystemAuth']} onclick={() => save('security.useSystemAuth', !prefs['security.useSystemAuth'])}></button>
   </div>

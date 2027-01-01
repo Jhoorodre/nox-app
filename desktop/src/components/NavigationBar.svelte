@@ -91,13 +91,13 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 98px;
-    background: linear-gradient(to bottom, transparent 0%, rgba(var(--surface-rgb, 6, 3, 14), 0.72) 52%, rgba(var(--surface-rgb, 0, 0, 0), 0.94) 100%);
+    height: 112px;
+    background: linear-gradient(to bottom, transparent 0%, rgba(var(--surface-rgb, 6, 3, 14), 0.84) 48%, rgba(var(--surface-rgb, 0, 0, 0), 0.98) 100%);
     pointer-events: none;
     z-index: 35;
   }
   :global(.theme-light) .nav-bottom-scrim {
-    background: linear-gradient(to bottom, transparent 0%, rgba(var(--surface-rgb, 244, 240, 250), 0.76) 52%, rgba(var(--surface-rgb, 244, 240, 250), 0.96) 100%);
+    background: linear-gradient(to bottom, transparent 0%, rgba(var(--surface-rgb, 244, 240, 250), 0.86) 48%, rgba(var(--surface-rgb, 244, 240, 250), 0.99) 100%);
   }
 
   /* === 1. Bottom Floating (DEFAULT — matches Android Nox/Tadami pill with Liquid Glass) === */

@@ -185,7 +185,7 @@
     <div class="hero-card">
       <div
         class="hero-banner"
-        style={bannerData ? `background-image:url(${bannerData})` : 'background:linear-gradient(135deg,var(--primary-container) 0%,var(--primary) 50%,var(--bg) 100%)'}
+        style={bannerData ? `background-image:url(${bannerData})` : 'background:linear-gradient(135deg,var(--surface-container-high) 0%,rgba(var(--primary-rgb,147,51,234),0.34) 55%,var(--bg) 100%)'}
       >
         <button class="banner-edit-btn" onclick={openEdit} title="Alterar banner">
           <Icon name="edit" size={15} /> Alterar banner
