@@ -1,7 +1,6 @@
 package eu.kanade.presentation.more.settings.screen
 
 import android.animation.ValueAnimator
-import android.app.Activity
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.os.PowerManager
@@ -29,7 +28,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.unit.dp
-import androidx.core.app.ActivityCompat
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import coil3.compose.AsyncImage
@@ -147,6 +145,8 @@ object SettingsAppearanceScreen : SearchableSettings {
 
         return listOf(
             getThemeGroup(uiPreferences = uiPreferences),
+            getBackgroundAndEffectsGroup(uiPreferences = uiPreferences),
+            getWorkDetailGroup(uiPreferences = uiPreferences),
             getNavigationVisibilityGroup(uiPreferences = uiPreferences),
             getDisplayGroup(uiPreferences = uiPreferences),
         )
@@ -268,20 +268,123 @@ object SettingsAppearanceScreen : SearchableSettings {
         val layoutStylePref = uiPreferences.layoutStyle
         val layoutStyle by layoutStylePref.collectAsState()
 
+        return Preference.PreferenceGroup(
+            title = stringResource(MR.strings.pref_category_theme),
+            preferenceItems = listOf(
+                Preference.PreferenceItem.CustomPreference(
+                    title = stringResource(MR.strings.pref_layout_style),
+                ) {
+                    AppLayoutStylePreferenceWidget(
+                        value = layoutStyle,
+                        onItemClick = { layoutStylePref.set(it) },
+                    )
+                },
+                Preference.PreferenceItem.CustomPreference(
+                    title = stringResource(MR.strings.pref_app_theme),
+                ) {
+                    Column {
+                        AppThemeModePreferenceWidget(
+                            value = themeMode,
+                            onItemClick = {
+                                themeModePref.set(it)
+                                setAppCompatDelegateThemeMode(it)
+                            },
+                        )
+
+                        AppThemePreferenceWidget(
+                            value = appTheme,
+                            amoled = amoled,
+                            onItemClick = {
+                                appThemePref.set(it)
+                                runCatching {
+                                    Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>()
+                                        .onThemeOrBackgroundChanged()
+                                }
+                            },
+                        )
+
+                        AccentColorPreferenceWidget(
+                            valueHex = customAccentHex,
+                            onSelectHex = { hex ->
+                                customAccentPref.set(hex)
+                                runCatching {
+                                    Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>()
+                                        .onThemeOrBackgroundChanged()
+                                }
+                            },
+                            titleOverride = "Cor principal",
+                            defaultFallbackHex = "#9333EA",
+                        )
+
+                        AccentColorPreferenceWidget(
+                            valueHex = customSecondaryAccentHex,
+                            onSelectHex = { hex ->
+                                customSecondaryAccentPref.set(hex)
+                                runCatching {
+                                    Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>()
+                                        .onThemeOrBackgroundChanged()
+                                }
+                            },
+                            titleOverride = "Cor secundária",
+                            defaultFallbackHex = "#FBBF24",
+                        )
+
+                        if (customAccentHex.isNotBlank() || customSecondaryAccentHex.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    customAccentPref.set("")
+                                    customSecondaryAccentPref.set("")
+                                },
+                            ) {
+                                Text("Restaurar cores padrão (Roxo + Amarelo)")
+                            }
+                        }
+                    }
+                },
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = amoledPref,
+                    title = stringResource(MR.strings.pref_dark_theme_pure_black),
+                    enabled = themeMode != ThemeMode.LIGHT,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.themeCoverBased,
+                    title = stringResource(MR.strings.pref_theme_cover_based),
+                    subtitle = stringResource(MR.strings.pref_theme_cover_based_summary),
+                ),
+                // Yōmotsu v0.24.0 (Apache-2.0): Liquid Glass and profile animations.
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.glassEnabled,
+                    title = stringResource(MR.strings.glass_enabled),
+                    subtitle = stringResource(MR.strings.glass_summary),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = uiPreferences.profileEffects,
+                    title = stringResource(MR.strings.profile_motion_enabled),
+                    subtitle = stringResource(MR.strings.profile_motion_summary),
+                ),
+            ),
+        )
+    }
+
+    @Composable
+    private fun getBackgroundAndEffectsGroup(
+        uiPreferences: UiPreferences,
+    ): Preference.PreferenceGroup {
+        val context = LocalContext.current
         val backgroundStylePref = uiPreferences.appBackgroundStyle
         val backgroundStyle by backgroundStylePref.collectAsState()
-
         val backgroundAnimationsPref = uiPreferences.backgroundAnimationsEnabled
         val backgroundAnimationsEnabled by backgroundAnimationsPref.collectAsState()
         val performanceProfilePref = uiPreferences.performanceProfile
         val performanceProfile by performanceProfilePref.collectAsState()
         val backgroundAnimModePref = uiPreferences.backgroundAnimationMode
         val backgroundAnimMode by backgroundAnimModePref.collectAsState()
-
         val customGifPathPref = uiPreferences.customBackgroundGifPath
         val customGifPath by customGifPathPref.collectAsState()
         val customPngPathPref = uiPreferences.customBackgroundPngPath
         val customPngPath by customPngPathPref.collectAsState()
+        val customDimAlpha by uiPreferences.customBackgroundDimAlpha.collectAsState()
+        val customBlurRadius by uiPreferences.customBackgroundBlurRadius.collectAsState()
         val scope = rememberCoroutineScope()
         val invalidGifMsg = stringResource(MR.strings.pref_custom_gif_invalid)
         val invalidPngMsg = stringResource(MR.strings.pref_custom_png_invalid)
@@ -481,37 +584,6 @@ object SettingsAppearanceScreen : SearchableSettings {
             )
         }
 
-        var showRestoreConfirmDialog by remember { mutableStateOf(false) }
-
-        if (showRestoreConfirmDialog) {
-            AlertDialog(
-                onDismissRequest = { showRestoreConfirmDialog = false },
-                title = { Text(text = stringResource(MR.strings.pref_restore_nox_defaults)) },
-                text = { Text(text = stringResource(MR.strings.pref_restore_nox_defaults_confirm)) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            showRestoreConfirmDialog = false
-                            customGifPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
-                            customPngPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
-                            customGifPathPref.set("")
-                            customPngPathPref.set("")
-                            uiPreferences.restoreNoxDefaults()
-                            context.toast(MR.strings.restored_nox_defaults)
-                            (context as? Activity)?.let { ActivityCompat.recreate(it) }
-                        },
-                    ) {
-                        Text(text = stringResource(MR.strings.action_ok))
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showRestoreConfirmDialog = false }) {
-                        Text(text = stringResource(MR.strings.action_cancel))
-                    }
-                },
-            )
-        }
-
         val powerManager = remember(context) {
             context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         }
@@ -526,88 +598,13 @@ object SettingsAppearanceScreen : SearchableSettings {
                 context = context,
             ) == BackgroundAnimationMode.DISABLED
 
+        val hasCustomBg = (customGifPath.isNotBlank() && File(customGifPath).exists()) ||
+            (customPngPath.isNotBlank() && File(customPngPath).exists())
+
         return Preference.PreferenceGroup(
-            title = stringResource(MR.strings.pref_category_theme),
+            title = "Fundo e efeitos ambientais",
             preferenceItems = listOf(
-                Preference.PreferenceItem.CustomPreference(
-                    title = stringResource(MR.strings.pref_layout_style),
-                ) {
-                    AppLayoutStylePreferenceWidget(
-                        value = layoutStyle,
-                        onItemClick = { layoutStylePref.set(it) },
-                    )
-                },
-                Preference.PreferenceItem.CustomPreference(
-                    title = stringResource(MR.strings.pref_app_theme),
-                ) {
-                    Column {
-                        AppThemeModePreferenceWidget(
-                            value = themeMode,
-                            onItemClick = {
-                                themeModePref.set(it)
-                                setAppCompatDelegateThemeMode(it)
-                            },
-                        )
-
-                        AppThemePreferenceWidget(
-                            value = appTheme,
-                            amoled = amoled,
-                            onItemClick = {
-                                appThemePref.set(it)
-                                runCatching {
-                                    Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>()
-                                        .onThemeOrBackgroundChanged()
-                                }
-                            },
-                        )
-
-                        AccentColorPreferenceWidget(
-                            valueHex = customAccentHex,
-                            onSelectHex = { hex ->
-                                customAccentPref.set(hex)
-                                runCatching {
-                                    Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>()
-                                        .onThemeOrBackgroundChanged()
-                                }
-                            },
-                            titleOverride = "Cor principal",
-                            defaultFallbackHex = "#9333EA",
-                        )
-
-                        AccentColorPreferenceWidget(
-                            valueHex = customSecondaryAccentHex,
-                            onSelectHex = { hex ->
-                                customSecondaryAccentPref.set(hex)
-                                runCatching {
-                                    Injekt.get<eu.kanade.domain.gamification.NoxGamificationManager>()
-                                        .onThemeOrBackgroundChanged()
-                                }
-                            },
-                            titleOverride = "Cor secundária",
-                            defaultFallbackHex = "#FBBF24",
-                        )
-
-                        if (customAccentHex.isNotBlank() || customSecondaryAccentHex.isNotBlank()) {
-                            TextButton(
-                                onClick = {
-                                    customAccentPref.set("")
-                                    customSecondaryAccentPref.set("")
-                                },
-                            ) {
-                                Text("Restaurar cores padrão (Roxo + Amarelo)")
-                            }
-                        }
-                    }
-                },
-                Preference.PreferenceItem.SwitchPreference(
-                    preference = amoledPref,
-                    title = stringResource(MR.strings.pref_dark_theme_pure_black),
-                    enabled = themeMode != ThemeMode.LIGHT,
-                    onValueChanged = {
-                        (context as? Activity)?.let { ActivityCompat.recreate(it) }
-                        true
-                    },
-                ),
+                // 1. Fundo do aplicativo
                 Preference.PreferenceItem.CustomPreference(
                     title = stringResource(MR.strings.pref_app_background),
                 ) {
@@ -631,6 +628,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                         },
                     )
                 },
+                // 2. Fundo personalizado
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_custom_png_pick),
                     subtitle = if (customPngPath.isNotBlank() && File(customPngPath).exists()) {
@@ -651,8 +649,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                 ),
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_custom_bg_remove),
-                    enabled = (customGifPath.isNotBlank() && File(customGifPath).exists()) ||
-                        (customPngPath.isNotBlank() && File(customPngPath).exists()),
+                    enabled = hasCustomBg,
                     onClick = {
                         customGifPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
                         customPngPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
@@ -670,7 +667,35 @@ object SettingsAppearanceScreen : SearchableSettings {
                     onClick = {
                         backgroundStylePref.set(AppBackgroundStyle.NOX_COSMIC)
                         backgroundAnimationsPref.set(true)
+                        uiPreferences.customBackgroundDimAlpha.set(45)
+                        uiPreferences.customBackgroundBlurRadius.set(0)
                     },
+                ),
+                // 3. Configurações da imagem e do fundo
+                Preference.PreferenceItem.SliderPreference(
+                    value = customDimAlpha.coerceIn(0, 85),
+                    valueRange = 0..85,
+                    steps = 16,
+                    title = "Escurecimento da imagem de fundo",
+                    subtitle = "Melhora a legibilidade de textos sobre imagens claras",
+                    valueString = "${customDimAlpha.coerceIn(0, 85)}%",
+                    enabled = backgroundStyle == AppBackgroundStyle.CUSTOM_PNG || backgroundStyle == AppBackgroundStyle.CUSTOM_GIF,
+                    onValueChanged = { uiPreferences.customBackgroundDimAlpha.set(it.coerceIn(0, 85)) },
+                ),
+                Preference.PreferenceItem.SliderPreference(
+                    value = customBlurRadius.coerceIn(0, 16),
+                    valueRange = 0..16,
+                    steps = 15,
+                    title = "Desfoque da imagem de fundo",
+                    subtitle = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        "Suaviza detalhes da imagem personalizada (0 = nítido)"
+                    } else {
+                        "Disponível no Android 12 ou superior"
+                    },
+                    valueString = "${customBlurRadius.coerceIn(0, 16)} dp",
+                    enabled = (backgroundStyle == AppBackgroundStyle.CUSTOM_PNG || backgroundStyle == AppBackgroundStyle.CUSTOM_GIF) &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S,
+                    onValueChanged = { uiPreferences.customBackgroundBlurRadius.set(it.coerceIn(0, 16)) },
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = backgroundAnimationsPref,
@@ -680,7 +705,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                         pausedByProfile -> stringResource(MR.strings.pref_animations_paused_profile)
                         else -> stringResource(MR.strings.pref_app_background_animations_summary)
                     },
-                    enabled = backgroundStyle.supportsAnimation,
+                    enabled = backgroundStyle.supportsAnimation || uiPreferences.ambientEffect.collectAsState().value in 1..8,
                     onValueChanged = { enabled ->
                         if (enabled) {
                             if (performanceProfile == PerformanceProfile.MAX_PERFORMANCE) {
@@ -695,27 +720,57 @@ object SettingsAppearanceScreen : SearchableSettings {
                         true
                     },
                 ),
-                Preference.PreferenceItem.SwitchPreference(
-                    preference = uiPreferences.themeCoverBased,
-                    title = stringResource(MR.strings.pref_theme_cover_based),
-                    subtitle = stringResource(MR.strings.pref_theme_cover_based_summary),
-                ),
-                // Yōmotsu v0.24.0 (Apache-2.0): Liquid Glass, profile animations and optional ambient overlays.
-                Preference.PreferenceItem.SwitchPreference(
-                    preference = uiPreferences.glassEnabled,
-                    title = stringResource(MR.strings.glass_enabled),
-                    subtitle = stringResource(MR.strings.glass_summary),
-                ),
-                Preference.PreferenceItem.SwitchPreference(
-                    preference = uiPreferences.profileEffects,
-                    title = stringResource(MR.strings.profile_motion_enabled),
-                    subtitle = stringResource(MR.strings.profile_motion_summary),
-                ),
+                // 4. Efeitos de fundo + 5. Configurações dos efeitos disponíveis
                 Preference.PreferenceItem.CustomPreference(
                     title = stringResource(MR.strings.ambient_title),
                 ) {
                     EffectPicker(uiPreferences)
                 },
+            ),
+        )
+    }
+
+    @Composable
+    private fun getWorkDetailGroup(
+        uiPreferences: UiPreferences,
+    ): Preference.PreferenceGroup {
+        val context = LocalContext.current
+        val customGifPath by uiPreferences.customBackgroundGifPath.collectAsState()
+        val customPngPath by uiPreferences.customBackgroundPngPath.collectAsState()
+        var showRestoreConfirmDialog by remember { mutableStateOf(false) }
+
+        if (showRestoreConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showRestoreConfirmDialog = false },
+                title = { Text(text = stringResource(MR.strings.pref_restore_nox_defaults)) },
+                text = { Text(text = stringResource(MR.strings.pref_restore_nox_defaults_confirm)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showRestoreConfirmDialog = false
+                            customGifPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
+                            customPngPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
+                            uiPreferences.customBackgroundGifPath.set("")
+                            uiPreferences.customBackgroundPngPath.set("")
+                            uiPreferences.restoreNoxDefaults()
+                            setAppCompatDelegateThemeMode(ThemeMode.DARK)
+                            context.toast(MR.strings.restored_nox_defaults)
+                        },
+                    ) {
+                        Text(text = stringResource(MR.strings.action_ok))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showRestoreConfirmDialog = false }) {
+                        Text(text = stringResource(MR.strings.action_cancel))
+                    }
+                },
+            )
+        }
+
+        return Preference.PreferenceGroup(
+            title = "Página da obra e padrões Nox",
+            preferenceItems = listOf(
                 Preference.PreferenceItem.ListPreference(
                     preference = uiPreferences.workDetailStyle,
                     entries = persistentMapOf(

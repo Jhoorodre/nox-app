@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -57,6 +58,8 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.size.Size as CoilSize
 import eu.kanade.tachiyomi.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -274,6 +277,8 @@ fun NoxAppBackground(
                     filePath = uiPreferences.customBackgroundPngPath.collectAsState().value,
                     isDark = isDark,
                     isAmoled = amoled,
+                    dimAlphaPercent = uiPreferences.customBackgroundDimAlpha.collectAsState().value,
+                    blurRadiusDp = uiPreferences.customBackgroundBlurRadius.collectAsState().value,
                 )
                 AppBackgroundStyle.CUSTOM_GIF -> CustomGifBackground(
                     gifPath = uiPreferences.customBackgroundGifPath.collectAsState().value,
@@ -281,6 +286,8 @@ fun NoxAppBackground(
                     isAmoled = amoled,
                     animate = shouldAnimateGif,
                     maxDimensionPx = customGifMaxDimPx,
+                    dimAlphaPercent = uiPreferences.customBackgroundDimAlpha.collectAsState().value,
+                    blurRadiusDp = uiPreferences.customBackgroundBlurRadius.collectAsState().value,
                 )
             }
         }
@@ -690,10 +697,12 @@ private fun StaticFileImageBackground(
     filePath: String,
     isDark: Boolean,
     isAmoled: Boolean,
+    dimAlphaPercent: Int = 45,
+    blurRadiusDp: Int = 0,
 ) {
     val context = LocalContext.current
     val imageFile = remember(filePath) {
-        filePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() in 1L..(16L * 1024L * 1024L) }
+        filePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() in 1L..(24L * 1024L * 1024L) }
     }
     if (imageFile == null) {
         NoxCosmicBackground(
@@ -707,23 +716,41 @@ private fun StaticFileImageBackground(
     val request = remember(imageFile, context) {
         ImageRequest.Builder(context)
             .data(imageFile)
+            .size(CoilSize(1920, 1920))
+            .precision(Precision.INEXACT)
             .crossfade(false)
             .allowHardware(true)
-            .memoryCacheKey("png_${imageFile.name}")
+            .memoryCacheKey("png_${imageFile.name}_${imageFile.lastModified()}")
             .build()
     }
-    Box(modifier = Modifier.fillMaxSize()) {
+    val scrimAlpha = (dimAlphaPercent.coerceIn(0, 85)) / 100f
+    val blurDp = blurRadiusDp.coerceIn(0, 16)
+    val imgMod = if (blurDp > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.fillMaxSize().blur(blurDp.dp)
+    } else {
+        Modifier.fillMaxSize()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isDark && isAmoled) Color.Black else MaterialTheme.colorScheme.background),
+    ) {
         AsyncImage(
             model = request,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            modifier = imgMod,
         )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(if (isDark) Color.Black.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.45f)),
-        )
+        if (scrimAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (isDark) Color.Black.copy(alpha = scrimAlpha)
+                        else Color.White.copy(alpha = scrimAlpha.coerceAtLeast(0.25f)),
+                    ),
+            )
+        }
     }
 }
 
@@ -734,6 +761,8 @@ private fun CustomGifBackground(
     isAmoled: Boolean,
     animate: Boolean,
     maxDimensionPx: Int = 900,
+    dimAlphaPercent: Int = 45,
+    blurRadiusDp: Int = 0,
 ) {
     val context = LocalContext.current
     val gifFile = remember(gifPath) {
@@ -784,7 +813,18 @@ private fun CustomGifBackground(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val scrimAlpha = (dimAlphaPercent.coerceIn(0, 85)) / 100f
+    val blurDp = blurRadiusDp.coerceIn(0, 16)
+    val gifMod = if (blurDp > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.fillMaxSize().blur(blurDp.dp)
+    } else {
+        Modifier.fillMaxSize()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isDark && isAmoled) Color.Black else MaterialTheme.colorScheme.background),
+    ) {
         AndroidView(
             factory = { ctx ->
                 ImageView(ctx).apply {
@@ -808,13 +848,18 @@ private fun CustomGifBackground(
                 (view.drawable as? Animatable)?.stop()
                 view.setImageDrawable(null)
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = gifMod,
         )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(if (isDark) Color.Black.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.45f)),
-        )
+        if (scrimAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (isDark) Color.Black.copy(alpha = scrimAlpha)
+                        else Color.White.copy(alpha = scrimAlpha.coerceAtLeast(0.25f)),
+                    ),
+            )
+        }
     }
 }
 

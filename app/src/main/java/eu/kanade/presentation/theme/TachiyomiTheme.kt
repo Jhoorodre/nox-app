@@ -117,9 +117,11 @@ fun TachiyomiTheme(
     content: @Composable () -> Unit,
 ) {
     val uiPreferences = remember { Injekt.get<UiPreferences>() }
+    val savedAppTheme by uiPreferences.appTheme.collectAsState()
+    val savedAmoled by uiPreferences.themeDarkAmoled.collectAsState()
     BaseTachiyomiTheme(
-        appTheme = appTheme ?: uiPreferences.appTheme.get(),
-        isAmoled = amoled ?: uiPreferences.themeDarkAmoled.get(),
+        appTheme = appTheme ?: savedAppTheme,
+        isAmoled = amoled ?: savedAmoled,
         applyCustomAccent = applyCustomAccent,
         content = content,
     )
@@ -134,13 +136,15 @@ fun TachiyomiTheme(
     content: @Composable () -> Unit,
 ) {
     val uiPreferences = remember { Injekt.get<UiPreferences>() }
-    val themeCoverBased = uiPreferences.themeCoverBased.get()
+    val savedThemeCoverBased by uiPreferences.themeCoverBased.collectAsState()
+    val savedAppTheme by uiPreferences.appTheme.collectAsState()
+    val savedAmoled by uiPreferences.themeDarkAmoled.collectAsState()
     val customAccentHex by uiPreferences.customAccentHex.collectAsState()
     val customSecondaryAccentHex by uiPreferences.customSecondaryAccentHex.collectAsState()
     val isDark = isSystemInDarkTheme()
-    val isAmoled = amoled ?: uiPreferences.themeDarkAmoled.get()
+    val isAmoled = amoled ?: savedAmoled
 
-    if (seedColor != null && themeCoverBased) {
+    if (seedColor != null && savedThemeCoverBased) {
         val secondaryAccentOverride = remember(customSecondaryAccentHex) {
             parseAccentHex(customSecondaryAccentHex)
         }
@@ -163,7 +167,7 @@ fun TachiyomiTheme(
         }
     } else {
         BaseTachiyomiTheme(
-            appTheme = appTheme ?: uiPreferences.appTheme.get(),
+            appTheme = appTheme ?: savedAppTheme,
             isAmoled = isAmoled,
             applyCustomAccent = true,
             content = content,
@@ -192,7 +196,7 @@ private fun BaseTachiyomiTheme(
     val customSecondaryAccentHex by uiPreferences.customSecondaryAccentHex.collectAsState()
     val accentOverride = if (applyCustomAccent) parseAccentHex(customAccentHex) else null
     val secondaryAccentOverride = if (applyCustomAccent) parseAccentHex(customSecondaryAccentHex) else null
-    val resolvedSecondaryAccent = secondaryAccentOverride ?: NoxSecondaryAccent
+    val resolvedSecondaryAccent = secondaryAccentOverride ?: if (isDark) NoxSecondaryAccent else NoxSecondaryAccentLight
 
     val palette = remember(appTheme, isDark, isAmoled, accentOverride, secondaryAccentOverride) {
         val base = getThemeColorScheme(
@@ -204,15 +208,22 @@ private fun BaseTachiyomiTheme(
         val withPrimary = accentOverride?.let { applyAccentOverride(base, it, isDark) } ?: base
         secondaryAccentOverride?.let { applySecondaryAccentOverride(withPrimary, it, isDark) } ?: withPrimary
     }
-    // Adapted from Yōmotsu v0.24.0 (Apache-2.0): smooth theme palette transitions.
+    // Adapted from Yōmotsu v0.24.0 (Apache-2.0): smooth reactive theme palette transitions without Activity recreate.
+    val spec = tween<Color>(durationMillis = 260)
     CompositionLocalProvider(LocalNoxSecondaryAccent provides resolvedSecondaryAccent) {
         MaterialExpressiveTheme(
             colorScheme = palette.copy(
-                primary = animateColorAsState(palette.primary, tween(350), label = "themePrimary").value,
-                primaryContainer = animateColorAsState(palette.primaryContainer, tween(350), label = "themePrimaryContainer").value,
-                tertiary = animateColorAsState(palette.tertiary, tween(350), label = "themeTertiary").value,
-                surface = animateColorAsState(palette.surface, tween(350), label = "themeSurface").value,
-                background = animateColorAsState(palette.background, tween(350), label = "themeBackground").value,
+                primary = animateColorAsState(palette.primary, spec, label = "themePrimary").value,
+                onPrimary = animateColorAsState(palette.onPrimary, spec, label = "themeOnPrimary").value,
+                primaryContainer = animateColorAsState(palette.primaryContainer, spec, label = "themePrimaryContainer").value,
+                onPrimaryContainer = animateColorAsState(palette.onPrimaryContainer, spec, label = "themeOnPrimaryContainer").value,
+                tertiary = animateColorAsState(palette.tertiary, spec, label = "themeTertiary").value,
+                surface = animateColorAsState(palette.surface, spec, label = "themeSurface").value,
+                onSurface = animateColorAsState(palette.onSurface, spec, label = "themeOnSurface").value,
+                surfaceContainer = animateColorAsState(palette.surfaceContainer, spec, label = "themeSurfaceContainer").value,
+                surfaceContainerHigh = animateColorAsState(palette.surfaceContainerHigh, spec, label = "themeSurfaceContainerHigh").value,
+                background = animateColorAsState(palette.background, spec, label = "themeBackground").value,
+                outline = animateColorAsState(palette.outline, spec, label = "themeOutline").value,
             ),
             content = content,
         )

@@ -75,6 +75,16 @@ class UiPreferences(
         "",
     )
 
+    val customBackgroundDimAlpha: Preference<Int> = preferenceStore.getInt(
+        "pref_custom_background_dim_alpha",
+        45,
+    )
+
+    val customBackgroundBlurRadius: Preference<Int> = preferenceStore.getInt(
+        "pref_custom_background_blur_radius",
+        0,
+    )
+
     val themeDarkAmoled: Preference<Boolean> = preferenceStore.getBoolean("pref_theme_dark_amoled_key", true)
 
     val customAccentHex: Preference<String> = preferenceStore.getString("pref_custom_accent_hex", "")
@@ -103,6 +113,8 @@ class UiPreferences(
         backgroundAnimationMode.set(BackgroundAnimationMode.REDUCED)
         reducedImageCache.set(false)
         lowConcurrencyMode.set(false)
+        customBackgroundDimAlpha.set(45)
+        customBackgroundBlurRadius.set(0)
         themeDarkAmoled.set(true)
         customAccentHex.set("")
         customSecondaryAccentHex.set("")

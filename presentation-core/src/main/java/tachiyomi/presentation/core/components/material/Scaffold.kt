@@ -128,6 +128,7 @@ fun Scaffold(
     glassHeader: Boolean = false,
     contentBehindHeader: Boolean = true,
     glassHeaderProgress: (() -> Float)? = null,
+    drawBackdrop: Boolean = true,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     // Tachiyomi: Handle consumed window insets
@@ -152,74 +153,79 @@ fun Scaffold(
         color = containerColor,
         contentColor = contentColor,
     ) {
-        backdrop?.invoke()
-        ScaffoldLayout(
-            fabPosition = floatingActionButtonPosition,
-            topBar = {
-                if (!glassHeader) {
-                    topBar(topBarScrollBehavior)
-                } else {
-                    val colors = MaterialTheme.colorScheme
-                    val shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
-                    val frost = if (glassHeaderProgress == null) {
-                        Modifier
+        if (drawBackdrop) {
+            backdrop?.invoke()
+        }
+        val childBackdrop = if (drawBackdrop && backdrop != null) null else backdrop
+        CompositionLocalProvider(LocalScreenBackdrop provides childBackdrop) {
+            ScaffoldLayout(
+                fabPosition = floatingActionButtonPosition,
+                topBar = {
+                    if (!glassHeader) {
+                        topBar(topBarScrollBehavior)
                     } else {
-                        Modifier.graphicsLayer {
-                            alpha = glassHeaderProgress().coerceIn(0f, 1f)
-                            clip = true
-                        }
-                    }
-                    Box(if (frosted && glassHeaderProgress == null) Modifier.clip(shape) else Modifier) {
-                        if (layer != null) {
-                            Canvas(frost.matchParentSize().blur(16.dp)) { drawLayer(layer) }
-                        }
-                        if (frosted) {
-                            val tint = Brush.linearGradient(
-                                listOf(
-                                    colors.onSurface.copy(alpha = 0.09f),
-                                    colors.primary.copy(alpha = 0.055f),
-                                    colors.onSurface.copy(alpha = 0.025f),
-                                ),
-                            )
-                            Canvas(frost.matchParentSize()) {
-                                drawRect(colors.surface.copy(alpha = if (layer == null) 0.95f else 0.72f))
-                                drawRect(tint)
-                            }
-                        }
-                        CompositionLocalProvider(LocalGlassHeader provides frosted) {
-                            topBar(topBarScrollBehavior)
-                        }
-                    }
-                }
-            },
-            startBar = startBar,
-            bottomBar = bottomBar,
-            content = { padding ->
-                if (glassHeader && contentBehindHeader) {
-                    Box(
-                        if (layer == null) {
+                        val colors = MaterialTheme.colorScheme
+                        val shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+                        val frost = if (glassHeaderProgress == null) {
                             Modifier
                         } else {
-                            Modifier.drawWithContent {
-                                layer.record { this@drawWithContent.drawContent() }
-                                drawLayer(layer)
+                            Modifier.graphicsLayer {
+                                alpha = glassHeaderProgress().coerceIn(0f, 1f)
+                                clip = true
                             }
-                        },
-                    ) {
+                        }
+                        Box(if (frosted && glassHeaderProgress == null) Modifier.clip(shape) else Modifier) {
+                            if (layer != null) {
+                                Canvas(frost.matchParentSize().blur(16.dp)) { drawLayer(layer) }
+                            }
+                            if (frosted) {
+                                val tint = Brush.linearGradient(
+                                    listOf(
+                                        colors.onSurface.copy(alpha = 0.09f),
+                                        colors.primary.copy(alpha = 0.055f),
+                                        colors.onSurface.copy(alpha = 0.025f),
+                                    ),
+                                )
+                                Canvas(frost.matchParentSize()) {
+                                    drawRect(colors.surface.copy(alpha = if (layer == null) 0.95f else 0.72f))
+                                    drawRect(tint)
+                                }
+                            }
+                            CompositionLocalProvider(LocalGlassHeader provides frosted) {
+                                topBar(topBarScrollBehavior)
+                            }
+                        }
+                    }
+                },
+                startBar = startBar,
+                bottomBar = bottomBar,
+                content = { padding ->
+                    if (glassHeader && contentBehindHeader) {
+                        Box(
+                            if (layer == null) {
+                                Modifier
+                            } else {
+                                Modifier.drawWithContent {
+                                    layer.record { this@drawWithContent.drawContent() }
+                                    drawLayer(layer)
+                                }
+                            },
+                        ) {
+                            content(padding)
+                        }
+                    } else {
                         content(padding)
                     }
-                } else {
-                    content(padding)
-                }
-            },
-            snackbar = snackbarHost,
-            contentWindowInsets = remainingWindowInsets,
-            fab = {
-                CompositionLocalProvider(LocalFabBackdrop provides layer) {
-                    floatingActionButton()
-                }
-            },
-        )
+                },
+                snackbar = snackbarHost,
+                contentWindowInsets = remainingWindowInsets,
+                fab = {
+                    CompositionLocalProvider(LocalFabBackdrop provides layer) {
+                        floatingActionButton()
+                    }
+                },
+            )
+        }
     }
 }
 

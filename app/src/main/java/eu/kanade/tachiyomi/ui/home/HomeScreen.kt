@@ -271,6 +271,7 @@ object HomeScreen : Screen() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Scaffold(
                             containerColor = Color.Transparent,
+                            drawBackdrop = false,
                             startBar = {
                                 if (tabletUi) {
                                     NavigationRail {

@@ -9,6 +9,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.os.PowerManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -40,17 +43,16 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -58,7 +60,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import eu.kanade.domain.ui.UiPreferences
-import kotlinx.coroutines.delay
+import eu.kanade.domain.ui.model.BackgroundAnimationMode
+import eu.kanade.domain.ui.model.DevicePerformanceTier
 import kotlinx.coroutines.isActive
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.ambient_aurora
@@ -81,19 +84,57 @@ import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
+
+/** Allows opaque full-screen overlays (reader, player, modal) to suppress ambient rendering. */
+val LocalAmbientEffectsSuppressed = staticCompositionLocalOf { false }
+
+internal const val AMBIENT_MAX_FRAME_DELTA_NANOS = 50_000_000L
+
+internal fun advanceEffectClockSeconds(currentSeconds: Float, lastNanos: Long, frameNanos: Long): Float {
+    if (lastNanos == 0L || frameNanos <= lastNanos) return currentSeconds
+    val dtNanos = (frameNanos - lastNanos).coerceIn(0L, AMBIENT_MAX_FRAME_DELTA_NANOS)
+    return currentSeconds + dtNanos / 1_000_000_000f
+}
+
+internal fun resolveAmbientParticleCount(
+    effect: Int,
+    intensity: Int,
+    preview: Boolean,
+    reducedQuality: Boolean,
+): Int {
+    if (preview) return if (effect == 5) 22 else 20
+    val lvl = intensity.coerceIn(1, 3)
+    val base = if (effect == 5) 24 + 18 * lvl else 14 + 14 * lvl
+    val scaled = if (reducedQuality) (base * 0.65f).roundToInt() else base
+    return scaled.coerceIn(10, 60)
+}
 
 @Composable
 internal fun WithEffects(content: @Composable () -> Unit) {
     val prefs = remember { Injekt.get<UiPreferences>() }
     val effect by prefs.ambientEffect.collectAsState()
-    val layer: (@Composable () -> Unit)? = if (effect in 1..8) {
+    val animationsEnabled by prefs.backgroundAnimationsEnabled.collectAsState()
+    val suppressed = LocalAmbientEffectsSuppressed.current
+    val layer: (@Composable () -> Unit)? = if (effect in 1..8 && animationsEnabled && !suppressed) {
         val intensity by prefs.ambientIntensity.collectAsState()
+        val profile by prefs.performanceProfile.collectAsState()
+        val customMode by prefs.backgroundAnimationMode.collectAsState()
+        val context = LocalContext.current
+        val reducedQuality = remember(profile, customMode, animationsEnabled, context) {
+            DevicePerformanceTier.resolveAnimationMode(
+                profile = profile,
+                customMode = customMode,
+                animationsEnabled = animationsEnabled,
+                context = context,
+            ) == BackgroundAnimationMode.REDUCED
+        }
         val clock = effectClock()
-        val draw: @Composable () -> Unit = remember(effect, intensity, clock) {
-            { Particles(effect, intensity, clock) }
+        val draw: @Composable () -> Unit = remember(effect, intensity, reducedQuality, clock) {
+            { Particles(effect = effect, level = intensity, clock = clock, preview = false, reducedQuality = reducedQuality) }
         }
         draw
     } else {
@@ -120,19 +161,17 @@ internal fun powerSaving(): Boolean {
 }
 
 @Composable
-internal fun effectClock(saving: Boolean = powerSaving()): State<Float> {
+internal fun effectClock(saving: Boolean = powerSaving(), active: Boolean = true): State<Float> {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val seconds = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(lifecycle, saving) {
-        if (!saving) {
+    LaunchedEffect(lifecycle, saving, active) {
+        if (!saving && active) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 var last = 0L
                 while (isActive && ValueAnimator.areAnimatorsEnabled()) {
                     val now = withFrameNanos { it }
-                    if (last != 0L) seconds.floatValue += (now - last).coerceAtMost(100_000_000L) / 1e9f
+                    seconds.floatValue = advanceEffectClockSeconds(seconds.floatValue, last, now)
                     last = now
-                    // Target native 60fps pacing (16ms) without spinning CPU on 120Hz idle screens
-                    delay(16L)
                 }
             }
         }
@@ -161,9 +200,9 @@ internal fun EffectPicker(prefs: UiPreferences) {
         stringResource(MR.strings.ambient_level_high),
     )
     val still = remember { mutableFloatStateOf(1.3f) }
-    val clock = if (selected != 0) effectClock() else still
+    val clock = effectClock(active = selected != 0)
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.padding(vertical = 12.dp)) {
+    Column(Modifier.padding(vertical = 8.dp)) {
         Text(
             stringResource(MR.strings.ambient_title),
             Modifier.padding(horizontal = 16.dp),
@@ -172,7 +211,7 @@ internal fun EffectPicker(prefs: UiPreferences) {
         )
         LazyRow(
             modifier = Modifier.selectableGroup(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(names.size) { i ->
@@ -197,7 +236,7 @@ internal fun EffectPicker(prefs: UiPreferences) {
                                 shape,
                             ),
                     ) {
-                        if (i != 0) Particles(i, strength, if (active) clock else still, true)
+                        if (i != 0) Particles(i, strength, if (active) clock else still, preview = true, reducedQuality = false)
                     }
                     Text(
                         names[i],
@@ -216,7 +255,7 @@ internal fun EffectPicker(prefs: UiPreferences) {
                 style = MaterialTheme.typography.labelLarge,
             )
             Row(
-                Modifier.padding(horizontal = 16.dp).selectableGroup(),
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp).selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 levels.forEachIndexed { index, label ->
@@ -231,125 +270,258 @@ internal fun EffectPicker(prefs: UiPreferences) {
     }
 }
 
+private class AuroraShaderCache {
+    var width: Float = -1f
+    var accentRgb: Int = 0
+    var alphaScale: Float = -1f
+    val shaders = arrayOfNulls<RadialGradient>(3)
+
+    fun ensure(w: Float, accentRgb: Int, alphaScale: Float) {
+        if (width == w && this.accentRgb == accentRgb && alphaScale == this.alphaScale && shaders[0] != null) return
+        width = w
+        this.accentRgb = accentRgb
+        this.alphaScale = alphaScale
+        val radius = (w * 0.82f).coerceAtLeast(1f)
+        val peakAlpha = ((alphaScale * 0.48f) * 255f).roundToInt().coerceIn(0, 255)
+        for (i in 0 until 3) {
+            val rgb = if (i == 1) 0x21C9B0 else (accentRgb and 0x00FFFFFF)
+            shaders[i] = RadialGradient(
+                0f,
+                0f,
+                radius,
+                intArrayOf((peakAlpha shl 24) or rgb, rgb),
+                null,
+                Shader.TileMode.CLAMP,
+            )
+        }
+    }
+}
+
+private class AmbientDrawBuffers {
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    val auroraCache = AuroraShaderCache()
+    // 3 depth buckets for batched nativeCanvas.drawLines (max 60 drops * 4 floats = 240 floats)
+    val rainLines0 = FloatArray(60 * 4)
+    val rainLines1 = FloatArray(60 * 4)
+    val rainLines2 = FloatArray(60 * 4)
+}
+
 @Composable
-private fun Particles(effect: Int, level: Int, clock: State<Float>, preview: Boolean = false) {
-    val seed = remember { Random(2027).let { r -> FloatArray(240) { r.nextFloat() } } }
+private fun Particles(
+    effect: Int,
+    level: Int,
+    clock: State<Float>,
+    preview: Boolean = false,
+    reducedQuality: Boolean = false,
+) {
+    val seed = remember { Random(2027).let { r -> FloatArray(320) { r.nextFloat() } } }
+    val buffers = remember { AmbientDrawBuffers() }
     val colors = MaterialTheme.colorScheme
-    val ink = colors.onBackground
-    val accent = colors.primary
-    val secondaryAccent = LocalNoxSecondaryAccent.current
+    val isDarkSurface = colors.background.luminance() < 0.5f
+    val inkRgb = colors.onBackground.toArgb() and 0x00FFFFFF
+    val accentRgb = colors.primary.toArgb() and 0x00FFFFFF
+    val secondaryRgb = LocalNoxSecondaryAccent.current.toArgb() and 0x00FFFFFF
+    val rainRgb = if (isDarkSurface) 0xBFD8FE else 0x475569
+    val starRgb = if (isDarkSurface) 0xFFFFFF else accentRgb
+    val count = remember(effect, level, preview, reducedQuality) {
+        resolveAmbientParticleCount(effect, level, preview, reducedQuality)
+    }
+
     Canvas(
         Modifier
             .fillMaxSize()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+            .graphicsLayer {},
     ) {
         if (size.minDimension <= 0f) return@Canvas
         val t = clock.value
         val w = size.width
         val h = size.height
         val intensity = level.coerceIn(1, 3)
-        val opacity = if (preview) 0.82f else 0.16f + 0.09f * intensity
-        val unit = if (preview) 0.7.dp.toPx() else 1.dp.toPx()
+        val opacity = if (preview) 0.84f else 0.18f + 0.10f * intensity
+        val unit = if (preview) 0.72.dp.toPx() else 1.dp.toPx()
+        val canvas = drawContext.canvas.nativeCanvas
+        val fill = buffers.fillPaint
+        val stroke = buffers.strokePaint
+
         if (effect == 3) {
-            repeat(3) { i ->
-                val center = Offset(w * (0.5f + 0.42f * sin(t * 0.24f + i * 2f)), h * (0.2f + 0.23f * i))
-                val color = if (i == 1) Color(0xFF21C9B0) else accent
-                drawCircle(
-                    Brush.radialGradient(
-                        listOf(color.copy(alpha = opacity * 0.48f), color.copy(alpha = 0f)),
-                        center,
-                        w * 0.82f,
-                    ),
-                    w * 0.82f,
-                    center,
-                )
+            buffers.auroraCache.ensure(w, accentRgb, opacity)
+            val radius = w * 0.82f
+            for (i in 0 until 3) {
+                val cx = w * (0.5f + 0.42f * sin(t * 0.24f + i * 2f))
+                val cy = h * (0.2f + 0.23f * i)
+                fill.shader = buffers.auroraCache.shaders[i]
+                canvas.save()
+                canvas.translate(cx, cy)
+                canvas.drawCircle(0f, 0f, radius, fill)
+                canvas.restore()
+            }
+            fill.shader = null
+            return@Canvas
+        }
+
+        if (effect == 5) {
+            // Batched 3-depth Rain matching Desktop physical speed (0.85..1.30 screens/sec) — 3 drawLines calls total.
+            var n0 = 0
+            var n1 = 0
+            var n2 = 0
+            val l0 = buffers.rainLines0
+            val l1 = buffers.rainLines1
+            val l2 = buffers.rainLines2
+            for (i in 0 until count) {
+                val a = seed[i * 4]
+                val b = seed[i * 4 + 1]
+                val c = seed[i * 4 + 2]
+                val speed = 0.85f + c * 0.45f
+                val top = h * (((b + t * speed) % 1f + 1f) % 1f) - (16f * unit)
+                val xRaw = a * w + top * 0.12f
+                val left = ((xRaw % w) + w) % w
+                val len = (if (preview) 10f + c * 7f else 15f + c * 11f) * unit
+                val x2 = left + len * 0.12f
+                val y2 = top + len
+                when {
+                    c < 0.33f -> {
+                        l0[n0++] = left; l0[n0++] = top; l0[n0++] = x2; l0[n0++] = y2
+                    }
+                    c < 0.67f -> {
+                        l1[n1++] = left; l1[n1++] = top; l1[n1++] = x2; l1[n1++] = y2
+                    }
+                    else -> {
+                        l2[n2++] = left; l2[n2++] = top; l2[n2++] = x2; l2[n2++] = y2
+                    }
+                }
+            }
+            val rgb = if (preview) rainRgb else rainRgb
+            stroke.strokeWidth = (if (preview) 0.9f else 1.2f) * unit
+            if (n0 > 0) {
+                stroke.color = ((opacity * 0.48f * 255f).roundToInt().coerceIn(0, 255) shl 24) or rgb
+                canvas.drawLines(l0, 0, n0, stroke)
+            }
+            stroke.strokeWidth = (if (preview) 1.05f else 1.35f) * unit
+            if (n1 > 0) {
+                stroke.color = ((opacity * 0.72f * 255f).roundToInt().coerceIn(0, 255) shl 24) or rgb
+                canvas.drawLines(l1, 0, n1, stroke)
+            }
+            stroke.strokeWidth = (if (preview) 1.25f else 1.55f) * unit
+            if (n2 > 0) {
+                stroke.color = ((opacity * 0.96f * 255f).roundToInt().coerceIn(0, 255) shl 24) or rgb
+                canvas.drawLines(l2, 0, n2, stroke)
             }
             return@Canvas
         }
-        val count = if (preview) 20 else 12 + 14 * intensity
-        repeat(count) { i ->
+
+        if (effect == 6) {
+            // Twinkling starfield + glowing meteors (zero allocations per frame)
+            for (i in 0 until count) {
+                val a = seed[i * 4]
+                val b = seed[i * 4 + 1]
+                val c = seed[i * 4 + 2]
+                val phase = seed[i * 4 + 3] * 6.283185f
+                val r = (0.65f + c * 1.15f) * unit
+                val twinkle = (0.45f + 0.55f * sin(t * (1.1f + c * 1.3f) + phase)).coerceIn(0f, 1f)
+                val alphaByte = (opacity * (0.4f + 0.6f * c) * twinkle * 255f).roundToInt().coerceIn(0, 255)
+                fill.color = (alphaByte shl 24) or starRgb
+                canvas.drawCircle(a * w, b * h, r * 0.65f, fill)
+            }
+            val meteorCount = if (preview) 2 else (2 + intensity).coerceAtMost(5)
+            val segments = 6
+            for (i in 0 until meteorCount) {
+                val cycle = (t * 0.34f + i * 0.37f) % 1f
+                if (cycle < 0.48f) {
+                    val prog = cycle / 0.48f
+                    val headX = w * (0.12f + (i * 0.19f) % 0.58f + prog * 0.46f)
+                    val headY = h * (0.06f + (i % 3) * 0.16f + prog * 0.34f)
+                    val tailLen = (if (preview) 42f else 112f) * unit * (1f - prog * 0.3f)
+                    val tailDx = tailLen
+                    val tailDy = tailLen * 0.62f
+                    val fade = ((1f - prog) * if (prog < 0.12f) prog / 0.12f else 1f).coerceIn(0f, 1f)
+                    val mRgb = if (i % 3 == 2) secondaryRgb else starRgb
+                    stroke.strokeWidth = (if (preview) 1.5f else 2.2f) * unit
+                    for (s in 0 until segments) {
+                        val f0 = s.toFloat() / segments
+                        val f1 = (s + 1).toFloat() / segments
+                        val segAlpha = (fade * opacity.coerceAtLeast(0.65f) * f1 * f1 * 255f).roundToInt().coerceIn(0, 255)
+                        stroke.color = (segAlpha shl 24) or mRgb
+                        canvas.drawLine(
+                            headX - tailDx * (1f - f0),
+                            headY - tailDy * (1f - f0),
+                            headX - tailDx * (1f - f1),
+                            headY - tailDy * (1f - f1),
+                            stroke,
+                        )
+                    }
+                    val headAlpha = (fade * (opacity * 1.4f).coerceAtMost(1f) * 255f).roundToInt().coerceIn(0, 255)
+                    fill.color = (headAlpha shl 24) or starRgb
+                    canvas.drawCircle(headX, headY, (if (preview) 2.2f else 3.3f) * unit, fill)
+                }
+            }
+            return@Canvas
+        }
+
+        if (effect == 8) {
+            // Fireworks (zero allocations)
+            val bursts = if (preview) 2 else (intensity + 1).coerceAtMost(4)
+            stroke.strokeWidth = 1.4f * unit
+            for (i in 0 until bursts) {
+                val a = seed[i * 4]
+                val b = seed[i * 4 + 1]
+                val c = seed[i * 4 + 2]
+                val phase = seed[i * 4 + 3] * 6.283185f
+                val f = (t * 0.45f + a) % 1f
+                if (f < 0.72f) {
+                    val radius = size.minDimension * 0.26f * sqrt(f)
+                    val ox = w * (0.16f + 0.68f * b)
+                    val oy = h * (0.12f + 0.62f * c + 0.13f * f * f)
+                    val aByte = (opacity * (1f - f / 0.72f) * 255f).roundToInt().coerceIn(0, 255)
+                    stroke.color = (aByte shl 24) or (if (i % 2 == 0) accentRgb else secondaryRgb)
+                    for (k in 0 until 16) {
+                        val angle = k * 0.392699f + phase
+                        val dx = cos(angle) * radius
+                        val dy = sin(angle) * radius
+                        canvas.drawLine(ox + dx * 0.78f, oy + dy * 0.78f, ox + dx, oy + dy, stroke)
+                    }
+                }
+            }
+            return@Canvas
+        }
+
+        for (i in 0 until count) {
             val a = seed[i * 4]
             val b = seed[i * 4 + 1]
             val c = seed[i * 4 + 2]
-            val phase = seed[i * 4 + 3] * 6.28f
+            val phase = seed[i * 4 + 3] * 6.283185f
             val r = (0.65f + c * 1.35f) * unit
             val alpha = opacity * (0.4f + 0.6f * c)
-            val x = w * a + sin(t * 0.7f + phase) * unit * 12f
-            val y = h * ((b + t * (0.038f + c * 0.06f)) % 1f)
+            val x = ((w * a + sin(t * 0.7f + phase) * unit * 12f) % w + w) % w
+            val y = h * (((b + t * (0.042f + c * 0.06f)) % 1f + 1f) % 1f)
             when (effect) {
-                1 -> drawCircle(ink, r, Offset(x, y), alpha)
-                2 -> rotate(phase * 60f + t * 48f, Offset(x, y)) {
-                    drawOval(Color(0xFFEF88B5), Offset(x - r, y - 2 * r), Size(2 * r, 4 * r), alpha)
+                1 -> {
+                    fill.color = ((alpha * 255f).roundToInt().coerceIn(0, 255) shl 24) or inkRgb
+                    canvas.drawCircle(x, y, r, fill)
+                }
+                2 -> {
+                    fill.color = ((alpha * 255f).roundToInt().coerceIn(0, 255) shl 24) or 0xEF88B5
+                    canvas.save()
+                    canvas.translate(x, y)
+                    canvas.rotate(phase * 60f + t * 48f)
+                    canvas.drawOval(-r, -2f * r, r, 2f * r, fill)
+                    canvas.restore()
                 }
                 4 -> {
-                    val p = Offset(x, h * b + sin(t + phase) * 10 * unit)
+                    val py = h * b + sin(t + phase) * 10f * unit
                     val glow = alpha * (0.55f + 0.45f * sin(phase + t * 1.6f))
-                    drawCircle(Color(0xFFE9CF52), 3 * r, p, glow * 0.2f)
-                    drawCircle(Color(0xFFE9CF52), r, p, glow)
+                    fill.color = ((glow * 0.22f * 255f).roundToInt().coerceIn(0, 255) shl 24) or 0xE9CF52
+                    canvas.drawCircle(x, py, 3f * r, fill)
+                    fill.color = ((glow * 255f).roundToInt().coerceIn(0, 255) shl 24) or 0xE9CF52
+                    canvas.drawCircle(x, py, r, fill)
                 }
-                5 -> {
-                    val top = h * ((b + t * (0.33f + c * 0.25f)) % 1f)
-                    val left = a * w - top * 0.08f
-                    drawLine(ink, Offset(left, top), Offset(left - unit, top + 12 * unit), unit, alpha = alpha)
-                }
-                6 -> {
-                    // Estrelas Cadentes (Desktop parity: twinkling starfield + intensity-scaled glowing gradient meteors)
-                    val twinkle = (0.45f + 0.55f * sin(t * (1.1f + c * 1.3f) + phase)).coerceIn(0f, 1f)
-                    drawCircle(Color.White, r * 0.65f, Offset(a * w, b * h), alpha * twinkle)
-                    val meteorCount = if (preview) 2 else (2 + intensity).coerceAtMost(5)
-                    if (i < meteorCount) {
-                        val cycle = (t * 0.32f + i * 0.37f) % 1f
-                        if (cycle < 0.48f) {
-                            val prog = cycle / 0.48f
-                            val headX = w * (0.12f + (i * 0.19f) % 0.58f + prog * 0.46f)
-                            val headY = h * (0.06f + (i % 3) * 0.16f + prog * 0.34f)
-                            val tailLen = (if (preview) 42f else 110f) * unit * (1f - prog * 0.3f)
-                            val tailEnd = Offset(headX - tailLen, headY - tailLen * 0.62f)
-                            val head = Offset(headX, headY)
-                            val fade = ((1f - prog) * if (prog < 0.12f) prog / 0.12f else 1f).coerceIn(0f, 1f)
-                            val meteorColor = if (i % 3 == 2) secondaryAccent else Color.White
-                            val trailBrush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    meteorColor.copy(alpha = fade * opacity * 0.6f),
-                                    Color.White.copy(alpha = fade * opacity.coerceAtLeast(0.75f)),
-                                ),
-                                start = tailEnd,
-                                end = head,
-                            )
-                            drawLine(
-                                brush = trailBrush,
-                                start = tailEnd,
-                                end = head,
-                                strokeWidth = (if (preview) 1.6f else 2.4f) * unit,
-                            )
-                            drawCircle(
-                                color = Color.White,
-                                radius = (if (preview) 2.2f else 3.4f) * unit,
-                                center = head,
-                                alpha = fade * (opacity * 1.4f).coerceAtMost(1f),
-                            )
-                        }
-                    }
-                }
-                7 -> drawCircle(Color(0xFFFF8643), r, Offset(x, h - y), alpha * y / h.coerceAtLeast(1f))
-                8 -> {
-                    val f = (t * 0.42f + a) % 1f
-                    if (i < intensity + 1 && f < 0.7f) {
-                        val radius = size.minDimension * 0.26f * sqrt(f)
-                        repeat(16) { k ->
-                            val angle = k * 0.392699f + phase
-                            val origin = Offset(w * (0.15f + 0.7f * b), h * (0.12f + 0.65f * c + 0.13f * f * f))
-                            val ray = Offset(cos(angle), sin(angle)) * radius
-                            drawLine(
-                                if (i % 2 == 0) accent else secondaryAccent,
-                                origin + ray * 0.78f,
-                                origin + ray,
-                                1.4f * unit,
-                                alpha = opacity * (1f - f / 0.7f),
-                            )
-                        }
-                    }
+                7 -> {
+                    val fadeY = (y / h.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    fill.color = ((alpha * fadeY * 255f).roundToInt().coerceIn(0, 255) shl 24) or 0xFF8643
+                    canvas.drawCircle(x, h - y, r, fill)
                 }
             }
         }
