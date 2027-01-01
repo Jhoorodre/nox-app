@@ -747,7 +747,7 @@ private fun StaticFileImageBackground(
                     .fillMaxSize()
                     .background(
                         if (isDark) Color.Black.copy(alpha = scrimAlpha)
-                        else Color.White.copy(alpha = scrimAlpha.coerceAtLeast(0.25f)),
+                        else Color.White.copy(alpha = scrimAlpha),
                     ),
             )
         }
@@ -856,7 +856,7 @@ private fun CustomGifBackground(
                     .fillMaxSize()
                     .background(
                         if (isDark) Color.Black.copy(alpha = scrimAlpha)
-                        else Color.White.copy(alpha = scrimAlpha.coerceAtLeast(0.25f)),
+                        else Color.White.copy(alpha = scrimAlpha),
                     ),
             )
         }

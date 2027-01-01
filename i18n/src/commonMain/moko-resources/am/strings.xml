@@ -348,10 +348,10 @@
     <string name="bg_png_midnight_prism">Midnight Prism</string>
     <string name="bg_custom_gif">GIF — Custom animated</string>
     <string name="pref_custom_gif_pick">Select background GIF</string>
-    <string name="pref_custom_gif_pick_summary">Choose a local GIF file (max 16 MB)</string>
+    <string name="pref_custom_gif_pick_summary">Choose a local GIF file (max 24 MB)</string>
     <string name="pref_custom_gif_selected">Custom GIF active</string>
     <string name="pref_custom_gif_clear">Remove custom GIF</string>
-    <string name="pref_custom_gif_invalid">Invalid or oversized GIF (max 16 MB)</string>
+    <string name="pref_custom_gif_invalid">Invalid or oversized GIF (max 24 MB)</string>
     <string name="showcase_summary">Personalize profile, XP, achievements and export PNG</string>
     <string name="showcase_default_name">Nox Reader</string>
     <string name="showcase_default_bio">Exploring mangas, animes and novels on Project Nox.</string>
@@ -502,9 +502,9 @@
     <string name="bg_section_custom">Custom App Background</string>
     <string name="bg_custom_png">Custom image</string>
     <string name="pref_custom_png_pick">Select PNG image</string>
-    <string name="pref_custom_png_pick_summary">Choose a local PNG or WebP image (max 16 MB)</string>
+    <string name="pref_custom_png_pick_summary">Choose a local PNG, JPEG or WebP image (max 24 MB)</string>
     <string name="pref_custom_png_selected">Custom PNG active</string>
-    <string name="pref_custom_png_invalid">Invalid or oversized image (max 16 MB)</string>
+    <string name="pref_custom_png_invalid">Invalid or oversized image (max 24 MB)</string>
     <string name="pref_custom_bg_remove">Remove custom background</string>
     <string name="pref_custom_bg_restore">Restore default background</string>
     <string name="pref_custom_bg_preview_title">Preview background</string>

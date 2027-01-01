@@ -976,10 +976,10 @@
     <string name="bg_png_midnight_prism">Prisma Tengah Malam</string>
     <string name="bg_custom_gif">GIF — Animasi kustom</string>
     <string name="pref_custom_gif_pick">Pilih GIF latar belakang</string>
-    <string name="pref_custom_gif_pick_summary">Pilih berkas GIF lokal (maks. 16 MB)</string>
+    <string name="pref_custom_gif_pick_summary">Pilih berkas GIF lokal (maks. 24 MB)</string>
     <string name="pref_custom_gif_selected">GIF kustom aktif</string>
     <string name="pref_custom_gif_clear">Hapus GIF kustom</string>
-    <string name="pref_custom_gif_invalid">GIF tidak valid atau terlalu besar (maks. 16 MB)</string>
+    <string name="pref_custom_gif_invalid">GIF tidak valid atau terlalu besar (maks. 24 MB)</string>
     <string name="showcase_summary">Personalisasi profil, XP, pencapaian, dan ekspor PNG</string>
     <string name="showcase_default_name">Pembaca Nox</string>
     <string name="showcase_default_bio">Menjelajahi manga, anime, dan novel di Project Nox.</string>
@@ -1130,9 +1130,9 @@
     <string name="bg_section_custom">Latar Belakang Aplikasi Kustom</string>
     <string name="bg_custom_png">Gambar kustom</string>
     <string name="pref_custom_png_pick">Pilih gambar PNG</string>
-    <string name="pref_custom_png_pick_summary">Pilih gambar PNG atau WebP lokal (maks. 16 MB)</string>
+    <string name="pref_custom_png_pick_summary">Pilih gambar PNG atau WebP lokal (maks. 24 MB)</string>
     <string name="pref_custom_png_selected">PNG kustom aktif</string>
-    <string name="pref_custom_png_invalid">Gambar tidak valid atau terlalu besar (maks. 16 MB)</string>
+    <string name="pref_custom_png_invalid">Gambar tidak valid atau terlalu besar (maks. 24 MB)</string>
     <string name="pref_custom_bg_remove">Hapus latar belakang kustom</string>
     <string name="pref_custom_bg_restore">Pulihkan latar belakang bawaan</string>
     <string name="pref_custom_bg_preview_title">Pratinjau latar belakang</string>
@@ -3134,4 +3134,38 @@
     <string name="ach_secret_midnight_stream_t_desc">Tonton Streaming antara pukul 03.00 dan 04.00</string>
     <string name="ach_secret_zero_bugs_t_title">Tatanan Kosmik</string>
     <string name="ach_secret_zero_bugs_t_desc">Validasi siklus cadangan, sinkronisasi multiplatform, dan 4 jenis media</string>
+
+    <string name="pref_hide_mangas">Sembunyikan manga</string>
+    <string name="pref_hide_mangas_summary">Sembunyikan Manga dari pemilih utama tanpa menghapus data Anda.</string>
+    <string name="pref_hide_animes">Sembunyikan anime</string>
+    <string name="pref_hide_animes_summary">Sembunyikan Anime dari pemilih utama tanpa menghapus data Anda.</string>
+    <string name="pref_hide_streaming">Sembunyikan streaming</string>
+    <string name="pref_hide_streaming_summary">Sembunyikan Streaming tanpa menghapus data. Anime addon tetap berada di tab Anime.</string>
+    <string name="pref_hide_category_min_one">Setidaknya satu kategori harus tetap terlihat.</string>
+    <string name="pref_color_primary">Warna utama</string>
+    <string name="pref_color_secondary">Warna sekunder</string>
+    <string name="pref_colors_restore_default">Pulihkan warna bawaan (Ungu + Amber)</string>
+    <string name="pref_group_background_and_effects">Latar belakang dan efek ambien</string>
+    <string name="pref_custom_bg_overlay_opacity">Opasitas lapisan latar</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">Selubung gelap di tema gelap/AMOLED, terang di tema terang (0% = tanpa lapisan)</string>
+    <string name="pref_custom_bg_blur">Buram gambar latar</string>
+    <string name="pref_custom_bg_blur_summary">Haluskan detail gambar kustom (0 = tajam)</string>
+    <string name="pref_custom_bg_blur_api31">Tersedia di Android 12 atau lebih baru</string>
+    <string name="pref_group_work_detail_and_nox_defaults">Halaman detail dan bawaan Nox</string>
+    <string name="pref_work_detail_style">Gaya halaman karya</string>
+    <string name="pref_work_detail_style_summary">Terpisah dari tema aplikasi global</string>
+    <string name="work_detail_style_nox">Nox Orisinal</string>
+    <string name="work_detail_style_cinematic">Sinematik</string>
+    <string name="work_detail_style_centered">Tengah</string>
+    <string name="work_detail_style_compact">Ringkas</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">Pendar lembut dua warna dari sampul dengan cache lokal</string>
+    <string name="pref_nox_ambient_intensity">Intensitas Nox Ambient</string>
+    <string name="filter_translated_only_any_lang">Hanya diterjemahkan (bahasa apa pun)</string>
+    <string name="filter_translated_all">Semua</string>
+    <string name="filter_translated_full">Lengkap</string>
+    <string name="filter_translated_partial">Sebagian</string>
+    <string name="filter_translated_pending">Tertunda</string>
+    <string name="filter_translated_failed">Gagal</string>
+    <string name="filter_translated_all_langs">Semua bahasa</string>
 </resources>

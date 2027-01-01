@@ -168,7 +168,12 @@ internal fun effectClock(saving: Boolean = powerSaving(), active: Boolean = true
         if (!saving && active) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 var last = 0L
-                while (isActive && ValueAnimator.areAnimatorsEnabled()) {
+                while (isActive) {
+                    if (!ValueAnimator.areAnimatorsEnabled()) {
+                        last = 0L
+                        kotlinx.coroutines.delay(500L)
+                        continue
+                    }
                     val now = withFrameNanos { it }
                     seconds.floatValue = advanceEffectClockSeconds(seconds.floatValue, last, now)
                     last = now

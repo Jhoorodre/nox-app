@@ -1498,10 +1498,10 @@
     <string name="bg_png_midnight_prism">Midnight Prism</string>
     <string name="bg_custom_gif">GIF — Custom animated</string>
     <string name="pref_custom_gif_pick">Select background GIF</string>
-    <string name="pref_custom_gif_pick_summary">Choose a local GIF file (max 16 MB)</string>
+    <string name="pref_custom_gif_pick_summary">Choose a local GIF file (max 24 MB)</string>
     <string name="pref_custom_gif_selected">Custom GIF active</string>
     <string name="pref_custom_gif_clear">Remove custom GIF</string>
-    <string name="pref_custom_gif_invalid">Invalid or oversized GIF (max 16 MB)</string>
+    <string name="pref_custom_gif_invalid">Invalid or oversized GIF (max 24 MB)</string>
     <string name="label_showcase">Profile</string>
     <string name="showcase_summary">Personalize profile, XP, achievements and export PNG</string>
     <string name="showcase_default_name">Nox Reader</string>
@@ -1653,9 +1653,9 @@
     <string name="bg_section_custom">Custom App Background</string>
     <string name="bg_custom_png">Custom image</string>
     <string name="pref_custom_png_pick">Select PNG image</string>
-    <string name="pref_custom_png_pick_summary">Choose a local PNG or WebP image (max 16 MB)</string>
+    <string name="pref_custom_png_pick_summary">Choose a local PNG, JPEG or WebP image (max 24 MB)</string>
     <string name="pref_custom_png_selected">Custom PNG active</string>
-    <string name="pref_custom_png_invalid">Invalid or oversized image (max 16 MB)</string>
+    <string name="pref_custom_png_invalid">Invalid or oversized image (max 24 MB)</string>
     <string name="pref_custom_bg_remove">Remove custom background</string>
     <string name="pref_custom_bg_restore">Restore default background</string>
     <string name="pref_custom_bg_preview_title">Preview background</string>
@@ -3301,4 +3301,38 @@
     <string name="ach_secret_midnight_stream_t_desc">Watch Streaming between 03:00 and 04:00</string>
     <string name="ach_secret_zero_bugs_t_title">Cosmic Order</string>
     <string name="ach_secret_zero_bugs_t_desc">Validate backup roundtrip, multiplatform sync, and 4 media types</string>
+
+    <string name="pref_hide_mangas">Hide manga</string>
+    <string name="pref_hide_mangas_summary">Hide Manga from primary selectors without deleting your data.</string>
+    <string name="pref_hide_animes">Hide anime</string>
+    <string name="pref_hide_animes_summary">Hide Anime from primary selectors without deleting your data.</string>
+    <string name="pref_hide_streaming">Hide streaming</string>
+    <string name="pref_hide_streaming_summary">Hide Streaming without deleting data. Addon anime remain in the Anime tab.</string>
+    <string name="pref_hide_category_min_one">At least one category must stay visible.</string>
+    <string name="pref_color_primary">Primary color</string>
+    <string name="pref_color_secondary">Secondary color</string>
+    <string name="pref_colors_restore_default">Restore default colors (Purple + Amber)</string>
+    <string name="pref_group_background_and_effects">Background and ambient effects</string>
+    <string name="pref_custom_bg_overlay_opacity">Background overlay opacity</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">Dark veil in dark/AMOLED themes, light veil in light theme (0% = no overlay)</string>
+    <string name="pref_custom_bg_blur">Background image blur</string>
+    <string name="pref_custom_bg_blur_summary">Soften custom image details (0 = sharp)</string>
+    <string name="pref_custom_bg_blur_api31">Available on Android 12 or higher</string>
+    <string name="pref_group_work_detail_and_nox_defaults">Work details page and Nox defaults</string>
+    <string name="pref_work_detail_style">Work details style</string>
+    <string name="pref_work_detail_style_summary">Independent from the global app theme</string>
+    <string name="work_detail_style_nox">Nox Original</string>
+    <string name="work_detail_style_cinematic">Cinematic</string>
+    <string name="work_detail_style_centered">Centered</string>
+    <string name="work_detail_style_compact">Compact</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">Soft two-tone glow extracted from the cover with local cache</string>
+    <string name="pref_nox_ambient_intensity">Nox Ambient intensity</string>
+    <string name="filter_translated_only_any_lang">Translated only (any language)</string>
+    <string name="filter_translated_all">All</string>
+    <string name="filter_translated_full">Complete</string>
+    <string name="filter_translated_partial">Partial</string>
+    <string name="filter_translated_pending">Pending</string>
+    <string name="filter_translated_failed">Failed</string>
+    <string name="filter_translated_all_langs">All languages</string>
 </resources>

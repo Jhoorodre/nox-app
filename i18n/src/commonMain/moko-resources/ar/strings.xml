@@ -959,10 +959,10 @@
     <string name="bg_png_midnight_prism">منشور منتصف الليل</string>
     <string name="bg_custom_gif">GIF — متحرك مخصص</string>
     <string name="pref_custom_gif_pick">اختيار صورة GIF للخلفية</string>
-    <string name="pref_custom_gif_pick_summary">اختر ملف GIF محلياً (الحد الأقصى 16 MB)</string>
+    <string name="pref_custom_gif_pick_summary">اختر ملف GIF محلياً (الحد الأقصى 24 MB)</string>
     <string name="pref_custom_gif_selected">ملف GIF المخصص نشط</string>
     <string name="pref_custom_gif_clear">إزالة ملف GIF المخصص</string>
-    <string name="pref_custom_gif_invalid">ملف GIF غير صالح أو يتجاوز الحد (16 MB كحد أقصى)</string>
+    <string name="pref_custom_gif_invalid">ملف GIF غير صالح أو يتجاوز الحد (24 MB كحد أقصى)</string>
     <string name="showcase_summary">تخصيص الملف الشخصي ونقاط الخبرة والإنجازات وتصدير PNG</string>
     <string name="showcase_default_name">قارئ Nox</string>
     <string name="showcase_default_bio">استكشاف المانجا والأنمي والروايات على Project Nox.</string>
@@ -1113,9 +1113,9 @@
     <string name="bg_section_custom">خلفية تطبيق مخصصة</string>
     <string name="bg_custom_png">صورة مخصصة</string>
     <string name="pref_custom_png_pick">اختيار صورة PNG</string>
-    <string name="pref_custom_png_pick_summary">اختر صورة PNG أو WebP محلية (الحد الأقصى 16 MB)</string>
+    <string name="pref_custom_png_pick_summary">اختر صورة PNG أو WebP محلية (الحد الأقصى 24 MB)</string>
     <string name="pref_custom_png_selected">صورة PNG المخصصة نشطة</string>
-    <string name="pref_custom_png_invalid">صورة غير صالحة أو تتجاوز الحد (16 MB كحد أقصى)</string>
+    <string name="pref_custom_png_invalid">صورة غير صالحة أو تتجاوز الحد (24 MB كحد أقصى)</string>
     <string name="pref_custom_bg_remove">إزالة الخلفية المخصصة</string>
     <string name="pref_custom_bg_restore">استعادة الخلفية الافتراضية</string>
     <string name="pref_custom_bg_preview_title">معاينة الخلفية</string>
@@ -3128,4 +3128,38 @@
     <string name="ach_secret_midnight_stream_t_desc">شاهد البث بين الساعة 03:00 و04:00</string>
     <string name="ach_secret_zero_bugs_t_title">نظام كوني</string>
     <string name="ach_secret_zero_bugs_t_desc">تحقق من دورة النسخ الاحتياطي والمزامنة متعددة المنصات و4 أنواع وسائط</string>
+
+    <string name="pref_hide_mangas">إخفاء المانغا</string>
+    <string name="pref_hide_mangas_summary">إخفاء المانغا من المحددات الرئيسية دون حذف بياناتك.</string>
+    <string name="pref_hide_animes">إخفاء الأنمي</string>
+    <string name="pref_hide_animes_summary">إخفاء الأنمي من المحددات الرئيسية دون حذف بياناتك.</string>
+    <string name="pref_hide_streaming">إخفاء البث</string>
+    <string name="pref_hide_streaming_summary">إخفاء البث دون حذف البيانات. يبقى أنمي الإضافات في تبويب الأنمي.</string>
+    <string name="pref_hide_category_min_one">يجب أن تبقى فئة واحدة مرئية على الأقل.</string>
+    <string name="pref_color_primary">اللون الأساسي</string>
+    <string name="pref_color_secondary">اللون الثانوي</string>
+    <string name="pref_colors_restore_default">استعادة الألوان الافتراضية (بنفسجي + عنبري)</string>
+    <string name="pref_group_background_and_effects">الخلفية والتأثيرات المحيطة</string>
+    <string name="pref_custom_bg_overlay_opacity">عتامة طبقة الخلفية</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">طبقة داكنة في الوضع الداكن/AMOLED وفاتحة في الوضع الفاتح (0% = بلا طبقة)</string>
+    <string name="pref_custom_bg_blur">ضبابية صورة الخلفية</string>
+    <string name="pref_custom_bg_blur_summary">تنعيم تفاصيل الصورة المخصصة (0 = حادة)</string>
+    <string name="pref_custom_bg_blur_api31">متوفر على Android 12 أو أحدث</string>
+    <string name="pref_group_work_detail_and_nox_defaults">صفحة العمل وإعدادات Nox الافتراضية</string>
+    <string name="pref_work_detail_style">نمط صفحة العمل</string>
+    <string name="pref_work_detail_style_summary">مستقل عن سمة التطبيق العامة</string>
+    <string name="work_detail_style_nox">Nox الأصلي</string>
+    <string name="work_detail_style_cinematic">سينمائي</string>
+    <string name="work_detail_style_centered">متمركز</string>
+    <string name="work_detail_style_compact">مضغوط</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">إضاءة لطيفة بلونين مستخرجة من الغلاف مع ذاكرة تخزين مؤقت محلية</string>
+    <string name="pref_nox_ambient_intensity">شدة Nox Ambient</string>
+    <string name="filter_translated_only_any_lang">المترجم فقط (أي لغة)</string>
+    <string name="filter_translated_all">الكل</string>
+    <string name="filter_translated_full">مكتمل</string>
+    <string name="filter_translated_partial">جزئي</string>
+    <string name="filter_translated_pending">قيد الانتظار</string>
+    <string name="filter_translated_failed">فشل</string>
+    <string name="filter_translated_all_langs">كل اللغات</string>
 </resources>

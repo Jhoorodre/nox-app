@@ -982,10 +982,10 @@
     <string name="bg_png_midnight_prism">Полуночная призма</string>
     <string name="bg_custom_gif">GIF — своя анимация</string>
     <string name="pref_custom_gif_pick">Выбрать GIF для фона</string>
-    <string name="pref_custom_gif_pick_summary">Выберите локальный файл GIF (макс. 16 MB)</string>
+    <string name="pref_custom_gif_pick_summary">Выберите локальный файл GIF (макс. 24 MB)</string>
     <string name="pref_custom_gif_selected">Пользовательский GIF активен</string>
     <string name="pref_custom_gif_clear">Удалить свой GIF</string>
-    <string name="pref_custom_gif_invalid">Некорректный или слишком большой GIF (макс. 16 MB)</string>
+    <string name="pref_custom_gif_invalid">Некорректный или слишком большой GIF (макс. 24 MB)</string>
     <string name="showcase_summary">Настройка профиля, опыта, достижений и экспорт PNG</string>
     <string name="showcase_default_name">Читатель Nox</string>
     <string name="showcase_default_bio">Открываю мангу, аниме и ранобэ в Project Nox.</string>
@@ -1136,9 +1136,9 @@
     <string name="bg_section_custom">Пользовательский фон приложения</string>
     <string name="bg_custom_png">Своё изображение</string>
     <string name="pref_custom_png_pick">Выбрать изображение PNG</string>
-    <string name="pref_custom_png_pick_summary">Выберите локальное изображение PNG или WebP (макс. 16 MB)</string>
+    <string name="pref_custom_png_pick_summary">Выберите локальное изображение PNG или WebP (макс. 24 MB)</string>
     <string name="pref_custom_png_selected">Пользовательский PNG активен</string>
-    <string name="pref_custom_png_invalid">Некорректное или слишком большое изображение (макс. 16 MB)</string>
+    <string name="pref_custom_png_invalid">Некорректное или слишком большое изображение (макс. 24 MB)</string>
     <string name="pref_custom_bg_remove">Удалить свой фон</string>
     <string name="pref_custom_bg_restore">Восстановить фон по умолчанию</string>
     <string name="pref_custom_bg_preview_title">Предпросмотр фона</string>
@@ -3134,4 +3134,38 @@
     <string name="ach_secret_midnight_stream_t_desc">Смотрите стриминг между 03:00 и 04:00</string>
     <string name="ach_secret_zero_bugs_t_title">Космический порядок</string>
     <string name="ach_secret_zero_bugs_t_desc">Подтвердите полный цикл бэкапа, мультиплатформенную синхронизацию и 4 типа медиа</string>
+
+    <string name="pref_hide_mangas">Скрыть мангу</string>
+    <string name="pref_hide_mangas_summary">Скрывает мангу из основных переключателей без удаления данных.</string>
+    <string name="pref_hide_animes">Скрыть аниме</string>
+    <string name="pref_hide_animes_summary">Скрывает аниме из основных переключателей без удаления данных.</string>
+    <string name="pref_hide_streaming">Скрыть стриминг</string>
+    <string name="pref_hide_streaming_summary">Скрывает стриминг без удаления данных. Аниме из дополнений остаётся во вкладке Аниме.</string>
+    <string name="pref_hide_category_min_one">Должна оставаться видимой хотя бы одна категория.</string>
+    <string name="pref_color_primary">Основной цвет</string>
+    <string name="pref_color_secondary">Вторичный цвет</string>
+    <string name="pref_colors_restore_default">Сбросить цвета по умолчанию (Фиолетовый + Янтарный)</string>
+    <string name="pref_group_background_and_effects">Фон и атмосферные эффекты</string>
+    <string name="pref_custom_bg_overlay_opacity">Непрозрачность слоя фона</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">Тёмная вуаль в тёмной/AMOLED теме, светлая в светлой (0% = без слоя)</string>
+    <string name="pref_custom_bg_blur">Размытие фонового изображения</string>
+    <string name="pref_custom_bg_blur_summary">Смягчает детали пользовательского изображения (0 = резко)</string>
+    <string name="pref_custom_bg_blur_api31">Доступно на Android 12 и выше</string>
+    <string name="pref_group_work_detail_and_nox_defaults">Страница произведения и стандарты Nox</string>
+    <string name="pref_work_detail_style">Стиль страницы произведения</string>
+    <string name="pref_work_detail_style_summary">Независимо от общей темы приложения</string>
+    <string name="work_detail_style_nox">Nox Оригинал</string>
+    <string name="work_detail_style_cinematic">Кинематографичный</string>
+    <string name="work_detail_style_centered">По центру</string>
+    <string name="work_detail_style_compact">Компактный</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">Мягкое двухцветное свечение с обложки с локальным кэшем</string>
+    <string name="pref_nox_ambient_intensity">Интенсивность Nox Ambient</string>
+    <string name="filter_translated_only_any_lang">Только переведённые (любой язык)</string>
+    <string name="filter_translated_all">Все</string>
+    <string name="filter_translated_full">Полные</string>
+    <string name="filter_translated_partial">Частичные</string>
+    <string name="filter_translated_pending">Ожидание</string>
+    <string name="filter_translated_failed">Ошибка</string>
+    <string name="filter_translated_all_langs">Все языки</string>
 </resources>

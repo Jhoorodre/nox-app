@@ -157,7 +157,8 @@ fun TachiyomiTheme(
                 style = PaletteStyle.Fidelity,
             ).toColorScheme(isAmoled = isAmoled)
             val withPrimary = parseAccentHex(customAccentHex)?.let { applyAccentOverride(base, it, isDark) } ?: base
-            secondaryAccentOverride?.let { applySecondaryAccentOverride(withPrimary, it, isDark) } ?: withPrimary
+            val withSecondary = secondaryAccentOverride?.let { applySecondaryAccentOverride(withPrimary, it, isDark) } ?: withPrimary
+            enforceWcagContrast(withSecondary, isDark)
         }
         CompositionLocalProvider(LocalNoxSecondaryAccent provides resolvedSecondaryAccent) {
             MaterialExpressiveTheme(
@@ -206,7 +207,8 @@ private fun BaseTachiyomiTheme(
             isAmoled = isAmoled,
         )
         val withPrimary = accentOverride?.let { applyAccentOverride(base, it, isDark) } ?: base
-        secondaryAccentOverride?.let { applySecondaryAccentOverride(withPrimary, it, isDark) } ?: withPrimary
+        val withSecondary = secondaryAccentOverride?.let { applySecondaryAccentOverride(withPrimary, it, isDark) } ?: withPrimary
+        enforceWcagContrast(withSecondary, isDark)
     }
     // Adapted from Yōmotsu v0.24.0 (Apache-2.0): smooth reactive theme palette transitions without Activity recreate.
     val spec = tween<Color>(durationMillis = 260)
@@ -283,7 +285,129 @@ internal fun applySecondaryAccentOverride(
     )
 }
 
-private fun getThemeColorScheme(
+private fun mixRgb(base: Color, target: Color, ratio: Float): Color {
+    val t = ratio.coerceIn(0f, 1f)
+    return Color(
+        red = base.red + (target.red - base.red) * t,
+        green = base.green + (target.green - base.green) * t,
+        blue = base.blue + (target.blue - base.blue) * t,
+        alpha = base.alpha,
+    )
+}
+
+private fun ensureMinContrastAgainst(
+    color: Color,
+    backgrounds: List<Color>,
+    minRatio: Float,
+    preferLight: Boolean,
+): Color {
+    if (backgrounds.all { contrastRatio(color, it) >= minRatio }) return color
+    val primaryTarget = if (preferLight) Color.White else Color(0xFF0A0A0E)
+    val fallbackTarget = if (preferLight) Color(0xFF0A0A0E) else Color.White
+    for (step in 1..25) {
+        val cand = mixRgb(color, primaryTarget, step * 0.04f)
+        if (backgrounds.all { contrastRatio(cand, it) >= minRatio }) return cand
+    }
+    for (step in 1..25) {
+        val cand = mixRgb(color, fallbackTarget, step * 0.04f)
+        if (backgrounds.all { contrastRatio(cand, it) >= minRatio }) return cand
+    }
+    return if (backgrounds.minOf { contrastRatio(primaryTarget, it) } >= backgrounds.minOf { contrastRatio(fallbackTarget, it) }) {
+        primaryTarget
+    } else {
+        fallbackTarget
+    }
+}
+
+private fun ensurePairContrast(
+    fg: Color,
+    bg: Color,
+    minRatio: Float,
+    preferLightBgAdjust: Boolean,
+): Pair<Color, Color> {
+    if (contrastRatio(fg, bg) >= minRatio) return fg to bg
+    val bestFg = pickReadableForeground(bg, darkForeground = Color(0xFF11111B), lightForeground = Color.White)
+    if (contrastRatio(bestFg, bg) >= minRatio) return bestFg to bg
+    // Mid-tone background where neither #11111B nor #FFFFFF reaches 4.5:1 — gently nudge bg luminance.
+    val darkTarget = Color(0xFF11111B)
+    val lightTarget = Color.White
+    val targets = if (preferLightBgAdjust) listOf(lightTarget, darkTarget) else listOf(darkTarget, lightTarget)
+    for (target in targets) {
+        for (step in 1..20) {
+            val adjBg = mixRgb(bg, target, step * 0.04f)
+            val adjFg = pickReadableForeground(adjBg, darkForeground = darkTarget, lightForeground = lightTarget)
+            if (contrastRatio(adjFg, adjBg) >= minRatio) return adjFg to adjBg
+        }
+    }
+    return bestFg to bg
+}
+
+/**
+ * Non-destructive WCAG 2.1 AA guard applied across all 46 themes, dynamic cover themes, and overrides.
+ * Leaves already-compliant schemes (including NOX_OBSIDIAN_PURPLE dark) bit-for-bit unchanged.
+ */
+internal fun enforceWcagContrast(scheme: ColorScheme, isDark: Boolean): ColorScheme {
+    val bgRefs = listOf(scheme.background, scheme.surfaceContainer)
+    val onBg = ensureMinContrastAgainst(scheme.onBackground, listOf(scheme.background), 4.5f, preferLight = isDark)
+    val onSurf = ensureMinContrastAgainst(scheme.onSurface, listOf(scheme.surface, scheme.surfaceContainer), 4.5f, preferLight = isDark)
+    val onSurfVar = ensureMinContrastAgainst(
+        scheme.onSurfaceVariant,
+        listOf(scheme.surface, scheme.surfaceVariant, scheme.surfaceContainer, scheme.surfaceContainerHigh),
+        4.5f,
+        preferLight = isDark,
+    )
+    // Graphical controls / active icons / accents >= 3.05:1 against background & surfaceContainer
+    val adjPrimaryBase = ensureMinContrastAgainst(scheme.primary, bgRefs, 3.05f, preferLight = isDark)
+    val rawTertiaryBase = if (contrastRatio(scheme.tertiary, scheme.background) < 1.15f) {
+        adjPrimaryBase
+    } else {
+        scheme.tertiary
+    }
+    val adjTertiaryBase = ensureMinContrastAgainst(rawTertiaryBase, bgRefs, 3.05f, preferLight = isDark)
+    val adjOutline = ensureMinContrastAgainst(scheme.outline, listOf(scheme.surfaceContainer), 3.0f, preferLight = isDark)
+
+    // Button / badge / container foreground-background pairs >= 4.5:1
+    val (onPri, pri) = ensurePairContrast(scheme.onPrimary, adjPrimaryBase, 4.5f, preferLightBgAdjust = isDark)
+    val (onSec, sec) = ensurePairContrast(scheme.onSecondary, scheme.secondary, 4.5f, preferLightBgAdjust = isDark)
+    val (onTer, ter) = ensurePairContrast(scheme.onTertiary, adjTertiaryBase, 4.5f, preferLightBgAdjust = isDark)
+    val (onErr, err) = ensurePairContrast(scheme.onError, scheme.error, 4.5f, preferLightBgAdjust = isDark)
+
+    val (onPriC, priC) = ensurePairContrast(scheme.onPrimaryContainer, scheme.primaryContainer, 4.5f, preferLightBgAdjust = !isDark)
+    val (onSecC, secC) = ensurePairContrast(scheme.onSecondaryContainer, scheme.secondaryContainer, 4.5f, preferLightBgAdjust = !isDark)
+    val (onTerC, terC) = ensurePairContrast(scheme.onTertiaryContainer, scheme.tertiaryContainer, 4.5f, preferLightBgAdjust = !isDark)
+    val (onErrC, errC) = ensurePairContrast(scheme.onErrorContainer, scheme.errorContainer, 4.5f, preferLightBgAdjust = !isDark)
+
+    // Re-verify pri/ter stay >= 3.0:1 vs background/surfaceContainer after pair nudge
+    val finalPri = if (bgRefs.all { contrastRatio(pri, it) >= 3.0f }) pri else adjPrimaryBase
+    val finalOnPri = if (finalPri == pri) onPri else pickReadableForeground(finalPri, Color(0xFF11111B), Color.White)
+    val finalTer = if (bgRefs.all { contrastRatio(ter, it) >= 3.0f }) ter else adjTertiaryBase
+    val finalOnTer = if (finalTer == ter) onTer else pickReadableForeground(finalTer, Color(0xFF11111B), Color.White)
+
+    return scheme.copy(
+        primary = finalPri,
+        onPrimary = finalOnPri,
+        primaryContainer = priC,
+        onPrimaryContainer = onPriC,
+        secondary = sec,
+        onSecondary = onSec,
+        secondaryContainer = secC,
+        onSecondaryContainer = onSecC,
+        tertiary = finalTer,
+        onTertiary = finalOnTer,
+        tertiaryContainer = terC,
+        onTertiaryContainer = onTerC,
+        onBackground = onBg,
+        onSurface = onSurf,
+        onSurfaceVariant = onSurfVar,
+        outline = adjOutline,
+        error = err,
+        onError = onErr,
+        errorContainer = errC,
+        onErrorContainer = onErrC,
+    )
+}
+
+internal fun getThemeColorScheme(
     context: Context,
     appTheme: AppTheme,
     isDark: Boolean,
@@ -300,6 +424,25 @@ private fun getThemeColorScheme(
         overrideDarkSurfaceContainers = appTheme != AppTheme.MONET,
     )
 }
+
+internal fun getStaticThemeColorSchemeForAudit(
+    appTheme: AppTheme,
+    isDark: Boolean,
+    isAmoled: Boolean,
+): ColorScheme {
+    val colorScheme = colorSchemes.getValue(appTheme)
+    return enforceWcagContrast(
+        scheme = colorScheme.getColorScheme(
+            isDark = isDark,
+            isAmoled = isAmoled,
+            overrideDarkSurfaceContainers = true,
+        ),
+        isDark = isDark,
+    )
+}
+
+internal val auditableStaticThemes: List<AppTheme>
+    get() = colorSchemes.keys.toList()
 
 private val colorSchemes: Map<AppTheme, BaseColorScheme> by lazy {
     mapOf(

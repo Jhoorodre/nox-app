@@ -981,10 +981,10 @@
     <string name="bg_png_midnight_prism">Gece Yarısı Prizması</string>
     <string name="bg_custom_gif">GIF — Özel animasyon</string>
     <string name="pref_custom_gif_pick">Arka plan GIF\'i seç</string>
-    <string name="pref_custom_gif_pick_summary">Yerel bir GIF dosyası seçin (maks. 16 MB)</string>
+    <string name="pref_custom_gif_pick_summary">Yerel bir GIF dosyası seçin (maks. 24 MB)</string>
     <string name="pref_custom_gif_selected">Özel GIF etkin</string>
     <string name="pref_custom_gif_clear">Özel GIF\'i kaldır</string>
-    <string name="pref_custom_gif_invalid">Geçersiz veya çok büyük GIF (maks. 16 MB)</string>
+    <string name="pref_custom_gif_invalid">Geçersiz veya çok büyük GIF (maks. 24 MB)</string>
     <string name="showcase_summary">Profil, XP, başarımlar ve PNG dışa aktarma ayarlarını özelleştirin</string>
     <string name="showcase_default_name">Nox Okuyucusu</string>
     <string name="showcase_default_bio">Project Nox üzerinde manga, anime ve romanları keşfediyorum.</string>
@@ -1135,9 +1135,9 @@
     <string name="bg_section_custom">Özel Uygulama Arka Planı</string>
     <string name="bg_custom_png">Özel görsel</string>
     <string name="pref_custom_png_pick">PNG görseli seç</string>
-    <string name="pref_custom_png_pick_summary">Yerel bir PNG veya WebP görseli seçin (maks. 16 MB)</string>
+    <string name="pref_custom_png_pick_summary">Yerel bir PNG veya WebP görseli seçin (maks. 24 MB)</string>
     <string name="pref_custom_png_selected">Özel PNG etkin</string>
-    <string name="pref_custom_png_invalid">Geçersiz veya çok büyük görsel (maks. 16 MB)</string>
+    <string name="pref_custom_png_invalid">Geçersiz veya çok büyük görsel (maks. 24 MB)</string>
     <string name="pref_custom_bg_remove">Özel arka planı kaldır</string>
     <string name="pref_custom_bg_restore">Varsayılan arka planı geri yükle</string>
     <string name="pref_custom_bg_preview_title">Arka plan önizlemesi</string>
@@ -3134,4 +3134,38 @@
     <string name="ach_secret_midnight_stream_t_desc">03:00 ile 04:00 arasında yayın izle</string>
     <string name="ach_secret_zero_bugs_t_title">Kozmik Düzen</string>
     <string name="ach_secret_zero_bugs_t_desc">Tam yedekleme döngüsünü, çoklu platform senkronizasyonunu ve 4 medya türünü doğrula</string>
+
+    <string name="pref_hide_mangas">Mangaları gizle</string>
+    <string name="pref_hide_mangas_summary">Verilerinizi silmeden Mangaları ana seçicilerden gizler.</string>
+    <string name="pref_hide_animes">Animeleri gizle</string>
+    <string name="pref_hide_animes_summary">Verilerinizi silmeden Animeleri ana seçicilerden gizler.</string>
+    <string name="pref_hide_streaming">Yayın sekmesini gizle</string>
+    <string name="pref_hide_streaming_summary">Verileri silmeden Streaming\'i gizler. Eklenti animeleri Anime sekmesinde kalır.</string>
+    <string name="pref_hide_category_min_one">En az bir kategori görünür kalmalıdır.</string>
+    <string name="pref_color_primary">Ana renk</string>
+    <string name="pref_color_secondary">İkincil renk</string>
+    <string name="pref_colors_restore_default">Varsayılan renkleri geri yükle (Mor + Kehribar)</string>
+    <string name="pref_group_background_and_effects">Arka plan ve ortam efektleri</string>
+    <string name="pref_custom_bg_overlay_opacity">Arka plan katmanı opaklığı</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">Koyu/AMOLED temada koyu, açık temada açık örtü (0% = yok)</string>
+    <string name="pref_custom_bg_blur">Arka plan resmi bulanıklığı</string>
+    <string name="pref_custom_bg_blur_summary">Özel görsel ayrıntılarını yumuşatır (0 = keskin)</string>
+    <string name="pref_custom_bg_blur_api31">Android 12 ve üzerinde kullanılabilir</string>
+    <string name="pref_group_work_detail_and_nox_defaults">Eser detay sayfası ve Nox varsayılanları</string>
+    <string name="pref_work_detail_style">Eser detay stili</string>
+    <string name="pref_work_detail_style_summary">Genel uygulama temasından bağımsız</string>
+    <string name="work_detail_style_nox">Nox Orijinal</string>
+    <string name="work_detail_style_cinematic">Sinematik</string>
+    <string name="work_detail_style_centered">Ortalanmış</string>
+    <string name="work_detail_style_compact">Kompakt</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">Kapaktan yerel önbellekle çıkarılan yumuşak iki tonlu parıltı</string>
+    <string name="pref_nox_ambient_intensity">Nox Ambient yoğunluğu</string>
+    <string name="filter_translated_only_any_lang">Yalnızca çevrilmiş (herhangi bir dil)</string>
+    <string name="filter_translated_all">Tümü</string>
+    <string name="filter_translated_full">Tamamlandı</string>
+    <string name="filter_translated_partial">Kısmi</string>
+    <string name="filter_translated_pending">Beklemede</string>
+    <string name="filter_translated_failed">Başarısız</string>
+    <string name="filter_translated_all_langs">Tüm diller</string>
 </resources>

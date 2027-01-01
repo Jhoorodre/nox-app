@@ -979,10 +979,10 @@
     <string name="bg_png_midnight_prism">Lăng kính Nửa đêm</string>
     <string name="bg_custom_gif">GIF — Ảnh động tùy chỉnh</string>
     <string name="pref_custom_gif_pick">Chọn ảnh nền GIF</string>
-    <string name="pref_custom_gif_pick_summary">Chọn tệp GIF cục bộ (tối đa 16 MB)</string>
+    <string name="pref_custom_gif_pick_summary">Chọn tệp GIF cục bộ (tối đa 24 MB)</string>
     <string name="pref_custom_gif_selected">Đang bật GIF tùy chỉnh</string>
     <string name="pref_custom_gif_clear">Xóa GIF tùy chỉnh</string>
-    <string name="pref_custom_gif_invalid">GIF không hợp lệ hoặc quá dung lượng (tối đa 16 MB)</string>
+    <string name="pref_custom_gif_invalid">GIF không hợp lệ hoặc quá dung lượng (tối đa 24 MB)</string>
     <string name="showcase_summary">Cá nhân hóa hồ sơ, XP, thành tựu và xuất ảnh PNG</string>
     <string name="showcase_default_name">Độc giả Nox</string>
     <string name="showcase_default_bio">Khám phá truyện tranh, anime và tiểu thuyết trên Project Nox.</string>
@@ -1133,9 +1133,9 @@
     <string name="bg_section_custom">Hình nền ứng dụng tùy chỉnh</string>
     <string name="bg_custom_png">Ảnh tùy chỉnh</string>
     <string name="pref_custom_png_pick">Chọn ảnh PNG</string>
-    <string name="pref_custom_png_pick_summary">Chọn ảnh PNG hoặc WebP cục bộ (tối đa 16 MB)</string>
+    <string name="pref_custom_png_pick_summary">Chọn ảnh PNG hoặc WebP cục bộ (tối đa 24 MB)</string>
     <string name="pref_custom_png_selected">Đang bật PNG tùy chỉnh</string>
-    <string name="pref_custom_png_invalid">Ảnh không hợp lệ hoặc quá dung lượng (tối đa 16 MB)</string>
+    <string name="pref_custom_png_invalid">Ảnh không hợp lệ hoặc quá dung lượng (tối đa 24 MB)</string>
     <string name="pref_custom_bg_remove">Xóa hình nền tùy chỉnh</string>
     <string name="pref_custom_bg_restore">Khôi phục hình nền mặc định</string>
     <string name="pref_custom_bg_preview_title">Xem trước hình nền</string>
@@ -3131,4 +3131,38 @@
     <string name="ach_secret_midnight_stream_t_desc">Xem Streaming trong khoảng từ 03:00 đến 04:00</string>
     <string name="ach_secret_zero_bugs_t_title">Trật tự vũ trụ</string>
     <string name="ach_secret_zero_bugs_t_desc">Xác thực vòng sao lưu, đồng bộ đa nền tảng và 4 loại phương tiện</string>
+
+    <string name="pref_hide_mangas">Ẩn truyện tranh</string>
+    <string name="pref_hide_mangas_summary">Ẩn Manga khỏi thanh chọn chính mà không xóa dữ liệu của bạn.</string>
+    <string name="pref_hide_animes">Ẩn anime</string>
+    <string name="pref_hide_animes_summary">Ẩn Anime khỏi thanh chọn chính mà không xóa dữ liệu của bạn.</string>
+    <string name="pref_hide_streaming">Ẩn streaming</string>
+    <string name="pref_hide_streaming_summary">Ẩn Streaming mà không xóa dữ liệu. Anime từ addon vẫn nằm ở tab Anime.</string>
+    <string name="pref_hide_category_min_one">Phải giữ hiển thị ít nhất một danh mục.</string>
+    <string name="pref_color_primary">Màu chính</string>
+    <string name="pref_color_secondary">Màu phụ</string>
+    <string name="pref_colors_restore_default">Khôi phục màu mặc định (Tím + Hổ phách)</string>
+    <string name="pref_group_background_and_effects">Nền và hiệu ứng môi trường</string>
+    <string name="pref_custom_bg_overlay_opacity">Độ mờ lớp phủ nền</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">Lớp phủ tối trong chủ đề tối/AMOLED, sáng trong chủ đề sáng (0% = không phủ)</string>
+    <string name="pref_custom_bg_blur">Làm mờ ảnh nền</string>
+    <string name="pref_custom_bg_blur_summary">Làm dịu chi tiết ảnh tùy chỉnh (0 = sắc nét)</string>
+    <string name="pref_custom_bg_blur_api31">Khả dụng trên Android 12 trở lên</string>
+    <string name="pref_group_work_detail_and_nox_defaults">Trang chi tiết và mặc định Nox</string>
+    <string name="pref_work_detail_style">Kiểu trang tác phẩm</string>
+    <string name="pref_work_detail_style_summary">Độc lập với chủ đề chung của ứng dụng</string>
+    <string name="work_detail_style_nox">Nox Nguyên bản</string>
+    <string name="work_detail_style_cinematic">Điện ảnh</string>
+    <string name="work_detail_style_centered">Căn giữa</string>
+    <string name="work_detail_style_compact">Gọn</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">Ánh sáng hai tông dịu nhẹ trích xuất từ ảnh bìa có bộ nhớ đệm cục bộ</string>
+    <string name="pref_nox_ambient_intensity">Cường độ Nox Ambient</string>
+    <string name="filter_translated_only_any_lang">Chỉ bản đã dịch (mọi ngôn ngữ)</string>
+    <string name="filter_translated_all">Tất cả</string>
+    <string name="filter_translated_full">Đầy đủ</string>
+    <string name="filter_translated_partial">Một phần</string>
+    <string name="filter_translated_pending">Chờ xử lý</string>
+    <string name="filter_translated_failed">Thất bại</string>
+    <string name="filter_translated_all_langs">Tất cả ngôn ngữ</string>
 </resources>

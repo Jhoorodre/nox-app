@@ -58,6 +58,13 @@ import tachiyomi.i18n.action_sort_last_read
 import tachiyomi.i18n.action_sort_latest_chapter
 import tachiyomi.i18n.action_sort_random
 import tachiyomi.i18n.action_sort_total
+import tachiyomi.i18n.filter_translated_all
+import tachiyomi.i18n.filter_translated_all_langs
+import tachiyomi.i18n.filter_translated_failed
+import tachiyomi.i18n.filter_translated_full
+import tachiyomi.i18n.filter_translated_only_any_lang
+import tachiyomi.i18n.filter_translated_partial
+import tachiyomi.i18n.filter_translated_pending
 import tachiyomi.i18n.action_sort_tracker_score
 import tachiyomi.i18n.action_sort_unread_count
 import tachiyomi.i18n.completed
@@ -158,7 +165,7 @@ private fun ColumnScope.FilterPage(
     // Issue #111 §22.5: Offline translation filter (independent of language by default)
     val filterTranslated by viewModel.libraryPreferences.filterTranslated.collectAsState()
     TriStateItem(
-        label = "Somente traduzidos (qualquer idioma)",
+        label = stringResource(MR.strings.filter_translated_only_any_lang),
         state = filterTranslated,
         onClick = { viewModel.toggleFilter(LibraryPreferences::filterTranslated) },
     )
@@ -172,11 +179,11 @@ private fun ColumnScope.FilterPage(
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
         ) {
             listOf(
-                "ANY" to "Todos",
-                "FULL" to "Completos",
-                "PARTIAL" to "Parciais",
-                "PENDING" to "Pendentes",
-                "FAILED" to "Falhou",
+                "ANY" to stringResource(MR.strings.filter_translated_all),
+                "FULL" to stringResource(MR.strings.filter_translated_full),
+                "PARTIAL" to stringResource(MR.strings.filter_translated_partial),
+                "PENDING" to stringResource(MR.strings.filter_translated_pending),
+                "FAILED" to stringResource(MR.strings.filter_translated_failed),
             ).forEach { (code, lbl) ->
                 androidx.compose.material3.FilterChip(
                     selected = filterTranslationState == code,
@@ -193,7 +200,7 @@ private fun ColumnScope.FilterPage(
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
         ) {
             listOf(
-                "" to "Todos idiomas",
+                "" to stringResource(MR.strings.filter_translated_all_langs),
                 "pt-br" to "PT-BR",
                 "en" to "EN",
                 "es" to "ES",

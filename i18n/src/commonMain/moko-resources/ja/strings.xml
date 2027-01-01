@@ -975,10 +975,10 @@
     <string name="bg_png_midnight_prism">真夜中のプリズム</string>
     <string name="bg_custom_gif">GIF — カスタムアニメーション</string>
     <string name="pref_custom_gif_pick">背景 GIF を選択</string>
-    <string name="pref_custom_gif_pick_summary">ローカルの GIF ファイルを選択（最大 16 MB）</string>
+    <string name="pref_custom_gif_pick_summary">ローカルの GIF ファイルを選択（最大 24 MB）</string>
     <string name="pref_custom_gif_selected">カスタム GIF 有効</string>
     <string name="pref_custom_gif_clear">カスタム GIF を削除</string>
-    <string name="pref_custom_gif_invalid">無効な GIF またはサイズ超過です（最大 16 MB）</string>
+    <string name="pref_custom_gif_invalid">無効な GIF またはサイズ超過です（最大 24 MB）</string>
     <string name="showcase_summary">プロフィール・XP・実績のカスタマイズとPNG書き出し</string>
     <string name="showcase_default_name">Nox リーダー</string>
     <string name="showcase_default_bio">Project Nox でマンガ・アニメ・ノベルを探索中。</string>
@@ -1129,9 +1129,9 @@
     <string name="bg_section_custom">カスタム背景</string>
     <string name="bg_custom_png">カスタム画像</string>
     <string name="pref_custom_png_pick">PNG 画像を選択</string>
-    <string name="pref_custom_png_pick_summary">ローカルの PNG または WebP 画像を選択（最大 16 MB）</string>
+    <string name="pref_custom_png_pick_summary">ローカルの PNG または WebP 画像を選択（最大 24 MB）</string>
     <string name="pref_custom_png_selected">カスタム PNG 有効</string>
-    <string name="pref_custom_png_invalid">無効な画像またはサイズ超過です（最大 16 MB）</string>
+    <string name="pref_custom_png_invalid">無効な画像またはサイズ超過です（最大 24 MB）</string>
     <string name="pref_custom_bg_remove">カスタム背景を削除</string>
     <string name="pref_custom_bg_restore">デフォルトの背景に戻す</string>
     <string name="pref_custom_bg_preview_title">背景をプレビュー</string>
@@ -3127,4 +3127,38 @@
     <string name="ach_secret_midnight_stream_t_desc">03:00〜04:00の間にストリーミングを視聴する</string>
     <string name="ach_secret_zero_bugs_t_title">宇宙の秩序</string>
     <string name="ach_secret_zero_bugs_t_desc">バックアップの往復検証、マルチプラットフォーム同期、4種類のメディアを確認する</string>
+
+    <string name="pref_hide_mangas">マンガを非表示</string>
+    <string name="pref_hide_mangas_summary">データを削除せずにメインの選択タブからマンガを非表示にします。</string>
+    <string name="pref_hide_animes">アニメを非表示</string>
+    <string name="pref_hide_animes_summary">データを削除せずにメインの選択タブからアニメを非表示にします。</string>
+    <string name="pref_hide_streaming">ストリーミングを非表示</string>
+    <string name="pref_hide_streaming_summary">データを削除せずにストリーミングを非表示にします。アドオンのアニメはアニメタブに残ります。</string>
+    <string name="pref_hide_category_min_one">少なくとも1つのカテゴリを表示したままにする必要があります。</string>
+    <string name="pref_color_primary">メインカラー</string>
+    <string name="pref_color_secondary">サブカラー</string>
+    <string name="pref_colors_restore_default">デフォルトカラーに戻す (パープル + アンバー)</string>
+    <string name="pref_group_background_and_effects">背景と環境エフェクト</string>
+    <string name="pref_custom_bg_overlay_opacity">背景オーバーレイの不透明度</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">ダーク/AMOLEDでは暗く、ライトでは明るいベール (0% = なし)</string>
+    <string name="pref_custom_bg_blur">背景画像のぼかし</string>
+    <string name="pref_custom_bg_blur_summary">カスタム画像の細部を柔らかくします (0 = シャープ)</string>
+    <string name="pref_custom_bg_blur_api31">Android 12以降で利用可能</string>
+    <string name="pref_group_work_detail_and_nox_defaults">作品詳細ページとNoxデフォルト</string>
+    <string name="pref_work_detail_style">作品詳細のスタイル</string>
+    <string name="pref_work_detail_style_summary">アプリ全体のテーマとは独立</string>
+    <string name="work_detail_style_nox">Noxオリジナル</string>
+    <string name="work_detail_style_cinematic">シネマティック</string>
+    <string name="work_detail_style_centered">中央揃え</string>
+    <string name="work_detail_style_compact">コンパクト</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">カバーから抽出した2色の柔らかな発光 (ローカルキャッシュ)</string>
+    <string name="pref_nox_ambient_intensity">Nox Ambientの強度</string>
+    <string name="filter_translated_only_any_lang">翻訳済みのみ (全言語)</string>
+    <string name="filter_translated_all">すべて</string>
+    <string name="filter_translated_full">完了</string>
+    <string name="filter_translated_partial">一部</string>
+    <string name="filter_translated_pending">保留中</string>
+    <string name="filter_translated_failed">失敗</string>
+    <string name="filter_translated_all_langs">すべての言語</string>
 </resources>

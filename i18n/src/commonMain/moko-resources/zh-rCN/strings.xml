@@ -982,10 +982,10 @@
     <string name="bg_png_midnight_prism">午夜棱镜</string>
     <string name="bg_custom_gif">GIF — 自定义动态背景</string>
     <string name="pref_custom_gif_pick">选择背景 GIF</string>
-    <string name="pref_custom_gif_pick_summary">选择本地 GIF 文件（最大 16 MB）</string>
+    <string name="pref_custom_gif_pick_summary">选择本地 GIF 文件（最大 24 MB）</string>
     <string name="pref_custom_gif_selected">已启用自定义 GIF</string>
     <string name="pref_custom_gif_clear">移除自定义 GIF</string>
-    <string name="pref_custom_gif_invalid">GIF 无效或超出大小限制（最大 16 MB）</string>
+    <string name="pref_custom_gif_invalid">GIF 无效或超出大小限制（最大 24 MB）</string>
     <string name="showcase_summary">自定义个人主页、经验值、成就并导出 PNG</string>
     <string name="showcase_default_name">Nox 读者</string>
     <string name="showcase_default_bio">正在 Project Nox 上探索漫画、动画与小说。</string>
@@ -1143,9 +1143,9 @@
     <string name="bg_section_custom">自定义背景</string>
     <string name="bg_custom_png">自定义图片</string>
     <string name="pref_custom_png_pick">选择 PNG 图片</string>
-    <string name="pref_custom_png_pick_summary">选择本地 PNG 或 WebP 图片（最大 16 MB）</string>
+    <string name="pref_custom_png_pick_summary">选择本地 PNG 或 WebP 图片（最大 24 MB）</string>
     <string name="pref_custom_png_selected">已启用自定义 PNG</string>
-    <string name="pref_custom_png_invalid">图片无效或超出大小限制（最大 16 MB）</string>
+    <string name="pref_custom_png_invalid">图片无效或超出大小限制（最大 24 MB）</string>
     <string name="pref_custom_bg_remove">移除自定义背景</string>
     <string name="pref_custom_bg_restore">恢复默认背景</string>
     <string name="pref_custom_bg_preview_title">预览背景</string>
@@ -3141,4 +3141,38 @@
     <string name="ach_secret_midnight_stream_t_desc">在 03:00 至 04:00 之间观看流媒体</string>
     <string name="ach_secret_zero_bugs_t_title">宇宙秩序</string>
     <string name="ach_secret_zero_bugs_t_desc">验证备份往返、多平台同步及全部 4 种媒体类型</string>
+
+    <string name="pref_hide_mangas">隐藏漫画</string>
+    <string name="pref_hide_mangas_summary">在不删除数据的情况下从主选择器中隐藏漫画。</string>
+    <string name="pref_hide_animes">隐藏动画</string>
+    <string name="pref_hide_animes_summary">在不删除数据的情况下从主选择器中隐藏动画。</string>
+    <string name="pref_hide_streaming">隐藏流媒体</string>
+    <string name="pref_hide_streaming_summary">在不删除数据的情况下隐藏流媒体。插件动画仍保留在动画标签页。</string>
+    <string name="pref_hide_category_min_one">至少需要保留一个可见分类。</string>
+    <string name="pref_color_primary">主色调</string>
+    <string name="pref_color_secondary">辅助色</string>
+    <string name="pref_colors_restore_default">恢复默认颜色（紫色 + 琥珀色）</string>
+    <string name="pref_group_background_and_effects">背景与环境效果</string>
+    <string name="pref_custom_bg_overlay_opacity">背景遮罩不透明度</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">深色/AMOLED 主题下为暗色遮罩，浅色主题下为亮色遮罩（0% = 无遮罩）</string>
+    <string name="pref_custom_bg_blur">背景图片模糊</string>
+    <string name="pref_custom_bg_blur_summary">柔化自定义图片细节（0 = 清晰）</string>
+    <string name="pref_custom_bg_blur_api31">需要 Android 12 或更高版本</string>
+    <string name="pref_group_work_detail_and_nox_defaults">作品详情页与 Nox 默认设置</string>
+    <string name="pref_work_detail_style">作品详情样式</string>
+    <string name="pref_work_detail_style_summary">独立于全局应用主题</string>
+    <string name="work_detail_style_nox">Nox 原版</string>
+    <string name="work_detail_style_cinematic">影院风</string>
+    <string name="work_detail_style_centered">居中</string>
+    <string name="work_detail_style_compact">紧凑</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">从封面提取的柔和双色光晕（本地缓存）</string>
+    <string name="pref_nox_ambient_intensity">Nox Ambient 强度</string>
+    <string name="filter_translated_only_any_lang">仅已翻译（任意语言）</string>
+    <string name="filter_translated_all">全部</string>
+    <string name="filter_translated_full">完整</string>
+    <string name="filter_translated_partial">部分</string>
+    <string name="filter_translated_pending">待处理</string>
+    <string name="filter_translated_failed">失败</string>
+    <string name="filter_translated_all_langs">所有语言</string>
 </resources>

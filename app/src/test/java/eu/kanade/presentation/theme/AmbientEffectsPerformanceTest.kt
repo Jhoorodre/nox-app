@@ -52,4 +52,18 @@ class AmbientEffectsPerformanceTest {
         assertEquals(3.0f, advanceEffectClockSeconds(3.0f, 0L, 5_000_000_000L), 0.0001f)
         assertEquals(3.0f, advanceEffectClockSeconds(3.0f, 5_000_000_000L, 4_000_000_000L), 0.0001f)
     }
+
+    @Test
+    fun `all 8 ambient effects produce bounded counts for all intensities`() {
+        for (effect in 1..8) {
+            for (intensity in 1..3) {
+                val full = resolveAmbientParticleCount(effect, intensity, preview = false, reducedQuality = false)
+                val reduced = resolveAmbientParticleCount(effect, intensity, preview = false, reducedQuality = true)
+                val preview = resolveAmbientParticleCount(effect, intensity, preview = true, reducedQuality = false)
+                assertTrue(full in 10..60, "effect=$effect intensity=$intensity full=$full")
+                assertTrue(reduced in 10..full, "effect=$effect intensity=$intensity reduced=$reduced")
+                assertTrue(preview in 18..24, "effect=$effect preview=$preview")
+            }
+        }
+    }
 }

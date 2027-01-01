@@ -3130,4 +3130,38 @@
     <string name="ach_secret_midnight_stream_t_desc">Дивіться стримінг між 03:00 та 04:00</string>
     <string name="ach_secret_zero_bugs_t_title">Космічний порядок</string>
     <string name="ach_secret_zero_bugs_t_desc">Підтвердьте повний цикл резервної копії, мультиплатформну синхронізацію та 4 типи медіа</string>
+
+    <string name="pref_hide_mangas">Приховати манґу</string>
+    <string name="pref_hide_mangas_summary">Приховує манґу з головних перемикачів без видалення даних.</string>
+    <string name="pref_hide_animes">Приховати аніме</string>
+    <string name="pref_hide_animes_summary">Приховує аніме з головних перемикачів без видалення даних.</string>
+    <string name="pref_hide_streaming">Приховати стрімінг</string>
+    <string name="pref_hide_streaming_summary">Приховує стрімінг без видалення даних. Аніме з додатків лишається у вкладці Аніме.</string>
+    <string name="pref_hide_category_min_one">Щонайменше одна категорія має залишатися видимою.</string>
+    <string name="pref_color_primary">Основний колір</string>
+    <string name="pref_color_secondary">Додатковий колір</string>
+    <string name="pref_colors_restore_default">Відновити стандартні кольори (Фіолетовий + Бурштиновий)</string>
+    <string name="pref_group_background_and_effects">Фон та атмосферні ефекти</string>
+    <string name="pref_custom_bg_overlay_opacity">Непрозорість шару фону</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">Темна вуаль у темній/AMOLED темі, світла у світлій (0% = без шару)</string>
+    <string name="pref_custom_bg_blur">Розмиття фонового зображення</string>
+    <string name="pref_custom_bg_blur_summary">Пом\'якшує деталі власного зображення (0 = чітко)</string>
+    <string name="pref_custom_bg_blur_api31">Доступно на Android 12 і вище</string>
+    <string name="pref_group_work_detail_and_nox_defaults">Сторінка твору та стандарти Nox</string>
+    <string name="pref_work_detail_style">Стиль сторінки твору</string>
+    <string name="pref_work_detail_style_summary">Незалежно від загальної теми застосунку</string>
+    <string name="work_detail_style_nox">Nox Оригінал</string>
+    <string name="work_detail_style_cinematic">Кінематографічний</string>
+    <string name="work_detail_style_centered">По центру</string>
+    <string name="work_detail_style_compact">Компактний</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">М\'яке двоколірне сяйво з обкладинки з локальним кешем</string>
+    <string name="pref_nox_ambient_intensity">Інтенсивність Nox Ambient</string>
+    <string name="filter_translated_only_any_lang">Лише перекладені (будь-яка мова)</string>
+    <string name="filter_translated_all">Усі</string>
+    <string name="filter_translated_full">Повні</string>
+    <string name="filter_translated_partial">Часткові</string>
+    <string name="filter_translated_pending">Очікування</string>
+    <string name="filter_translated_failed">Помилка</string>
+    <string name="filter_translated_all_langs">Усі мови</string>
 </resources>

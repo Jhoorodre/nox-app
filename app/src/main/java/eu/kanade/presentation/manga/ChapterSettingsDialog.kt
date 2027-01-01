@@ -58,6 +58,7 @@ import tachiyomi.core.common.preference.TriState
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.filter_translated_only_any_lang
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.presentation.core.components.LabeledCheckbox
 import tachiyomi.presentation.core.components.RadioItem
@@ -190,7 +191,7 @@ private fun ColumnScope.FilterPage(
     )
     if (onTranslationFilterChanged != null) {
         TriStateItem(
-            label = "Somente traduzidos (qualquer idioma)",
+            label = stringResource(MR.strings.filter_translated_only_any_lang),
             state = translationFilter,
             onClick = onTranslationFilterChanged,
         )

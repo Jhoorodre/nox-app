@@ -953,10 +953,10 @@
     <string name="bg_png_midnight_prism">Prisma di Mezzanotte</string>
     <string name="bg_custom_gif">GIF — Animazione personalizzata</string>
     <string name="pref_custom_gif_pick">Seleziona GIF di sfondo</string>
-    <string name="pref_custom_gif_pick_summary">Scegli un file GIF locale (max 16 MB)</string>
+    <string name="pref_custom_gif_pick_summary">Scegli un file GIF locale (max 24 MB)</string>
     <string name="pref_custom_gif_selected">GIF personalizzata attiva</string>
     <string name="pref_custom_gif_clear">Rimuovi GIF personalizzata</string>
-    <string name="pref_custom_gif_invalid">GIF non valida o troppo grande (max 16 MB)</string>
+    <string name="pref_custom_gif_invalid">GIF non valida o troppo grande (max 24 MB)</string>
     <string name="showcase_summary">Personalizza profilo, XP, obiettivi ed esporta in PNG</string>
     <string name="showcase_default_name">Lettore Nox</string>
     <string name="showcase_default_bio">Esplorando manga, anime e novel su Project Nox.</string>
@@ -1107,9 +1107,9 @@
     <string name="bg_section_custom">Sfondo personalizzato</string>
     <string name="bg_custom_png">Immagine personalizzata</string>
     <string name="pref_custom_png_pick">Seleziona immagine PNG</string>
-    <string name="pref_custom_png_pick_summary">Scegli un\'immagine PNG o WebP locale (max 16 MB)</string>
+    <string name="pref_custom_png_pick_summary">Scegli un\'immagine PNG o WebP locale (max 24 MB)</string>
     <string name="pref_custom_png_selected">PNG personalizzato attivo</string>
-    <string name="pref_custom_png_invalid">Immagine non valida o troppo grande (max 16 MB)</string>
+    <string name="pref_custom_png_invalid">Immagine non valida o troppo grande (max 24 MB)</string>
     <string name="pref_custom_bg_remove">Rimuovi sfondo personalizzato</string>
     <string name="pref_custom_bg_restore">Ripristina sfondo predefinito</string>
     <string name="pref_custom_bg_preview_title">Anteprima sfondo</string>
@@ -3134,4 +3134,38 @@
     <string name="ach_secret_midnight_stream_t_desc">Guarda contenuti in streaming tra le 03:00 e le 04:00</string>
     <string name="ach_secret_zero_bugs_t_title">Ordine cosmico</string>
     <string name="ach_secret_zero_bugs_t_desc">Convalida un ciclo completo di backup, sincronizzazione multipiattaforma e 4 tipi di media</string>
+
+    <string name="pref_hide_mangas">Nascondi manga</string>
+    <string name="pref_hide_mangas_summary">Nasconde i manga dai selettori principali senza eliminare i dati.</string>
+    <string name="pref_hide_animes">Nascondi anime</string>
+    <string name="pref_hide_animes_summary">Nasconde gli anime dai selettori principali senza eliminare i dati.</string>
+    <string name="pref_hide_streaming">Nascondi streaming</string>
+    <string name="pref_hide_streaming_summary">Nasconde lo streaming senza eliminare i dati. Gli anime degli addon restano nella scheda Anime.</string>
+    <string name="pref_hide_category_min_one">Almeno una categoria deve rimanere visibile.</string>
+    <string name="pref_color_primary">Colore principale</string>
+    <string name="pref_color_secondary">Colore secondario</string>
+    <string name="pref_colors_restore_default">Ripristina colori predefiniti (Viola + Ambra)</string>
+    <string name="pref_group_background_and_effects">Sfondo ed effetti ambientali</string>
+    <string name="pref_custom_bg_overlay_opacity">Opacità del livello di sfondo</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">Velo scuro nel tema scuro/AMOLED, chiaro nel tema chiaro (0% = nessuno)</string>
+    <string name="pref_custom_bg_blur">Sfocatura immagine di sfondo</string>
+    <string name="pref_custom_bg_blur_summary">Ammorbidisce i dettagli dell\'immagine personalizzata (0 = nitido)</string>
+    <string name="pref_custom_bg_blur_api31">Disponibile su Android 12 o superiore</string>
+    <string name="pref_group_work_detail_and_nox_defaults">Pagina opera e predefiniti Nox</string>
+    <string name="pref_work_detail_style">Stile pagina opera</string>
+    <string name="pref_work_detail_style_summary">Indipendente dal tema globale dell\'app</string>
+    <string name="work_detail_style_nox">Nox Originale</string>
+    <string name="work_detail_style_cinematic">Cinematografico</string>
+    <string name="work_detail_style_centered">Centrato</string>
+    <string name="work_detail_style_compact">Compatto</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">Bagliore bicolore estratto dalla copertina con cache locale</string>
+    <string name="pref_nox_ambient_intensity">Intensità Nox Ambient</string>
+    <string name="filter_translated_only_any_lang">Solo tradotti (qualsiasi lingua)</string>
+    <string name="filter_translated_all">Tutti</string>
+    <string name="filter_translated_full">Completi</string>
+    <string name="filter_translated_partial">Parziali</string>
+    <string name="filter_translated_pending">In attesa</string>
+    <string name="filter_translated_failed">Non riuscito</string>
+    <string name="filter_translated_all_langs">Tutte le lingue</string>
 </resources>

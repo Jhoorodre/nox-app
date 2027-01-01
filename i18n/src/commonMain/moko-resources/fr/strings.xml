@@ -1130,7 +1130,7 @@
     <string name="bg_section_custom">Arrière-plan personnalisé</string>
     <string name="bg_custom_png">Image personnalisée</string>
     <string name="pref_custom_png_pick">Sélectionner une image PNG</string>
-    <string name="pref_custom_png_pick_summary">Choisissez une image PNG ou WebP locale (max. 16 Mo)</string>
+    <string name="pref_custom_png_pick_summary">Choisissez une image PNG, JPEG ou WebP locale (max. 16 Mo)</string>
     <string name="pref_custom_png_selected">PNG personnalisé actif</string>
     <string name="pref_custom_png_invalid">Image invalide ou trop volumineuse (max. 16 Mo)</string>
     <string name="pref_custom_bg_remove">Supprimer l\'arrière-plan personnalisé</string>
@@ -3134,4 +3134,38 @@
     <string name="ach_secret_midnight_stream_t_desc">Regarder du streaming entre 03:00 et 04:00</string>
     <string name="ach_secret_zero_bugs_t_title">Ordre cosmique</string>
     <string name="ach_secret_zero_bugs_t_desc">Valider un cycle complet de sauvegarde, la synchronisation multiplateforme et 4 types de médias</string>
+
+    <string name="pref_hide_mangas">Masquer les mangas</string>
+    <string name="pref_hide_mangas_summary">Masque les mangas des sélecteurs principaux sans supprimer vos données.</string>
+    <string name="pref_hide_animes">Masquer les animes</string>
+    <string name="pref_hide_animes_summary">Masque les animes des sélecteurs principaux sans supprimer vos données.</string>
+    <string name="pref_hide_streaming">Masquer le streaming</string>
+    <string name="pref_hide_streaming_summary">Masque le streaming sans supprimer les données. Les animes des extensions restent dans Animes.</string>
+    <string name="pref_hide_category_min_one">Au moins une catégorie doit rester visible.</string>
+    <string name="pref_color_primary">Couleur principale</string>
+    <string name="pref_color_secondary">Couleur secondaire</string>
+    <string name="pref_colors_restore_default">Restaurer les couleurs par défaut (Violet + Ambre)</string>
+    <string name="pref_group_background_and_effects">Arrière-plan et effets ambiants</string>
+    <string name="pref_custom_bg_overlay_opacity">Opacité du voile de fond</string>
+    <string name="pref_custom_bg_overlay_opacity_summary">Voile sombre en thème sombre/AMOLED, clair en thème clair (0% = sans voile)</string>
+    <string name="pref_custom_bg_blur">Flou de l\'image de fond</string>
+    <string name="pref_custom_bg_blur_summary">Adoucit les détails de l\'image personnalisée (0 = net)</string>
+    <string name="pref_custom_bg_blur_api31">Disponible sur Android 12 ou supérieur</string>
+    <string name="pref_group_work_detail_and_nox_defaults">Page d\'œuvre et valeurs Nox</string>
+    <string name="pref_work_detail_style">Style de la page d\'œuvre</string>
+    <string name="pref_work_detail_style_summary">Indépendant du thème global de l\'application</string>
+    <string name="work_detail_style_nox">Nox Original</string>
+    <string name="work_detail_style_cinematic">Cinématique</string>
+    <string name="work_detail_style_centered">Centré</string>
+    <string name="work_detail_style_compact">Compact</string>
+    <string name="pref_nox_ambient">Nox Ambient</string>
+    <string name="pref_nox_ambient_summary">Halo doux bicolore extrait de la couverture avec cache local</string>
+    <string name="pref_nox_ambient_intensity">Intensité de Nox Ambient</string>
+    <string name="filter_translated_only_any_lang">Traduits uniquement (toute langue)</string>
+    <string name="filter_translated_all">Tous</string>
+    <string name="filter_translated_full">Complets</string>
+    <string name="filter_translated_partial">Partiels</string>
+    <string name="filter_translated_pending">En attente</string>
+    <string name="filter_translated_failed">Échec</string>
+    <string name="filter_translated_all_langs">Toutes les langues</string>
 </resources>

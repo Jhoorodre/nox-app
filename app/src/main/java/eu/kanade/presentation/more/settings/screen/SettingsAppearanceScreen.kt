@@ -3,6 +3,9 @@ package eu.kanade.presentation.more.settings.screen
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.os.Build
 import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -81,7 +84,15 @@ import tachiyomi.i18n.pref_app_theme
 import tachiyomi.i18n.pref_category_appearance
 import tachiyomi.i18n.pref_category_display
 import tachiyomi.i18n.pref_category_theme
+import tachiyomi.i18n.pref_color_primary
+import tachiyomi.i18n.pref_color_secondary
+import tachiyomi.i18n.pref_colors_restore_default
 import tachiyomi.i18n.pref_custom_bg_apply
+import tachiyomi.i18n.pref_custom_bg_blur
+import tachiyomi.i18n.pref_custom_bg_blur_api31
+import tachiyomi.i18n.pref_custom_bg_blur_summary
+import tachiyomi.i18n.pref_custom_bg_overlay_opacity
+import tachiyomi.i18n.pref_custom_bg_overlay_opacity_summary
 import tachiyomi.i18n.pref_custom_bg_preview_title
 import tachiyomi.i18n.pref_custom_bg_remove
 import tachiyomi.i18n.pref_custom_bg_restore
@@ -96,8 +107,29 @@ import tachiyomi.i18n.pref_custom_png_selected
 import tachiyomi.i18n.pref_dark_theme_pure_black
 import tachiyomi.i18n.pref_date_format
 import tachiyomi.i18n.pref_display_images_description
+import tachiyomi.i18n.pref_group_background_and_effects
+import tachiyomi.i18n.pref_group_work_detail_and_nox_defaults
 import tachiyomi.i18n.pref_group_updates
 import tachiyomi.i18n.pref_group_updates_summary
+import tachiyomi.i18n.pref_hide_animes
+import tachiyomi.i18n.pref_hide_animes_summary
+import tachiyomi.i18n.pref_hide_category_min_one
+import tachiyomi.i18n.pref_hide_mangas
+import tachiyomi.i18n.pref_hide_mangas_summary
+import tachiyomi.i18n.pref_hide_streaming
+import tachiyomi.i18n.pref_hide_streaming_summary
+import tachiyomi.i18n.pref_nox_ambient
+import tachiyomi.i18n.pref_nox_ambient_intensity
+import tachiyomi.i18n.pref_nox_ambient_summary
+import tachiyomi.i18n.pref_work_detail_style
+import tachiyomi.i18n.pref_work_detail_style_summary
+import tachiyomi.i18n.ambient_level_high
+import tachiyomi.i18n.ambient_level_low
+import tachiyomi.i18n.ambient_level_medium
+import tachiyomi.i18n.work_detail_style_centered
+import tachiyomi.i18n.work_detail_style_cinematic
+import tachiyomi.i18n.work_detail_style_compact
+import tachiyomi.i18n.work_detail_style_nox
 import tachiyomi.i18n.pref_layout_style
 import tachiyomi.i18n.pref_panorama_cover
 import tachiyomi.i18n.pref_relative_format
@@ -168,22 +200,22 @@ object SettingsAppearanceScreen : SearchableSettings {
             preferenceItems = listOf(
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideMangas,
-                    title = "Ocultar mangás",
+                    title = stringResource(MR.strings.pref_hide_mangas),
                     subtitle = if (!hideMangas && visibleCount <= 1) {
-                        "Pelo menos uma categoria deve permanecer visível."
+                        stringResource(MR.strings.pref_hide_category_min_one)
                     } else {
-                        "Oculta Mangás dos seletores principais sem apagar seus dados."
+                        stringResource(MR.strings.pref_hide_mangas_summary)
                     },
                     switchEnabled = hideMangas || visibleCount > 1,
                     onValueChanged = { newHide -> !(newHide && visibleCount <= 1) },
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideAnimes,
-                    title = "Ocultar animes",
+                    title = stringResource(MR.strings.pref_hide_animes),
                     subtitle = if (!hideAnimes && visibleCount <= 1) {
-                        "Pelo menos uma categoria deve permanecer visível."
+                        stringResource(MR.strings.pref_hide_category_min_one)
                     } else {
-                        "Oculta Animes dos seletores principais sem apagar seus dados."
+                        stringResource(MR.strings.pref_hide_animes_summary)
                     },
                     switchEnabled = hideAnimes || visibleCount > 1,
                     onValueChanged = { newHide -> !(newHide && visibleCount <= 1) },
@@ -192,7 +224,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                     preference = uiPreferences.hideNovels,
                     title = stringResource(MR.strings.pref_hide_novels),
                     subtitle = if (!hideNovels && visibleCount <= 1) {
-                        "Pelo menos uma categoria deve permanecer visível."
+                        stringResource(MR.strings.pref_hide_category_min_one)
                     } else {
                         stringResource(MR.strings.pref_hide_novels_summary)
                     },
@@ -201,11 +233,11 @@ object SettingsAppearanceScreen : SearchableSettings {
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.hideStreaming,
-                    title = "Ocultar streaming",
+                    title = stringResource(MR.strings.pref_hide_streaming),
                     subtitle = if (!hideStreaming && visibleCount <= 1) {
-                        "Pelo menos uma categoria deve permanecer visível."
+                        stringResource(MR.strings.pref_hide_category_min_one)
                     } else {
-                        "Oculta Streaming sem apagar dados. Animes de addons continuam na aba Animes."
+                        stringResource(MR.strings.pref_hide_streaming_summary)
                     },
                     switchEnabled = hideStreaming || visibleCount > 1,
                     onValueChanged = { newHide -> !(newHide && visibleCount <= 1) },
@@ -312,7 +344,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                                         .onThemeOrBackgroundChanged()
                                 }
                             },
-                            titleOverride = "Cor principal",
+                            titleOverride = stringResource(MR.strings.pref_color_primary),
                             defaultFallbackHex = "#9333EA",
                         )
 
@@ -325,7 +357,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                                         .onThemeOrBackgroundChanged()
                                 }
                             },
-                            titleOverride = "Cor secundária",
+                            titleOverride = stringResource(MR.strings.pref_color_secondary),
                             defaultFallbackHex = "#FBBF24",
                         )
 
@@ -336,7 +368,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                                     customSecondaryAccentPref.set("")
                                 },
                             ) {
-                                Text("Restaurar cores padrão (Roxo + Amarelo)")
+                                Text(stringResource(MR.strings.pref_colors_restore_default))
                             }
                         }
                     }
@@ -423,6 +455,32 @@ object SettingsAppearanceScreen : SearchableSettings {
                                     }
                                     out.write(buf, 0, n)
                                 }
+                            }
+                            val decodedValid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                runCatching {
+                                    val source = ImageDecoder.createSource(previewFile)
+                                    val drawable = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                                        if (info.size.width <= 0 || info.size.height <= 0) {
+                                            error("Empty GIF dimensions")
+                                        }
+                                        decoder.setTargetSize(
+                                            info.size.width.coerceAtMost(256),
+                                            info.size.height.coerceAtMost(256),
+                                        )
+                                    }
+                                    drawable is AnimatedImageDrawable || drawable != null
+                                }.getOrDefault(false)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                runCatching {
+                                    val m = android.graphics.Movie.decodeFile(previewFile.absolutePath)
+                                    m != null && m.width() > 0 && m.height() > 0
+                                }.getOrDefault(false)
+                            }
+                            if (!decodedValid) {
+                                previewFile.delete()
+                                return@runCatching null
                             }
                             previewFile.absolutePath
                         }
@@ -602,7 +660,7 @@ object SettingsAppearanceScreen : SearchableSettings {
             (customPngPath.isNotBlank() && File(customPngPath).exists())
 
         return Preference.PreferenceGroup(
-            title = "Fundo e efeitos ambientais",
+            title = stringResource(MR.strings.pref_group_background_and_effects),
             preferenceItems = listOf(
                 // 1. Fundo do aplicativo
                 Preference.PreferenceItem.CustomPreference(
@@ -676,8 +734,8 @@ object SettingsAppearanceScreen : SearchableSettings {
                     value = customDimAlpha.coerceIn(0, 85),
                     valueRange = 0..85,
                     steps = 16,
-                    title = "Escurecimento da imagem de fundo",
-                    subtitle = "Melhora a legibilidade de textos sobre imagens claras",
+                    title = stringResource(MR.strings.pref_custom_bg_overlay_opacity),
+                    subtitle = stringResource(MR.strings.pref_custom_bg_overlay_opacity_summary),
                     valueString = "${customDimAlpha.coerceIn(0, 85)}%",
                     enabled = backgroundStyle == AppBackgroundStyle.CUSTOM_PNG || backgroundStyle == AppBackgroundStyle.CUSTOM_GIF,
                     onValueChanged = { uiPreferences.customBackgroundDimAlpha.set(it.coerceIn(0, 85)) },
@@ -686,11 +744,11 @@ object SettingsAppearanceScreen : SearchableSettings {
                     value = customBlurRadius.coerceIn(0, 16),
                     valueRange = 0..16,
                     steps = 15,
-                    title = "Desfoque da imagem de fundo",
+                    title = stringResource(MR.strings.pref_custom_bg_blur),
                     subtitle = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        "Suaviza detalhes da imagem personalizada (0 = nítido)"
+                        stringResource(MR.strings.pref_custom_bg_blur_summary)
                     } else {
-                        "Disponível no Android 12 ou superior"
+                        stringResource(MR.strings.pref_custom_bg_blur_api31)
                     },
                     valueString = "${customBlurRadius.coerceIn(0, 16)} dp",
                     enabled = (backgroundStyle == AppBackgroundStyle.CUSTOM_PNG || backgroundStyle == AppBackgroundStyle.CUSTOM_GIF) &&
@@ -769,32 +827,32 @@ object SettingsAppearanceScreen : SearchableSettings {
         }
 
         return Preference.PreferenceGroup(
-            title = "Página da obra e padrões Nox",
+            title = stringResource(MR.strings.pref_group_work_detail_and_nox_defaults),
             preferenceItems = listOf(
                 Preference.PreferenceItem.ListPreference(
                     preference = uiPreferences.workDetailStyle,
                     entries = persistentMapOf(
-                        "nox" to "Nox Original",
-                        "cinematic" to "Cinematográfico",
-                        "centered" to "Centralizado",
-                        "compact" to "Compacto",
+                        "nox" to stringResource(MR.strings.work_detail_style_nox),
+                        "cinematic" to stringResource(MR.strings.work_detail_style_cinematic),
+                        "centered" to stringResource(MR.strings.work_detail_style_centered),
+                        "compact" to stringResource(MR.strings.work_detail_style_compact),
                     ),
-                    title = "Estilo da página da obra",
-                    subtitle = "Independente do tema geral do aplicativo",
+                    title = stringResource(MR.strings.pref_work_detail_style),
+                    subtitle = stringResource(MR.strings.pref_work_detail_style_summary),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.noxAmbientEnabled,
-                    title = "Nox Ambient",
-                    subtitle = "Iluminação suave em dois tons extraída da capa com cache local",
+                    title = stringResource(MR.strings.pref_nox_ambient),
+                    subtitle = stringResource(MR.strings.pref_nox_ambient_summary),
                 ),
                 Preference.PreferenceItem.ListPreference(
                     preference = uiPreferences.noxAmbientIntensity,
                     entries = persistentMapOf(
-                        "low" to "Baixa",
-                        "medium" to "Média",
-                        "high" to "Alta",
+                        "low" to stringResource(MR.strings.ambient_level_low),
+                        "medium" to stringResource(MR.strings.ambient_level_medium),
+                        "high" to stringResource(MR.strings.ambient_level_high),
                     ),
-                    title = "Intensidade do Nox Ambient",
+                    title = stringResource(MR.strings.pref_nox_ambient_intensity),
                     enabled = uiPreferences.noxAmbientEnabled.collectAsState().value,
                 ),
                 Preference.PreferenceItem.TextPreference(
