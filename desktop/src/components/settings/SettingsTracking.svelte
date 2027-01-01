@@ -165,7 +165,7 @@
   }
 
   onMount(() => {
-    invoke<CatalogItem[]>('tracker_list_catalog').then((c) => (catalog = c)).catch(() => {});
+    invoke<CatalogItem[]>('tracker_list_catalog').then((c) => { if (Array.isArray(c)) catalog = c; }).catch(() => {});
     invoke<Record<string, string>>('get_all_app_settings')
       .then((all) => {
         const next = { ...prefs };

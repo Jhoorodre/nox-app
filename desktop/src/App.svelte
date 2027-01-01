@@ -69,6 +69,16 @@
   import MediaCard from './components/MediaCard.svelte';
   import { downloadStore, exactSourceId } from './lib/downloadStore.svelte';
   import CategoryVisibilityPopup from './components/CategoryVisibilityPopup.svelte';
+  import SettingsTelegram from './components/settings/SettingsTelegram.svelte';
+  import {
+    coerceMediaFilter,
+    coerceMediaTab,
+    getVisibleMediaTabs,
+    isMediaVisible,
+    normalizeContentType,
+    toAndroidMediaKey,
+  } from './lib/mediaVisibility';
+  import { formatNoxDate, formatNoxTime } from './lib/dateFormat';
   import AchievementUnlockBanner from './components/AchievementUnlockBanner.svelte';
   import { applyAccentColorsToDocument } from './lib/colorContrast';
   import { applyAdaptivePerfAttrs, computeEffectiveLite, type PerfModePref } from './lib/perfAdaptive';
@@ -127,13 +137,17 @@
   let settingsLoadedForPopup = false;
   let initialStreamingAddonId = $state('');
 
+  let settingsSearchQuery = $state('');
+  let settingsBackHandler: (() => boolean) | null = null;
+  let datePrefs = $state({ dateFormat: '', timeFormat: 'FOLLOW_LANGUAGE', relativeTime: true });
+  const visFlags = $derived({ hideMangas, hideAnimes, hideNovels, hideStreaming });
+  const visibleMediaList = $derived(getVisibleMediaTabs(visFlags));
+  const showNavigationBar = $derived(
+    !activeChapter && (!(playerModalOpen || playerOpenUrl) || playerMinimized) && !novelReaderOpen && !showShowcaseModal && !(activeTab === 'more' && moreSection !== 'root')
+  );
+
   function visibleMediaOrder(): MediaTab[] {
-    const out: MediaTab[] = [];
-    if (!hideMangas) out.push('manga');
-    if (!hideAnimes) out.push('anime');
-    if (!hideNovels) out.push('novel');
-    if (!hideStreaming) out.push('streaming');
-    return out;
+    return getVisibleMediaTabs({ hideMangas, hideAnimes, hideNovels, hideStreaming });
   }
 
   function validBrowseTabsFor(media: MediaTab): BrowseSubTab[] {
@@ -189,18 +203,21 @@
   }
 
   function selectMediaTab(nextMedia: MediaTab) {
+    const safeNext = coerceMediaTab(nextMedia, { hideMangas, hideAnimes, hideNovels, hideStreaming });
     if (activeTab === 'browse') {
       lastBrowseTabByMedia[mediaTab] = browseTab;
     }
-    mediaTab = nextMedia;
-    if (activeTab === 'updates') updatesMediaFilter = nextMedia;
+    mediaTab = safeNext;
+    if (activeTab === 'updates') updatesMediaFilter = safeNext;
+    if (activeTab === 'library') void saveSetting('ui.lastUsedLibraryMedia', toAndroidMediaKey(safeNext));
+    if (activeTab === 'browse') void saveSetting('ui.lastUsedBrowseMedia', toAndroidMediaKey(safeNext));
     selectedWork = null;
     showWorkDetail = false;
     activeSourceId = '';
-    const valid = validBrowseTabsFor(nextMedia);
-    const target = valid.includes(lastBrowseTabByMedia[nextMedia]) ? lastBrowseTabByMedia[nextMedia] : valid[0];
+    const valid = validBrowseTabsFor(safeNext);
+    const target = valid.includes(lastBrowseTabByMedia[safeNext]) ? lastBrowseTabByMedia[safeNext] : valid[0];
     browseTab = target;
-    lastBrowseTabByMedia[nextMedia] = target;
+    lastBrowseTabByMedia[safeNext] = target;
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('nox.lastBrowseTabByMedia', JSON.stringify(lastBrowseTabByMedia));
@@ -209,12 +226,15 @@
   }
 
   function ensureVisibleMediaTab() {
-    const vis = visibleMediaOrder();
-    if (vis.length > 0 && !vis.includes(mediaTab)) {
+    const flags = { hideMangas, hideAnimes, hideNovels, hideStreaming };
+    const vis = getVisibleMediaTabs(flags);
+    if (!vis.includes(mediaTab)) {
       mediaTab = vis[0];
     }
-    if (vis.length > 0 && updatesMediaFilter !== 'all' && !vis.includes(updatesMediaFilter)) {
-      updatesMediaFilter = 'all';
+    updatesMediaFilter = coerceMediaFilter(updatesMediaFilter, flags);
+    if (vis.length <= 1) {
+      historyAllMedia = false;
+      libraryAllMedia = false;
     }
     coerceBrowseTabForMedia(mediaTab);
   }
@@ -1114,7 +1134,7 @@
     const dpr = window.devicePixelRatio || 1;
     if (dpr >= 1.4) return 1.0;
     const raw =
-      w >= 3400 || h >= 1950 ? 1.5 :
+      (w >= 3400 && h >= 1800) || h >= 1950 ? 1.5 :
       w >= 2500 || h >= 1400 ? 1.25 :
       1.0;
     return Number((raw / Math.max(1, dpr)).toFixed(2));
@@ -1159,7 +1179,7 @@
       scrollRafPending = false;
       if (!scrollEl) return;
       const st = scrollEl.scrollTop;
-      const viewKey = `${activeTab}:${browseTab}:${mediaTab}:${activeSourceId}:${selectedWork?.url || ''}`;
+      const viewKey = `${activeTab}:${moreSection}:${settingsCategory}:${browseTab}:${mediaTab}:${activeSourceId}:${selectedWork?.url || ''}`;
       scrollPosMap.set(viewKey, st);
       // Progressive windowing expansion when nearing bottom of long lists (zero 1000-node DOM stalls!)
       const nearBottom = st + scrollEl.clientHeight >= scrollEl.scrollHeight - 420;
@@ -1332,7 +1352,13 @@
   });
 
   const libraryUrlsSet = $derived(new Set(libraryItems.map((it) => it.url)));
-  const releaseCalendarBuckets = $derived(buildReleaseCalendar(libraryItems, historyItems));
+  const visibleSavedSearches = $derived(savedSearches.filter((ss) => isMediaVisible(ss.mediaType, visFlags)));
+  const releaseCalendarBuckets = $derived(
+    buildReleaseCalendar(
+      libraryItems.filter((it) => isMediaVisible(it.contentType, visFlags)),
+      historyItems.filter((h) => isMediaVisible(h.contentType, visFlags)),
+    )
+  );
   const advancedStats = $derived(computeAdvancedStats(libraryItems, historyItems, readingTelemetry));
   const relatedFranchiseWorks = $derived(selectedWork ? findRelatedFranchiseWorks(selectedWork, libraryItems) : []);
   const activeMangaNextChapter = $derived.by(() => {
@@ -1612,9 +1638,9 @@
   const allExtensionsForMedia = $derived.by(() => {
     const out: RepoExtension[] = [];
     const seen = new Set<string>();
-    for (const cat of cachedCatalogs) {
+    for (const cat of cachedCatalogs ?? []) {
       if ((cat.mediaType || 'manga') !== mediaTab) continue;
-      for (const e of cat.extensions) {
+      for (const e of cat.extensions ?? []) {
         const key = `${cat.repoUrl}::${e.pkgName}`;
         if (!seen.has(key)) {
           seen.add(key);
@@ -1633,7 +1659,7 @@
 
   const repoSigningKeyByUrl = $derived.by(() => {
     const map = new Map<string, string>();
-    for (const cat of cachedCatalogs) {
+    for (const cat of cachedCatalogs ?? []) {
       if (cat.repoUrl) map.set(cat.repoUrl, (cat.signingKey || '').trim().toLowerCase());
     }
     return map;
@@ -2132,9 +2158,16 @@
         return true;
       }
     }
-    // Priority 1: popovers / dropdown menus
+    // Priority 1: popovers / dropdown menus / context menus / child dialogs
     if (showExtMenu) { showExtMenu = false; return true; }
     if (showYokaiOverflow) { showYokaiOverflow = false; return true; }
+    if (showSourceFilters) { showSourceFilters = false; return true; }
+    if (historyCtxItem) { historyCtxItem = null; return true; }
+    if (libCtxItem) { libCtxItem = null; return true; }
+    if (migrateTarget) { migrateTarget = null; return true; }
+    if (activeTab === 'more' && moreSection === 'settings' && settingsBackHandler?.()) {
+      return true;
+    }
     // Priority 2: confirmation / pick / settings dialogs & modals (topmost first)
     if (showCategoryPopup) { showCategoryPopup = false; return true; }
     if (showBatchUninstallModal) { showBatchUninstallModal = false; return true; }
@@ -2189,7 +2222,23 @@
   }
 
   function navigateBackContextual() {
+    // Priority 1: Close topmost overlay / dialog / menu / child modal
     if (dismissTopOverlay()) return;
+    // Priority 2: Exit active selection mode or clear active search query on current screen
+    if (extSelectMode) {
+      extSelectMode = false;
+      extSelectedPkgs = [];
+      return;
+    }
+    if (activeTab === 'more' && moreSection === 'settings' && settingsCategory === 'main' && settingsSearchQuery.trim()) {
+      settingsSearchQuery = '';
+      return;
+    }
+    if (activeTab === 'library' && libSearch.trim()) { libSearch = ''; return; }
+    if (activeTab === 'history' && historySearch.trim()) { historySearch = ''; return; }
+    if (activeTab === 'browse' && !activeSourceId && browseTab === 'sources' && srcSearch.trim()) { srcSearch = ''; return; }
+    if (activeTab === 'browse' && !activeSourceId && (browseTab === 'extensions' || browseTab === 'addons') && extSearch.trim()) { extSearch = ''; return; }
+    // Priority 3: Close work details
     if (showWorkDetail || selectedWork) {
       navForward.push(snapshotNav());
       const prev = navHistory.pop();
@@ -2201,7 +2250,12 @@
       }
       return;
     }
-    // AD3-01: ALWAYS honor real navigation stack before hardcoded section fallbacks!
+    // Priority 4: Settings sub-category steps back to Settings main (preserving settingsSearchQuery!)
+    if (activeTab === 'more' && moreSection === 'settings' && settingsCategory !== 'main') {
+      settingsCategory = 'main';
+      return;
+    }
+    // Priority 5: Pop navigation history stack to true origin screen
     if (navHistory.length > 0) {
       const prev = navHistory.pop()!;
       navForward.push(snapshotNav());
@@ -2210,10 +2264,6 @@
     }
     if (activeSourceId) {
       activeSourceId = '';
-      return;
-    }
-    if (activeTab === 'more' && moreSection === 'settings' && settingsCategory !== 'main') {
-      settingsCategory = 'main';
       return;
     }
     if (activeTab === 'more' && moreSection !== 'root') {
@@ -2384,6 +2434,12 @@
       }
       const vSaved = get('feed.savedSearches');
       if (Array.isArray(vSaved)) savedSearches = vSaved;
+      const vDateFmt = get('ui.dateFormat');
+      if (typeof vDateFmt === 'string') datePrefs.dateFormat = vDateFmt;
+      const vTimeFmt = get('ui.timeFormat');
+      if (typeof vTimeFmt === 'string') datePrefs.timeFormat = vTimeFmt;
+      const vRelTime = get('ui.relativeTime');
+      if (typeof vRelTime === 'boolean') datePrefs.relativeTime = vRelTime;
       const vHideMangas = get('ui.hideMangas');
       if (typeof vHideMangas === 'boolean') hideMangas = vHideMangas;
       const vHideAnimes = get('ui.hideAnimes');
@@ -2866,12 +2922,7 @@
       }
     };
     const stopGamepad = startGamepadNavigation({
-      onBack: () => {
-        if (playerModalOpen || playerOpenUrl) { playerOpenUrl = ''; playerModalOpen = false; playerMinimized = false; syncDiscordPresence('nav'); }
-        else if (activeChapter) { activeChapter = null; readerPages = []; syncDiscordPresence('nav'); }
-        else if (novelReaderOpen) { novelReaderOpen = false; syncDiscordPresence('nav'); }
-        else if (showWorkDetail) navigateBackContextual();
-      },
+      onBack: () => navigateBackContextual(),
       onToggleBigPicture: () => {
         bigPictureMode = !bigPictureMode;
         saveSetting('ui.bigPictureMode', bigPictureMode);
@@ -2891,8 +2942,8 @@
       invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: autoCheckExtUpdates }).then(async (v) => {
         extUpdatesList = v;
         if (autoCheckExtUpdates) {
-          cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null }).catch(() => cachedCatalogs);
-          savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null }).catch(() => savedRepos);
+          cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null }).then((v) => Array.isArray(v) ? v : cachedCatalogs).catch(() => cachedCatalogs);
+          savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null }).then((v) => Array.isArray(v) ? v : savedRepos).catch(() => savedRepos);
         }
       }).catch(() => {});
     });
@@ -2973,7 +3024,7 @@
         maybeOpenCategoryPopup();
       }
       const idx = await invoke<IndexedDownloadDto[]>('storage_index_downloads');
-      indexedDownloads = idx;
+      indexedDownloads = Array.isArray(idx) ? idx : [];
     } catch {}
   }
 
@@ -3719,10 +3770,10 @@
   $effect(() => {
     if (activeTab === 'browse') {
       invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null })
-        .then((v) => (savedRepos = v))
+        .then((v) => { if (Array.isArray(v)) savedRepos = v; })
         .catch(() => {});
       invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null })
-        .then((v) => (cachedCatalogs = v))
+        .then((v) => { if (Array.isArray(v)) cachedCatalogs = v; })
         .catch(() => {});
       if (mediaTab === 'anime' || mediaTab === 'streaming' || browseTab === 'addons') {
         invoke<ExternalRepo[]>('list_external_repos')
@@ -3730,7 +3781,7 @@
           .catch(() => {});
       }
     } else if (activeTab === 'history' || (activeTab === 'updates' && layout === 'Yōkai')) {
-      const targetType = activeTab === 'history' ? mediaTab : null;
+      const targetType = activeTab === 'history' && !historyAllMedia ? mediaTab : null;
       invoke<HistoryEntry[]>('list_reading_history', { contentType: targetType })
         .then((v) => {
           historyItems = v;
@@ -3751,7 +3802,7 @@
     if (sec === 'sync') {
       invoke<SyncOverview>('nox_sync_overview').then((v) => (syncInfo = v)).catch(() => {});
     } else if (sec === 'local') {
-      invoke<LocalItem[]>('scan_local_folder', { customPath: null }).then((v) => (localItems = v)).catch(() => {});
+      invoke<LocalItem[]>('scan_local_folder', { customPath: null }).then((v) => { if (Array.isArray(v)) localItems = v; }).catch(() => {});
       refreshStorage(false);
     } else if (sec === 'translation' && aiProviders.length === 0) {
       invoke<any[]>('list_ai_providers').then((v) => (aiProviders = v)).catch(() => {});
@@ -3772,8 +3823,8 @@
     busy = true;
     try {
       const cat = await invoke<RepoCatalog>('add_or_fetch_repo', { url, mediaType: mediaTab });
-      savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
-      cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
+      savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null }).then((v) => Array.isArray(v) ? v : savedRepos);
+      cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null }).then((v) => Array.isArray(v) ? v : cachedCatalogs);
       newRepoUrl = '';
       showRepoModal = false;
       browseTab = 'extensions';
@@ -3787,8 +3838,8 @@
 
   async function removeRepository(url: string) {
     await invoke('remove_extension_repo', { url });
-    savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
-    cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
+    savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null }).then((v) => Array.isArray(v) ? v : savedRepos);
+    cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null }).then((v) => Array.isArray(v) ? v : cachedCatalogs);
     notify('Repositório removido.');
   }
 
@@ -3806,8 +3857,8 @@
           failCount += 1;
         }
       }
-      cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
-      savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
+      cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null }).then((v) => Array.isArray(v) ? v : cachedCatalogs);
+      savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null }).then((v) => Array.isArray(v) ? v : savedRepos);
       extUpdatesList = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos: false }).catch(() => extUpdatesList);
       notify(
         failCount > 0
@@ -3828,8 +3879,8 @@
       const found = await invoke<ExtensionUpdateDto[]>('check_extension_updates', { refreshRepos });
       extUpdatesList = found;
       if (refreshRepos) {
-        cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null });
-        savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null });
+        cachedCatalogs = await invoke<RepoCatalog[]>('get_cached_repo_catalogs', { mediaType: null }).then((v) => Array.isArray(v) ? v : cachedCatalogs);
+        savedRepos = await invoke<ExtensionRepoMeta[]>('list_extension_repos', { mediaType: null }).then((v) => Array.isArray(v) ? v : savedRepos);
       }
       notify(found.length > 0 ? `${found.length} atualização(ões) de extensão disponível(is)!` : 'Todas as extensões estão atualizadas.');
     } catch (e) {
@@ -4388,7 +4439,11 @@
 
   async function applySavedSearchEntry(ss: SavedSearchEntry) {
     showSavedSearchesModal = false;
-    const targetMedia = (ss.mediaType === 'anime' || ss.mediaType === 'novel' ? ss.mediaType : 'manga') as MediaTab;
+    const targetMedia = normalizeContentType(ss.mediaType);
+    if (!isMediaVisible(targetMedia, visFlags)) {
+      notify('Esta categoria está oculta nas configurações de Aparência.', 'err');
+      return;
+    }
     if (ss.sourceId && ss.sourceId !== activeSourceId) {
       const extMatch = installed.find((ex) =>
         (ss.pkgName && ex.pkgName === ss.pkgName) ||
@@ -5623,12 +5678,12 @@
   });
 </script>
 
-<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:big-picture-mode={bigPictureMode} class:reduce-motion={perfReduceMotion} class:scrolling={isScrolling} data-glass-enabled={glassEnabled ? 'true' : 'false'} data-profile-effects={profileEffects ? 'true' : 'false'} data-reduce-motion={perfReduceMotion ? 'true' : 'false'} data-display-profile={displayProfile} data-big-picture={bigPictureMode ? 'true' : 'false'} data-feed-sections-len={feedRawSections.length} dir={isRtl ? 'rtl' : 'ltr'}>
+<div class="app theme-{theme} layout-{layout === 'Yōkai' ? 'yokai' : layout.toLowerCase()} navpos-{navPosition}" class:nav-visible={showNavigationBar} class:nav-hidden={!showNavigationBar} class:big-picture-mode={bigPictureMode} class:reduce-motion={perfReduceMotion} class:scrolling={isScrolling} data-glass-enabled={glassEnabled ? 'true' : 'false'} data-profile-effects={profileEffects ? 'true' : 'false'} data-reduce-motion={perfReduceMotion ? 'true' : 'false'} data-display-profile={displayProfile} data-big-picture={bigPictureMode ? 'true' : 'false'} data-feed-sections-len={feedRawSections.length} dir={isRtl ? 'rtl' : 'ltr'}>
   <CosmicBackground {theme} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || ((playerModalOpen || Boolean(playerOpenUrl)) && !playerMinimized) || novelReaderOpen} />
   <AmbientOverlay effectId={ambientEffect} intensity={ambientIntensity} paused={(perfPauseMinimized && motionPaused) || perfReduceMotion || Boolean(activeChapter) || ((playerModalOpen || Boolean(playerOpenUrl)) && !playerMinimized) || novelReaderOpen} />
 
   <!-- Navigation Bar (Default: Android floating bottom pill; configurable: top, left, right) -->
-  {#if !activeChapter && (!(playerModalOpen || playerOpenUrl) || playerMinimized) && !novelReaderOpen && !showShowcaseModal && !(activeTab === 'more' && (moreSection === 'settings' || moreSection === 'sync'))}
+  {#if showNavigationBar}
     <NavigationBar
       items={visibleTabs.map((v) => ({
         ...v,
@@ -5638,8 +5693,9 @@
       position={navPosition}
       layoutStyle={layout}
       hidden={navHidden}
+      ariaLabel={t.mainNav || 'Navegação principal'}
       onSelect={(id) => {
-        // Issue 6.9: clicking 'browse' ALWAYS returns to Explorar root; all tabs cleanly exit nested work overlay
+        const isReselect = id === activeTab && !showWorkDetail && !activeSourceId;
         if (detailsLoading) { ++detailsGen; detailsLoading = false; }
         if (searchLoading) { ++searchGen; searchLoading = false; }
         selectedWork = null;
@@ -5647,7 +5703,11 @@
         showShowcaseModal = false;
         activeSourceId = '';
         if (id === 'browse') {
-          browseTab = 'sources';
+          if (isReselect) {
+            setBrowseTabForCurrent('sources');
+          } else {
+            coerceBrowseTabForMedia(mediaTab);
+          }
           activeExtPkg = '';
           activeSourceName = '';
           workChapters = [];
@@ -5665,7 +5725,7 @@
         workOriginTab = id;
         navHidden = false;
         syncDiscordPresence('nav');
-        const viewKey = `${id}:${browseTab}:${mediaTab}::`;
+        const viewKey = `${id}:${moreSection}:${settingsCategory}:${browseTab}:${mediaTab}::`;
         tick().then(() => { if (scrollEl) scrollEl.scrollTop = scrollPosMap.get(viewKey) || 0; });
       }}
     />
@@ -5729,34 +5789,34 @@
         {/if}
       </div>
 
-      {#if activeTab === 'library' || activeTab === 'browse' || activeTab === 'updates' || activeTab === 'history'}
+      {#if (activeTab === 'library' || activeTab === 'browse' || activeTab === 'updates' || activeTab === 'history') && visibleMediaList.length > 1}
         <div class="media-switch" role="tablist">
           {#if activeTab === 'updates'}
-            <button class="media-btn" class:selected={updatesMediaFilter === 'all'} onclick={() => (updatesMediaFilter = 'all')}>
+            <button type="button" role="tab" aria-selected={updatesMediaFilter === 'all'} class="media-btn" class:selected={updatesMediaFilter === 'all'} onclick={() => (updatesMediaFilter = 'all')}>
               <Icon name="layers" size={16} /> <span>Todos</span>
             </button>
           {:else if activeTab === 'history'}
-            <button class="media-btn" class:selected={historyAllMedia} onclick={() => (historyAllMedia = true)}>
+            <button type="button" role="tab" aria-selected={historyAllMedia} class="media-btn" class:selected={historyAllMedia} onclick={() => (historyAllMedia = true)}>
               <Icon name="layers" size={16} /> <span>Todos</span>
             </button>
           {/if}
           {#if !hideMangas}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'manga' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'manga' : mediaTab === 'manga'} onclick={() => { libraryAllMedia = false; historyAllMedia = false; selectMediaTab('manga'); }}>
+            <button type="button" role="tab" aria-selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'manga' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'manga' : mediaTab === 'manga'} class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'manga' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'manga' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'manga' : mediaTab === 'manga'} onclick={() => { libraryAllMedia = false; historyAllMedia = false; selectMediaTab('manga'); }}>
               <Icon name="manga" size={16} /> <span>{t.manga}</span>
             </button>
           {/if}
           {#if !hideAnimes}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'anime' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'anime' : mediaTab === 'anime'} onclick={() => { libraryAllMedia = false; historyAllMedia = false; selectMediaTab('anime'); }}>
+            <button type="button" role="tab" aria-selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'anime' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'anime' : mediaTab === 'anime'} class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'anime' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'anime' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'anime' : mediaTab === 'anime'} onclick={() => { libraryAllMedia = false; historyAllMedia = false; selectMediaTab('anime'); }}>
               <Icon name="anime" size={16} /> <span>{t.anime}</span>
             </button>
           {/if}
           {#if !hideNovels}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'novel' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'novel' : mediaTab === 'novel'} onclick={() => { libraryAllMedia = false; historyAllMedia = false; selectMediaTab('novel'); }}>
+            <button type="button" role="tab" aria-selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'novel' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'novel' : mediaTab === 'novel'} class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'novel' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'novel' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'novel' : mediaTab === 'novel'} onclick={() => { libraryAllMedia = false; historyAllMedia = false; selectMediaTab('novel'); }}>
               <Icon name="novel" size={16} /> <span>{t.novel}</span>
             </button>
           {/if}
           {#if !hideStreaming}
-            <button class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'streaming' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'streaming' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'streaming' : mediaTab === 'streaming'} onclick={() => { libraryAllMedia = false; historyAllMedia = false; selectMediaTab('streaming'); }}>
+            <button type="button" role="tab" aria-selected={activeTab === 'updates' ? updatesMediaFilter === 'streaming' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'streaming' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'streaming' : mediaTab === 'streaming'} class="media-btn" class:selected={activeTab === 'updates' ? updatesMediaFilter === 'streaming' : activeTab === 'library' ? !libraryAllMedia && mediaTab === 'streaming' : activeTab === 'history' ? !historyAllMedia && mediaTab === 'streaming' : mediaTab === 'streaming'} onclick={() => { libraryAllMedia = false; historyAllMedia = false; selectMediaTab('streaming'); }}>
               <Icon name="streaming" size={16} /> <span>{t.streaming || 'Streaming'}</span>
             </button>
           {/if}
@@ -5898,14 +5958,21 @@
           <button type="button" class="icon-btn" onclick={() => refreshLibrary(false)} disabled={libRefreshing} title="Verificar atualizações" aria-label="Verificar atualizações">
             <Icon name="refresh" size={20} />
           </button>
-          <button type="button" class="icon-btn" onclick={() => { activeTab = 'more'; openMoreSection('settings'); settingsCategory = 'advanced'; }} title="Filtros de atualizações" aria-label="Filtros de atualizações">
+          <button type="button" class="icon-btn" onclick={() => { openMoreSection('settings'); settingsCategory = 'library'; }} title="Filtros de atualizações" aria-label="Filtros de atualizações">
             <Icon name="filter" size={20} />
           </button>
         {/if}
-        {#if activeTab === 'history' && (historyAllMedia ? historyItems.length > 0 : historyItems.some((h) => h.contentType === mediaTab))}
+        {#if activeTab === 'history' && (historyAllMedia ? historyItems.some((h) => isMediaVisible(h.contentType, visFlags)) : historyItems.some((h) => normalizeContentType(h.contentType) === mediaTab && isMediaVisible(h.contentType, visFlags)))}
           <button type="button" class="icon-btn" onclick={async () => {
-            await invoke('clear_history', { contentType: mediaTab }).catch(() => {});
-            historyItems = historyItems.filter((h) => h.contentType !== mediaTab);
+            if (historyAllMedia) {
+              for (const m of visibleMediaList) {
+                await invoke('clear_history', { contentType: m }).catch(() => {});
+              }
+              historyItems = historyItems.filter((h) => !isMediaVisible(h.contentType, visFlags));
+            } else {
+              await invoke('clear_history', { contentType: mediaTab }).catch(() => {});
+              historyItems = historyItems.filter((h) => normalizeContentType(h.contentType) !== mediaTab);
+            }
             notify('Histórico limpo.');
           }} title="Limpar histórico" aria-label="Limpar histórico">
             <Icon name="trash" size={20} />
@@ -6090,7 +6157,7 @@
           <button type="button" class="icon-btn toolbar-icon-btn" onclick={() => refreshLibrary(false)} disabled={libRefreshing} title="Atualizar biblioteca" aria-label="Atualizar biblioteca">
             <Icon name="refresh" size={20} />
           </button>
-          <button type="button" class="icon-btn toolbar-icon-btn" data-testid="library-history-btn" onclick={() => (activeTab = 'history')} title={t.history} aria-label={t.history}>
+          <button type="button" class="icon-btn toolbar-icon-btn" data-testid="library-history-btn" onclick={() => { pushNavHistory(); activeTab = 'history'; }} title={t.history} aria-label={t.history}>
             <Icon name="history" size={20} />
           </button>
           <button type="button" class="icon-btn toolbar-icon-btn" data-testid="open-release-calendar-btn" onclick={() => (showReleaseCalendarModal = true)} title="Calendário local de lançamentos" aria-label="Calendário local de lançamentos">
@@ -6113,10 +6180,10 @@
             <h3>{t.noLibraryTitle}</h3>
             <p>{t.noLibraryDesc}</p>
             <div style="display:flex;gap:10px;margin-top:8px;">
-              <button class="btn btn-primary" onclick={() => { activeTab = 'browse'; browseTab = 'extensions'; }}>
+              <button class="btn btn-primary" onclick={() => { pushNavHistory(); activeTab = 'browse'; setBrowseTabForCurrent('extensions'); }}>
                 <Icon name="browse" size={16} /> <span>{t.browse}</span>
               </button>
-              <button class="btn btn-tonal" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
+              <button class="btn btn-tonal" onclick={() => openMoreSection('local')}>
                 <Icon name="folder" size={16} /> <span>{t.localFolder}</span>
               </button>
             </div>
@@ -6189,14 +6256,15 @@
           </div>
         {/if}
         {#if layout === 'Yōkai' && historyItems.length > 0}
+          {@const visibleUpdatesHistory = historyItems.filter((h) => isMediaVisible(h.contentType, visFlags) && (updatesMediaFilter === 'all' || normalizeContentType(h.contentType) === updatesMediaFilter))}
           <div class="chapter-list">
-            {#each historyItems as h}
+            {#each visibleUpdatesHistory as h}
               <div class="chapter-row">
                 <div>
                   <strong>{h.mangaTitle}</strong>
                   <div style="font-size:12px;color:var(--text-dim)">{h.chapterName}</div>
                 </div>
-                <span style="font-size:12px;color:var(--text-dim)">{new Date(h.readAt).toLocaleDateString()}</span>
+                <span style="font-size:12px;color:var(--text-dim)">{formatNoxDate(h.readAt, { ...datePrefs, locale })}</span>
               </div>
             {/each}
           </div>
@@ -6211,21 +6279,14 @@
           </div>
         {/if}
 
-      <!-- === HISTORY (strictly isolated by mediaTab, clickable, deduped, contextual menu!) === -->
+      <!-- === HISTORY (respects global visibility flags + Todos aggregation!) === -->
       {:else if activeTab === 'history'}
-        {@const isolatedHistory = historyItems.filter((h) => (historyAllMedia || h.contentType === mediaTab) && (!historySearch.trim() || h.mangaTitle.toLowerCase().includes(historySearch.trim().toLowerCase()) || h.chapterName.toLowerCase().includes(historySearch.trim().toLowerCase())))}
+        {@const isolatedHistory = historyItems.filter((h) => isMediaVisible(h.contentType, visFlags) && (historyAllMedia || normalizeContentType(h.contentType) === mediaTab) && (!historySearch.trim() || h.mangaTitle.toLowerCase().includes(historySearch.trim().toLowerCase()) || h.chapterName.toLowerCase().includes(historySearch.trim().toLowerCase())))}
         <div class="toolbar-row" style="max-width:100%;margin:0 auto 14px">
           <div class="search-box" style="flex:1;min-width:220px">
             <Icon name="search" size={18} />
             <input type="text" placeholder="Pesquisar no histórico..." bind:value={historySearch} />
           </div>
-          {#if historyItems.some((h) => h.contentType === mediaTab)}
-            <button type="button" class="btn btn-danger btn-sm" onclick={async () => {
-              await invoke('clear_history', { contentType: mediaTab }).catch(() => {});
-              historyItems = historyItems.filter((h) => h.contentType !== mediaTab);
-              notify('Histórico limpo.');
-            }}>Limpar</button>
-          {/if}
         </div>
         {#if isolatedHistory.length === 0}
           <div class="empty-state">
@@ -6514,8 +6575,8 @@
             onTogglePin={(id) => togglePinSource(id)}
             onOpenGlobalSearch={() => { srcGlobalSearchQuery = srcSearch; showGlobalSearchModal = true; }}
             onOpenAddonsStore={() => (browseTab = 'addons')}
-            onOpenLocal={() => { activeTab = 'more'; openMoreSection('local'); }}
-            onOpenTelegram={() => { activeTab = 'more'; openMoreSection('telegram'); }}
+            onOpenLocal={() => openMoreSection('local')}
+            onOpenTelegram={() => { openMoreSection('settings'); settingsCategory = 'telegram'; }}
             onOpenFilter={() => (showInstalledSourcesFilterModal = true)}
             onResetFilter={() => resetSrcFilterForMedia('streaming')}
             onPlayStream={async (url, title, opts, subs, reqHdrs, meta) => {
@@ -6569,7 +6630,7 @@
           </div>
 
           <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:12px;margin-bottom:12px" data-testid={`permanent-sources-${mediaTab}`}>
-            <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => { activeTab = 'more'; openMoreSection('local'); }}>
+            <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => openMoreSection('local')}>
               <div class="empty-icon-ring" style="width:46px;height:46px;margin:0;flex-shrink:0">
                 <Icon name="folder" size={22} />
               </div>
@@ -6581,7 +6642,7 @@
               </div>
               <Icon name="forward" size={18} />
             </button>
-            <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => { activeTab = 'more'; openMoreSection('telegram'); }}>
+            <button type="button" class="surface-card" style="display:flex;align-items:center;gap:12px;padding:14px 16px;text-align:start;cursor:pointer" onclick={() => { openMoreSection('settings'); settingsCategory = 'telegram'; }}>
               <div class="empty-icon-ring" style="width:46px;height:46px;margin:0;flex-shrink:0">
                 <Icon name="cloud" size={22} />
               </div>
@@ -6617,7 +6678,7 @@
                   </button>
                 {/if}
                 {#if hiddenSourcesByRatingCount > 0}
-                  <button type="button" class="btn btn-tonal" style="min-height:32px;padding:4px 12px;font-size:0.82rem" onclick={() => { activeTab = 'more'; openMoreSection('settings'); settingsCategory = 'browse'; }}>
+                  <button type="button" class="btn btn-tonal" style="min-height:32px;padding:4px 12px;font-size:0.82rem" onclick={() => { openMoreSection('settings'); settingsCategory = 'browse'; }}>
                     Preferências de conteúdo
                   </button>
                 {/if}
@@ -6645,7 +6706,7 @@
                   <button class="btn btn-tonal" onclick={() => resetSrcFilterForMedia(mediaTab)}>Restaurar padrões</button>
                 {/if}
                 {#if hiddenSourcesByRatingCount > 0}
-                  <button class={filterHiddenEmpty > 0 ? 'btn btn-tonal' : 'btn btn-primary'} onclick={() => { activeTab = 'more'; openMoreSection('settings'); settingsCategory = 'browse'; }}>
+                  <button class={filterHiddenEmpty > 0 ? 'btn btn-tonal' : 'btn btn-primary'} onclick={() => { openMoreSection('settings'); settingsCategory = 'browse'; }}>
                     Preferências de conteúdo
                   </button>
                 {/if}
@@ -7009,146 +7070,157 @@
           {/if}
         {/if}
 
-      <!-- === MORE === -->
+      <!-- === MORE (Exact Android 3-group parity + responsive 2-column desktop layout) === -->
       {:else if activeTab === 'more'}
         <div class="more-wrap">
           {#if moreSection === 'root'}
-            <div class="more-header">
-              <img src="/nox-logo.png" alt="Project Nox" class="more-logo" />
-              <div style="font-size:1.35rem;font-weight:800;letter-spacing:-0.01em">Project Nox</div>
-              <span class="more-ver-pill">v{appInfo.version}-Preview</span>
-            </div>
-
-            <!-- Direct access to Profile Showcase (08_perfil_vitrine) -->
-            <div class="more-group-card">
-              <button class="pref-row highlight" onclick={() => (showShowcaseModal = true)}>
-                <span class="pref-icon"><Icon name="user" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">Perfil</span>
-                  <span class="pref-sub">Nível {profileLevel} · Conquistas, estatísticas e personalização</span>
-                </span>
-                <Icon name="forward" size={18} />
-              </button>
-            </div>
-
-            <div class="pref-divider"></div>
-
-            <!-- Group 1: Quick Modes (exact Android v0.4.0 switches) -->
-            <div class="more-group-card">
-              <div class="pref-row">
-                <span class="pref-icon"><Icon name="download" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">Somente baixados</span>
-                  <span class="pref-sub">Filtra a biblioteca para exibir apenas obras disponíveis offline</span>
-                </span>
+            {#if layout !== 'Mihon'}
+              <div class="more-header" class:compact={layout === 'Tadami'}>
+                <div class="more-header-brand">
+                  <img src="/nox-logo.png" alt="Project Nox" class="more-logo" />
+                  <div style="font-size:1.25rem;font-weight:800;letter-spacing:-0.01em">Project Nox</div>
+                  <span class="more-ver-pill">v{appInfo.version}-Preview</span>
+                </div>
                 <button
-                  aria-label="Somente baixados"
-                  class="nox-switch"
-                  class:on={downloadedOnly}
-                  onclick={() => { downloadedOnly = !downloadedOnly; saveSetting('ui.downloadedOnly', downloadedOnly); }}
-                ></button>
-              </div>
-              <div class="pref-row">
-                <span class="pref-icon"><Icon name="incognito" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">Modo anônimo</span>
-                  <span class="pref-sub">Suspende o registro de histórico e presença externa enquanto ativo</span>
-                </span>
-                <button
-                  aria-label="Modo anônimo"
-                  class="nox-switch"
-                  class:on={incognitoMode}
-                  onclick={() => {
-                    incognitoMode = !incognitoMode;
-                    saveSetting('ui.incognitoMode', incognitoMode);
-                    syncDiscordPresence('nav');
-                  }}
-                ></button>
-              </div>
-            </div>
-
-            <div class="pref-divider"></div>
-
-            <!-- Group 2: Management (exact Android v0.4.0 + Sincronização between Categorias and Estatísticas) -->
-            <div class="more-group-card">
-              {#if moveHistoryToMore}
-                <button class="pref-row" onclick={() => { activeTab = 'history'; }}>
-                  <span class="pref-icon"><Icon name="history" size={24} /></span>
-                  <span class="pref-copy"><span class="pref-title">{t.history}</span></span>
+                  type="button"
+                  class="chip"
+                  style="cursor:pointer;gap:6px;display:inline-flex;align-items:center"
+                  onclick={() => (showShowcaseModal = true)}
+                >
+                  <Icon name="user" size={14} />
+                  <span>{t.setCatProfile || 'Perfil'} · Nível {profileLevel}</span>
                 </button>
-              {/if}
-              <button class="pref-row" onclick={() => openMoreSection('downloads')}>
-                <span class="pref-icon"><Icon name="download" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">{t.downloads}</span>
-                  <span class="pref-sub">{downloads.length} itens na fila</span>
-                </span>
-                <Icon name="forward" size={18} />
-              </button>
-              <button class="pref-row" onclick={() => openMoreSection('translation')}>
-                <span class="pref-icon"><Icon name="translate" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">Fila de traduções</span>
-                  <span class="pref-sub">{globalTrActiveCount > 0 ? `${globalTrActiveCount} em andamento` : 'Traduções, OCR e histórico de capítulos'}</span>
-                </span>
-                <Icon name="forward" size={18} />
-              </button>
-              <button class="pref-row" onclick={() => openMoreSection('categories')}>
-                <span class="pref-icon"><Icon name="label" size={24} /></span>
-                <span class="pref-copy"><span class="pref-title">{t.categories}</span></span>
-                <Icon name="forward" size={18} />
-              </button>
-              <button class="pref-row highlight" onclick={() => openMoreSection('sync')}>
-                <span class="pref-icon"><Icon name="sync" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">Sincronização entre dispositivos</span>
-                  <span class="pref-sub">Sincronize sua biblioteca e progresso entre Android, Linux e Windows na mesma rede</span>
-                </span>
-                <Icon name="forward" size={18} />
-              </button>
-              <button class="pref-row" onclick={() => openMoreSection('stats')}>
-                <span class="pref-icon"><Icon name="stats" size={24} /></span>
-                <span class="pref-copy"><span class="pref-title">{t.stats}</span></span>
-                <Icon name="forward" size={18} />
-              </button>
-              <button class="pref-row" onclick={() => { openMoreSection('settings'); settingsCategory = 'data'; }}>
-                <span class="pref-icon"><Icon name="storage" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">Dados e armazenamento</span>
-                  <span class="pref-sub">Pasta local, backup e restauração</span>
-                </span>
-                <Icon name="forward" size={18} />
-              </button>
-            </div>
+              </div>
+            {/if}
 
-            <div class="pref-divider"></div>
+            <div class="more-grid">
+              <div class="more-col">
+                <!-- Group 1: Quick Modes (exact Android order) -->
+                <div class="more-group-title">{t.moreQuickModes || 'Modos rápidos'}</div>
+                <div class="more-group-card">
+                  <div class="pref-row">
+                    <span class="pref-icon"><Icon name="download" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">Somente disponíveis offline</span>
+                      <span class="pref-sub">Filtra todos os itens em sua biblioteca</span>
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={downloadedOnly}
+                      aria-label="Somente disponíveis offline"
+                      class="nox-switch"
+                      class:on={downloadedOnly}
+                      onclick={() => { downloadedOnly = !downloadedOnly; saveSetting('ui.downloadedOnly', downloadedOnly); }}
+                    ></button>
+                  </div>
+                  <div class="pref-row">
+                    <span class="pref-icon"><Icon name="incognito" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">Modo anônimo</span>
+                      <span class="pref-sub">Pausa o histórico de leitura e presença externa</span>
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={incognitoMode}
+                      aria-label="Modo anônimo"
+                      class="nox-switch"
+                      class:on={incognitoMode}
+                      onclick={() => {
+                        incognitoMode = !incognitoMode;
+                        saveSetting('ui.incognitoMode', incognitoMode);
+                        syncDiscordPresence('nav');
+                      }}
+                    ></button>
+                  </div>
+                </div>
 
-            <!-- Group 3: Settings & Info (exact Android v0.4.0) -->
-            <div class="more-group-card">
-              <button class="pref-row" onclick={() => openMoreSection('settings')}>
-                <span class="pref-icon"><Icon name="settings" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">{t.settings}</span>
-                  <span class="pref-sub">Aparência, barra de navegação, Telegram, tradução</span>
-                </span>
-                <Icon name="forward" size={18} />
-              </button>
-              <button class="pref-row highlight" onclick={openSupportLivePix}>
-                <span class="pref-icon"><Icon name="support" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">{t.support}</span>
-                  <span class="pref-sub">{t.supportSubtitle}</span>
-                </span>
-                <Icon name="external" size={18} />
-              </button>
-              <button class="pref-row" onclick={() => openMoreSection('about')}>
-                <span class="pref-icon"><Icon name="info" size={24} /></span>
-                <span class="pref-copy">
-                  <span class="pref-title">{t.about}</span>
-                  <span class="pref-sub">Project Nox v{appInfo.version}-Preview</span>
-                </span>
-                <Icon name="forward" size={18} />
-              </button>
+                <!-- Group 3: Settings & Info (exact Android order) -->
+                <div class="more-group-title">{t.moreSettingsInfo || 'Configurações e informações'}</div>
+                <div class="more-group-card">
+                  <button type="button" class="pref-row" onclick={() => openMoreSection('settings')}>
+                    <span class="pref-icon"><Icon name="settings" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">{t.settings}</span>
+                      <span class="pref-sub">Aparência, navegação, leitor, player e integrações</span>
+                    </span>
+                    <Icon name="forward" size={18} />
+                  </button>
+                  <button type="button" class="pref-row highlight" onclick={openSupportLivePix}>
+                    <span class="pref-icon"><Icon name="support" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">{t.support}</span>
+                      <span class="pref-sub">{t.supportSubtitle}</span>
+                    </span>
+                    <Icon name="external" size={18} />
+                  </button>
+                  <button type="button" class="pref-row" onclick={() => openMoreSection('about')}>
+                    <span class="pref-icon"><Icon name="info" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">{t.about}</span>
+                      <span class="pref-sub">Project Nox v{appInfo.version}-Preview</span>
+                    </span>
+                    <Icon name="forward" size={18} />
+                  </button>
+                </div>
+              </div>
+
+              <div class="more-col">
+                <!-- Group 2: Management (EXACT Android order: Hist? -> Downloads -> Traduções -> Categorias -> Estatísticas -> Dados -> Nox Sync) -->
+                <div class="more-group-title">{t.moreManagement || 'Gerenciamento'}</div>
+                <div class="more-group-card">
+                  {#if moveHistoryToMore}
+                    <button type="button" class="pref-row" onclick={() => { pushNavHistory(); activeTab = 'history'; }}>
+                      <span class="pref-icon"><Icon name="history" size={22} /></span>
+                      <span class="pref-copy"><span class="pref-title">{t.history}</span></span>
+                      <Icon name="forward" size={18} />
+                    </button>
+                  {/if}
+                  <button type="button" class="pref-row" onclick={() => openMoreSection('downloads')}>
+                    <span class="pref-icon"><Icon name="download" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">{t.downloads}</span>
+                      <span class="pref-sub">{downloadStore.all.length > 0 ? `${downloadStore.all.length} item(ns) na fila` : 'Nenhum download na fila'}</span>
+                    </span>
+                    <Icon name="forward" size={18} />
+                  </button>
+                  <button type="button" class="pref-row" onclick={() => openMoreSection('translation')}>
+                    <span class="pref-icon"><Icon name="translate" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">Fila de traduções</span>
+                      <span class="pref-sub">{globalTrActiveCount > 0 ? `${globalTrActiveCount} em andamento` : 'Traduções, OCR e histórico'}</span>
+                    </span>
+                    <Icon name="forward" size={18} />
+                  </button>
+                  <button type="button" class="pref-row" onclick={() => openMoreSection('categories')}>
+                    <span class="pref-icon"><Icon name="label" size={22} /></span>
+                    <span class="pref-copy"><span class="pref-title">{t.categories}</span></span>
+                    <Icon name="forward" size={18} />
+                  </button>
+                  <button type="button" class="pref-row" onclick={() => openMoreSection('stats')}>
+                    <span class="pref-icon"><Icon name="stats" size={22} /></span>
+                    <span class="pref-copy"><span class="pref-title">{t.stats}</span></span>
+                    <Icon name="forward" size={18} />
+                  </button>
+                  <button type="button" class="pref-row" onclick={() => { openMoreSection('settings'); settingsCategory = 'data'; }}>
+                    <span class="pref-icon"><Icon name="storage" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">Dados e armazenamento</span>
+                      <span class="pref-sub">Pasta local, backup e restauração</span>
+                    </span>
+                    <Icon name="forward" size={18} />
+                  </button>
+                  <button type="button" class="pref-row highlight" onclick={() => openMoreSection('sync')}>
+                    <span class="pref-icon"><Icon name="sync" size={22} /></span>
+                    <span class="pref-copy">
+                      <span class="pref-title">{t.syncTitle}</span>
+                      <span class="pref-sub">{syncInfo?.trustedPeers?.length ? `${syncInfo.trustedPeers.length} aparelho(s) pareado(s)` : 'Sync local na rede (Nox Sync)'}</span>
+                    </span>
+                    <Icon name="forward" size={18} />
+                  </button>
+                </div>
+              </div>
             </div>
 
           {:else if moreSection === 'sync'}
@@ -7305,49 +7377,24 @@
           {:else if moreSection === 'stats'}
             <div style="display:flex;flex-direction:column;gap:14px">
               <div class="ext-grid">
-                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Mangás na biblioteca</div><div style="font-size:28px;font-weight:800;color:var(--accent)">{statsData?.db?.library?.manga ?? libraryItems.filter((x) => x.contentType === 'manga').length}</div></div>
-                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Animes na biblioteca</div><div style="font-size:28px;font-weight:800;color:var(--primary)">{statsData?.db?.library?.anime ?? libraryItems.filter((x) => x.contentType === 'anime').length}</div></div>
-                <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Light Novels</div><div style="font-size:28px;font-weight:800">{statsData?.db?.library?.novel ?? libraryItems.filter((x) => x.contentType === 'novel').length}</div></div>
+                {#if !hideMangas}
+                  <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Mangás na biblioteca</div><div style="font-size:28px;font-weight:800;color:var(--accent)">{statsData?.db?.library?.manga ?? libraryItems.filter((x) => x.contentType === 'manga').length}</div></div>
+                {/if}
+                {#if !hideAnimes}
+                  <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Animes na biblioteca</div><div style="font-size:28px;font-weight:800;color:var(--primary)">{statsData?.db?.library?.anime ?? libraryItems.filter((x) => x.contentType === 'anime').length}</div></div>
+                {/if}
+                {#if !hideNovels}
+                  <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Light Novels</div><div style="font-size:28px;font-weight:800">{statsData?.db?.library?.novel ?? libraryItems.filter((x) => x.contentType === 'novel').length}</div></div>
+                {/if}
+                {#if !hideStreaming}
+                  <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Streaming</div><div style="font-size:28px;font-weight:800;color:var(--secondary)">{statsData?.db?.library?.streaming ?? libraryItems.filter((x) => x.contentType === 'streaming').length}</div></div>
+                {/if}
                 <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Capítulos/Ep. concluídos</div><div style="font-size:28px;font-weight:800;color:var(--ok)">{statsData?.db?.chaptersCompleted ?? 0}</div><div style="font-size:11px;color:var(--text-dim)">de {statsData?.db?.chaptersProgressTotal ?? 0} registrados</div></div>
                 <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Tempo assistido (Anime)</div><div style="font-size:28px;font-weight:800">{Math.floor((statsData?.db?.animeWatchSeconds ?? 0) / 3600)}h {Math.floor(((statsData?.db?.animeWatchSeconds ?? 0) % 3600) / 60)}m</div></div>
                 <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Extensões instaladas</div><div style="font-size:28px;font-weight:800">{statsData?.db?.extensions?.total ?? installed.length}</div><div style="font-size:11px;color:var(--text-dim)">{statsData?.db?.reposCount ?? savedRepos.length} repositório(s) • {statsData?.db?.trackedWorks ?? 0} obras rastreadas</div></div>
                 <div class="surface-card" style="padding:16px" data-testid="stats-streak-card"><div style="font-size:12px;color:var(--text-dim)">Sequência de leitura</div><div style="font-size:28px;font-weight:800;color:var(--accent)">{advancedStats.streakDays} dia(s)</div><div style="font-size:11px;color:var(--text-dim)">Em progresso: {advancedStats.inProgressCount} • Concluídas: {advancedStats.completedCount}</div></div>
                 <div class="surface-card" style="padding:16px"><div style="font-size:12px;color:var(--text-dim)">Tempo estimado total</div><div style="font-size:28px;font-weight:800">{advancedStats.estimatedHours}h</div><div style="font-size:11px;color:var(--text-dim)">Paradas +30d: {advancedStats.abandonedCount} • Ritmo: {readingTelemetry.mangaSecPerPage.toFixed(1)}s/pág</div></div>
               </div>
-              {#if statsData?.cache?.metrics?.byCategory}
-                <div class="surface-card" style="padding:16px">
-                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-                    <h3 style="margin:0;font-size:1rem">Cache inteligente (16 categorias)</h3>
-                    <button type="button" class="btn btn-tonal btn-sm" onclick={() => invoke<any>('get_library_stats').then((v) => (statsData = v)).catch(() => {})}>Atualizar</button>
-                  </div>
-                  <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px">
-                    {#each Object.entries(statsData.cache.metrics.byCategory) as [catName, cs]}
-                      {@const CAT_LABELS = {
-                        covers: 'Capas',
-                        thumbs: 'Miniaturas',
-                        pages: 'Páginas',
-                        icons: 'Ícones',
-                        repo_catalogs: 'Catálogos de repos',
-                        extension_meta: 'Metadados de ext.',
-                        catalog_lists: 'Listas de catálogo',
-                        work_details: 'Detalhes de obras',
-                        chapters_episodes: 'Capítulos/Episódios',
-                        video_links: 'Links de vídeo',
-                        novel_chapters: 'Capítulos de novels',
-                        source_prefs: 'Preferências de fonte',
-                        tracker_catalogs: 'Catálogos de trackers',
-                        tracker_search: 'Buscas de trackers',
-                        showcase_assets: 'Recursos do perfil',
-                        update_manifests: 'Manifestos de update',
-                      }}
-                      <div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--outline-variant);font-size:12px">
-                        <strong style="display:block">{(CAT_LABELS as Record<string, string>)[catName] || catName}</strong>
-                        <span style="color:var(--text-dim)">Hits: {(cs as any).hits} · Miss: {(cs as any).misses} · Rev: {(cs as any).revalidations} · {(((cs as any).bytes || 0) / 1024).toFixed(1)} KB</span>
-                      </div>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
             </div>
 
           {:else if moreSection === 'local'}
@@ -7439,46 +7486,14 @@
             </div>
 
           {:else if moreSection === 'telegram'}
-            <div class="surface-card" style="display:flex;flex-direction:column;gap:10px">
-              <h3 style="margin:0">{t.telegram}</h3>
-              <p style="margin:0;color:var(--text-muted);font-size:0.94rem">
-                {telegramInfo?.detail ?? 'Conecte sua conta Telegram para backup automático em nuvem e acesso a canais.'}
-              </p>
-            </div>
+            <SettingsTelegram
+              {telegramInfo}
+              onRefreshTelegram={() => { invoke<any>('telegram_status').then((v) => (telegramInfo = v)).catch(() => {}); }}
+              onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
+            />
 
           {:else if moreSection === 'translation'}
             <TranslationQueueView onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')} />
-            <div class="surface-card" style="display:flex;flex-direction:column;gap:12px;margin-top:14px">
-              <h3 style="margin:0">{t.smartLangTitle}</h3>
-              <textarea class="nox-textarea" rows="3" bind:value={sampleLangText}></textarea>
-              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-                <NoxSelect
-                  minWidth="170px"
-                  ariaLabel="Idioma de destino"
-                  value={targetLangCode}
-                  options={LOCALE_LIST.map((loc) => ({ value: loc.code, label: loc.label }))}
-                  onchange={(v) => (targetLangCode = String(v))}
-                />
-                <label style="display:flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--text-muted);cursor:pointer">
-                  <input type="checkbox" bind:checked={sampleForceTranslate} />
-                  <span>Forçar tradução</span>
-                </label>
-                <button class="btn btn-primary" onclick={async () => {
-                  langVerdict = await invoke('detect_language_smart', { sampleText: sampleLangText, targetLang: targetLangCode, forceTranslate: sampleForceTranslate });
-                }}>
-                  <Icon name="translate" size={16} /> <span>{t.smartLangCheck}</span>
-                </button>
-              </div>
-              {#if langVerdict}
-                {@const skipped = langVerdict.decision === 'SKIPPED_SAME_LANGUAGE'}
-                <div class="surface-card" style="padding:12px;border-color:{skipped ? 'var(--ok)' : 'var(--accent)'}">
-                  <strong>{skipped ? t.skippedSameLang : t.shouldTranslate}</strong>
-                  <div style="font-size:0.84rem;color:var(--text-dim);margin-top:4px">
-                    Idioma detectado: {langVerdict.detectedLang} (confiança {Math.round((langVerdict.confidence ?? 0) * 100)}%)
-                  </div>
-                </div>
-              {/if}
-            </div>
 
           {:else if moreSection === 'backup'}
             <div class="surface-card" style="display:flex;flex-direction:column;gap:12px;padding:18px">
@@ -7566,7 +7581,38 @@
             <SettingsView
               {t}
               category={settingsCategory}
+              searchQuery={settingsSearchQuery}
+              onSearchQueryChange={(q) => (settingsSearchQuery = q)}
               onCategoryChange={(c) => { if (c !== settingsCategory) { settingsCategory = c; } }}
+              onRegisterBackHandler={(fn) => { settingsBackHandler = fn; }}
+              onSettingsReset={() => {
+                theme = 'obsidian';
+                appTheme = 'NOX_OBSIDIAN';
+                pureAmoled = true;
+                accentPrimaryHex = '';
+                accentSecondaryHex = '';
+                layout = 'Nox';
+                navPosition = 'bottom_floating';
+                navAutoHide = false;
+                uiScaleMode = 'auto';
+                locale = 'pt-BR';
+                moveHistoryToMore = false;
+                hideFeedTab = false;
+                showSavedSearches = true;
+                feedTimeoutSeconds = 45;
+                hideMangas = false;
+                hideAnimes = false;
+                hideNovels = false;
+                hideStreaming = false;
+                downloadedOnly = false;
+                incognitoMode = false;
+                skipDuplicates = false;
+                showNsfw = false;
+                autoCheckExtUpdates = true;
+                datePrefs = { dateFormat: '', timeFormat: 'FOLLOW_LANGUAGE', relativeTime: true };
+                applyFullThemeToDocument(appTheme, theme, pureAmoled);
+                ensureVisibleMediaTab();
+              }}
               {theme}
               onThemeChange={(v) => {
                 theme = v;
@@ -7650,9 +7696,14 @@
 
           {:else if moreSection === 'about'}
             <AboutPanel
+              {t}
               {appInfo}
               supportLabel={t.support}
               onOpenSupport={openSupportLivePix}
+              onCheckUpdates={async () => {
+                const res = await invoke<any>('check_official_updates', { channel: 'stable' });
+                notify(res?.status || 'Verificação concluída.', 'ok');
+              }}
               onNotify={(m, k) => notify(m, k === 'err' ? 'err' : 'ok')}
             />
           {/if}
@@ -7932,6 +7983,11 @@
       <div class="modal-card" style="width:min(1160px,96%);max-height:92%;padding:0;overflow:hidden;border-radius:22px;background:var(--surface-container);border:1px solid var(--outline-variant);display:flex;flex-direction:column">
         <div style="overflow-y:auto;margin:10px 6px 10px 0;padding:10px 16px 10px 22px;flex:1;min-height:0">
           <ProfileShowcaseView
+            {locale}
+            {hideMangas}
+            {hideAnimes}
+            {hideNovels}
+            {hideStreaming}
             onBack={() => {
               showShowcaseModal = false;
               window.dispatchEvent(new CustomEvent('nox-profile-updated'));
@@ -8435,25 +8491,56 @@
     </div>
   {/if}
 
-  <!-- Yōkai quick overflow sheet -->
+  <!-- Yōkai quick overflow sheet (full Android parity + backdrop dismiss) -->
   {#if showYokaiOverflow}
-    <div class="modal-backdrop" role="dialog" aria-modal="true">
-      <div class="modal-card" style="max-width:420px">
+    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+    <div class="modal-backdrop" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) showYokaiOverflow = false; }}>
+      <div class="modal-card" style="max-width:440px;max-height:86vh;overflow-y:auto;gap:4px">
         <div class="modal-head">
           <h2>Project Nox</h2>
-          <button class="icon-btn" onclick={() => (showYokaiOverflow = false)}><Icon name="close" /></button>
+          <button type="button" class="icon-btn" aria-label={t.close || 'Fechar'} onclick={() => (showYokaiOverflow = false)}><Icon name="close" /></button>
         </div>
-        <button class="pref-row highlight" onclick={() => { showYokaiOverflow = false; activeTab = 'more'; openMoreSection('sync'); }}>
-          <span class="pref-icon"><Icon name="sync" /></span><span class="pref-copy"><span class="pref-title">{t.syncTitle}</span></span>
+        <div class="pref-row">
+          <span class="pref-icon"><Icon name="download" size={20} /></span>
+          <span class="pref-copy"><span class="pref-title">Somente disponíveis offline</span></span>
+          <button type="button" role="switch" aria-checked={downloadedOnly} class="nox-switch" class:on={downloadedOnly} onclick={() => { downloadedOnly = !downloadedOnly; saveSetting('ui.downloadedOnly', downloadedOnly); }}></button>
+        </div>
+        <div class="pref-row">
+          <span class="pref-icon"><Icon name="incognito" size={20} /></span>
+          <span class="pref-copy"><span class="pref-title">Modo anônimo</span></span>
+          <button type="button" role="switch" aria-checked={incognitoMode} class="nox-switch" class:on={incognitoMode} onclick={() => { incognitoMode = !incognitoMode; saveSetting('ui.incognitoMode', incognitoMode); syncDiscordPresence('nav'); }}></button>
+        </div>
+        <div class="pref-divider"></div>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; showShowcaseModal = true; }}>
+          <span class="pref-icon"><Icon name="user" size={20} /></span><span class="pref-copy"><span class="pref-title">{t.setCatProfile || 'Perfil'}</span></span>
         </button>
-        <button class="pref-row" onclick={() => { showYokaiOverflow = false; activeTab = 'more'; openMoreSection('settings'); }}>
-          <span class="pref-icon"><Icon name="settings" /></span><span class="pref-copy"><span class="pref-title">{t.settings}</span></span>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; openMoreSection('downloads'); }}>
+          <span class="pref-icon"><Icon name="download" size={20} /></span><span class="pref-copy"><span class="pref-title">{t.downloads}</span></span>
         </button>
-        <button class="pref-row" onclick={() => { showYokaiOverflow = false; openSupportLivePix(); }}>
-          <span class="pref-icon"><Icon name="support" /></span><span class="pref-copy"><span class="pref-title">{t.support}</span></span>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; openMoreSection('translation'); }}>
+          <span class="pref-icon"><Icon name="translate" size={20} /></span><span class="pref-copy"><span class="pref-title">Fila de traduções</span></span>
         </button>
-        <button class="pref-row" onclick={() => { showYokaiOverflow = false; activeTab = 'more'; openMoreSection('about'); }}>
-          <span class="pref-icon"><Icon name="info" /></span><span class="pref-copy"><span class="pref-title">{t.about}</span></span>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; openMoreSection('categories'); }}>
+          <span class="pref-icon"><Icon name="label" size={20} /></span><span class="pref-copy"><span class="pref-title">{t.categories}</span></span>
+        </button>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; openMoreSection('stats'); }}>
+          <span class="pref-icon"><Icon name="stats" size={20} /></span><span class="pref-copy"><span class="pref-title">{t.stats}</span></span>
+        </button>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; openMoreSection('settings'); settingsCategory = 'data'; }}>
+          <span class="pref-icon"><Icon name="storage" size={20} /></span><span class="pref-copy"><span class="pref-title">Dados e armazenamento</span></span>
+        </button>
+        <button type="button" class="pref-row highlight" onclick={() => { showYokaiOverflow = false; openMoreSection('sync'); }}>
+          <span class="pref-icon"><Icon name="sync" size={20} /></span><span class="pref-copy"><span class="pref-title">{t.syncTitle}</span></span>
+        </button>
+        <div class="pref-divider"></div>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; openMoreSection('settings'); }}>
+          <span class="pref-icon"><Icon name="settings" size={20} /></span><span class="pref-copy"><span class="pref-title">{t.settings}</span></span>
+        </button>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; openSupportLivePix(); }}>
+          <span class="pref-icon"><Icon name="support" size={20} /></span><span class="pref-copy"><span class="pref-title">{t.support}</span></span>
+        </button>
+        <button type="button" class="pref-row" onclick={() => { showYokaiOverflow = false; openMoreSection('about'); }}>
+          <span class="pref-icon"><Icon name="info" size={20} /></span><span class="pref-copy"><span class="pref-title">{t.about}</span></span>
         </button>
       </div>
     </div>
@@ -8515,6 +8602,7 @@
 
   {#if showCategoryPopup && !showStorageOnboarding && !appLocked}
     <CategoryVisibilityPopup
+      {t}
       onMarkShown={() => {
         if (!categoryCustomizationPopupShown) {
           categoryCustomizationPopupShown = true;
@@ -8523,7 +8611,6 @@
       }}
       onCustomize={() => {
         showCategoryPopup = false;
-        activeTab = 'more';
         openMoreSection('settings');
         settingsCategory = 'appearance';
       }}
@@ -8613,11 +8700,11 @@
             <div style="font-size:0.75rem;color:var(--text-dim)">Inclui automaticamente os filtros atuais da fonte ({sourceFilters.length}).</div>
           {/if}
         </div>
-        {#if savedSearches.length === 0}
+        {#if visibleSavedSearches.length === 0}
           <div style="text-align:center;padding:24px 8px;color:var(--text-dim);font-size:0.9rem">Nenhuma pesquisa salva ainda.</div>
         {:else}
           <div style="display:flex;flex-direction:column;gap:8px">
-            {#each savedSearches as ss (ss.id)}
+            {#each visibleSavedSearches as ss (ss.id)}
               <div class="chapter-row" style="gap:8px;align-items:center;flex-wrap:wrap">
                 {#if ssEditingId === ss.id}
                   <input class="nox-input" style="flex:1;min-width:120px;height:32px" placeholder="Nome" bind:value={ssEditName} />
@@ -8672,9 +8759,67 @@
 </div>
 
 <style>
-  /* R8: Dock clearance in Explorar (04_explorar) & safe layout at 1120x760@175% (~640x434 logical px) */
-  :global(.app.navpos-bottom_floating .content-scroll) {
-    padding-bottom: clamp(176px, 20vh, 224px);
+  /* R8/R20: Reserve bottom bar clearance ONLY when nav bar is visible! */
+  :global(.app.navpos-bottom_floating.nav-visible .content-scroll) {
+    padding-bottom: clamp(128px, 14vh, 148px);
+  }
+  .more-header-brand {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .more-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  @media (min-width: 960px) {
+    :global(.more-header) {
+      flex-direction: row;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 8px 10px;
+      margin-bottom: 8px;
+    }
+    .more-header-brand {
+      flex-direction: row;
+      align-items: center;
+      gap: 12px;
+    }
+    :global(.more-header .more-logo) {
+      width: 44px;
+      height: 44px;
+    }
+    .more-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+      gap: 18px;
+    }
+    .more-grid .more-group-title {
+      padding: 4px 6px 2px;
+    }
+    :global(.more-grid .pref-row) {
+      padding: 8px 14px;
+    }
+  }
+  .more-col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .more-group-title {
+    font-size: 0.78rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    padding: 8px 6px 2px;
+  }
+  .more-header.compact .more-logo {
+    width: 48px;
+    height: 48px;
   }
   .source-health-bar {
     display: flex;
@@ -8754,8 +8899,8 @@
     }
   }
   @media (max-height: 520px) {
-    :global(.app.navpos-bottom_floating .content-scroll) {
-      padding-bottom: 120px;
+    :global(.app.navpos-bottom_floating.nav-visible .content-scroll) {
+      padding-bottom: 108px;
     }
   }
 </style>

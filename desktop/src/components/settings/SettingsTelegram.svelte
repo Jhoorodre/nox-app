@@ -6,13 +6,31 @@
 
   interface Props {
     telegramInfo: any | null;
+    initialPage?: 'hub' | 'cloud' | 'extension';
     onRefreshTelegram: () => void;
+    onRegisterBackHandler?: (fn: (() => boolean) | null) => void;
     onNotify: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
-  let { telegramInfo, onRefreshTelegram, onNotify }: Props = $props();
+  let { telegramInfo, initialPage, onRefreshTelegram, onRegisterBackHandler, onNotify }: Props = $props();
 
   type TgPage = 'hub' | 'cloud' | 'extension';
   let page = $state<TgPage>('hub');
+  $effect(() => {
+    if (initialPage) {
+      page = initialPage;
+    }
+  });
+  $effect(() => {
+    const handler = () => {
+      if (showCloudManager) { showCloudManager = false; return true; }
+      if (showAuthModal) { showAuthModal = false; return true; }
+      if (showHelp) { showHelp = null; return true; }
+      if (page !== 'hub') { page = 'hub'; return true; }
+      return false;
+    };
+    onRegisterBackHandler?.(handler);
+    return () => onRegisterBackHandler?.(null);
+  });
   let showAdvanced = $state(false);
   let showHelp = $state<'cloud' | 'extension' | null>(null);
   let showAuthModal = $state(false);

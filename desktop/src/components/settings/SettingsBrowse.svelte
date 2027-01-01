@@ -73,6 +73,20 @@
     prefs = { ...prefs, [key]: val };
     try {
       await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) });
+      // Sync split-brain keys with App.svelte per-media pinned/hidden source maps
+      if (key === 'browse.pinnedSources' || key === 'browse.disabledSources') {
+        const list = Array.isArray(val) ? val.map(String) : [];
+        const prefix = key === 'browse.pinnedSources' ? 'src.pinned.' : 'src.filter.hidden.';
+        for (const media of ['manga', 'anime', 'novel', 'streaming']) {
+          const mediaIds = installedSources
+            .filter((s) => (s as any).mediaType === media || !(s as any).mediaType)
+            .map((s) => s.id);
+          const scoped = list.filter((id) => mediaIds.includes(id));
+          if (scoped.length > 0 || list.length === 0) {
+            await invoke('set_app_setting', { key: `${prefix}${media}`, valueJson: JSON.stringify(scoped) }).catch(() => {});
+          }
+        }
+      }
       window.dispatchEvent(new CustomEvent('nox-browse-pref-changed', { detail: { key, value: val } }));
     } catch (e) {
       prefs = { ...prefs, [key]: prev };

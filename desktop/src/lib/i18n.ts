@@ -7,6 +7,10 @@ export interface Strings {
   history: string;
   browse: string;
   more: string;
+  mainNav?: string;
+  moreQuickModes?: string;
+  moreManagement?: string;
+  moreSettingsInfo?: string;
   recents: string;
   manga: string;
   anime: string;
@@ -263,7 +267,7 @@ const ptBR: Strings = {
   library: 'Biblioteca',
   updates: 'Atualizações',
   history: 'Histórico',
-  browse: 'Explorar',
+  browse: 'Navegar',
   more: 'Mais',
   recents: 'Recentes',
   manga: 'Mangá',
@@ -492,7 +496,7 @@ const ptBR: Strings = {
   setCatPlayerSub: 'Preferências de vídeo, legendas, áudio e atalhos',
   setCatDownloads: 'Downloads',
   setCatDownloadsSub: 'Formato CBZ, filas e organização de arquivos',
-  setCatBrowse: 'Explorar',
+  setCatBrowse: 'Navegar',
   setCatBrowseSub: 'Fontes, extensões, filtro +18 e atualizações automáticas',
   setCatTelegram: 'Telegram',
   setCatTelegramSub: 'Backup em nuvem e fontes Telegram',

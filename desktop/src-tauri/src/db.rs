@@ -2186,6 +2186,25 @@ impl AppDb {
         Ok(out)
     }
 
+    /// Resets user UI/app preferences to defaults while preserving onboarding state,
+    /// installation identity, library, history, downloads, accounts, and secret vault.
+    pub fn reset_app_settings_to_defaults(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM app_settings
+                 WHERE key NOT IN (
+                   'storage.onboardingDone',
+                   'app.installationId',
+                   'app.donationCampaignShown',
+                   'ui.categoryCustomizationPopupShown'
+                 )",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(deleted)
+    }
+
     pub fn list_tracker_accounts(&self) -> Result<Vec<TrackerAccountDto>, String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned")?;
         let mut stmt = conn

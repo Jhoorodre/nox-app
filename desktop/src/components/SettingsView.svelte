@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { LOCALE_LIST } from '../lib/i18n';
   import type {
     LayoutStyle,
     LocaleCode,
@@ -12,9 +12,9 @@
     TrackerAccountDto,
     UiScaleMode,
   } from '../lib/types';
+  import { normalizeSettingsQuery, searchSettingsIndex } from '../lib/settingsSearchIndex';
   import Icon from './Icon.svelte';
   import AboutPanel from './AboutPanel.svelte';
-  import StoragePanel from './StoragePanel.svelte';
   import SettingsAppearance from './settings/SettingsAppearance.svelte';
   import SettingsPerformance from './settings/SettingsPerformance.svelte';
   import SettingsLibrary from './settings/SettingsLibrary.svelte';
@@ -32,11 +32,19 @@
   import SettingsData from './settings/SettingsData.svelte';
 
   let diagExpanded = $state(false);
+  let targetSubTab = $state<string | undefined>(undefined);
+  let activeHighlightId = $state('');
+  let smartCacheDiag = $state<any | null>(null);
+  let resetConfirmOpen = $state(false);
 
   interface Props {
     t: Record<string, string>;
     category: SettingsCategory;
+    searchQuery?: string;
+    onSearchQueryChange?: (q: string) => void;
     onCategoryChange: (cat: SettingsCategory) => void;
+    onRegisterBackHandler?: (fn: (() => boolean) | null) => void;
+    onSettingsReset?: () => void;
     // Appearance
     theme: ThemeMode;
     onThemeChange: (v: ThemeMode) => void;
@@ -85,7 +93,7 @@
     indexedDownloads: IndexedDownloadDto[];
     onRefreshStorage: () => void;
     onOpenOffline: (item: IndexedDownloadDto) => void;
-    // Telegram (progressive wizard state)
+    // Telegram
     telegramInfo: any | null;
     onRefreshTelegram: () => void;
     // Translation / OCR
@@ -104,7 +112,11 @@
   let {
     t,
     category,
+    searchQuery = '',
+    onSearchQueryChange,
     onCategoryChange,
+    onRegisterBackHandler,
+    onSettingsReset,
     theme,
     onThemeChange,
     navPosition,
@@ -162,33 +174,12 @@
     onNotify,
   }: Props = $props();
 
-  let searchQuery = $state('');
-
-  // Telegram progressive wizard (NEVER dump 6 fields at once!)
-  type TgStep = 'overview' | 'credentials' | 'method' | 'phone' | 'code' | '2fa' | 'connected';
-  let tgStep = $state<TgStep>('overview');
-  let tgApiId = $state('');
-  let tgApiHash = $state('');
-  let tgPhone = $state('');
-  let tgCode = $state('');
-  let tgPassword = $state('');
-  let tgUploadMode = $state<'original' | 'translated' | 'both' | 'translatedWhenAuto'>('both');
-  let tgStatusMsg = $state('');
-  let tgBusy = $state(false);
-
-  // Translation & OCR
-  let ocrProbe = $state<any | null>(null);
-  let trApiProvider = $state('openai');
-  let trApiKeyInput = $state('');
-  let trGlossaryJson = $state('{"Shadow Monarch": "Monarca das Sombras"}');
-  let sampleLangText = $state('Bom dia! Você está pronto para ler este capítulo agora?');
-  let targetLangCode = $state('pt-BR');
-  let langVerdict = $state<any | null>(null);
-
-  // P2P BitTorrent opt-in
-  let p2pEnabled = $state(false);
-  let p2pAck = $state(false);
-  let p2pMsg = $state('');
+  let localSearchQuery = $state('');
+  const effectiveSearch = $derived(onSearchQueryChange ? searchQuery : localSearchQuery);
+  function setSearch(v: string) {
+    if (onSearchQueryChange) onSearchQueryChange(v);
+    else localSearchQuery = v;
+  }
 
   // App Updates
   let updateChannel = $state<'stable' | 'preview'>('stable');
@@ -196,10 +187,14 @@
   let updateResult = $state<any | null>(null);
   let updateApplied = $state<any | null>(null);
   let updateBusy = $state(false);
-  let updateProgressPct = $state(0);
   let updateManifestUrl = $state('');
   let updatePubkeyB64 = $state('');
   let skippedVersion = $state('');
+
+  // Developer tools (.cs3 inspection)
+  let cs3InspectPath = $state('');
+  let cs3InspectResult = $state<any | null>(null);
+  let cs3InspectBusy = $state(false);
 
   // Trackers
   const TRACKER_SERVICES = [
@@ -212,45 +207,37 @@
     { id: 'ranobedb', name: 'RanobeDB', desc: 'Somente Light Novels' },
   ];
   let trackerAccounts = $state<TrackerAccountDto[]>([]);
-  let editingTracker = $state<{ id: string; name: string; username: string; token: string } | null>(null);
 
-  async function loadTrackers() {
-    try {
-      trackerAccounts = await invoke<TrackerAccountDto[]>('list_tracker_accounts');
-    } catch {}
-  }
-
-  // Backup state
-  let backupBusy = $state(false);
-  let backupPathInput = $state('');
-  let lastBackupInfo = $state<any | null>(null);
-
-  // Developer tools (moved from Streaming -> Extensões, R10 AD1-08)
-  let cs3InspectPath = $state('');
-  let cs3InspectResult = $state<any | null>(null);
-  let cs3InspectBusy = $state(false);
-
-  // Browse extra prefs
-  let browsePrefs = $state<Record<string, any>>({
-    'browse.searchPinnedOnly': false,
-    'browse.hideInLibrary': false,
-    'browse.globalSearchConcurrency': 3,
-    'browse.showRepoBadges': true,
-    'browse.localSourceShowHidden': false,
-    'browse.autoCheckExtInterval': 24,
-  });
-
-  async function saveBrowsePref(key: string, val: any) {
-    browsePrefs = { ...browsePrefs, [key]: val };
-    try { await invoke('set_app_setting', { key, valueJson: JSON.stringify(val) }); } catch {}
-    window.dispatchEvent(new CustomEvent('nox-browse-pref-changed', { detail: { key, value: val } }));
+  let childBackHandler: (() => boolean) | null = null;
+  function registerChildBack(fn: (() => boolean) | null) {
+    childBackHandler = fn;
   }
 
   $effect(() => {
-    if (category === 'tracking') loadTrackers();
-    if (category === 'telegram') onRefreshTelegram();
-    if (category === 'translation' && aiProviders.length === 0) onLoadAiProviders();
-    if (category === 'advanced') {
+    const handler = () => {
+      if (resetConfirmOpen) { resetConfirmOpen = false; return true; }
+      if (childBackHandler?.()) return true;
+      return false;
+    };
+    onRegisterBackHandler?.(handler);
+    return () => onRegisterBackHandler?.(null);
+  });
+
+  async function loadTrackers() {
+    try {
+      trackerAccounts = await invoke<TrackerAccountDto[]>('list_tracker_accounts').then((v) => Array.isArray(v) ? v : []);
+    } catch {}
+  }
+
+  let lastLoadedCat = '';
+  $effect(() => {
+    const cat = category;
+    if (cat === lastLoadedCat) return;
+    lastLoadedCat = cat;
+    if (cat === 'tracking') loadTrackers();
+    if (cat === 'telegram') onRefreshTelegram();
+    if (cat === 'translation') onLoadAiProviders();
+    if (cat === 'advanced') {
       invoke<string | null>('get_app_setting', { key: 'update.skippedVersion' })
         .then((raw) => {
           if (raw) {
@@ -258,23 +245,13 @@
           }
         })
         .catch(() => {});
-    }
-    if (category === 'browse') {
-      invoke<Record<string, string>>('get_all_app_settings')
-        .then((all) => {
-          const next = { ...browsePrefs };
-          for (const k of Object.keys(next)) {
-            if (all[k] !== undefined) {
-              try { next[k] = JSON.parse(all[k]); } catch {}
-            }
-          }
-          browsePrefs = next;
-        })
+      invoke<any>('get_library_stats')
+        .then((v) => { smartCacheDiag = v?.cache?.metrics?.byCategory ?? null; })
         .catch(() => {});
     }
   });
 
-  // Exact Android SettingsMainScreen.kt 4 groups (Yōmotsu v0.24.0, Apache-2.0) keeping all 16 Nox categories
+  // Exact Android SettingsMainScreen.kt 4 groups & 18 categories
   const GROUP_ORDER: Array<{ id: 'personalization' | 'content' | 'services' | 'system'; label: string }> = $derived([
     { id: 'personalization', label: t.setGrpPersonalization || 'Personalização' },
     { id: 'content', label: t.setGrpContent || 'Conteúdo' },
@@ -283,92 +260,180 @@
   ]);
   const CATEGORIES: Array<{ id: SettingsCategory | 'profile' | 'sync'; group: 'personalization' | 'content' | 'services' | 'system'; icon: string; title: string; subtitle: string }> = $derived([
     { id: 'appearance', group: 'personalization', icon: 'palette', title: t.setCatAppearance || 'Aparência', subtitle: t.setCatAppearanceSub || 'Tema AMOLED, Liquid Glass, efeitos, layout e escala' },
-    { id: 'performance', group: 'personalization', icon: 'speed', title: t.setCatPerformance || 'Desempenho', subtitle: t.setCatPerformanceSub || 'Escala automática, animações e aceleração gráfica' },
+    { id: 'performance', group: 'personalization', icon: 'speed', title: t.setCatPerformance || 'Desempenho', subtitle: t.setCatPerformanceSub || 'Perfis, animações, cache e diagnóstico' },
     { id: 'profile', group: 'personalization', icon: 'user', title: t.setCatProfile || 'Perfil', subtitle: t.setCatProfileSub || 'Personalize seu perfil, nível e conquistas' },
     { id: 'library', group: 'content', icon: 'books', title: t.setCatLibrary || 'Biblioteca', subtitle: t.setCatLibrarySub || 'Duplicatas, categorias e atualização' },
     { id: 'reader', group: 'content', icon: 'manga', title: t.setCatReader || 'Leitor', subtitle: t.setCatReaderSub || 'Modos de leitura, direção e ajuste de página' },
-    { id: 'player', group: 'content', icon: 'play', title: t.setCatPlayer || 'Player', subtitle: t.setCatPlayerSub || 'Preferências de vídeo, legendas, áudio e atalhos' },
+    { id: 'player', group: 'content', icon: 'play', title: t.setCatPlayer || 'Player', subtitle: t.setCatPlayerSub || 'Vídeo, legendas, áudio, gestos e atalhos' },
     { id: 'downloads', group: 'content', icon: 'download', title: t.setCatDownloads || 'Downloads', subtitle: t.setCatDownloadsSub || 'Formato CBZ, filas e organização de arquivos' },
-    { id: 'browse', group: 'content', icon: 'browse', title: t.setCatBrowse || 'Explorar', subtitle: t.setCatBrowseSub || 'Fontes, extensões, filtro +18 e atualizações automáticas' },
+    { id: 'browse', group: 'content', icon: 'browse', title: t.setCatBrowse || 'Navegar', subtitle: t.setCatBrowseSub || 'Fontes, extensões, filtro +18 e atualizações automáticas' },
     { id: 'telegram', group: 'services', icon: 'cloud', title: t.setCatTelegram || 'Telegram', subtitle: t.setCatTelegramSub || 'Backup em nuvem e fontes Telegram' },
-    { id: 'translation', group: 'services', icon: 'translate', title: t.setCatTranslation || 'Traduções e OCR', subtitle: t.setCatTranslationSub || 'OCR local, provedores IA, glossário e detecção de idioma' },
-    { id: 'tracking', group: 'services', icon: 'sync', title: t.setCatTracking || 'Rastreamento', subtitle: t.setCatTrackingSub || 'AniList, MyAnimeList, Kitsu e mais 12 serviços' },
+    { id: 'translation', group: 'services', icon: 'translate', title: t.setCatTranslation || 'Traduções e OCR', subtitle: t.setCatTranslationSub || 'OCR local, provedores IA, glossário e idiomas' },
+    { id: 'tracking', group: 'services', icon: 'sync', title: t.setCatTracking || 'Rastreamento', subtitle: t.setCatTrackingSub || 'AniList, MyAnimeList, Kitsu e outros serviços' },
     { id: 'discord', group: 'services', icon: 'shield', title: t.setCatDiscord || 'Discord', subtitle: t.setCatDiscordSub || 'Rich Presence e escudo de privacidade +18' },
-    { id: 'debrid', group: 'services', icon: 'cloud', title: t.setCatDebrid || 'Serviços Debrid', subtitle: t.setCatDebridSub || 'TorBox, Real-Debrid, AllDebrid, Premiumize e Debrid-Link (opcional)' },
+    { id: 'debrid', group: 'services', icon: 'layers', title: t.setCatDebrid || 'Serviços Debrid', subtitle: t.setCatDebridSub || 'TorBox, Real-Debrid, AllDebrid, Premiumize e Debrid-Link' },
     { id: 'data', group: 'system', icon: 'storage', title: t.setCatData || 'Dados e armazenamento', subtitle: t.setCatDataSub || 'Pastas, cache, migração e backups' },
     { id: 'sync', group: 'system', icon: 'sync', title: t.setCatSync || 'Sincronização', subtitle: t.setCatSyncSub || 'Sincronize biblioteca, histórico e progresso na rede local' },
     { id: 'security', group: 'system', icon: 'lock', title: t.setCatSecurity || 'Segurança e privacidade', subtitle: t.setCatSecuritySub || 'Cofre local, modo anônimo e isolamento' },
-    { id: 'advanced', group: 'system', icon: 'settings', title: t.setCatAdvanced || 'Avançado', subtitle: t.setCatAdvancedSub || 'Atualizações do aplicativo e atalhos de teclado' },
+    { id: 'advanced', group: 'system', icon: 'settings', title: t.setCatAdvanced || 'Avançado', subtitle: t.setCatAdvancedSub || 'Atualizações, atalhos, rede e restaurar padrões' },
     { id: 'about', group: 'system', icon: 'info', title: t.setCatAbout || 'Sobre', subtitle: `Project Nox Desktop v${appInfo?.version ?? '0.4.1'}-Preview` },
   ]);
+
+  const normalizedQuery = $derived(normalizeSettingsQuery(effectiveSearch));
+  const filteredCategories = $derived(
+    normalizedQuery
+      ? CATEGORIES.filter(
+          (c) =>
+            normalizeSettingsQuery(c.title).includes(normalizedQuery) ||
+            normalizeSettingsQuery(c.subtitle).includes(normalizedQuery),
+        )
+      : CATEGORIES,
+  );
+  const deepSearchResults = $derived(
+    normalizedQuery
+      ? searchSettingsIndex(effectiveSearch, appInfo?.platform || 'linux', t)
+      : [],
+  );
 
   const groupedCategories = $derived(
     GROUP_ORDER.map((g) => ({
       ...g,
       items: filteredCategories.filter((c) => c.group === g.id),
-    })).filter((g) => g.items.length > 0)
-  );
-
-  const filteredCategories = $derived(
-    searchQuery.trim()
-      ? CATEGORIES.filter(
-          (c) =>
-            c.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            c.subtitle.toLowerCase().includes(searchQuery.toLowerCase())
-        )
-      : CATEGORIES
+    })).filter((g) => g.items.length > 0),
   );
 
   const activeCategoryMeta = $derived(CATEGORIES.find((c) => c.id === category));
 
-  function trackerFor(id: string) {
-    return trackerAccounts.find((a) => a.serviceId === id);
+  async function jumpToSearchResult(res: (typeof deepSearchResults)[number]) {
+    if (res.category === 'profile') {
+      onOpenProfile?.();
+      return;
+    }
+    if (res.category === 'sync') {
+      onOpenSync();
+      return;
+    }
+    targetSubTab = res.subTab;
+    if (res.expandAdvanced) diagExpanded = true;
+    activeHighlightId = res.id;
+    onCategoryChange(res.category);
+    await tick();
+    await new Promise((r) => setTimeout(r, 120));
+    const el = document.querySelector<HTMLElement>(`[data-setting-id="${res.id}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'auto', block: 'center' });
+      el.classList.remove('nox-setting-highlight');
+      void el.offsetWidth;
+      el.classList.add('nox-setting-highlight');
+      setTimeout(() => {
+        el.classList.remove('nox-setting-highlight');
+        if (activeHighlightId === res.id) activeHighlightId = '';
+      }, 2600);
+    }
+  }
+
+  async function confirmResetAllSettings() {
+    resetConfirmOpen = false;
+    try {
+      await invoke('reset_app_settings_to_defaults');
+      onSettingsReset?.();
+      onNotify('Configurações restauradas para os padrões (dados preservados).', 'ok');
+    } catch (e) {
+      onNotify(typeof e === 'string' ? e : 'Erro restaurando configurações padrão.', 'err');
+    }
   }
 </script>
 
 <div class="settings-shell">
   {#if category === 'main'}
     <div class="settings-search-row">
-      <div class="search-box" style="width:100%;max-width:620px">
+      <div class="search-box" style="width:100%;max-width:640px">
         <Icon name="search" size={18} />
-        <input type="text" placeholder={t.setSearchPlaceholder || 'Pesquisar nas configurações...'} bind:value={searchQuery} />
-        {#if searchQuery}
-          <button class="icon-btn" style="width:28px;height:28px" onclick={() => (searchQuery = '')}>
+        <input
+          type="text"
+          data-testid="settings-search-input"
+          placeholder={t.setSearchPlaceholder || 'Pesquisar nas configurações...'}
+          value={effectiveSearch}
+          oninput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+        />
+        {#if effectiveSearch}
+          <button type="button" class="icon-btn" aria-label={t.close || 'Limpar busca'} style="width:28px;height:28px" onclick={() => setSearch('')}>
             <Icon name="close" size={14} />
           </button>
         {/if}
       </div>
     </div>
 
-    {#if groupedCategories.length === 0}
-      <div class="more-group-card settings-list-card" style="padding:28px;text-align:center;color:var(--text-dim)">{t.setNoResults || 'Nenhuma configuração encontrada.'}</div>
-    {:else}
-      {#each groupedCategories as grp (grp.id)}
-        <div class="settings-group-heading" role="heading" aria-level="3">{grp.label}</div>
-        <div class="more-group-card settings-list-card settings-grouped-card">
-          {#each grp.items as item (item.id)}
-            <button class="pref-row" onclick={() => {
-              if (item.id === 'profile') onOpenProfile?.();
-              else if (item.id === 'sync') onOpenSync();
-              else onCategoryChange(item.id);
-            }}>
-              <span class="pref-icon pref-icon-medallion" data-group={grp.id}><Icon name={item.icon as any} size={19} /></span>
-              <span class="pref-copy">
-                <span class="pref-title">{item.title}</span>
-                <span class="pref-sub">{item.subtitle}</span>
-              </span>
-              <Icon name="forward" size={18} />
-            </button>
-          {/each}
+    {#if normalizedQuery}
+      {#if deepSearchResults.length === 0 && groupedCategories.length === 0}
+        <div class="more-group-card settings-list-card" style="padding:28px;text-align:center;color:var(--text-dim)" data-testid="settings-search-empty">
+          {t.setNoResults || 'Nenhuma configuração encontrada.'}
         </div>
-      {/each}
+      {:else}
+        {#if groupedCategories.length > 0}
+          <div class="settings-group-heading" role="heading" aria-level="3">Categorias</div>
+          <div class="more-group-card settings-list-card settings-grouped-card">
+            {#each groupedCategories.flatMap((g) => g.items) as item (item.id)}
+              <button type="button" class="pref-row" onclick={() => {
+                if (item.id === 'profile') onOpenProfile?.();
+                else if (item.id === 'sync') onOpenSync();
+                else { targetSubTab = undefined; onCategoryChange(item.id); }
+              }}>
+                <span class="pref-icon pref-icon-medallion" data-group={item.group}><Icon name={item.icon as any} size={19} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{item.title}</span>
+                  <span class="pref-sub">{item.subtitle}</span>
+                </span>
+                <Icon name="forward" size={18} />
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        {#if deepSearchResults.length > 0}
+          <div class="settings-group-heading" role="heading" aria-level="3">Preferências encontradas ({deepSearchResults.length})</div>
+          <div class="more-group-card settings-list-card settings-grouped-card" data-testid="settings-search-results">
+            {#each deepSearchResults as res (`${res.category}:${res.id}`)}
+              <button type="button" class="pref-row" onclick={() => jumpToSearchResult(res)}>
+                <span class="pref-icon"><Icon name="search" size={18} /></span>
+                <span class="pref-copy">
+                  <span class="pref-title">{res.resolvedTitle}</span>
+                  <span class="pref-sub">{res.groupLabel} · {res.resolvedSubtitle}</span>
+                </span>
+                <Icon name="forward" size={18} />
+              </button>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    {:else}
+      <div class="settings-groups-grid">
+        {#each groupedCategories as grp (grp.id)}
+          <div class="settings-group-col">
+            <div class="settings-group-heading" role="heading" aria-level="3">{grp.label}</div>
+            <div class="more-group-card settings-list-card settings-grouped-card">
+              {#each grp.items as item (item.id)}
+                <button type="button" class="pref-row" onclick={() => {
+                  if (item.id === 'profile') onOpenProfile?.();
+                  else if (item.id === 'sync') onOpenSync();
+                  else { targetSubTab = undefined; onCategoryChange(item.id); }
+                }}>
+                  <span class="pref-icon pref-icon-medallion" data-group={grp.id}><Icon name={item.icon as any} size={19} /></span>
+                  <span class="pref-copy">
+                    <span class="pref-title">{item.title}</span>
+                    <span class="pref-sub">{item.subtitle}</span>
+                  </span>
+                  <Icon name="forward" size={18} />
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/each}
+      </div>
     {/if}
   {:else}
     <div class="settings-sub-header">
-      <button class="btn btn-ghost btn-sm" onclick={() => onCategoryChange('main')}>
-        <Icon name="back" size={16} />
-        <span>{t.setAllCategories || 'Todas as categorias'}</span>
-      </button>
+      <span class="settings-breadcrumb">{t.settings || 'Configurações'} ›</span>
       <h2>{activeCategoryMeta?.title ?? (t.settings || 'Configurações')}</h2>
     </div>
 
@@ -389,6 +454,7 @@
         {hideAnimes} {onHideAnimesChange}
         {hideNovels} {onHideNovelsChange}
         {hideStreaming} {onHideStreamingChange}
+        onOpenPerformance={() => onCategoryChange('performance')}
         {onNotify}
       />
 
@@ -402,13 +468,24 @@
       <SettingsReader {onNotify} />
 
     {:else if category === 'player'}
-      <SettingsPlayer {playerOpenUrl} {playerOpenTitle} {onNotify} />
+      <SettingsPlayer
+        {playerOpenUrl}
+        {playerOpenTitle}
+        initialSubTab={targetSubTab as any}
+        {onNotify}
+      />
 
     {:else if category === 'downloads'}
       <SettingsDownloads {storageStatus} onOpenDataSettings={() => onCategoryChange('data')} {onNotify} />
 
     {:else if category === 'telegram'}
-      <SettingsTelegram {telegramInfo} {onRefreshTelegram} {onNotify} />
+      <SettingsTelegram
+        {telegramInfo}
+        initialPage={targetSubTab as any}
+        {onRefreshTelegram}
+        onRegisterBackHandler={registerChildBack}
+        {onNotify}
+      />
 
     {:else if category === 'translation'}
       <SettingsTranslation {t} {aiProviders} {onNotify} />
@@ -453,7 +530,7 @@
 
     {:else if category === 'advanced'}
       <div class="surface-card settings-section-card">
-        <div>
+        <div data-setting-id="advanced.updates">
           <strong>Atualizações do aplicativo</strong>
           <div class="setting-sub" style="margin-top:2px">Versão instalada: Project Nox v{appInfo?.version ?? '0.4.1'}</div>
           <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap">
@@ -506,7 +583,7 @@
           {/if}
         </div>
         <div class="pref-divider"></div>
-        <div>
+        <div data-setting-id="advanced.shortcuts">
           <strong>Atalhos de teclado e mouse</strong>
           <div class="setting-sub" style="margin-top:4px;line-height:1.6">
             ESC / Botão lateral Voltar / Alt+←: voltar contextual • Botão lateral Avançar / Alt+→: avançar<br />
@@ -514,9 +591,18 @@
           </div>
         </div>
         <div class="pref-divider"></div>
+        <div data-setting-id="advanced.resetDefaults" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div>
+            <strong>Restaurar configurações padrão</strong>
+            <div class="setting-sub" style="margin-top:2px">Redefine todas as preferências visuais e do app sem apagar biblioteca, histórico, downloads ou contas.</div>
+          </div>
+          <button type="button" class="btn btn-tonal btn-sm" data-testid="btn-reset-all-settings" onclick={() => (resetConfirmOpen = true)}>Restaurar padrões</button>
+        </div>
+        <div class="pref-divider"></div>
         <button
           type="button"
           class="pref-row"
+          data-setting-id="advanced.diagnostics"
           aria-expanded={diagExpanded}
           onclick={() => (diagExpanded = !diagExpanded)}
           style="padding-left:4px;padding-right:4px"
@@ -524,7 +610,7 @@
           <span class="pref-icon"><Icon name="info" size={20} /></span>
           <span class="pref-copy">
             <span class="pref-title">Diagnóstico avançado</span>
-            <span class="pref-sub">Sandbox, Keiyoushi Runtime, DNS/rede e atualização por manifesto</span>
+            <span class="pref-sub">Sandbox, Keiyoushi Runtime, cache interno, DNS/rede e atualização por manifesto</span>
           </span>
           <Icon name={diagExpanded ? 'arrowUp' : 'arrowDown'} size={20} />
         </button>
@@ -547,7 +633,22 @@
                 }
               }}>Exportar diagnóstico sanitizado</button>
             </div>
-            <SettingsNetworkAdvanced {onNotify} />
+            {#if smartCacheDiag}
+              <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--outline-variant)">
+                <strong style="font-size:0.86rem">Telemetria do cache inteligente (16 categorias)</strong>
+                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:6px">
+                  {#each Object.entries(smartCacheDiag) as [catName, cs]}
+                    <div style="padding:6px 9px;border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid var(--outline-variant);font-size:11.5px">
+                      <strong style="display:block">{catName}</strong>
+                      <span style="color:var(--text-dim)">H:{(cs as any).hits} · M:{(cs as any).misses} · {(((cs as any).bytes || 0) / 1024).toFixed(1)} KB</span>
+                    </div>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+            <div data-setting-id="advanced.network">
+              <SettingsNetworkAdvanced {onNotify} />
+            </div>
             <div style="display:flex;flex-direction:column;gap:8px;padding-top:4px;border-top:1px solid var(--outline-variant)">
               <strong style="font-size:0.86rem">Ferramentas de desenvolvedor — Inspecionar plugin local CloudStream (.cs3)</strong>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -587,7 +688,7 @@
                   <input class="nox-input" placeholder="Chave pública Ed25519 (base64)" bind:value={updatePubkeyB64} />
                   <div style="display:flex;gap:8px;flex-wrap:wrap">
                     <button type="button" class="btn btn-accent btn-sm" disabled={updateBusy || !updatePubkeyB64.trim()} onclick={async () => {
-                      updateBusy = true; updateProgressPct = 10;
+                      updateBusy = true;
                       try {
                         updateApplied = await invoke('download_and_apply_update', {
                           manifestUrl: updateManifestUrl.trim(),
@@ -595,7 +696,6 @@
                           allowPrerelease: updateChannel === 'preview',
                           targetOverride: null,
                         });
-                        updateProgressPct = 100;
                         onNotify(`Atualização aplicada (${updateApplied.newVersion}). Reinicie para usar!`);
                       } catch (e) { onNotify(typeof e === 'string' ? e : 'Falha aplicando atualização.', 'err'); }
                       finally { updateBusy = false; }
@@ -618,20 +718,42 @@
       </div>
 
     {:else if category === 'about'}
-      <AboutPanel
-        {appInfo}
-        supportLabel={t.support}
-        onOpenSupport={onOpenSupport}
-        onCheckUpdates={async () => {
-          const res = await invoke<any>('check_official_updates', { channel: updateChannel });
-          officialUpdate = res;
-          onNotify(res?.status || 'Verificação concluída.', 'ok');
-        }}
-        onNotify={onNotify}
-      />
+      <div data-setting-id="about.info">
+        <AboutPanel
+          {t}
+          {appInfo}
+          supportLabel={t.support}
+          onOpenSupport={onOpenSupport}
+          onCheckUpdates={async () => {
+            const res = await invoke<any>('check_official_updates', { channel: updateChannel });
+            officialUpdate = res;
+            onNotify(res?.status || 'Verificação concluída.', 'ok');
+          }}
+          onNotify={onNotify}
+        />
+      </div>
     {/if}
   {/if}
 </div>
+
+{#if resetConfirmOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="modal-backdrop" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) resetConfirmOpen = false; }}>
+    <div class="modal-card" style="max-width:440px;gap:12px">
+      <div class="modal-head">
+        <h3 style="margin:0">Restaurar configurações padrão?</h3>
+        <button type="button" class="icon-btn" onclick={() => (resetConfirmOpen = false)}><Icon name="close" size={18} /></button>
+      </div>
+      <p style="margin:0;color:var(--text-muted);font-size:0.9rem;line-height:1.5">
+        Todas as preferências de aparência, navegação, leitor, player e downloads voltarão ao padrão. Sua biblioteca, histórico, downloads, contas e cofre de segredos permanecerão intactos.
+      </p>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => (resetConfirmOpen = false)}>Cancelar</button>
+        <button type="button" class="btn btn-primary btn-sm" data-testid="btn-confirm-reset-all" onclick={confirmResetAllSettings}>Confirmar restauração</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   .settings-shell {
@@ -646,44 +768,70 @@
     gap: 14px;
     padding-bottom: 36px;
   }
-  :global(.page-shell),
-  :global(.nox-page-shell) {
-    width: 100%;
-    margin: 0 auto;
+  .settings-groups-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  @media (min-width: 1000px) {
+    .settings-groups-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+      gap: 18px;
+    }
+  }
+  .settings-group-col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
   }
   .settings-search-row {
     display: flex;
     justify-content: center;
     width: 100%;
+    margin-bottom: 4px;
   }
-  .settings-list-card {
-    width: 100%;
+  .settings-sub-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 2px 2px;
+  }
+  .settings-sub-header h2 {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 800;
+    color: var(--text);
+  }
+  .settings-breadcrumb {
+    font-size: 0.86rem;
+    color: var(--text-dim);
+    font-weight: 600;
   }
   .settings-group-heading {
     font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    color: var(--text-dim);
-    padding: 8px 6px 0;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    padding: 6px 6px 2px;
   }
-  .settings-grouped-card {
+  .settings-list-card {
+    width: 100%;
+    box-sizing: border-box;
     border-radius: 20px;
     overflow: hidden;
-    backdrop-filter: blur(var(--glass-blur, 16px));
-    -webkit-backdrop-filter: blur(var(--glass-blur, 16px));
-    border-color: var(--glass-border, var(--outline-variant));
-    background: var(--glass-bg, var(--surface-glass));
   }
-  :global(.app[data-glass-enabled="false"]) .settings-grouped-card,
-  :global(.app[data-reduce-motion="true"]) .settings-grouped-card {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    background: var(--surface-high);
+  .settings-grouped-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
   }
   .pref-icon-medallion {
     width: 36px;
     height: 36px;
-    border-radius: 11px;
+    border-radius: 12px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -691,86 +839,35 @@
     background: rgba(var(--primary-rgb, 147, 51, 234), 0.16);
     color: var(--primary);
   }
-  .pref-icon-medallion[data-group="personalization"] {
-    background: rgba(var(--primary-rgb, 147, 51, 234), 0.18);
-    color: var(--secondary);
-  }
   .pref-icon-medallion[data-group="content"] {
-    background: rgba(56, 189, 248, 0.15);
-    color: #7dd3fc;
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
   }
   .pref-icon-medallion[data-group="services"] {
-    background: rgba(var(--accent-rgb, 251, 191, 36), 0.14);
-    color: var(--active-color);
+    background: rgba(var(--accent-rgb, 251, 191, 36), 0.16);
+    color: var(--accent);
   }
   .pref-icon-medallion[data-group="system"] {
     background: rgba(148, 163, 184, 0.16);
     color: #cbd5e1;
   }
-  :global(.app.theme-light) .pref-icon-medallion[data-group="personalization"] {
-    background: rgba(var(--primary-rgb, 147, 51, 234), 0.12);
-    color: var(--primary);
-  }
   :global(.app.theme-light) .pref-icon-medallion[data-group="content"] {
-    background: rgba(2, 132, 199, 0.12);
     color: #0369a1;
   }
-  :global(.app.theme-light) .pref-icon-medallion[data-group="services"] {
-    background: rgba(217, 119, 6, 0.12);
-    color: #b45309;
-  }
   :global(.app.theme-light) .pref-icon-medallion[data-group="system"] {
-    background: rgba(71, 85, 105, 0.12);
     color: #334155;
   }
-  .settings-sub-header {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  .settings-sub-header h2 {
-    margin: 0;
-    font-size: 1.25rem;
-    font-weight: 700;
-  }
-  .settings-section-card {
+  :global(.settings-section-card) {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 16px 18px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 20px;
-  }
-  .setting-label {
-    font-weight: 700;
-    margin-bottom: 8px;
-  }
-  .setting-sub {
-    font-size: 0.84rem;
-    color: var(--text-dim);
-  }
-  .setting-toggle-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 12px;
   }
-  .wizard-steps {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .wizard-pill {
-    font-size: 0.78rem;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
+  :global(.setting-sub) {
+    font-size: 0.82rem;
     color: var(--text-dim);
-    border: 1px solid var(--outline-variant);
-  }
-  .wizard-pill.active {
-    background: rgba(var(--primary-rgb), 0.28);
-    color: var(--accent);
-    border-color: rgba(var(--primary-rgb), 0.6);
-    font-weight: 600;
+    line-height: 1.45;
   }
 </style>

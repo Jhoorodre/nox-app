@@ -6,10 +6,11 @@
   interface Props {
     playerOpenUrl?: string;
     playerOpenTitle?: string;
+    initialSubTab?: 'player' | 'gestures' | 'decoder' | 'subtitle' | 'audio' | 'advanced';
     onOpenUrlInPlayer?: (url: string, title: string) => void;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   }
-  let { onOpenUrlInPlayer, onNotify }: Props = $props();
+  let { initialSubTab, onOpenUrlInPlayer, onNotify }: Props = $props();
 
   const DEFAULT_SPEED_PRESETS = ['0.25', '0.5', '0.75', '1.0', '1.25', '1.5', '1.75', '2.0', '2.5', '3.0', '3.5', '4.0'];
   const DOUBLE_CLICK_OPTS = [
@@ -27,6 +28,11 @@
   ];
 
   let sub = $state<'player' | 'gestures' | 'decoder' | 'subtitle' | 'audio' | 'advanced'>('player');
+  $effect(() => {
+    if (initialSubTab) {
+      sub = initialSubTab;
+    }
+  });
   let prefs = $state<Record<string, any>>({
     'player.progressThreshold': 0.85,
     'player.preservePosition': true,

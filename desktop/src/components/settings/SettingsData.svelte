@@ -69,7 +69,8 @@
   async function refreshLocalItems() {
     localLoading = true;
     try {
-      localItems = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
+      const v = await invoke<LocalItem[]>('scan_local_folder', { customPath: null });
+      localItems = Array.isArray(v) ? v : [];
     } catch {
       localItems = [];
     } finally {

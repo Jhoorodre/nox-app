@@ -15,6 +15,7 @@
     position: NavPosition;
     layoutStyle: LayoutStyle;
     hidden?: boolean;
+    ariaLabel?: string;
     onSelect: (tab: NavTab) => void;
     onOpenSync?: () => void;
   }
@@ -25,13 +26,14 @@
     position = 'bottom_floating',
     layoutStyle = 'Nox',
     hidden = false,
+    ariaLabel = 'Navegação principal',
     onSelect,
   }: Props = $props();
 
   const isHorizontal = $derived(position === 'bottom_floating' || position === 'top');
   const isTadami = $derived(layoutStyle === 'Tadami');
   const isFloating = $derived(position === 'bottom_floating' && (layoutStyle === 'Nox' || layoutStyle === 'Tadami'));
-  const alwaysShowLabel = $derived(layoutStyle === 'Tadami' || position === 'left' || position === 'right' || position === 'top' || true);
+  const alwaysShowLabel = $derived(true);
 
   function handleNavKeydown(e: KeyboardEvent, tabId: NavTab) {
     if ((e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter') && active === tabId) {
@@ -52,7 +54,7 @@
   class:tadami={isTadami}
   class:docked={!isFloating && position === 'bottom_floating'}
   class:nav-hidden={hidden}
-  aria-label="Navegação principal"
+  aria-label={ariaLabel}
 >
   <div class="nav-inner">
     {#each items as item (item.id)}
@@ -91,7 +93,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 112px;
+    height: 96px;
     background: linear-gradient(to bottom, transparent 0%, rgba(var(--surface-rgb, 6, 3, 14), 0.84) 48%, rgba(var(--surface-rgb, 0, 0, 0), 0.98) 100%);
     pointer-events: none;
     z-index: 35;
@@ -107,8 +109,8 @@
     bottom: 16px;
     transform: translateX(-50%) translateY(0);
     opacity: 1;
-    width: fit-content;
-    min-width: min(560px, calc(100% - 32px));
+    width: min(580px, calc(100% - 24px));
+    min-width: 0;
     max-width: calc(100% - 24px);
     border-radius: 34px;
     background: var(--nav-bg);
@@ -117,7 +119,7 @@
     -webkit-backdrop-filter: blur(var(--glass-blur, 18px));
     border: 1px solid var(--glass-border, rgba(var(--primary-rgb, 147, 51, 234), 0.42));
     box-shadow: var(--shadow-pop), 0 0 0 1px rgba(var(--primary-rgb, 147, 51, 234), 0.16) inset;
-    padding: 0 14px;
+    padding: 0 10px;
   }
 
   .nox-nav.pos-bottom_floating.tadami {
@@ -159,8 +161,8 @@
     left: 50%;
     top: 10px;
     transform: translateX(-50%) translateY(0);
-    width: fit-content;
-    min-width: min(560px, calc(100% - 32px));
+    width: min(580px, calc(100% - 24px));
+    min-width: 0;
     max-width: calc(100% - 24px);
     border-radius: 28px;
     background: var(--glass-bg, var(--nav-bg));
@@ -169,7 +171,7 @@
     -webkit-backdrop-filter: blur(var(--glass-blur, 16px));
     border: 1px solid var(--glass-border, rgba(var(--primary-rgb, 147, 51, 234), 0.36));
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
-    padding: 0 14px;
+    padding: 0 10px;
   }
   .nox-nav.pos-top.nav-hidden {
     transform: translateX(-50%) translateY(-130%);
@@ -220,8 +222,9 @@
     align-items: center;
     justify-content: center;
     gap: 4px;
-    padding: 6px 14px;
-    min-width: 78px;
+    padding: 6px 8px;
+    flex: 1 1 0;
+    min-width: 0;
     border-radius: 20px;
     transition: color 160ms ease, transform 120ms ease;
     position: relative;
@@ -259,7 +262,7 @@
   }
   .nav-item.active .nav-pill {
     background: var(--primary-container);
-    color: var(--active-color);
+    color: var(--on-primary-container);
     box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12) inset;
     transform: scale(1.04);
   }
@@ -270,17 +273,37 @@
     box-shadow: inset 0 0 0 1.5px rgba(var(--primary-rgb, 147, 51, 234), 0.72), 0 0 0 1px rgba(255, 255, 255, 0.18) inset;
   }
   .nav-item.active {
-    color: var(--active-color);
+    color: var(--primary);
   }
 
   .nav-label {
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 500;
     line-height: 1.15;
     white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .nav-item.active .nav-label {
     font-weight: 700;
+  }
+
+  @media (max-width: 700px) {
+    .nox-nav.horizontal .nav-inner {
+      height: 64px;
+    }
+    .nav-pill {
+      width: 48px;
+      height: 28px;
+    }
+    .nav-item {
+      padding: 4px 4px;
+      gap: 2px;
+    }
+    .nav-label {
+      font-size: 0.68rem;
+    }
   }
 
   .nav-badge {

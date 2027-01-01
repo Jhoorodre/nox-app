@@ -3,10 +3,12 @@
   import Icon from './Icon.svelte';
 
   let {
+    t = {},
     onMarkShown,
     onCustomize,
     onDismiss,
   }: {
+    t?: Record<string, string>;
     onMarkShown: () => void;
     onCustomize: () => void;
     onDismiss: () => void;
@@ -44,31 +46,31 @@
         <span class="empty-icon-ring" style="width:36px;height:36px;margin:0">
           <Icon name="layers" size={18} />
         </span>
-        <h2 id="nox-cat-popup-title" style="margin:0;font-size:1.1rem">Personalize sua experiência</h2>
+        <h2 id="nox-cat-popup-title" style="margin:0;font-size:1.1rem">{t.catPopupTitle || 'Personalize sua experiência'}</h2>
       </div>
-      <button type="button" class="icon-btn" aria-label="Fechar" onclick={onDismiss}>
+      <button type="button" class="icon-btn" aria-label={t.close || 'Fechar'} onclick={onDismiss}>
         <Icon name="close" size={18} />
       </button>
     </div>
 
     <p style="margin:0;color:var(--text-muted);font-size:0.9rem;line-height:1.5">
-      O Project Nox agora conta com quatro categorias visíveis por padrão:
-      <strong>Mangás</strong>, <strong>Animes</strong>, <strong>Light Novels</strong> e <strong>Streaming</strong>.
-      Você pode ocultar qualquer uma delas a qualquer momento sem perder seus dados ou histórico.
+      {t.catPopupBody || 'O Project Nox agora conta com quatro categorias visíveis por padrão:'}
+      <strong>{t.manga || 'Mangás'}</strong>, <strong>{t.anime || 'Animes'}</strong>, <strong>{t.novel || 'Light Novels'}</strong> {t.catPopupAnd || 'e'} <strong>{t.streaming || 'Streaming'}</strong>.
+      {t.catPopupSafeNote || 'Você pode ocultar qualquer uma delas a qualquer momento sem perder seus dados ou histórico.'}
     </p>
 
     <div
       style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-radius:12px;background:rgba(139,92,246,0.08);font-size:0.78rem;color:var(--text-dim)"
     >
-      <span>Configurações → Aparência → Navegação e visibilidade</span>
+      <span>{t.catPopupPath || 'Configurações → Aparência → Navegação e visibilidade'}</span>
     </div>
 
     <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
       <button type="button" class="btn btn-ghost" onclick={onDismiss}>
-        Entendi
+        {t.catPopupGotIt || 'Entendi'}
       </button>
       <button type="button" class="btn btn-primary" onclick={onCustomize}>
-        Personalizar agora
+        {t.catPopupCustomize || 'Personalizar agora'}
       </button>
     </div>
   </div>

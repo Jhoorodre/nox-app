@@ -3,12 +3,14 @@
   import Icon from './Icon.svelte';
 
   let {
+    t = {},
     appInfo,
     supportLabel = 'Apoiar o projeto',
     onOpenSupport,
     onCheckUpdates,
     onNotify,
   }: {
+    t?: Record<string, string>;
     appInfo: any;
     supportLabel?: string;
     onOpenSupport: () => void;
@@ -74,24 +76,24 @@
     <button type="button" class="pref-row" onclick={copyDebugInfo}>
       <span class="pref-icon"><Icon name="info" size={22} /></span>
       <span class="pref-copy">
-        <span class="pref-title">Versão</span>
-        <span class="pref-sub">{versionText} · Toque para copiar diagnóstico</span>
+        <span class="pref-title">{t.aboutVersion || 'Versão'}</span>
+        <span class="pref-sub">{versionText} · {t.aboutCopyDiag || 'Toque para copiar diagnóstico'}</span>
       </span>
     </button>
 
     <button type="button" class="pref-row" onclick={runCheckUpdates} disabled={checkingUpdates}>
       <span class="pref-icon"><Icon name="sync" size={22} /></span>
       <span class="pref-copy">
-        <span class="pref-title">Verificar atualizações</span>
-        <span class="pref-sub">{checkingUpdates ? 'Verificando...' : 'Buscar nova versão do Project Nox'}</span>
+        <span class="pref-title">{t.checkUpdates || 'Verificar atualizações'}</span>
+        <span class="pref-sub">{checkingUpdates ? (t.loading || 'Verificando...') : (t.aboutCheckUpdatesSub || 'Buscar nova versão do Project Nox')}</span>
       </span>
     </button>
 
     <button type="button" class="pref-row" onclick={() => { showChangelog = !showChangelog; }}>
       <span class="pref-icon"><Icon name="history" size={22} /></span>
       <span class="pref-copy">
-        <span class="pref-title">O que há de novo</span>
-        <span class="pref-sub">Registro de alterações desta versão</span>
+        <span class="pref-title">{t.aboutWhatsNew || 'O que há de novo'}</span>
+        <span class="pref-sub">{t.aboutWhatsNewSub || 'Registro de alterações desta versão'}</span>
       </span>
       <Icon name="forward" size={18} />
     </button>
@@ -110,7 +112,7 @@
     <button type="button" class="pref-row" onclick={() => { showLicenses = !showLicenses; }}>
       <span class="pref-icon"><Icon name="label" size={22} /></span>
       <span class="pref-copy">
-        <span class="pref-title">Licenças de código aberto</span>
+        <span class="pref-title">{t.aboutLicenses || 'Licenças de código aberto'}</span>
         <span class="pref-sub">Apache-2.0, MIT, LGPLv2.1+</span>
       </span>
       <Icon name="forward" size={18} />
@@ -132,8 +134,8 @@
     >
       <span class="pref-icon"><Icon name="shield" size={22} /></span>
       <span class="pref-copy">
-        <span class="pref-title">Relatar um problema</span>
-        <span class="pref-sub">Abrir formulário de bug no GitHub</span>
+        <span class="pref-title">{t.aboutReportIssue || 'Relatar um problema'}</span>
+        <span class="pref-sub">{t.aboutReportIssueSub || 'Abrir formulário de bug no GitHub'}</span>
       </span>
       <Icon name="external" size={16} />
     </button>
@@ -145,8 +147,8 @@
     >
       <span class="pref-icon"><Icon name="stats" size={22} /></span>
       <span class="pref-copy">
-        <span class="pref-title">Sugerir uma melhoria</span>
-        <span class="pref-sub">Enviar ideia ou pedido de recurso</span>
+        <span class="pref-title">{t.aboutSuggest || 'Sugerir uma melhoria'}</span>
+        <span class="pref-sub">{t.aboutSuggestSub || 'Enviar ideia ou pedido de recurso'}</span>
       </span>
       <Icon name="external" size={16} />
     </button>
@@ -154,8 +156,8 @@
     <button type="button" class="pref-row" onclick={() => { showPrivacy = !showPrivacy; }}>
       <span class="pref-icon"><Icon name="lock" size={22} /></span>
       <span class="pref-copy">
-        <span class="pref-title">Política de privacidade</span>
-        <span class="pref-sub">Armazenamento local e zero telemetria oculta</span>
+        <span class="pref-title">{t.aboutPrivacy || 'Política de privacidade'}</span>
+        <span class="pref-sub">{t.aboutPrivacySub || 'Armazenamento local e zero telemetria oculta'}</span>
       </span>
       <Icon name="forward" size={18} />
     </button>

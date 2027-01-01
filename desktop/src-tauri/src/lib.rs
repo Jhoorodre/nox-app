@@ -7641,6 +7641,14 @@ fn set_app_setting(state: State<'_, AppState>, key: String, value_json: String) 
 }
 
 #[tauri::command]
+fn reset_app_settings_to_defaults(state: State<'_, AppState>) -> Result<usize, String> {
+    let removed = state.db.reset_app_settings_to_defaults()?;
+    crate::dns_resolver::set_doh_provider(0);
+    crate::dns_resolver::set_default_user_agent(String::new());
+    Ok(removed)
+}
+
+#[tauri::command]
 async fn detect_page_crop_margins(
     state: State<'_, AppState>,
     page_url: String,
@@ -9187,6 +9195,7 @@ pub fn run() {
             get_all_app_settings,
             get_app_setting,
             set_app_setting,
+            reset_app_settings_to_defaults,
             detect_page_crop_margins,
             tts_get_status,
             tts_list_voices,

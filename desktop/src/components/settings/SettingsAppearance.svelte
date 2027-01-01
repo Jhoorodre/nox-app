@@ -46,6 +46,7 @@
     onHideNovelsChange: (v: boolean) => void;
     hideStreaming: boolean;
     onHideStreamingChange: (v: boolean) => void;
+    onOpenPerformance?: () => void;
     onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   }
 
@@ -80,6 +81,7 @@
     onHideNovelsChange,
     hideStreaming,
     onHideStreamingChange,
+    onOpenPerformance = () => {},
     onNotify,
   }: Props = $props();
 
@@ -669,7 +671,7 @@
 
 <div class="ap-wrap">
   <!-- 1. Visual Layout Selector Cards (Android AppLayoutStylePreferenceWidget) -->
-  <div class="group-label">{t.apLayoutStyle || 'Estilo de layout'}</div>
+  <div class="group-label" data-setting-id="appearance.layout">{t.apLayoutStyle || 'Estilo de layout'}</div>
   <div class="layout-cards">
     {#each LAYOUT_CARDS as lc (lc.id)}
       <button class="layout-card" class:selected={layout === lc.id} onclick={() => onLayoutChange(lc.id)}>
@@ -718,7 +720,7 @@
   <!-- 2. Theme Mode + Pure AMOLED -->
   <div class="group-label">{t.theme || 'Tema'}</div>
   <div class="more-group-card">
-    <div class="pref-row" style="flex-wrap:wrap;gap:12px">
+    <div class="pref-row" data-setting-id="appearance.themeMode" style="flex-wrap:wrap;gap:12px">
       <div class="pref-copy"><span class="pref-title">{t.apThemeMode || 'Modo do tema'}</span><span class="pref-sub">{t.apThemeModeSub || 'Claro, escuro ou preto puro AMOLED'}</span></div>
       <div class="seg-row">
         {#each [
@@ -1072,43 +1074,25 @@
   {/if}
 
   <!-- 5.6 Desempenho da interface e efeitos visuais -->
-  <div class="group-label">{t.apPerfSection || 'Aparência e desempenho'}</div>
+  <div class="group-label">{t.apPerfSection || 'Aparência e efeitos'}</div>
   <div class="more-group-card">
-    <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Perfil de desempenho da interface</span><span class="pref-sub">Sincronizado com a aba Desempenho</span></div>
-      <NoxSelect
-        value={perfProfile}
-        options={[
-          { value: 'AUTO', label: 'Automático' },
-          { value: 'MAX_PERFORMANCE', label: 'Desempenho máximo' },
-          { value: 'BALANCED', label: 'Equilibrado' },
-          { value: 'VISUAL_QUALITY', label: 'Qualidade visual' },
-          { value: 'CUSTOM', label: 'Personalizado' },
-        ]}
-        onchange={(v) => setPerfProfile(String(v))}
-      />
-    </div>
-    <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Cache de imagens reduzido</span><span class="pref-sub">Limita o cache em memória do leitor para economizar RAM</span></div>
-      <button type="button" role="switch" aria-checked={reducedImageCache} aria-label="Cache de imagens reduzido" class="nox-switch" class:on={reducedImageCache} onclick={() => togglePerfFlag('perf.reducedImageCache', !reducedImageCache)}></button>
-    </div>
-    <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Modo de baixa concorrência</span><span class="pref-sub">Reduz pré-carregamento simultâneo de páginas no leitor</span></div>
-      <button type="button" role="switch" aria-checked={lowConcurrencyMode} aria-label="Modo de baixa concorrência" class="nox-switch" class:on={lowConcurrencyMode} onclick={() => togglePerfFlag('perf.lowConcurrency', !lowConcurrencyMode)}></button>
-    </div>
-    <div class="pref-row">
+    <button type="button" class="pref-row" data-setting-id="appearance.openPerf" onclick={() => onOpenPerformance()}>
+      <div class="pref-copy"><span class="pref-title">Desempenho e otimização</span><span class="pref-sub">Perfis ({perfProfile}), animações, cache de imagens e diagnóstico</span></div>
+      <Icon name="forward" size={18} />
+    </button>
+    <div class="pref-row" data-setting-id="appearance.coverBasedTheme">
       <div class="pref-copy"><span class="pref-title">Cor dinâmica baseada na capa</span><span class="pref-sub">Adapta o destaque na página de detalhes da obra</span></div>
       <button type="button" role="switch" aria-checked={coverBasedTheme} aria-label="Cor dinâmica baseada na capa" class="nox-switch" class:on={coverBasedTheme} onclick={() => { coverBasedTheme = !coverBasedTheme; save('ui.coverBasedTheme', coverBasedTheme); }}></button>
     </div>
-    <div class="pref-row">
+    <div class="pref-row" data-setting-id="appearance.glass">
       <div class="pref-copy"><span class="pref-title">Efeito Liquid Glass</span><span class="pref-sub">Cabeçalhos, navegação e botões translúcidos com desfoque suave</span></div>
       <button type="button" role="switch" aria-checked={glassEnabled} aria-label="Efeito Liquid Glass" class="nox-switch" class:on={glassEnabled} onclick={() => { glassEnabled = !glassEnabled; save('ui.glassEnabled', glassEnabled); }}></button>
     </div>
-    <div class="pref-row">
+    <div class="pref-row" data-setting-id="appearance.profileEffects">
       <div class="pref-copy"><span class="pref-title">Animações do perfil e vitrine</span><span class="pref-sub">Aura, anel do avatar, brilho de XP, parallax e cartões de troféus</span></div>
       <button type="button" role="switch" aria-checked={profileEffects} aria-label="Animações do perfil e vitrine" class="nox-switch" class:on={profileEffects} onclick={() => { profileEffects = !profileEffects; save('ui.profileEffects', profileEffects); }}></button>
     </div>
-    <div class="pref-row">
+    <div class="pref-row" data-setting-id="appearance.restoreDefaults">
       <div class="pref-copy"><span class="pref-title">{t.apRestoreNoxDefaults || 'Restaurar padrões Nox'}</span><span class="pref-sub">{t.apRestoreNoxSub || 'Volta para Obsidian Purple + AMOLED #000000 + Nox Cósmico'}</span></div>
       <button type="button" class="btn btn-tonal btn-sm" onclick={restoreDefaults}>{t.apRestore || 'Restaurar'}</button>
     </div>
@@ -1117,7 +1101,7 @@
   <!-- 6. Navigation Visibility & Desktop Bar -->
   <div class="group-label">{t.apNavVisSection || 'Navegação e visibilidade'}</div>
   <div class="more-group-card">
-    <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+    <div class="pref-row" data-setting-id="appearance.navPosition" style="flex-wrap:wrap;gap:10px">
       <div class="pref-copy"><span class="pref-title">Posição da barra de navegação</span><span class="pref-sub">Preferência local deste computador</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         {#each [{id:'bottom_floating',label:'Inferior flutuante'},{id:'top',label:'Superior'},{id:'left',label:'Esquerda'},{id:'right',label:'Direita'}] as np}
@@ -1125,26 +1109,26 @@
         {/each}
       </div>
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar barra automaticamente ao rolar</span></div><button role="switch" aria-checked={navAutoHide} type="button" aria-label="Ocultar barra automaticamente ao rolar" class="nox-switch" class:on={navAutoHide} onclick={() => onNavAutoHideChange(!navAutoHide)}></button></div>
-    <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Ocultar mangás</span><span class="pref-sub">{!hideMangas && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Mangás dos seletores principais sem apagar seus dados'}</span></div>
+    <div class="pref-row" data-setting-id="appearance.navAutoHide"><div class="pref-copy"><span class="pref-title">Ocultar barra automaticamente ao rolar</span></div><button role="switch" aria-checked={navAutoHide} type="button" aria-label="Ocultar barra automaticamente ao rolar" class="nox-switch" class:on={navAutoHide} onclick={() => onNavAutoHideChange(!navAutoHide)}></button></div>
+    <div class="pref-row" data-setting-id="appearance.hideMangas">
+      <div class="pref-copy"><span class="pref-title">Ocultar mangás</span><span class="pref-sub">{!hideMangas && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Mangás em todas as telas sem apagar seus dados'}</span></div>
       <button role="switch" aria-checked={hideMangas} type="button" aria-label="Ocultar mangás" class="nox-switch" class:on={hideMangas} disabled={!hideMangas && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideMangasChange(!hideMangas)}></button>
     </div>
-    <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Ocultar animes</span><span class="pref-sub">{!hideAnimes && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Animes dos seletores principais sem apagar seus dados'}</span></div>
+    <div class="pref-row" data-setting-id="appearance.hideAnimes">
+      <div class="pref-copy"><span class="pref-title">Ocultar animes</span><span class="pref-sub">{!hideAnimes && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Animes em todas as telas sem apagar seus dados'}</span></div>
       <button role="switch" aria-checked={hideAnimes} type="button" aria-label="Ocultar animes" class="nox-switch" class:on={hideAnimes} disabled={!hideAnimes && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideAnimesChange(!hideAnimes)}></button>
     </div>
-    <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Ocultar light novels</span><span class="pref-sub">{!hideNovels && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Light Novels dos seletores principais sem apagar seus dados'}</span></div>
+    <div class="pref-row" data-setting-id="appearance.hideNovels">
+      <div class="pref-copy"><span class="pref-title">Ocultar light novels</span><span class="pref-sub">{!hideNovels && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Light Novels em todas as telas sem apagar seus dados'}</span></div>
       <button role="switch" aria-checked={hideNovels} type="button" aria-label="Ocultar light novels" class="nox-switch" class:on={hideNovels} disabled={!hideNovels && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideNovelsChange(!hideNovels)}></button>
     </div>
-    <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Ocultar streaming</span><span class="pref-sub">{!hideStreaming && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Streaming sem apagar dados; animes de addons seguem em Animes'}</span></div>
+    <div class="pref-row" data-setting-id="appearance.hideStreaming">
+      <div class="pref-copy"><span class="pref-title">Ocultar streaming</span><span class="pref-sub">{!hideStreaming && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Streaming em todas as telas sem apagar dados; animes seguem em Animes'}</span></div>
       <button role="switch" aria-checked={hideStreaming} type="button" aria-label="Ocultar streaming" class="nox-switch" class:on={hideStreaming} disabled={!hideStreaming && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideStreamingChange(!hideStreaming)}></button>
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar aba Feed</span><span class="pref-sub">Remove a aba Feed da tela Explorar</span></div><button type="button" role="switch" aria-checked={hideFeedTab} class="nox-switch" class:on={hideFeedTab} onclick={() => onHideFeedChange(!hideFeedTab)}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir pesquisas anteriores no Feed</span><span class="pref-sub">Mantém os dados salvos mesmo quando desativado</span></div><button type="button" role="switch" aria-checked={showSavedSearches} class="nox-switch" class:on={showSavedSearches} onclick={() => onShowSavedSearchesChange(!showSavedSearches)}></button></div>
-    <div class="pref-row">
+    <div class="pref-row" data-setting-id="appearance.hideFeedTab"><div class="pref-copy"><span class="pref-title">Ocultar aba Feed</span><span class="pref-sub">Remove a aba Feed da tela Navegar</span></div><button type="button" role="switch" aria-checked={hideFeedTab} class="nox-switch" class:on={hideFeedTab} onclick={() => onHideFeedChange(!hideFeedTab)}></button></div>
+    <div class="pref-row" data-setting-id="appearance.showSavedSearches"><div class="pref-copy"><span class="pref-title">Exibir pesquisas anteriores no Feed</span><span class="pref-sub">Mantém os dados salvos mesmo quando desativado</span></div><button type="button" role="switch" aria-checked={showSavedSearches} class="nox-switch" class:on={showSavedSearches} onclick={() => onShowSavedSearchesChange(!showSavedSearches)}></button></div>
+    <div class="pref-row" data-setting-id="appearance.feedTimeoutSeconds">
       <div class="pref-copy">
         <span class="pref-title">Tempo limite de carregamento do Feed</span>
         <span class="pref-sub">Tempo máximo de espera por linha do Feed antes de expirar ({feedTimeoutSeconds}s)</span>
@@ -1162,13 +1146,13 @@
         onchange={(v) => onFeedTimeoutChange?.(Number(v) || 45)}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mover Histórico para Mais</span></div><button type="button" role="switch" aria-checked={moveHistoryToMore} class="nox-switch" class:on={moveHistoryToMore} onclick={() => onMoveHistoryChange(!moveHistoryToMore)}></button></div>
+    <div class="pref-row" data-setting-id="appearance.moveHistoryToMore"><div class="pref-copy"><span class="pref-title">Mover Histórico para Mais</span></div><button type="button" role="switch" aria-checked={moveHistoryToMore} class="nox-switch" class:on={moveHistoryToMore} onclick={() => onMoveHistoryChange(!moveHistoryToMore)}></button></div>
   </div>
 
   <!-- 7. Display Group -->
   <div class="group-label">{t.apDisplaySection || 'Exibição'}</div>
   <div class="more-group-card">
-    <div class="pref-row">
+    <div class="pref-row" data-setting-id="appearance.locale">
       <div class="pref-copy"><span class="pref-title">{t.apAppLanguage || 'Idioma do aplicativo'}</span><span class="pref-sub">18 idiomas suportados incluindo RTL</span></div>
       <NoxSelect
         value={locale}
@@ -1176,7 +1160,7 @@
         onchange={(v) => onLocaleChange(String(v) as LocaleCode)}
       />
     </div>
-    <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+    <div class="pref-row" data-setting-id="appearance.uiScale" style="flex-wrap:wrap;gap:10px">
       <div class="pref-copy"><span class="pref-title">{t.apUiScale || 'Escala da interface'}</span><span class="pref-sub">{Math.round(effectiveUiScale * 100)}%</span></div>
       <NoxSelect
         value={uiScaleMode}
@@ -1295,27 +1279,29 @@
       <button role="switch" aria-checked={bigPictureMode} type="button" aria-label="Ativar Modo Big Picture" data-testid="big-picture-toggle" class="nox-switch" class:on={bigPictureMode} onclick={() => { bigPictureMode = !bigPictureMode; save('ui.bigPictureMode', bigPictureMode); }}></button>
     </div>
   </div>
-  <div class="more-group-card">
+  <div class="more-group-card" data-setting-id="appearance.defaultMedia">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Mídia padrão da Biblioteca</span><span class="pref-sub">Define a aba inicial ao abrir o aplicativo</span></div>
       <NoxSelect
         value={lastUsedLibraryMedia}
         options={[
-          { value: 'Manga', label: 'Mangá' },
-          { value: 'Anime', label: 'Anime' },
-          { value: 'Novel', label: 'Light Novel' },
+          ...(!hideMangas ? [{ value: 'Manga', label: 'Mangá' }] : []),
+          ...(!hideAnimes ? [{ value: 'Anime', label: 'Anime' }] : []),
+          ...(!hideNovels ? [{ value: 'Novel', label: 'Light Novel' }] : []),
+          ...(!hideStreaming ? [{ value: 'Streaming', label: 'Streaming' }] : []),
         ]}
         onchange={(v) => { lastUsedLibraryMedia = String(v); save('ui.lastUsedLibraryMedia', lastUsedLibraryMedia); }}
       />
     </div>
     <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Mídia padrão do Explorar</span><span class="pref-sub">Define a mídia inicial quando a aba Explorar é aberta</span></div>
+      <div class="pref-copy"><span class="pref-title">Mídia padrão de Navegar</span><span class="pref-sub">Define a mídia inicial quando a aba Navegar é aberta</span></div>
       <NoxSelect
         value={lastUsedBrowseMedia}
         options={[
-          { value: 'Manga', label: 'Mangá' },
-          { value: 'Anime', label: 'Anime' },
-          { value: 'Novel', label: 'Light Novel' },
+          ...(!hideMangas ? [{ value: 'Manga', label: 'Mangá' }] : []),
+          ...(!hideAnimes ? [{ value: 'Anime', label: 'Anime' }] : []),
+          ...(!hideNovels ? [{ value: 'Novel', label: 'Light Novel' }] : []),
+          ...(!hideStreaming ? [{ value: 'Streaming', label: 'Streaming' }] : []),
         ]}
         onchange={(v) => { lastUsedBrowseMedia = String(v); save('ui.lastUsedBrowseMedia', lastUsedBrowseMedia); }}
       />
@@ -1326,8 +1312,8 @@
 <style>
   .ap-wrap { display: flex; flex-direction: column; gap: 14px; }
   .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-text, var(--accent)); margin-top: 8px; padding-left: 4px; }
-  .layout-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); gap: 10px; width: 100%; }
-  .layout-card { position: relative; text-align: left; padding: 12px; border-radius: 16px; border: 1px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
+  .layout-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); gap: 10px; width: 100%; align-items: stretch; }
+  .layout-card { position: relative; text-align: left; padding: 12px; border-radius: 16px; border: 1px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 8px; height: 100%; }
   .layout-card.selected { border-color: var(--accent); background: rgba(var(--primary-rgb), 0.24); box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.4); }
   :global(.app.theme-light) .layout-card.selected {
     background: color-mix(in srgb, var(--primary) 12%, #ffffff);
@@ -1342,14 +1328,14 @@
     background: var(--primary);
     color: var(--on-primary);
   }
-  .mini-screen { height: 92px; border-radius: 10px; background: #000; border: 1px solid rgba(255,255,255,0.12); padding: 6px; display: flex; flex-direction: column; gap: 5px; }
+  .mini-screen { height: 92px; min-height: 92px; max-height: 92px; overflow: hidden; flex-shrink: 0; width: 100%; border-radius: 10px; background: #000; border: 1px solid rgba(255,255,255,0.12); padding: 6px; display: flex; flex-direction: column; gap: 5px; }
   .mini-top { height: 8px; width: 55%; border-radius: 4px; background: rgba(var(--primary-rgb), 0.55); margin: 0 auto; }
   .mini-top.wide { width: 92%; }
   .mini-top.left { width: 42%; margin: 0; }
   .mini-top.banner { width: 100%; height: 14px; background: linear-gradient(90deg, rgba(var(--primary-rgb), 0.75), rgba(var(--accent-rgb), 0.35)); }
   .mini-body-row { flex: 1; display: flex; gap: 5px; min-height: 0; }
   .mini-rail { width: 12px; border-radius: 5px; background: rgba(var(--accent-rgb), 0.5); }
-  .mini-tadami { flex: 1; display: flex; gap: 6px; align-items: stretch; min-height: 0; }
+  .mini-screen > .mini-tadami { flex: 1; display: flex; gap: 6px; align-items: stretch; min-height: 0; }
   .mini-hero-cover { width: 32%; min-height: 100%; border-radius: 4px; background: linear-gradient(145deg, rgba(var(--primary-rgb), 0.85), rgba(var(--primary-rgb), 0.32)); }
   .mini-lines { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 5px; }
   .mini-lines span { height: 6px; border-radius: 3px; background: rgba(196,181,253,0.42); }

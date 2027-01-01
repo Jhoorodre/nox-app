@@ -2,14 +2,36 @@
   import { invoke } from '@tauri-apps/api/core';
   import Icon from './Icon.svelte';
   import { getAchievementText, getCategoryLabel, getRarityLabel } from '../lib/achievementsI18n';
-  const activeLocale = typeof localStorage !== 'undefined' ? (localStorage.getItem('nox_locale') || 'pt-BR') : 'pt-BR';
-
   interface Props {
+    locale?: string;
+    hideMangas?: boolean;
+    hideAnimes?: boolean;
+    hideNovels?: boolean;
+    hideStreaming?: boolean;
     onBack: () => void;
     onNotify: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { onBack, onNotify }: Props = $props();
+  let {
+    locale = 'pt-BR',
+    hideMangas = false,
+    hideAnimes = false,
+    hideNovels = false,
+    hideStreaming = false,
+    onBack,
+    onNotify,
+  }: Props = $props();
+
+  const activeLocale = $derived(locale || 'pt-BR');
+  const visibleAchTabs = $derived(
+    ['all', 'manga', 'anime', 'novel', 'streaming', 'translation', 'downloads', 'exploration', 'sync', 'general', 'secret'].filter((id) => {
+      if (id === 'manga' && hideMangas) return false;
+      if (id === 'anime' && hideAnimes) return false;
+      if (id === 'novel' && hideNovels) return false;
+      if (id === 'streaming' && hideStreaming) return false;
+      return true;
+    })
+  );
 
   let snap = $state<any | null>(null);
   let loading = $state(true);
@@ -265,7 +287,7 @@
     <!-- Achievements with 5 filter tabs -->
     {#if snap.profile.showAchievements}
       <div class="ach-tabs">
-        {#each ['all', 'manga', 'anime', 'novel', 'streaming', 'translation', 'downloads', 'exploration', 'sync', 'general', 'secret'].map((id) => ({ id, label: getCategoryLabel(id, activeLocale) })) as tab (tab.id)}
+        {#each visibleAchTabs.map((id) => ({ id, label: getCategoryLabel(id, activeLocale) })) as tab (tab.id)}
           <button class="chip" class:active={achTab === tab.id} onclick={() => selectAchTab(tab.id as any)}>
             {tab.label}
           </button>

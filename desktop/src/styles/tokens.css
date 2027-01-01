@@ -529,7 +529,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .nox-page-shell.narrow {
   max-width: var(--page-reading-max-w);
 }
-.app.navpos-top .topbar {
+.app.navpos-top.nav-visible .topbar {
   padding-top: 98px;
 }
 
@@ -780,22 +780,25 @@ input[type="radio"]:disabled {
   contain-intrinsic-size: 68px;
   contain: layout style paint;
 }
-.app.navpos-top .content-scroll {
-  padding-bottom: 112px;
+.app.navpos-top.nav-visible .content-scroll {
+  padding-bottom: 40px;
 }
-.app.navpos-left .content-scroll {
+.app.navpos-left.nav-visible .content-scroll {
   padding-left: 128px;
-  padding-bottom: 112px;
+  padding-bottom: 40px;
 }
-.app.navpos-left .topbar {
+.app.navpos-left.nav-visible .topbar {
   padding-left: 136px;
 }
-.app.navpos-right .content-scroll {
+.app.navpos-right.nav-visible .content-scroll {
   padding-right: 128px;
-  padding-bottom: 112px;
+  padding-bottom: 40px;
 }
-.app.navpos-right .topbar {
+.app.navpos-right.nav-visible .topbar {
   padding-right: 136px;
+}
+.app.nav-hidden .content-scroll {
+  padding-bottom: 36px !important;
 }
 
 /* === Sub-tabs inside Browse (strictly centered, generous sizing!) === */
@@ -1258,12 +1261,20 @@ input[type="radio"]:disabled {
   text-wrap: balance;
 }
 
-/* === More Screen (Android 1:1 list + emblem header) === */
+/* === More Screen (Android 1:1 groups + responsive desktop grid) === */
 .more-wrap {
   width: 100%;
   max-width: var(--page-reading-max-w);
   margin: 0 auto;
-  padding-bottom: 132px;
+  padding-bottom: 32px;
+}
+@keyframes noxSettingPulse {
+  0%, 100% { background-color: transparent; box-shadow: none; }
+  25%, 65% { background-color: rgba(var(--primary-rgb, 147, 51, 234), 0.22); box-shadow: 0 0 0 2px rgba(var(--primary-rgb, 147, 51, 234), 0.45) inset; }
+}
+.nox-setting-highlight {
+  animation: noxSettingPulse 2.4s ease-in-out 1;
+  border-radius: 12px;
 }
 .more-header {
   display: flex;

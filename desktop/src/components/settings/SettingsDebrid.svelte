@@ -126,7 +126,7 @@
 {#if loading}
   <div class="surface-card settings-section-card"><span class="pref-sub">Carregando provedores...</span></div>
 {:else}
-  <div class="debrid-list" style="display:flex;flex-direction:column;gap:12px;padding-bottom:120px">
+  <div class="debrid-list" style="display:flex;flex-direction:column;gap:12px;padding-bottom:24px">
     {#each providers as p (p.id)}
       {@const info = accountInfo[p.id]}
       {@const err = lastError[p.id]}
