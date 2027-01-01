@@ -200,4 +200,69 @@ const base = () => ({
   assert.equal(exact, idStr);
 }
 
-console.log('NAV_REGRESSION_PASS: 6/6 scenarios verified');
+// Case 7 (R20): Settings sub-category Back returns to Settings main BEFORE popping navHistory!
+{
+  class R20NavStack extends NavStack {
+    constructor(init) {
+      super(init);
+      this.searchQuery = '';
+      this.extSelectMode = false;
+      this.childModal = false;
+      this.tgSubPage = 'hub';
+    }
+    back() {
+      if (this.childModal) { this.childModal = false; return; }
+      if (this.state.modalOpen) { this.state.modalOpen = false; return; }
+      if (this.state.playerOpen) { this.state.playerOpen = false; return; }
+      if (this.extSelectMode) { this.extSelectMode = false; return; }
+      if (this.state.activeTab === 'more' && this.state.moreSection === 'settings' && this.state.settingsCategory === 'main' && this.searchQuery) {
+        this.searchQuery = '';
+        return;
+      }
+      if (this.state.activeTab === 'more' && this.state.moreSection === 'settings' && this.state.settingsCategory === 'telegram' && this.tgSubPage !== 'hub') {
+        this.tgSubPage = 'hub';
+        return;
+      }
+      if (this.state.activeTab === 'more' && this.state.moreSection === 'settings' && this.state.settingsCategory !== 'main') {
+        this.state.settingsCategory = 'main';
+        return;
+      }
+      super.back();
+    }
+  }
+  const nav = new R20NavStack(base());
+  nav.state.activeTab = 'more';
+  nav.openMore('settings');
+  nav.searchQuery = 'aparencia';
+  // Sibling settingsCategory change does NOT push to navHistory (AD03-05 preserved)
+  nav.state.settingsCategory = 'appearance';
+  nav.childModal = true;
+  // Priority 1: child modal closes
+  nav.back();
+  assert.equal(nav.childModal, false);
+  assert.equal(nav.state.settingsCategory, 'appearance');
+  // Priority 4: returns to Settings main WITH searchQuery preserved!
+  nav.back();
+  assert.equal(nav.state.moreSection, 'settings');
+  assert.equal(nav.state.settingsCategory, 'main');
+  assert.equal(nav.searchQuery, 'aparencia');
+  // Priority 2: clears search query before leaving Settings
+  nav.back();
+  assert.equal(nav.searchQuery, '');
+  assert.equal(nav.state.moreSection, 'settings');
+  // Priority 5: pops back to More root
+  nav.back();
+  assert.equal(nav.state.activeTab, 'more');
+  assert.equal(nav.state.moreSection, 'root');
+}
+
+// Case 8 (R20): Updates -> Filter opens Settings->Library without polluting navHistory with more/root
+{
+  const nav = new NavStack(base());
+  nav.state.activeTab = 'updates';
+  nav.openMore('settings');
+  nav.state.settingsCategory = 'library';
+  assert.equal(nav.history[nav.history.length - 1].activeTab, 'updates');
+}
+
+console.log('NAV_REGRESSION_PASS: 8/8 scenarios verified');
