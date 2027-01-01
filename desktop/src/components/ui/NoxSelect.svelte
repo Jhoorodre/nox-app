@@ -28,6 +28,8 @@
   }: Props = $props();
 
   let open = $state(false);
+  let openUp = $state(false);
+  let alignLeft = $state(false);
   let focusIdx = $state(-1);
   let rootEl: HTMLDivElement | undefined = $state();
 
@@ -39,6 +41,11 @@
     if (disabled) return;
     open = !open;
     if (open) {
+      if (rootEl && typeof window !== 'undefined') {
+        const rect = rootEl.getBoundingClientRect();
+        openUp = compact || (window.innerHeight - rect.bottom < 260 && rect.top > 240);
+        alignLeft = rect.right < 260 && window.innerWidth - rect.left > 240;
+      }
       focusIdx = Math.max(0, options.findIndex((o) => String(o.value) === String(value)));
     }
   }
@@ -117,7 +124,7 @@
   </button>
 
   {#if open}
-    <div class="nox-dd-menu" role="listbox" aria-label={ariaLabel}>
+    <div class="nox-dd-menu" class:open-up={openUp} class:align-left={alignLeft} role="listbox" aria-label={ariaLabel}>
       {#each options as opt, i (String(opt.value))}
         <button
           type="button"
@@ -154,28 +161,28 @@
     gap: 8px;
     padding: 8px 12px;
     border-radius: var(--radius-sm, 10px);
-    background: var(--surface-high, #150e24);
-    border: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.34));
-    color: var(--text, #fff);
-    font-size: 0.9rem;
+    background: var(--surface-high);
+    border: 1px solid var(--outline-variant);
+    color: var(--text);
+    font-size: var(--type-body-md, 0.875rem);
     font-weight: 500;
     cursor: pointer;
     transition: border-color 140ms ease, background 140ms ease;
-    text-align: left;
+    text-align: start;
   }
   .nox-dd.compact .nox-dd-trigger {
     padding: 5px 10px;
-    font-size: 0.8rem;
-    background: rgba(18, 11, 32, 0.92);
-    border-color: rgba(147, 51, 234, 0.42);
+    font-size: var(--type-label-md, 0.78rem);
+    background: var(--surface-glass-strong);
+    border-color: rgba(var(--primary-rgb, 147, 51, 234), 0.42);
   }
   .nox-dd-trigger:hover:not(:disabled),
   .nox-dd.open .nox-dd-trigger {
-    border-color: var(--accent);
-    background: var(--surface-highest, #1f1435);
+    border-color: var(--active-color, var(--accent));
+    background: var(--surface-highest);
   }
   .nox-dd-trigger:disabled {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: not-allowed;
   }
   .nox-dd-label {
@@ -184,33 +191,38 @@
     text-overflow: ellipsis;
   }
   .nox-dd-chev {
-    color: var(--text-dim, #a897cf);
+    color: var(--text-dim);
     font-size: 0.78rem;
     flex-shrink: 0;
     transition: transform 140ms ease;
   }
   .nox-dd.open .nox-dd-chev {
     transform: rotate(180deg);
-    color: var(--accent);
+    color: var(--active-color, var(--accent));
   }
   .nox-dd-menu {
     position: absolute;
     top: calc(100% + 4px);
-    right: 0;
+    inset-inline-end: 0;
     min-width: 100%;
     max-width: min(320px, 85vw);
     max-height: 280px;
     overflow-y: auto;
     z-index: 2500;
-    background: var(--surface-container, #0f091a);
-    border: 1px solid rgba(147, 51, 234, 0.45);
+    background: var(--surface-high);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.42);
     border-radius: var(--radius-sm, 12px);
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+    box-shadow: var(--shadow-pop);
     padding: 4px;
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
+  .nox-dd-menu.align-left {
+    inset-inline-end: auto;
+    inset-inline-start: 0;
+  }
+  .nox-dd-menu.open-up,
   .nox-dd.compact .nox-dd-menu {
     top: auto;
     bottom: calc(100% + 6px);
@@ -225,24 +237,24 @@
     border: none;
     border-radius: 8px;
     background: transparent;
-    color: var(--text, #fff);
-    font-size: 0.88rem;
-    text-align: left;
+    color: var(--text);
+    font-size: var(--type-body-md, 0.875rem);
+    text-align: start;
     cursor: pointer;
     white-space: nowrap;
   }
   .nox-dd-opt:hover:not(:disabled),
   .nox-dd-opt.focused:not(:disabled) {
-    background: rgba(147, 51, 234, 0.22);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.20);
   }
   .nox-dd-opt.selected {
-    background: rgba(147, 51, 234, 0.34);
-    color: var(--accent);
-    font-weight: 650;
+    background: var(--primary-container);
+    color: var(--active-color, var(--accent));
+    font-weight: 600;
   }
   .nox-dd-check {
     font-size: 0.55rem;
-    color: var(--accent);
+    color: var(--active-color, var(--accent));
     flex-shrink: 0;
   }
 </style>

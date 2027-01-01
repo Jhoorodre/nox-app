@@ -120,29 +120,29 @@
         <span class="pref-title">Salvar capítulos como arquivo CBZ</span>
         <span class="pref-sub">Compatível com leitores externos e backups locais</span>
       </div>
-      <button type="button" aria-label="Salvar como CBZ" class="nox-switch" class:on={prefs['downloads.saveAsCbz']} onclick={() => save('downloads.saveAsCbz', !prefs['downloads.saveAsCbz'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.saveAsCbz']} type="button" aria-label="Salvar como CBZ" class="nox-switch" class:on={prefs['downloads.saveAsCbz']} onclick={() => save('downloads.saveAsCbz', !prefs['downloads.saveAsCbz'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Salvar capa junto com a obra baixada</span></div>
-      <button type="button" aria-label="Salvar capa" class="nox-switch" class:on={prefs['downloads.saveCoverWithDownload']} onclick={() => save('downloads.saveCoverWithDownload', !prefs['downloads.saveCoverWithDownload'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.saveCoverWithDownload']} type="button" aria-label="Salvar capa" class="nox-switch" class:on={prefs['downloads.saveCoverWithDownload']} onclick={() => save('downloads.saveCoverWithDownload', !prefs['downloads.saveCoverWithDownload'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Organizar capítulos em subpastas por fonte/obra</span></div>
-      <button type="button" aria-label="Subpastas por obra" class="nox-switch" class:on={prefs['downloads.saveChapterFolder']} onclick={() => save('downloads.saveChapterFolder', !prefs['downloads.saveChapterFolder'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.saveChapterFolder']} type="button" aria-label="Subpastas por obra" class="nox-switch" class:on={prefs['downloads.saveChapterFolder']} onclick={() => save('downloads.saveChapterFolder', !prefs['downloads.saveChapterFolder'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Criar pasta separada por anime</span>
         <span class="pref-sub">Agrupa episódios baixados dentro de animes/&lt;fonte&gt;/&lt;obra&gt;/</span>
       </div>
-      <button type="button" aria-label="Criar pasta por anime" class="nox-switch" class:on={prefs['downloads.folderPerAnime']} onclick={() => save('downloads.folderPerAnime', !prefs['downloads.folderPerAnime'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.folderPerAnime']} type="button" aria-label="Criar pasta por anime" class="nox-switch" class:on={prefs['downloads.folderPerAnime']} onclick={() => save('downloads.folderPerAnime', !prefs['downloads.folderPerAnime'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Dividir imagens muito altas</span>
         <span class="pref-sub">Útil para tiras Webtoon extremamente longas</span>
       </div>
-      <button type="button" aria-label="Dividir imagens altas" class="nox-switch" class:on={prefs['downloads.splitTallImages']} onclick={() => save('downloads.splitTallImages', !prefs['downloads.splitTallImages'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.splitTallImages']} type="button" aria-label="Dividir imagens altas" class="nox-switch" class:on={prefs['downloads.splitTallImages']} onclick={() => save('downloads.splitTallImages', !prefs['downloads.splitTallImages'])}></button>
     </div>
   </div>
 
@@ -167,35 +167,35 @@
         <span class="pref-title">Restringir downloads em conexões limitadas (Wi-Fi)</span>
         <span class="pref-sub">Pausa automaticamente downloads em conexões medidas/limitadas quando ativado</span>
       </div>
-      <button type="button" aria-label="Downloads apenas em Wi-Fi" class="nox-switch" class:on={prefs['downloads.onlyOverWifi']} onclick={() => save('downloads.onlyOverWifi', !prefs['downloads.onlyOverWifi'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.onlyOverWifi']} type="button" aria-label="Downloads apenas em Wi-Fi" class="nox-switch" class:on={prefs['downloads.onlyOverWifi']} onclick={() => save('downloads.onlyOverWifi', !prefs['downloads.onlyOverWifi'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Separar fila de capítulos de extensões</span>
         <span class="pref-sub">Mantém instalações/atualizações de extensões fora da fila de downloads</span>
       </div>
-      <button type="button" aria-label="Separar fila de extensões" class="nox-switch" class:on={prefs['downloads.noExtensionsInQueue']} onclick={() => save('downloads.noExtensionsInQueue', !prefs['downloads.noExtensionsInQueue'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.noExtensionsInQueue']} type="button" aria-label="Separar fila de extensões" class="nox-switch" class:on={prefs['downloads.noExtensionsInQueue']} onclick={() => save('downloads.noExtensionsInQueue', !prefs['downloads.noExtensionsInQueue'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Remover automaticamente ao concluir</span>
         <span class="pref-sub">Limpa itens finalizados da fila mantendo os arquivos offline</span>
       </div>
-      <button type="button" aria-label="Remover ao concluir" class="nox-switch" class:on={prefs['downloads.autoRemoveCompleted']} onclick={() => save('downloads.autoRemoveCompleted', !prefs['downloads.autoRemoveCompleted'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.autoRemoveCompleted']} type="button" aria-label="Remover ao concluir" class="nox-switch" class:on={prefs['downloads.autoRemoveCompleted']} onclick={() => save('downloads.autoRemoveCompleted', !prefs['downloads.autoRemoveCompleted'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Recuperar downloads pendentes ao reiniciar</span>
         <span class="pref-sub">Retoma automaticamente itens interrompidos ao abrir o aplicativo</span>
       </div>
-      <button type="button" aria-label="Recuperar ao reiniciar" class="nox-switch" class:on={prefs['downloads.recoverOnRestart']} onclick={() => save('downloads.recoverOnRestart', !prefs['downloads.recoverOnRestart'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.recoverOnRestart']} type="button" aria-label="Recuperar ao reiniciar" class="nox-switch" class:on={prefs['downloads.recoverOnRestart']} onclick={() => save('downloads.recoverOnRestart', !prefs['downloads.recoverOnRestart'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Usar gerenciador de downloads externo</span>
         <span class="pref-sub">Padrão desktop: downloader integrado. Configure o comando preferido para sincronização e integração futura</span>
       </div>
-      <button type="button" aria-label="Usar downloader externo" class="nox-switch" class:on={prefs['downloads.useExternalDownloader']} onclick={() => save('downloads.useExternalDownloader', !prefs['downloads.useExternalDownloader'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.useExternalDownloader']} type="button" aria-label="Usar downloader externo" class="nox-switch" class:on={prefs['downloads.useExternalDownloader']} onclick={() => save('downloads.useExternalDownloader', !prefs['downloads.useExternalDownloader'])}></button>
     </div>
     {#if prefs['downloads.useExternalDownloader']}
       <div class="pref-row" style="flex-wrap:wrap;gap:10px">
@@ -254,7 +254,7 @@
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Excluir quando marcado manualmente como lido</span></div>
-      <button type="button" aria-label="Excluir ao marcar como lido" class="nox-switch" class:on={prefs['downloads.removeAfterMarkedRead']} onclick={() => save('downloads.removeAfterMarkedRead', !prefs['downloads.removeAfterMarkedRead'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.removeAfterMarkedRead']} type="button" aria-label="Excluir ao marcar como lido" class="nox-switch" class:on={prefs['downloads.removeAfterMarkedRead']} onclick={() => save('downloads.removeAfterMarkedRead', !prefs['downloads.removeAfterMarkedRead'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Excluir episódios de anime após assistir</span></div>
@@ -274,11 +274,11 @@
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Excluir quando marcado manualmente como assistido</span></div>
-      <button type="button" aria-label="Excluir episódio ao marcar como assistido" class="nox-switch" class:on={prefs['downloads.removeEpisodeAfterMarkedAsSeen']} onclick={() => save('downloads.removeEpisodeAfterMarkedAsSeen', !prefs['downloads.removeEpisodeAfterMarkedAsSeen'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.removeEpisodeAfterMarkedAsSeen']} type="button" aria-label="Excluir episódio ao marcar como assistido" class="nox-switch" class:on={prefs['downloads.removeEpisodeAfterMarkedAsSeen']} onclick={() => save('downloads.removeEpisodeAfterMarkedAsSeen', !prefs['downloads.removeEpisodeAfterMarkedAsSeen'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Permitir excluir capítulos favoritados</span><span class="pref-sub">Por padrão, capítulos marcados como favoritos são preservados</span></div>
-      <button type="button" aria-label="Excluir capítulos favoritados" class="nox-switch" class:on={prefs['downloads.removeBookmarkedChapters']} onclick={() => save('downloads.removeBookmarkedChapters', !prefs['downloads.removeBookmarkedChapters'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.removeBookmarkedChapters']} type="button" aria-label="Excluir capítulos favoritados" class="nox-switch" class:on={prefs['downloads.removeBookmarkedChapters']} onclick={() => save('downloads.removeBookmarkedChapters', !prefs['downloads.removeBookmarkedChapters'])}></button>
     </div>
   </div>
 
@@ -286,11 +286,11 @@
   <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Baixar novos capítulos/episódios automaticamente</span></div>
-      <button type="button" aria-label="Download automático" class="nox-switch" class:on={prefs['downloads.autoDownloadNew']} onclick={() => save('downloads.autoDownloadNew', !prefs['downloads.autoDownloadNew'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.autoDownloadNew']} type="button" aria-label="Download automático" class="nox-switch" class:on={prefs['downloads.autoDownloadNew']} onclick={() => save('downloads.autoDownloadNew', !prefs['downloads.autoDownloadNew'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Baixar apenas novos capítulos ainda não lidos</span></div>
-      <button type="button" aria-label="Baixar apenas não lidos" class="nox-switch" class:on={prefs['downloads.newUnreadChaptersOnly']} onclick={() => save('downloads.newUnreadChaptersOnly', !prefs['downloads.newUnreadChaptersOnly'])}></button>
+      <button role="switch" aria-checked={prefs['downloads.newUnreadChaptersOnly']} type="button" aria-label="Baixar apenas não lidos" class="nox-switch" class:on={prefs['downloads.newUnreadChaptersOnly']} onclick={() => save('downloads.newUnreadChaptersOnly', !prefs['downloads.newUnreadChaptersOnly'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Baixar próximos capítulos ao ler</span></div>
@@ -336,5 +336,5 @@
 
 <style>
   .set-col { display: flex; flex-direction: column; gap: 14px; }
-  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 6px; padding-left: 4px; }
+  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-text, var(--accent)); margin-top: 6px; padding-left: 4px; }
 </style>

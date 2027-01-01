@@ -154,7 +154,7 @@
           <span class="pref-title">{t.showNsfw || 'Exibir fontes +18 (NSFW)'}</span>
           <span class="pref-sub">Exibe extensões marcadas como +18 em Explorar e na instalação em massa</span>
         </div>
-        <button type="button" aria-label={t.showNsfw || 'Exibir fontes +18'} class="nox-switch" class:on={showNsfw} onclick={() => onShowNsfwChange?.(!showNsfw)}></button>
+        <button role="switch" aria-checked={showNsfw} type="button" aria-label={t.showNsfw || 'Exibir fontes +18'} class="nox-switch" class:on={showNsfw} onclick={() => onShowNsfwChange?.(!showNsfw)}></button>
       </div>
     {/if}
     <div class="pref-row">
@@ -172,23 +172,23 @@
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Pesquisar apenas fontes fixadas</span><span class="pref-sub">Limita a pesquisa global às fontes marcadas como favoritas</span></div>
-      <button type="button" aria-label="Pesquisar apenas fixadas" class="nox-switch" class:on={prefs['browse.searchPinnedOnly']} onclick={() => save('browse.searchPinnedOnly', !prefs['browse.searchPinnedOnly'])}></button>
+      <button role="switch" aria-checked={prefs['browse.searchPinnedOnly']} type="button" aria-label="Pesquisar apenas fixadas" class="nox-switch" class:on={prefs['browse.searchPinnedOnly']} onclick={() => save('browse.searchPinnedOnly', !prefs['browse.searchPinnedOnly'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Manter painel de filtros ativo na busca global</span></div>
-      <button type="button" aria-label="Manter filtros ativos na busca global" class="nox-switch" class:on={prefs['browse.globalSearchFilterState']} onclick={() => save('browse.globalSearchFilterState', !prefs['browse.globalSearchFilterState'])}></button>
+      <button role="switch" aria-checked={prefs['browse.globalSearchFilterState']} type="button" aria-label="Manter filtros ativos na busca global" class="nox-switch" class:on={prefs['browse.globalSearchFilterState']} onclick={() => save('browse.globalSearchFilterState', !prefs['browse.globalSearchFilterState'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Ocultar obras já na biblioteca</span><span class="pref-sub">Esconde nos catálogos títulos que você já salvou</span></div>
-      <button type="button" aria-label="Ocultar já na biblioteca" class="nox-switch" class:on={prefs['browse.hideInLibrary']} onclick={() => save('browse.hideInLibrary', !prefs['browse.hideInLibrary'])}></button>
+      <button role="switch" aria-checked={prefs['browse.hideInLibrary']} type="button" aria-label="Ocultar já na biblioteca" class="nox-switch" class:on={prefs['browse.hideInLibrary']} onclick={() => save('browse.hideInLibrary', !prefs['browse.hideInLibrary'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Exibir selos de repositório nas extensões</span><span class="pref-sub">Identifica rapidamente a origem de cada extensão</span></div>
-      <button type="button" aria-label="Exibir selos de repositório" class="nox-switch" class:on={prefs['browse.showRepoBadges']} onclick={() => save('browse.showRepoBadges', !prefs['browse.showRepoBadges'])}></button>
+      <button role="switch" aria-checked={prefs['browse.showRepoBadges']} type="button" aria-label="Exibir selos de repositório" class="nox-switch" class:on={prefs['browse.showRepoBadges']} onclick={() => save('browse.showRepoBadges', !prefs['browse.showRepoBadges'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Mostrar pastas ocultas na fonte local</span></div>
-      <button type="button" aria-label="Mostrar pastas ocultas" class="nox-switch" class:on={prefs['browse.localSourceShowHidden']} onclick={() => save('browse.localSourceShowHidden', !prefs['browse.localSourceShowHidden'])}></button>
+      <button role="switch" aria-checked={prefs['browse.localSourceShowHidden']} type="button" aria-label="Mostrar pastas ocultas" class="nox-switch" class:on={prefs['browse.localSourceShowHidden']} onclick={() => save('browse.localSourceShowHidden', !prefs['browse.localSourceShowHidden'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Concorrência da pesquisa global ({prefs['browse.globalSearchConcurrency']})</span></div>
@@ -295,7 +295,7 @@
           <span class="pref-title">Verificar atualizações de extensões automaticamente</span>
           <span class="pref-sub">Compara versões instaladas com os repositórios ativos</span>
         </div>
-        <button type="button" aria-label="Auto-verificar atualizações de extensões" class="nox-switch" class:on={autoCheckExtUpdates} onclick={() => onAutoCheckExtUpdatesChange?.(!autoCheckExtUpdates)}></button>
+        <button role="switch" aria-checked={autoCheckExtUpdates} type="button" aria-label="Auto-verificar atualizações de extensões" class="nox-switch" class:on={autoCheckExtUpdates} onclick={() => onAutoCheckExtUpdatesChange?.(!autoCheckExtUpdates)}></button>
       </div>
     {/if}
     <div class="pref-row" style="flex-wrap:wrap;gap:8px">
@@ -363,15 +363,15 @@
         <span class="pref-sub">Nenhuma fonte instalada.</span>
       {/if}
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Busca profunda na migração</span><span class="pref-sub">Tenta variações alternativas do título quando não houver correspondência exata</span></div><button type="button" aria-label="Busca profunda na migração" class="nox-switch" class:on={prefs['browse.migrationDeepSearchMode']} onclick={() => save('browse.migrationDeepSearchMode', !prefs['browse.migrationDeepSearchMode'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Priorizar fontes com mais capítulos</span></div><button type="button" aria-label="Priorizar fontes com mais capítulos" class="nox-switch" class:on={prefs['browse.migrationPrioritizeByChapters']} onclick={() => save('browse.migrationPrioritizeByChapters', !prefs['browse.migrationPrioritizeByChapters'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar obras sem correspondência</span></div><button type="button" aria-label="Ocultar obras sem correspondência" class="nox-switch" class:on={prefs['browse.migrationHideUnmatched']} onclick={() => save('browse.migrationHideUnmatched', !prefs['browse.migrationHideUnmatched'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar fontes sem capítulos mais novos</span></div><button type="button" aria-label="Ocultar fontes sem atualizações" class="nox-switch" class:on={prefs['browse.migrationHideWithoutUpdates']} onclick={() => save('browse.migrationHideWithoutUpdates', !prefs['browse.migrationHideWithoutUpdates'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Busca profunda na migração</span><span class="pref-sub">Tenta variações alternativas do título quando não houver correspondência exata</span></div><button role="switch" aria-checked={prefs['browse.migrationDeepSearchMode']} type="button" aria-label="Busca profunda na migração" class="nox-switch" class:on={prefs['browse.migrationDeepSearchMode']} onclick={() => save('browse.migrationDeepSearchMode', !prefs['browse.migrationDeepSearchMode'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Priorizar fontes com mais capítulos</span></div><button role="switch" aria-checked={prefs['browse.migrationPrioritizeByChapters']} type="button" aria-label="Priorizar fontes com mais capítulos" class="nox-switch" class:on={prefs['browse.migrationPrioritizeByChapters']} onclick={() => save('browse.migrationPrioritizeByChapters', !prefs['browse.migrationPrioritizeByChapters'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar obras sem correspondência</span></div><button role="switch" aria-checked={prefs['browse.migrationHideUnmatched']} type="button" aria-label="Ocultar obras sem correspondência" class="nox-switch" class:on={prefs['browse.migrationHideUnmatched']} onclick={() => save('browse.migrationHideUnmatched', !prefs['browse.migrationHideUnmatched'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar fontes sem capítulos mais novos</span></div><button role="switch" aria-checked={prefs['browse.migrationHideWithoutUpdates']} type="button" aria-label="Ocultar fontes sem atualizações" class="nox-switch" class:on={prefs['browse.migrationHideWithoutUpdates']} onclick={() => save('browse.migrationHideWithoutUpdates', !prefs['browse.migrationHideWithoutUpdates'])}></button></div>
   </div>
 </div>
 
 <style>
   .set-col { display: flex; flex-direction: column; gap: 14px; }
-  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 6px; padding-left: 4px; }
+  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-text, var(--accent)); margin-top: 6px; padding-left: 4px; }
   .chip-wrap { display: flex; gap: 6px; flex-wrap: wrap; }
 </style>

@@ -44,6 +44,7 @@
   } from './lib/types';
   import { toFriendlyError, type FriendlyError } from './lib/errors';
   import Icon from './components/Icon.svelte';
+  import { applyFullThemeToDocument } from './lib/themes';
   import GlobalSearchModal from './components/GlobalSearchModal.svelte';
   import CosmicBackground from './components/CosmicBackground.svelte';
   import AmbientOverlay from './components/AmbientOverlay.svelte';
@@ -342,6 +343,8 @@
   let perfPauseMinimized = $state(true);
   let perfPreloadPages = $state(4);
   let glassEnabled = $state(false);
+  let appTheme = $state('NOX_OBSIDIAN_PURPLE');
+  let pureAmoled = $state(true);
   let ambientEffect = $state(0);
   let ambientIntensity = $state(2);
   // ADENDO 01: WorkDetail style, Nox Ambient, Big Picture, Mini-Player, Smart Library, Telemetry
@@ -2350,6 +2353,10 @@
       };
       const vTheme = get('ui.theme');
       if (vTheme === 'obsidian' || vTheme === 'amoled' || vTheme === 'light') theme = vTheme;
+      const vAppTheme = get('ui.appTheme') || get('ui.themePreset');
+      if (typeof vAppTheme === 'string' && vAppTheme.trim()) appTheme = vAppTheme.trim();
+      const vPureAmoled = get('ui.pureAmoled');
+      if (typeof vPureAmoled === 'boolean') pureAmoled = vPureAmoled;
       const vLayout = get('ui.layout');
       if (['Nox', 'Yōkai', 'Tadami', 'Komikku', 'Mihon'].includes(vLayout)) layout = vLayout;
       const vNavPos = get('ui.navPosition');
@@ -2529,9 +2536,13 @@
         const vCustomAcc = get('ui.customAccentHex');
         if (typeof vCustomAcc === 'string') accentSecondaryHex = vCustomAcc;
       }
-      if (accentPrimaryHex || accentSecondaryHex) {
-        applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
-      }
+      applyFullThemeToDocument(
+        appTheme,
+        theme,
+        pureAmoled,
+        accentPrimaryHex || undefined,
+        accentSecondaryHex || undefined,
+      );
       const vPauseMin = get('perf.pauseMinimized');
       if (typeof vPauseMin === 'boolean') perfPauseMinimized = vPauseMin;
       const vPreload = get('perf.preloadPages');
@@ -2801,10 +2812,16 @@
         profileEffects = Boolean(value);
       } else if (key === 'ui.accentPrimaryHex') {
         accentPrimaryHex = String(value || '');
-        applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+        applyFullThemeToDocument(appTheme, theme, pureAmoled, accentPrimaryHex || undefined, accentSecondaryHex || undefined);
       } else if (key === 'ui.accentSecondaryHex' || key === 'ui.customAccentHex') {
         accentSecondaryHex = String(value || '');
-        applyAccentColorsToDocument(accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+        applyFullThemeToDocument(appTheme, theme, pureAmoled, accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+      } else if (key === 'ui.appTheme') {
+        appTheme = String(value || 'NOX_OBSIDIAN_PURPLE');
+        applyFullThemeToDocument(appTheme, theme, pureAmoled, accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+      } else if (key === 'ui.pureAmoled') {
+        pureAmoled = Boolean(value);
+        applyFullThemeToDocument(appTheme, theme, pureAmoled, accentPrimaryHex || undefined, accentSecondaryHex || undefined);
       } else if (key === 'ui.workDetailStyle') {
         workDetailStyle = normalizeWorkDetailStyle(String(value));
       } else if (key === 'ui.noxAmbientEnabled') {
@@ -2816,6 +2833,7 @@
       } else if (key === 'ui.theme') {
         const tv = String(value || 'amoled');
         theme = tv === 'light' || tv === 'obsidian' ? tv : 'amoled';
+        applyFullThemeToDocument(appTheme, theme, pureAmoled, accentPrimaryHex || undefined, accentSecondaryHex || undefined);
       }
     };
     const onBrowsePref = (e: Event) => {
@@ -5899,7 +5917,7 @@
           title="Perfil (Nível {profileLevel})"
           aria-label="Perfil"
           onclick={() => (showShowcaseModal = true)}
-          style="width:36px;height:36px;padding:0;overflow:hidden;flex-shrink:0;border-radius:999px;background:linear-gradient(145deg,#7e22ce,#581c87);border:1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.75);color:#fff;font-weight:800;font-size:0.86rem"
+          style="width:36px;height:36px;padding:0;overflow:hidden;flex-shrink:0;border-radius:999px;background:linear-gradient(145deg,var(--primary),var(--primary-container, var(--surface-high)));border:1px solid rgba(var(--accent-rgb, 251, 191, 36), 0.75);color:var(--on-primary);font-weight:800;font-size:0.86rem"
         >{#if profileAvatarDataUrl}<img src={profileAvatarDataUrl} alt="" style="width:100%;height:100%;object-fit:cover;display:block" onerror={() => (profileAvatarDataUrl = '')} />{:else}{profileAvatarInitial}{/if}</button>
       </div>
       </div>
@@ -6042,7 +6060,7 @@
       {:else if activeTab === 'library'}
         {#if libPullPx > 12 || libRefreshing}
           <div style="display:flex;justify-content:center;padding:4px 0 8px">
-            <span class="chip" style="display:inline-flex;align-items:center;gap:8px;pointer-events:none;border-color:rgba(147,51,234,0.45)">
+            <span class="chip" style="display:inline-flex;align-items:center;gap:8px;pointer-events:none;border-color:rgba(var(--primary-rgb, 147, 51, 234),0.45)">
               <Icon name="refresh" size={14} />
               <span>{libRefreshing ? 'Atualizando biblioteca...' : (libPullPx >= 72 ? 'Solte para atualizar' : 'Puxe para atualizar')}</span>
             </span>
@@ -6645,7 +6663,7 @@
                     style="display:flex;align-items:center;gap:14px;flex:1;min-width:0;border:none;background:transparent;padding:0;text-align:start;color:inherit"
                     onclick={() => openSource(src.pkgName, src.sourceId, src.name)}
                   >
-                    <div class="ext-icon-box" style="width:52px;height:52px;border-radius:13px;overflow:hidden;flex-shrink:0;background:linear-gradient(145deg, rgba(147,51,234,0.35), rgba(46,16,101,0.7));display:flex;align-items:center;justify-content:center">
+                    <div class="ext-icon-box" style="width:52px;height:52px;border-radius:13px;overflow:hidden;flex-shrink:0;background:linear-gradient(145deg, rgba(var(--primary-rgb, 147, 51, 234),0.35), rgba(46,16,101,0.7));display:flex;align-items:center;justify-content:center">
                       {#if sourceIconCache[src.pkgName]}
                         <img src={sourceIconCache[src.pkgName]} alt={src.name} style="width:100%;height:100%;object-fit:cover" />
                       {:else}
@@ -7545,7 +7563,11 @@
               category={settingsCategory}
               onCategoryChange={(c) => { if (c !== settingsCategory) { settingsCategory = c; } }}
               {theme}
-              onThemeChange={(v) => { theme = v; saveSetting('ui.theme', v); }}
+              onThemeChange={(v) => {
+                theme = v;
+                saveSetting('ui.theme', v);
+                applyFullThemeToDocument(appTheme, theme, pureAmoled, accentPrimaryHex || undefined, accentSecondaryHex || undefined);
+              }}
               {navPosition}
               onNavPositionChange={(v) => { navPosition = v; navHidden = false; saveSetting('ui.navPosition', v); }}
               {navAutoHide}
@@ -7752,9 +7774,9 @@
 
   <!-- AD7-01 Drag-and-drop ebook import overlay -->
   {#if dropOverlayActive}
-    <div style="position:fixed;inset:0;z-index:2600;background:rgba(12,7,22,0.86);display:flex;align-items:center;justify-content:center;pointer-events:none;border:3px dashed #a855f7;margin:14px;border-radius:18px">
-      <div style="text-align:center;color:#f1ecff;padding:24px">
-        <strong style="font-size:1.3rem;display:block;color:#fbbf24">Solte o livro para importar e ler</strong>
+    <div style="position:fixed;inset:0;z-index:2600;background:var(--scrim);display:flex;align-items:center;justify-content:center;pointer-events:none;border:3px dashed var(--primary);margin:14px;border-radius:18px">
+      <div style="text-align:center;color:var(--text);padding:24px">
+        <strong style="font-size:1.3rem;display:block;color:var(--accent)">Solte o livro para importar e ler</strong>
         <span style="font-size:0.9rem;opacity:0.85">EPUB, MOBI, AZW, AZW3, HTML ou TXT (sem DRM)</span>
       </div>
     </div>
@@ -8282,7 +8304,7 @@
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 2px">
           <span style="font-size:14px">{t.showNsfw}</span>
-          <button aria-label={t.showNsfw} class="nox-switch" class:on={showNsfw} onclick={() => { showNsfw = !showNsfw; saveSetting('ext.showNsfw', showNsfw); }}></button>
+          <button type="button" role="switch" aria-checked={showNsfw} aria-label={t.showNsfw} class="nox-switch" class:on={showNsfw} onclick={() => { showNsfw = !showNsfw; saveSetting('ext.showNsfw', showNsfw); }}></button>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;max-height:360px;overflow-y:auto">
           {#each availableExtLangs as opt}
@@ -8466,7 +8488,7 @@
             <div style="font-weight:600;font-size:0.92rem">Salvar capítulos em arquivos .CBZ</div>
             <div style="font-size:0.78rem;color:var(--text-dim)">Quando desligado, salva imagens diretamente em pastas acessíveis.</div>
           </div>
-          <button aria-label="Salvar em CBZ" class="nox-switch" class:on={onboardCbz} onclick={() => (onboardCbz = !onboardCbz)}></button>
+          <button type="button" role="switch" aria-checked={onboardCbz} aria-label="Salvar em CBZ" class="nox-switch" class:on={onboardCbz} onclick={() => (onboardCbz = !onboardCbz)}></button>
         </div>
         <div style="font-size:0.78rem;color:var(--text-dim);padding:10px 12px;border-radius:10px;background:rgba(139,92,246,0.08)">
           Credenciais, tokens, banco de dados e chaves do Nox Sync permanecem privados e separados fora desta pasta.
@@ -8573,7 +8595,7 @@
           <h2 style="margin:0;font-size:1.1rem">Pesquisas salvas</h2>
           <button type="button" class="icon-btn" aria-label="Fechar" onclick={() => (showSavedSearchesModal = false)}><Icon name="close" /></button>
         </div>
-        <div style="display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;background:rgba(147,51,234,0.08);border:1px solid var(--outline-variant)">
+        <div style="display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;background:rgba(var(--primary-rgb, 147, 51, 234),0.08);border:1px solid var(--outline-variant)">
           <div style="font-size:0.8rem;font-weight:700;color:var(--accent)">Nova pesquisa salva</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <input class="nox-input" style="flex:1;min-width:140px;height:34px" placeholder="Nome (ex.: Ação recente)" bind:value={ssNewName} />

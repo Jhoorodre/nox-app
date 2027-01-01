@@ -304,19 +304,19 @@
     <div class="more-group-card">
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Ativar Telegram Cloud</span><span class="pref-sub">Backup e restauração em arquivo único (sem particionamento)</span></div>
-        <button type="button" aria-label="Ativar Telegram Cloud" class="nox-switch" class:on={cloudEnabled} onclick={() => { cloudEnabled = !cloudEnabled; save('tg.cloudEnabled', cloudEnabled); }}></button>
+        <button role="switch" aria-checked={cloudEnabled} type="button" aria-label="Ativar Telegram Cloud" class="nox-switch" class:on={cloudEnabled} onclick={() => { cloudEnabled = !cloudEnabled; save('tg.cloudEnabled', cloudEnabled); }}></button>
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Mangás</span><span class="pref-sub">Envia capítulos em CBZ preservando OCR e tradução quando ativados</span></div>
-        <button type="button" aria-label="Enviar mangás automaticamente" class="nox-switch" class:on={enableManga} onclick={() => { enableManga = !enableManga; save('tg.enableManga', enableManga); }}></button>
+        <button role="switch" aria-checked={enableManga} type="button" aria-label="Enviar mangás automaticamente" class="nox-switch" class:on={enableManga} onclick={() => { enableManga = !enableManga; save('tg.enableManga', enableManga); }}></button>
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Animes</span><span class="pref-sub">Envia episódios no formato original (MP4, MKV, WebM, M4V, TS) sem recompressão</span></div>
-        <button type="button" aria-label="Enviar animes automaticamente" class="nox-switch" class:on={enableAnime} onclick={() => { enableAnime = !enableAnime; save('tg.enableAnime', enableAnime); }}></button>
+        <button role="switch" aria-checked={enableAnime} type="button" aria-label="Enviar animes automaticamente" class="nox-switch" class:on={enableAnime} onclick={() => { enableAnime = !enableAnime; save('tg.enableAnime', enableAnime); }}></button>
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Light Novels</span><span class="pref-sub">Preserva EPUB, HTML ou TXT e suporta envio da versão traduzida</span></div>
-        <button type="button" aria-label="Enviar light novels automaticamente" class="nox-switch" class:on={enableNovel} onclick={() => { enableNovel = !enableNovel; save('tg.enableNovel', enableNovel); }}></button>
+        <button role="switch" aria-checked={enableNovel} type="button" aria-label="Enviar light novels automaticamente" class="nox-switch" class:on={enableNovel} onclick={() => { enableNovel = !enableNovel; save('tg.enableNovel', enableNovel); }}></button>
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Mangás — o que enviar após tradução</span></div>
@@ -358,7 +358,7 @@
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Apagar arquivo local após backup confirmado</span><span class="pref-sub">Só remove depois de confirmar a integridade e disponibilidade na nuvem</span></div>
-        <button type="button" aria-label="Apagar arquivo local após backup" class="nox-switch" class:on={deleteLocalSafe} onclick={() => { deleteLocalSafe = !deleteLocalSafe; save('tg.deleteLocalSafe', deleteLocalSafe); }}></button>
+        <button role="switch" aria-checked={deleteLocalSafe} type="button" aria-label="Apagar arquivo local após backup" class="nox-switch" class:on={deleteLocalSafe} onclick={() => { deleteLocalSafe = !deleteLocalSafe; save('tg.deleteLocalSafe', deleteLocalSafe); }}></button>
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Gerenciador da nuvem</span><span class="pref-sub">Gerencie mangás, animes e light novels, acompanhe uploads e restaure arquivos</span></div>
@@ -414,9 +414,9 @@
             <input class="nox-input" style="max-width:260px" placeholder="ID do chat pessoal" bind:value={cloudPersonalChatId} onblur={() => save('tg.cloudPersonalChatId', cloudPersonalChatId)} />
           </div>
         {/if}
-        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Grupo é fórum (tópicos ativos)</span><span class="pref-sub">{cloudChatTitle ? `Grupo: ${cloudChatTitle}` : 'Configure o grupo acima'}{cloudVerifiedBotUsername ? ` · @${cloudVerifiedBotUsername}` : ''}</span></div><button type="button" aria-label="Grupo é fórum" class="nox-switch" class:on={cloudChatIsForum} onclick={() => { cloudChatIsForum = !cloudChatIsForum; save('tg.cloudChatIsForum', cloudChatIsForum); }}></button></div>
-        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Upload automático da Pasta Local</span></div><button type="button" aria-label="Upload automático da Pasta Local" class="nox-switch" class:on={autoSyncLocal} onclick={() => { autoSyncLocal = !autoSyncLocal; save('tg.autoSyncLocal', autoSyncLocal); }}></button></div>
-        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Restaurar para a Pasta Local</span></div><button class="nox-switch" class:on={restoreToLocal} onclick={() => { restoreToLocal = !restoreToLocal; save('tg.restoreToLocal', restoreToLocal); }}></button></div>
+        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Grupo é fórum (tópicos ativos)</span><span class="pref-sub">{cloudChatTitle ? `Grupo: ${cloudChatTitle}` : 'Configure o grupo acima'}{cloudVerifiedBotUsername ? ` · @${cloudVerifiedBotUsername}` : ''}</span></div><button role="switch" aria-checked={cloudChatIsForum} type="button" aria-label="Grupo é fórum" class="nox-switch" class:on={cloudChatIsForum} onclick={() => { cloudChatIsForum = !cloudChatIsForum; save('tg.cloudChatIsForum', cloudChatIsForum); }}></button></div>
+        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Upload automático da Pasta Local</span></div><button role="switch" aria-checked={autoSyncLocal} type="button" aria-label="Upload automático da Pasta Local" class="nox-switch" class:on={autoSyncLocal} onclick={() => { autoSyncLocal = !autoSyncLocal; save('tg.autoSyncLocal', autoSyncLocal); }}></button></div>
+        <div class="pref-row"><div class="pref-copy"><span class="pref-title">Restaurar para a Pasta Local</span></div><button type="button" role="switch" aria-checked={restoreToLocal} class="nox-switch" class:on={restoreToLocal} onclick={() => { restoreToLocal = !restoreToLocal; save('tg.restoreToLocal', restoreToLocal); }}></button></div>
         <div class="pref-row">
           <div class="pref-copy"><span class="pref-title">Nomeação dos arquivos</span><span class="pref-sub">Prévia: {previewFile}</span></div>
           <NoxSelect
@@ -499,7 +499,7 @@
           onchange={(v) => { extOrganizeMode = String(v); save('tg.extOrganizeMode', extOrganizeMode); }}
         />
       </div>
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pausar downloads de canais em conexão limitada</span></div><button class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pausar downloads de canais em conexão limitada</span></div><button type="button" role="switch" aria-checked={extWifiOnly} class="nox-switch" class:on={extWifiOnly} onclick={() => { extWifiOnly = !extWifiOnly; save('tg.extWifiOnly', extWifiOnly); }}></button></div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Cache local de arquivos</span><span class="pref-sub">Remove cópias temporárias de CBZ, PDF e EPUB</span></div>
         <button class="btn btn-tonal btn-sm" onclick={async () => {
@@ -540,7 +540,7 @@
         <button class="icon-btn" onclick={() => (showAuthModal = false)}><Icon name="close" size={18} /></button>
       </div>
       {#if !tdlibReady}
-        <p style="margin:0;color:#fbbf24;font-size:0.88rem">Aguardando módulo nativo do Telegram ({telegramInfo?.detail || 'indisponível'}). Você ainda pode configurar o bot normalmente.</p>
+        <p style="margin:0;color:var(--warn);font-size:0.88rem">Aguardando módulo nativo do Telegram ({telegramInfo?.detail || 'indisponível'}). Você ainda pode configurar o bot normalmente.</p>
       {/if}
       {#if authStep === 'start' || authStep === 'phone'}
         <p style="margin:0;font-size:0.88rem;color:var(--text-dim)">Entre diretamente com seu número do Telegram — igual ao Android. Não é necessário criar API ID ou API Hash.</p>
@@ -571,16 +571,16 @@
 <style>
   .tg-wrap { display: flex; flex-direction: column; gap: 14px; }
   .tg-hub-card { all: unset; cursor: pointer; display: flex; align-items: center; gap: 16px; padding: 20px 22px; border-radius: 18px; background: var(--surface-glass); border: 1px solid var(--outline-variant); transition: all 150ms ease; }
-  .tg-hub-card:hover { border-color: rgba(147,51,234,0.65); background: var(--surface-high); transform: translateY(-1px); }
+  .tg-hub-card:hover { border-color: rgba(var(--primary-rgb, 147, 51, 234),0.65); background: var(--surface-high); transform: translateY(-1px); }
   .tg-hub-icon { width: 58px; height: 58px; border-radius: 16px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-  .tg-hub-icon.cloud { background: rgba(147,51,234,0.22); color: #c084fc; }
+  .tg-hub-icon.cloud { background: rgba(var(--primary-rgb, 147, 51, 234),0.22); color: #c084fc; }
   .tg-hub-icon.ext { background: rgba(var(--accent-rgb, 251, 191, 36), 0.18); color: var(--accent); }
   .tg-hub-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .tg-hub-title { font-size: 1.12rem; font-weight: 750; color: var(--text); }
   .tg-hub-desc { font-size: 0.9rem; color: var(--text-dim); line-height: 1.45; }
   .sub-head { display: flex; align-items: center; gap: 10px; }
   .sub-head h3 { margin: 0; flex: 1; font-size: 1.18rem; }
-  .tg-hero-card { border-radius: 18px; padding: 18px 20px; background: linear-gradient(140deg, rgba(76,29,149,0.45), rgba(18,10,30,0.9)); border: 1px solid rgba(147,51,234,0.45); display: flex; flex-direction: column; gap: 14px; }
+  .tg-hero-card { border-radius: 18px; padding: 18px 20px; background: linear-gradient(140deg, rgba(76,29,149,0.45), rgba(18,10,30,0.9)); border: 1px solid rgba(var(--primary-rgb, 147, 51, 234),0.45); display: flex; flex-direction: column; gap: 14px; }
   .tg-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
   .tg-hero-title { font-size: 1.08rem; font-weight: 750; }
   .tg-hero-sub { font-size: 0.88rem; color: var(--text-dim); margin-top: 3px; }

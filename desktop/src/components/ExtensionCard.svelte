@@ -157,7 +157,7 @@
     transition: border-color var(--transition-fast), background-color var(--transition-fast);
   }
   .ext-card:hover {
-    border-color: rgba(147, 51, 234, 0.48);
+    border-color: rgba(var(--primary-rgb, 147, 51, 234), 0.48);
     background: var(--surface-high);
   }
   .ext-icon-box {
@@ -166,7 +166,7 @@
     border-radius: 13px;
     overflow: hidden;
     flex-shrink: 0;
-    background: linear-gradient(145deg, rgba(147, 51, 234, 0.35), rgba(46, 16, 101, 0.7));
+    background: linear-gradient(145deg, rgba(var(--primary-rgb, 147, 51, 234), 0.35), rgba(46, 16, 101, 0.7));
     display: flex;
     align-items: center;
     justify-content: center;
@@ -222,7 +222,7 @@
     align-items: center;
     padding: 2px 7px;
     border-radius: 6px;
-    background: rgba(147, 51, 234, 0.24);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.24);
     color: var(--secondary);
     font-size: 0.72rem;
     font-weight: 700;

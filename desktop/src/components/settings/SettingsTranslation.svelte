@@ -363,7 +363,7 @@
       ] as [key, label]}
         <div class="pref-row">
           <div class="pref-copy"><span class="pref-title">{label}</span></div>
-          <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
+          <button role="switch" aria-checked={prefs[key]} type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
         </div>
       {/each}
       <div class="pref-row">
@@ -465,7 +465,7 @@
   ] as [key, label]}
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">{label}</span></div>
-      <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
+      <button role="switch" aria-checked={prefs[key]} type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
     </div>
   {/each}
 
@@ -520,11 +520,11 @@
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Somente em Wi-Fi</span></div>
-        <button type="button" aria-label="Somente em Wi-Fi" class="nox-switch" class:on={prefs['tr.autoTranslateOnlyWifi']} onclick={() => save('tr.autoTranslateOnlyWifi', !prefs['tr.autoTranslateOnlyWifi'])}></button>
+        <button role="switch" aria-checked={prefs['tr.autoTranslateOnlyWifi']} type="button" aria-label="Somente em Wi-Fi" class="nox-switch" class:on={prefs['tr.autoTranslateOnlyWifi']} onclick={() => save('tr.autoTranslateOnlyWifi', !prefs['tr.autoTranslateOnlyWifi'])}></button>
       </div>
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Somente carregando</span></div>
-        <button type="button" aria-label="Somente carregando" class="nox-switch" class:on={prefs['tr.autoTranslateOnlyCharging']} onclick={() => save('tr.autoTranslateOnlyCharging', !prefs['tr.autoTranslateOnlyCharging'])}></button>
+        <button role="switch" aria-checked={prefs['tr.autoTranslateOnlyCharging']} type="button" aria-label="Somente carregando" class="nox-switch" class:on={prefs['tr.autoTranslateOnlyCharging']} onclick={() => save('tr.autoTranslateOnlyCharging', !prefs['tr.autoTranslateOnlyCharging'])}></button>
       </div>
       <div class="field-block">
         <span class="pref-title">Idiomas de origem permitidos na tradução automática</span>
@@ -581,7 +581,7 @@
   ] as [key, label]}
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">{label}</span></div>
-      <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
+      <button role="switch" aria-checked={prefs[key]} type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
     </div>
   {/each}
 
@@ -763,7 +763,7 @@
 
 <style>
   .nox-expander {
-    border: 1px solid rgba(147, 51, 234, 0.24);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.24);
     border-radius: 12px;
     background: rgba(255, 255, 255, 0.02);
     overflow: hidden;
@@ -793,7 +793,7 @@
     transform: rotate(180deg);
   }
   .nox-expander[open] > summary {
-    border-bottom: 1px solid rgba(147, 51, 234, 0.18);
+    border-bottom: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.18);
   }
   .expander-body {
     padding: 12px 14px;
@@ -818,7 +818,7 @@
     margin-top: 2px;
   }
   .lang-chip {
-    border: 1px solid rgba(147, 51, 234, 0.3);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.3);
     background: rgba(255, 255, 255, 0.04);
     color: var(--text-dim);
     border-radius: 999px;
@@ -828,7 +828,7 @@
     cursor: pointer;
   }
   .lang-chip.active {
-    background: rgba(147, 51, 234, 0.28);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.28);
     border-color: rgba(192, 132, 252, 0.7);
     color: var(--text);
   }
@@ -868,7 +868,7 @@
   }
   .secret-status-item.selected {
     border-color: rgba(192, 132, 252, 0.65);
-    background: rgba(147, 51, 234, 0.14);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.14);
   }
   .secret-status-name {
     overflow: hidden;
@@ -878,7 +878,7 @@
   }
   .json-warn {
     font-size: 0.76rem;
-    color: #fbbf24;
+    color: var(--accent);
     margin-top: 4px;
   }
 </style>

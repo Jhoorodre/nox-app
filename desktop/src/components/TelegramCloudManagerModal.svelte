@@ -313,7 +313,7 @@
   .tgc-upload-box {
     display: flex; flex-direction: column; gap: 10px;
     padding: 12px; border-radius: 12px;
-    border: 1px solid rgba(168, 85, 247, 0.28);
+    border: 1px solid rgba(var(--primary-rgb, 168, 85, 247), 0.28);
     background: var(--surface-container);
   }
   .tgc-grid { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -331,10 +331,10 @@
   .tgc-row-sub { font-size: 0.76rem; color: var(--text-dim); margin-top: 2px; word-break: break-word; }
   .tgc-badge {
     font-size: 0.7rem; font-weight: 700; padding: 2px 7px; border-radius: 999px;
-    background: rgba(147, 51, 234, 0.24); color: #e9d5ff;
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.24); color: #e9d5ff;
   }
   .tgc-badge.tr { background: rgba(var(--accent-rgb, 251, 191, 36), 0.24); color: var(--accent); }
-  .tgc-bar { height: 5px; border-radius: 999px; background: rgba(168, 85, 247, 0.2); overflow: hidden; margin-top: 5px; }
+  .tgc-bar { height: 5px; border-radius: 999px; background: rgba(var(--primary-rgb, 168, 85, 247), 0.2); overflow: hidden; margin-top: 5px; }
   .tgc-bar-fill { height: 100%; background: var(--primary); }
   .tgc-empty { font-size: 0.85rem; color: var(--text-dim); padding: 14px; text-align: center; }
 </style>

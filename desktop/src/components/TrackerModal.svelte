@@ -614,7 +614,7 @@
   .linked-card {
     border-radius: var(--radius-md, 16px);
     background: var(--surface-container, #120a1f);
-    border: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.24));
+    border: 1px solid var(--outline-variant, rgba(var(--outline-rgb, 139, 116, 184), 0.24));
     padding: 12px 14px;
     display: flex;
     flex-direction: column;
@@ -645,9 +645,9 @@
     font-weight: 700;
     padding: 2px 7px;
     border-radius: var(--radius-pill, 999px);
-    background: rgba(147, 51, 234, 0.26);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.26);
     color: var(--secondary, #c4b5fd);
-    border: 1px solid rgba(147, 51, 234, 0.42);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.42);
   }
   .linked-title {
     font-size: 0.94rem;
@@ -666,7 +666,7 @@
   }
   .details-drawer {
     padding-top: 10px;
-    border-top: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.24));
+    border-top: 1px solid var(--outline-variant, rgba(var(--outline-rgb, 139, 116, 184), 0.24));
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -706,7 +706,7 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: rgba(139, 116, 184, 0.45);
+    background: rgba(var(--outline-rgb, 139, 116, 184), 0.45);
   }
   .conn-dot.on {
     background: var(--ok, #34d399);
@@ -724,7 +724,7 @@
     padding: 10px 12px;
     border-radius: var(--radius-sm, 10px);
     background: var(--surface-high, #1b122c);
-    border: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.24));
+    border: 1px solid var(--outline-variant, rgba(var(--outline-rgb, 139, 116, 184), 0.24));
     font-size: 0.84rem;
     color: var(--text-muted, #d4c6f7);
   }
@@ -744,13 +744,13 @@
     padding: 10px;
     border-radius: var(--radius-md, 16px);
     background: var(--surface-container, #120a1f);
-    border: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.24));
+    border: 1px solid var(--outline-variant, rgba(var(--outline-rgb, 139, 116, 184), 0.24));
     cursor: pointer;
     transition: border-color var(--transition-fast, 140ms), background var(--transition-fast, 140ms);
   }
   .result-card:hover {
     background: var(--surface-high, #1b122c);
-    border-color: rgba(147, 51, 234, 0.5);
+    border-color: rgba(var(--primary-rgb, 147, 51, 234), 0.5);
   }
   .result-card.selected {
     background: var(--surface-high, #1b122c);
@@ -814,14 +814,14 @@
     font-weight: 600;
     padding: 2px 7px;
     border-radius: var(--radius-pill, 999px);
-    background: rgba(147, 51, 234, 0.22);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.22);
     color: var(--secondary, #c4b5fd);
-    border: 1px solid rgba(147, 51, 234, 0.35);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.35);
   }
   .meta-badge.subtle {
-    background: rgba(139, 116, 184, 0.14);
+    background: rgba(var(--outline-rgb, 139, 116, 184), 0.14);
     color: var(--text-dim, #9c8bc4);
-    border-color: var(--outline-variant, rgba(139, 116, 184, 0.22));
+    border-color: var(--outline-variant, rgba(var(--outline-rgb, 139, 116, 184), 0.22));
   }
   .meta-badge.score {
     background: var(--accent-soft);

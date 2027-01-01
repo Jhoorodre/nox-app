@@ -798,15 +798,15 @@
     background: var(--surface-highest);
   }
   .lib-row-btn.is-include {
-    background: rgba(147, 51, 234, 0.14);
-    border-color: rgba(147, 51, 234, 0.3);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.14);
+    border-color: rgba(var(--primary-rgb, 147, 51, 234), 0.3);
   }
   .lib-row-btn.is-exclude {
     background: var(--error-container);
     border-color: rgba(251, 113, 133, 0.3);
   }
   .lib-row-btn.is-active-sort {
-    background: rgba(147, 51, 234, 0.16);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.16);
     color: var(--accent);
     font-weight: 650;
   }
@@ -854,7 +854,7 @@
     flex-shrink: 0;
   }
   .tri-pill.include {
-    background: rgba(147, 51, 234, 0.25);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.25);
     color: var(--secondary);
   }
   .tri-pill.exclude {

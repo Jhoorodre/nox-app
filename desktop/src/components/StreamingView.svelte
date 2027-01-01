@@ -947,7 +947,7 @@
               style="display:flex;align-items:center;gap:14px;flex:1;min-width:0;border:none;background:transparent;padding:0;text-align:start;color:inherit;cursor:pointer"
               onclick={() => void openProvider(prov.id)}
             >
-              <div class="ext-icon-box" style="width:52px;height:52px;border-radius:13px;overflow:hidden;flex-shrink:0;background:linear-gradient(145deg, rgba(147,51,234,0.35), rgba(46,16,101,0.7));display:flex;align-items:center;justify-content:center">
+              <div class="ext-icon-box" style="width:52px;height:52px;border-radius:13px;overflow:hidden;flex-shrink:0;background:linear-gradient(145deg, rgba(var(--primary-rgb, 147, 51, 234),0.35), rgba(46,16,101,0.7));display:flex;align-items:center;justify-content:center">
                 {#if getStreamingImg(prov.iconUrl, '', true)}
                   <img src={getStreamingImg(prov.iconUrl, '', true)} alt={prov.name} style="width:100%;height:100%;object-fit:cover" loading="lazy" onerror={() => markStreamingImgFailed(prov.iconUrl, '', true)} />
                 {:else}
@@ -1181,7 +1181,7 @@
                   </span>
                 </span>
                 {#if v.dubLabel}
-                  <span style="font-size:0.68rem;opacity:0.9;padding:2px 8px;border-radius:999px;background:rgba(147,51,234,0.22);flex-shrink:0">{v.dubLabel}</span>
+                  <span style="font-size:0.68rem;opacity:0.9;padding:2px 8px;border-radius:999px;background:rgba(var(--primary-rgb, 147, 51, 234),0.22);flex-shrink:0">{v.dubLabel}</span>
                 {/if}
                 <Icon name="play" size={16} />
               </button>

@@ -215,7 +215,7 @@
           <div style="font-weight:600">Salvar capítulos como arquivos .CBZ</div>
           <div style="font-size:0.82rem;color:var(--text-dim)">Compatível diretamente com leitores externos. Quando desligado, salva imagens numeradas.</div>
         </div>
-        <button type="button" aria-label="Salvar em CBZ" class="nox-switch" class:on={status.config.saveAsCbz} onclick={toggleCbz}></button>
+        <button role="switch" aria-checked={status.config.saveAsCbz} type="button" aria-label="Salvar em CBZ" class="nox-switch" class:on={status.config.saveAsCbz} onclick={toggleCbz}></button>
       </div>
 
       <div class="pref-divider"></div>

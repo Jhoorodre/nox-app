@@ -3242,15 +3242,53 @@ async fn pick_image_as_data_url(
         _ => state.data_root.join("backgrounds"),
     };
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let dest = folder.join(format!("{kind}.{ext}"));
-    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+    // Downscale oversized static images (>2560px max edge) preserving exact aspect ratio and alpha channel
+    // so custom wallpapers do not balloon RAM or IPC base64 payloads. Keep animated GIFs untouched.
+    let (out_bytes, out_ext, out_mime) = if ext != "gif" {
+        if let Ok(img) = image::load_from_memory(&bytes) {
+            let max_edge: u32 = match kind.as_str() {
+                "avatar" => 1024,
+                _ => 2560,
+            };
+            if img.width() > max_edge || img.height() > max_edge {
+                let resized = img.resize(max_edge, max_edge, image::imageops::FilterType::Lanczos3);
+                let mut buf = std::io::Cursor::new(Vec::new());
+                let (enc_ok, chosen_ext, chosen_mime) = if ext == "jpg" {
+                    (
+                        resized.to_rgb8().write_to(&mut buf, image::ImageFormat::Jpeg).is_ok(),
+                        "jpg",
+                        "image/jpeg",
+                    )
+                } else {
+                    (
+                        resized.write_to(&mut buf, image::ImageFormat::Png).is_ok(),
+                        "png",
+                        "image/png",
+                    )
+                };
+                if enc_ok {
+                    (buf.into_inner(), chosen_ext, chosen_mime)
+                } else {
+                    (bytes, ext, mime)
+                }
+            } else {
+                (bytes, ext, mime)
+            }
+        } else {
+            (bytes, ext, mime)
+        }
+    } else {
+        (bytes, ext, mime)
+    };
+    let dest = folder.join(format!("{kind}.{out_ext}"));
+    std::fs::write(&dest, &out_bytes).map_err(|e| e.to_string())?;
     use base64::Engine;
-    let data_url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+    let data_url = format!("data:{out_mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&out_bytes));
     Ok(Some(json!({
         "path": dest.to_string_lossy().to_string(),
-        "ext": ext,
+        "ext": out_ext,
         "dataUrl": data_url,
-        "isGif": ext == "gif",
+        "isGif": out_ext == "gif",
     })))
 }
 

@@ -1054,19 +1054,29 @@
         <Icon name={!ttsActive || ttsPaused ? 'play' : 'pause'} size={18} />
       </button>
       {#if ttsActive}
-        <select aria-label="Velocidade da voz" value={String(ttsRate)} onchange={(e) => { ttsRate = Number((e.currentTarget as HTMLSelectElement).value); clearTtsPrefetch(); }} style="font-size:0.75rem;padding:2px 4px;border-radius:6px;background:var(--surface-high);color:var(--text);border:1px solid var(--outline-variant)">
-          <option value="0.8">0.8×</option>
-          <option value="1">1.0×</option>
-          <option value="1.25">1.25×</option>
-          <option value="1.5">1.5×</option>
-          <option value="2">2.0×</option>
-        </select>
+        <NoxSelect
+          value={String(ttsRate)}
+          ariaLabel="Velocidade da voz"
+          compact={true}
+          minWidth="74px"
+          options={[
+            { value: '0.8', label: '0.8×' },
+            { value: '1', label: '1.0×' },
+            { value: '1.25', label: '1.25×' },
+            { value: '1.5', label: '1.5×' },
+            { value: '2', label: '2.0×' },
+          ]}
+          onchange={(v) => { ttsRate = Number(v); clearTtsPrefetch(); }}
+        />
         {#if ttsVoices.length > 1}
-          <select aria-label="Voz" value={ttsVoice} onchange={(e) => { ttsVoice = (e.currentTarget as HTMLSelectElement).value; clearTtsPrefetch(); }} style="font-size:0.75rem;padding:2px 4px;border-radius:6px;max-width:110px;background:var(--surface-high);color:var(--text);border:1px solid var(--outline-variant)">
-            {#each ttsVoices as v (v.id)}
-              <option value={v.id}>{v.name}</option>
-            {/each}
-          </select>
+          <NoxSelect
+            value={ttsVoice}
+            ariaLabel="Voz"
+            compact={true}
+            minWidth="104px"
+            options={ttsVoices.map((v) => ({ value: v.id, label: v.name }))}
+            onchange={(v) => { ttsVoice = String(v); clearTtsPrefetch(); }}
+          />
         {/if}
         <button type="button" class="icon-btn" onclick={stopTts} title="Parar leitura em voz alta" aria-label="Parar TTS">
           <Icon name="close" size={16} />
@@ -1194,7 +1204,7 @@
       </label>
       <div class="nr-ctl" style="display:flex;align-items:center;justify-content:space-between">
         <span>Modo foco</span>
-        <button type="button" aria-label="Modo foco" class="nox-switch" class:on={focusMode} onclick={() => { focusMode = !focusMode; savePref('novel.focusMode', focusMode); }}></button>
+        <button role="switch" aria-checked={focusMode} type="button" aria-label="Modo foco" class="nox-switch" class:on={focusMode} onclick={() => { focusMode = !focusMode; savePref('novel.focusMode', focusMode); }}></button>
       </div>
       {#if ttsSupported}
         <label class="nr-ctl">
@@ -1342,9 +1352,9 @@
       {:else}
         <h1 class="nr-h1">{chapterTitle}</h1>
         {#if documentPath}
-          <div class="nr-doc-banner" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;margin:0 0 18px;border-radius:14px;background:rgba(147,51,234,0.16);border:1px solid rgba(168,85,247,0.45)">
+          <div class="nr-doc-banner" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;margin:0 0 18px;border-radius:14px;background:rgba(var(--primary-rgb, 147, 51, 234),0.16);border:1px solid rgba(var(--primary-rgb, 168, 85, 247),0.45)">
             <div style="min-width:0">
-              <strong style="color:#fbbf24;display:block;font-size:13px">{(documentKind || 'doc').toUpperCase()} salvo localmente</strong>
+              <strong style="color:var(--accent);display:block;font-size:13px">{(documentKind || 'doc').toUpperCase()} salvo localmente</strong>
               <span style="font-size:12px;opacity:0.85;word-break:break-all">{documentFilename || documentPath}</span>
             </div>
             <button
@@ -1407,7 +1417,7 @@
     align-items: center;
     gap: 12px;
     padding: 10px 18px;
-    border-bottom: 1px solid rgba(147, 51, 234, 0.25);
+    border-bottom: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.25);
     background: inherit;
     flex-shrink: 0;
     transition: transform 200ms ease, opacity 200ms ease;
@@ -1423,8 +1433,8 @@
     flex-wrap: wrap;
     gap: 14px;
     padding: 12px 20px;
-    border-bottom: 1px solid rgba(147, 51, 234, 0.25);
-    background: rgba(18, 11, 32, 0.98);
+    border-bottom: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.25);
+    background: rgba(var(--surface-rgb, 18, 11, 32), 0.98);
     color: #fff;
     align-items: center;
     justify-content: center;
@@ -1461,30 +1471,30 @@
   .nr-drawer {
     position: absolute; top: 56px; right: 16px; bottom: 44px; width: min(360px, 92vw);
     z-index: 40; display: flex; flex-direction: column; border-radius: 14px;
-    background: rgba(18, 11, 32, 0.98); border: 1px solid rgba(168, 85, 247, 0.4);
+    background: rgba(var(--surface-rgb, 18, 11, 32), 0.98); border: 1px solid rgba(var(--primary-rgb, 168, 85, 247), 0.4);
     color: #f1ecff; overflow: hidden; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
   }
-  .nr-drawer-tabs { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid rgba(168, 85, 247, 0.25); align-items: center; }
+  .nr-drawer-tabs { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid rgba(var(--primary-rgb, 168, 85, 247), 0.25); align-items: center; }
   .nr-drawer-list { flex: 1; overflow-y: auto; padding: 6px 0; }
   .nr-drawer-item {
     width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px;
     padding: 9px 14px; border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 0.86rem;
   }
-  .nr-drawer-item:hover { background: rgba(168, 85, 247, 0.16); }
-  .nr-drawer-item.active { background: rgba(168, 85, 247, 0.28); color: #fbbf24; font-weight: 600; }
+  .nr-drawer-item:hover { background: rgba(var(--primary-rgb, 168, 85, 247), 0.16); }
+  .nr-drawer-item.active { background: rgba(var(--primary-rgb, 168, 85, 247), 0.28); color: var(--accent); font-weight: 600; }
   .nr-drawer-empty { padding: 24px 16px; font-size: 0.85rem; opacity: 0.7; text-align: center; }
   .nr-bm-row { display: flex; align-items: center; padding-right: 6px; }
   .nr-search-bar {
     display: flex; align-items: center; gap: 8px; padding: 8px 18px;
-    background: rgba(18, 11, 32, 0.98); border-bottom: 1px solid rgba(168, 85, 247, 0.25); flex-shrink: 0;
+    background: rgba(var(--surface-rgb, 18, 11, 32), 0.98); border-bottom: 1px solid rgba(var(--primary-rgb, 168, 85, 247), 0.25); flex-shrink: 0;
   }
   .nr-search-input {
-    flex: 1; padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(168, 85, 247, 0.35);
+    flex: 1; padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(var(--primary-rgb, 168, 85, 247), 0.35);
     background: rgba(0, 0, 0, 0.35); color: #fff; font-size: 0.88rem;
   }
   .nr-search-results {
-    max-height: 220px; overflow-y: auto; background: rgba(18, 11, 32, 0.98);
-    border-bottom: 1px solid rgba(168, 85, 247, 0.35); flex-shrink: 0;
+    max-height: 220px; overflow-y: auto; background: rgba(var(--surface-rgb, 18, 11, 32), 0.98);
+    border-bottom: 1px solid rgba(var(--primary-rgb, 168, 85, 247), 0.35); flex-shrink: 0;
   }
   .nr-hit-snip { font-size: 0.78rem; opacity: 0.78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nr-loading { opacity: 0.7; text-align: center; padding: 64px 0; }
@@ -1494,7 +1504,7 @@
     gap: 12px;
     margin-top: 40px;
     padding-top: 20px;
-    border-top: 1px solid rgba(147, 51, 234, 0.25);
+    border-top: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.25);
   }
   .nr-foot {
     position: relative;
@@ -1506,13 +1516,13 @@
     font-size: 0.76rem;
     opacity: 0.85;
     background: inherit;
-    border-top: 1px solid rgba(147, 51, 234, 0.2);
+    border-top: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.2);
     flex-shrink: 0;
     transition: transform 200ms ease, opacity 200ms ease;
   }
   .nr-root.hud-hidden .nr-top { position: absolute; left: 0; right: 0; top: 0; transform: translateY(-100%); opacity: 0; pointer-events: none; }
   .nr-root.hud-hidden .nr-foot { position: absolute; left: 0; right: 0; bottom: 0; transform: translateY(100%); opacity: 0; pointer-events: none; }
-  .nr-bar { flex: 1; height: 4px; border-radius: 99px; background: rgba(147, 51, 234, 0.22); overflow: hidden; }
+  .nr-bar { flex: 1; height: 4px; border-radius: 99px; background: rgba(var(--primary-rgb, 147, 51, 234), 0.22); overflow: hidden; }
   .nr-bar-fill { height: 100%; background: var(--accent); }
 
   .nr-tr-banner {
@@ -1524,7 +1534,7 @@
     gap: 10px;
     padding: 8px 18px;
     font-size: 0.82rem;
-    border-bottom: 1px solid rgba(147, 51, 234, 0.28);
+    border-bottom: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.28);
     flex-shrink: 0;
   }
   .nr-tr-info { background: #1e1333; color: #f1ecff; }
@@ -1535,5 +1545,5 @@
   .nr-sepia .nr-tr-err, .nr-light .nr-tr-err { background: #fee2e2; color: #991b1b; }
   .nr-tr-msg { flex: 1; min-width: 0; }
   .nr-tr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-  .nr-tts-active { background: rgba(147, 51, 234, 0.16); border-radius: 8px; padding: 2px 6px; }
+  .nr-tts-active { background: rgba(var(--primary-rgb, 147, 51, 234), 0.16); border-radius: 8px; padding: 2px 6px; }
 </style>

@@ -533,7 +533,7 @@
       <span class="pref-title">Ativar Discord Rich Presence</span>
       <span class="pref-sub">Mostra automaticamente o que você está lendo ou assistindo</span>
     </div>
-    <button type="button" aria-label="Ativar Discord Rich Presence" class="nox-switch" class:on={prefs['discord.enabled']} onclick={() => save('discord.enabled', !prefs['discord.enabled'])}></button>
+    <button role="switch" aria-checked={prefs['discord.enabled']} type="button" aria-label="Ativar Discord Rich Presence" class="nox-switch" class:on={prefs['discord.enabled']} onclick={() => save('discord.enabled', !prefs['discord.enabled'])}></button>
   </div>
 
   <div class="pref-row">
@@ -541,7 +541,7 @@
       <span class="pref-title">{t.nsfwShield}</span>
       <span class="pref-sub">Oculta título e capa de obras +18 no Discord</span>
     </div>
-    <button type="button" aria-label={t.nsfwShield} class="nox-switch" class:on={discordShieldNsfw} onclick={() => save('discord.hideNsfw', !discordShieldNsfw)}></button>
+    <button role="switch" aria-checked={discordShieldNsfw} type="button" aria-label={t.nsfwShield} class="nox-switch" class:on={discordShieldNsfw} onclick={() => save('discord.hideNsfw', !discordShieldNsfw)}></button>
   </div>
 
   <div class="pref-row">
@@ -565,7 +565,7 @@
       <span class="pref-title">Ocultar no modo anônimo</span>
       <span class="pref-sub">Remove sua atividade enquanto o modo anônimo estiver ligado</span>
     </div>
-    <button type="button" aria-label="Ocultar no modo anônimo" class="nox-switch" class:on={prefs['discord.hideInIncognito']} onclick={() => save('discord.hideInIncognito', !prefs['discord.hideInIncognito'])}></button>
+    <button role="switch" aria-checked={prefs['discord.hideInIncognito']} type="button" aria-label="Ocultar no modo anônimo" class="nox-switch" class:on={prefs['discord.hideInIncognito']} onclick={() => save('discord.hideInIncognito', !prefs['discord.hideInIncognito'])}></button>
   </div>
 
   <div class="pref-divider"></div>
@@ -584,7 +584,7 @@
   ] as [key, label]}
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">{label}</span></div>
-      <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
+      <button role="switch" aria-checked={prefs[key]} type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
     </div>
   {/each}
 
@@ -672,7 +672,7 @@
       ] as [key, label]}
         <div class="pref-row" style="padding:4px 0">
           <div class="pref-copy"><span class="pref-title">{label}</span></div>
-          <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
+          <button role="switch" aria-checked={prefs[key]} type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
         </div>
       {/each}
 
@@ -739,13 +739,13 @@
     margin: 10px 0 6px;
     border-radius: 14px;
     background: rgba(15, 10, 28, 0.72);
-    border: 1px solid rgba(147, 51, 234, 0.28);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.28);
   }
   .discord-preview-art {
     width: 54px;
     height: 54px;
     border-radius: 10px;
-    background: linear-gradient(145deg, rgba(147, 51, 234, 0.52), rgba(30, 15, 52, 0.92));
+    background: linear-gradient(145deg, rgba(var(--primary-rgb, 147, 51, 234), 0.52), rgba(30, 15, 52, 0.92));
     display: flex;
     align-items: center;
     justify-content: center;

@@ -501,7 +501,7 @@
       linear-gradient(
         95deg,
         var(--banner-bg-tint, rgba(var(--accent-rgb, 251, 191, 36), 0.22)) 0%,
-        rgba(147, 51, 234, 0.16) 46%,
+        rgba(var(--primary-rgb, 147, 51, 234), 0.16) 46%,
         var(--surface-high, #1b122c) 100%
       ),
       var(--surface-container, #120a1f);
@@ -528,7 +528,7 @@
       linear-gradient(
         105deg,
         var(--banner-bg-tint, rgba(var(--accent-rgb, 251, 191, 36), 0.28)) 0%,
-        rgba(147, 51, 234, 0.22) 48%,
+        rgba(var(--primary-rgb, 147, 51, 234), 0.22) 48%,
         var(--surface-high, #1b122c) 100%
       ),
       var(--surface-container, #120a1f);
@@ -553,7 +553,7 @@
     background: linear-gradient(
       145deg,
       var(--banner-pill, var(--accent-soft)),
-      rgba(147, 51, 234, 0.24)
+      rgba(var(--primary-rgb, 147, 51, 234), 0.24)
     );
     border: 1px solid var(--banner-border, rgba(var(--accent-rgb, 251, 191, 36), 0.45));
   }

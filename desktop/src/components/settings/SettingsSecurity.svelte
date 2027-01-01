@@ -91,7 +91,7 @@
 
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Ocultar conteúdo em notificações</span></div>
-    <button type="button" aria-label="Ocultar conteúdo em notificações" class="nox-switch" class:on={prefs['security.hideNotificationContent']} onclick={() => save('security.hideNotificationContent', !prefs['security.hideNotificationContent'])}></button>
+    <button role="switch" aria-checked={prefs['security.hideNotificationContent']} type="button" aria-label="Ocultar conteúdo em notificações" class="nox-switch" class:on={prefs['security.hideNotificationContent']} onclick={() => save('security.hideNotificationContent', !prefs['security.hideNotificationContent'])}></button>
   </div>
 
   <div class="pref-row">
@@ -99,12 +99,12 @@
       <span class="pref-title">Autenticação do sistema ao desbloquear</span>
       <span class="pref-sub">Preferência salva; prompt biométrico nativo ainda depende de integração específica do SO</span>
     </div>
-    <button type="button" aria-label="Autenticação do sistema" class="nox-switch" class:on={prefs['security.useSystemAuth']} onclick={() => save('security.useSystemAuth', !prefs['security.useSystemAuth'])}></button>
+    <button role="switch" aria-checked={prefs['security.useSystemAuth']} type="button" aria-label="Autenticação do sistema" class="nox-switch" class:on={prefs['security.useSystemAuth']} onclick={() => save('security.useSystemAuth', !prefs['security.useSystemAuth'])}></button>
   </div>
 
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Ocultar cabeçalhos sensíveis nos logs</span></div>
-    <button type="button" aria-label="Ocultar cabeçalhos sensíveis" class="nox-switch" class:on={prefs['network.redactSensitiveHeaders']} onclick={() => save('network.redactSensitiveHeaders', !prefs['network.redactSensitiveHeaders'])}></button>
+    <button role="switch" aria-checked={prefs['network.redactSensitiveHeaders']} type="button" aria-label="Ocultar cabeçalhos sensíveis" class="nox-switch" class:on={prefs['network.redactSensitiveHeaders']} onclick={() => save('network.redactSensitiveHeaders', !prefs['network.redactSensitiveHeaders'])}></button>
   </div>
 
   <div class="pref-divider"></div>
@@ -114,7 +114,7 @@
       <span class="pref-title">Telemetria / análises</span>
       <span class="pref-sub">Desativado por padrão no Desktop (100% local)</span>
     </div>
-    <button type="button" aria-label="Telemetria" class="nox-switch" class:on={prefs['privacy.analytics']} onclick={() => save('privacy.analytics', !prefs['privacy.analytics'])}></button>
+    <button role="switch" aria-checked={prefs['privacy.analytics']} type="button" aria-label="Telemetria" class="nox-switch" class:on={prefs['privacy.analytics']} onclick={() => save('privacy.analytics', !prefs['privacy.analytics'])}></button>
   </div>
 
   <div class="pref-row">
@@ -122,6 +122,6 @@
       <span class="pref-title">Relatórios de erro locais</span>
       <span class="pref-sub">Mantém diagnósticos apenas localmente para exportação manual</span>
     </div>
-    <button type="button" aria-label="Relatórios de erro" class="nox-switch" class:on={prefs['privacy.crashReports']} onclick={() => save('privacy.crashReports', !prefs['privacy.crashReports'])}></button>
+    <button role="switch" aria-checked={prefs['privacy.crashReports']} type="button" aria-label="Relatórios de erro" class="nox-switch" class:on={prefs['privacy.crashReports']} onclick={() => save('privacy.crashReports', !prefs['privacy.crashReports'])}></button>
   </div>
 </div>

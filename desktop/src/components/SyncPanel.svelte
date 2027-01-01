@@ -524,7 +524,7 @@
           </div>
         {/each}
         {#if quickPairPeer}
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;border-radius:10px;background:rgba(147,51,234,0.12);border:1px solid rgba(147,51,234,0.45)">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;border-radius:10px;background:rgba(var(--primary-rgb, 147, 51, 234),0.12);border:1px solid rgba(var(--primary-rgb, 147, 51, 234),0.45)">
             <span style="font-size:13px;flex:1;min-width:180px">Código exibido em <strong>{quickPairPeer.displayName || 'dispositivo'}</strong>:</span>
             <input class="nox-input" style="max-width:140px;text-transform:uppercase;letter-spacing:0.12em" maxlength="6" placeholder="ABC123" bind:value={quickPairCode} />
             <button type="button" class="btn btn-primary btn-sm" disabled={pairing || quickPairCode.trim().length < 6} onclick={async () => { await pairByAddress(quickPairPeer.host || '', Number(quickPairPeer.port || 49210), quickPairCode); quickPairPeer = null; quickPairCode = ''; }}>Parear</button>
@@ -633,7 +633,7 @@
               <span>Sincronizar ao concluir capítulo/episódio</span>
               <input type="checkbox" checked={syncOnChapterRead} onchange={(e) => { syncOnChapterRead = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.onChapterRead', syncOnChapterRead); }} />
             </label>
-            <div style="margin-top:8px;padding:10px;border-radius:10px;border:1px solid rgba(168,85,247,0.28);background:rgba(168,85,247,0.06);display:flex;flex-direction:column;gap:6px">
+            <div style="margin-top:8px;padding:10px;border-radius:10px;border:1px solid rgba(var(--primary-rgb, 168, 85, 247),0.28);background:rgba(var(--primary-rgb, 168, 85, 247),0.06);display:flex;flex-direction:column;gap:6px">
               <strong style="font-size:12px">Sincronização opcional de contas e integrações (consentimento explícito)</strong>
               <span class="sync-muted" style="font-size:11px">Desativada por padrão. Senhas em texto puro e sessões TDLib vinculadas ao dispositivo nunca são transferidas — apenas preferências permitidas e atalho de reautorização oficial.</span>
               <label style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>AniList (preferências e status)</span><input type="checkbox" checked={optInAccounts.anilist} onchange={(e) => { optInAccounts.anilist = (e.currentTarget as HTMLInputElement).checked; saveSyncPref('sync.optInAccount.anilist', optInAccounts.anilist); }} /></label>

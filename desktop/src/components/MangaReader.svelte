@@ -1640,7 +1640,7 @@
         </label>
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
           <span>Brilho customizado</span>
-          <button type="button" aria-label="Brilho customizado" class="nox-switch" class:on={customBrightness} onclick={() => saveReaderPref('reader.customBrightness', !customBrightness)}></button>
+          <button role="switch" aria-checked={customBrightness} type="button" aria-label="Brilho customizado" class="nox-switch" class:on={customBrightness} onclick={() => saveReaderPref('reader.customBrightness', !customBrightness)}></button>
         </div>
         {#if customBrightness}
           <label class="rs-slider-row">
@@ -1651,19 +1651,19 @@
         {/if}
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
           <span>Filtro de cor</span>
-          <button type="button" aria-label="Filtro de cor" class="nox-switch" class:on={colorFilter} onclick={() => saveReaderPref('reader.colorFilter', !colorFilter)}></button>
+          <button role="switch" aria-checked={colorFilter} type="button" aria-label="Filtro de cor" class="nox-switch" class:on={colorFilter} onclick={() => saveReaderPref('reader.colorFilter', !colorFilter)}></button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
           <span>Cortar bordas brancas</span>
-          <button type="button" aria-label="Cortar bordas brancas" class="nox-switch" class:on={cropBorders} onclick={() => saveReaderPref('reader.cropBorders', !cropBorders)}></button>
+          <button role="switch" aria-checked={cropBorders} type="button" aria-label="Cortar bordas brancas" class="nox-switch" class:on={cropBorders} onclick={() => saveReaderPref('reader.cropBorders', !cropBorders)}></button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
           <span>Modo foco (Z)</span>
-          <button type="button" aria-label="Modo foco" class="nox-switch" class:on={focusMode} onclick={() => { focusMode = !focusMode; invoke('set_app_setting', { key: 'reader.focusMode', valueJson: JSON.stringify(focusMode) }).catch(() => {}); }}></button>
+          <button role="switch" aria-checked={focusMode} type="button" aria-label="Modo foco" class="nox-switch" class:on={focusMode} onclick={() => { focusMode = !focusMode; invoke('set_app_setting', { key: 'reader.focusMode', valueJson: JSON.stringify(focusMode) }).catch(() => {}); }}></button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.84rem;color:var(--text-muted)">
           <span>Dividir páginas duplas</span>
-          <button type="button" aria-label="Dividir páginas duplas" class="nox-switch" class:on={splitDoublePages} onclick={() => { splitHalf = 0; saveReaderPref('reader.dualPageSplit', !splitDoublePages); }}></button>
+          <button role="switch" aria-checked={splitDoublePages} type="button" aria-label="Dividir páginas duplas" class="nox-switch" class:on={splitDoublePages} onclick={() => { splitHalf = 0; saveReaderPref('reader.dualPageSplit', !splitDoublePages); }}></button>
         </div>
         {#if currentBookmarks.length > 0}
           <div style="display:flex;flex-direction:column;gap:4px">
@@ -1919,11 +1919,11 @@
     justify-content: space-between;
     gap: 14px;
     padding: 12px 20px;
-    background: rgba(10, 6, 18, 0.96);
+    background: rgba(var(--surface-rgb, 10, 6, 18), 0.96);
     transition: transform 200ms ease, opacity 200ms ease;
   }
-  .reader-hud.top { top: 0; border-bottom: 1px solid rgba(139, 116, 184, 0.25); }
-  .reader-hud.bottom { bottom: 0; border-top: 1px solid rgba(139, 116, 184, 0.25); }
+  .reader-hud.top { top: 0; border-bottom: 1px solid rgba(var(--outline-rgb, 139, 116, 184), 0.25); }
+  .reader-hud.bottom { bottom: 0; border-top: 1px solid rgba(var(--outline-rgb, 139, 116, 184), 0.25); }
   .reader-root.hud-hidden .reader-hud.top { transform: translateY(-100%); opacity: 0; pointer-events: none; }
   .reader-root.hud-hidden .reader-hud.bottom { transform: translateY(100%); opacity: 0; pointer-events: none; }
   .reader-root.is-scrolling .reader-hud { transition: none; }
@@ -1945,8 +1945,8 @@
     width: min(360px, 92vw);
     max-height: calc(100vh - 140px);
     overflow-y: auto;
-    background: rgba(18, 11, 32, 0.96);
-    border: 1px solid rgba(147, 51, 234, 0.38);
+    background: rgba(var(--surface-rgb, 18, 11, 32), 0.96);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.38);
     border-radius: 18px;
     padding: 16px;
     display: flex;
@@ -2012,7 +2012,7 @@
     justify-content: center;
     gap: 10px;
     color: var(--text-dim);
-    background: #090610;
+    background: var(--bg);
     line-height: 1.4;
     font-size: 0.9rem;
   }
@@ -2020,7 +2020,7 @@
     width: 28px;
     height: 28px;
     border-radius: 50%;
-    border: 3px solid rgba(147, 51, 234, 0.25);
+    border: 3px solid rgba(var(--primary-rgb, 147, 51, 234), 0.25);
     border-top-color: var(--accent);
     animation: rspin 0.8s linear infinite;
   }
@@ -2095,7 +2095,7 @@
     color: #fff;
     text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
   }
-  .ng-prev { background: rgba(147, 51, 234, 0.16); }
+  .ng-prev { background: rgba(var(--primary-rgb, 147, 51, 234), 0.16); }
   .ng-menu { background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .ng-next { background: rgba(56, 189, 248, 0.16); }
   .vertical-nav-rail {
@@ -2107,8 +2107,8 @@
     width: 34px;
     padding: 10px 4px;
     border-radius: 999px;
-    background: rgba(10, 6, 18, 0.86);
-    border: 1px solid rgba(147, 51, 234, 0.35);
+    background: rgba(var(--surface-rgb, 10, 6, 18), 0.86);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.35);
     display: flex;
     flex-direction: column;
     align-items: center;

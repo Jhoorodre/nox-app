@@ -179,7 +179,7 @@
         onchange={(v) => save('reader.mode', String(v))}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Auto Webtoon</span><span class="pref-sub">Detecta automaticamente tiras verticais longas</span></div><button class="nox-switch" class:on={stateMap['reader.autoWebtoon']} onclick={() => save('reader.autoWebtoon', !stateMap['reader.autoWebtoon'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Auto Webtoon</span><span class="pref-sub">Detecta automaticamente tiras verticais longas</span></div><button type="button" role="switch" aria-checked={stateMap['reader.autoWebtoon']} class="nox-switch" class:on={stateMap['reader.autoWebtoon']} onclick={() => save('reader.autoWebtoon', !stateMap['reader.autoWebtoon'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Velocidade da animação de zoom (duplo clique)</span></div>
       <NoxSelect
@@ -192,9 +192,9 @@
         onchange={(v) => save('reader.doubleTapAnimSpeed', Number(v))}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar modo de leitura ao abrir</span></div><button class="nox-switch" class:on={stateMap['reader.showReadingMode']} onclick={() => save('reader.showReadingMode', !stateMap['reader.showReadingMode'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar zonas de clique para novos usuários</span><span class="pref-sub">Exibe guia na primeira abertura quando um modo de zona estiver ativo</span></div><button type="button" aria-label="Mostrar zonas de clique para novos usuários" class="nox-switch" class:on={stateMap['reader.navOverlayNewUser']} onclick={() => save('reader.navOverlayNewUser', !stateMap['reader.navOverlayNewUser'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar zonas de clique ao iniciar</span><span class="pref-sub">Guia não bloqueante exibido rapidamente ao abrir o capítulo</span></div><button type="button" aria-label="Mostrar zonas de clique ao iniciar" class="nox-switch" class:on={stateMap['reader.navOverlayOnStart']} onclick={() => save('reader.navOverlayOnStart', !stateMap['reader.navOverlayOnStart'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar modo de leitura ao abrir</span></div><button type="button" role="switch" aria-checked={stateMap['reader.showReadingMode']} class="nox-switch" class:on={stateMap['reader.showReadingMode']} onclick={() => save('reader.showReadingMode', !stateMap['reader.showReadingMode'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar zonas de clique para novos usuários</span><span class="pref-sub">Exibe guia na primeira abertura quando um modo de zona estiver ativo</span></div><button role="switch" aria-checked={stateMap['reader.navOverlayNewUser']} type="button" aria-label="Mostrar zonas de clique para novos usuários" class="nox-switch" class:on={stateMap['reader.navOverlayNewUser']} onclick={() => save('reader.navOverlayNewUser', !stateMap['reader.navOverlayNewUser'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar zonas de clique ao iniciar</span><span class="pref-sub">Guia não bloqueante exibido rapidamente ao abrir o capítulo</span></div><button role="switch" aria-checked={stateMap['reader.navOverlayOnStart']} type="button" aria-label="Mostrar zonas de clique ao iniciar" class="nox-switch" class:on={stateMap['reader.navOverlayOnStart']} onclick={() => save('reader.navOverlayOnStart', !stateMap['reader.navOverlayOnStart'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Sensibilidade para ocultar barras ao rolar</span><span class="pref-sub">Distância de rolagem para esconder automaticamente o HUD</span></div>
       <NoxSelect
@@ -208,9 +208,9 @@
         onchange={(v) => save('reader.hideThreshold', String(v))}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Animar transições de página</span></div><button class="nox-switch" class:on={stateMap['reader.transitions']} onclick={() => save('reader.transitions', !stateMap['reader.transitions'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir traduções sobrepostas no leitor</span></div><button class="nox-switch" class:on={stateMap['reader.showTranslations']} onclick={() => save('reader.showTranslations', !stateMap['reader.showTranslations'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pré-carregar páginas somente em conexão ilimitada</span></div><button class="nox-switch" class:on={stateMap['reader.loadAheadWifiOnly']} onclick={() => save('reader.loadAheadWifiOnly', !stateMap['reader.loadAheadWifiOnly'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Animar transições de página</span></div><button type="button" role="switch" aria-checked={stateMap['reader.transitions']} class="nox-switch" class:on={stateMap['reader.transitions']} onclick={() => save('reader.transitions', !stateMap['reader.transitions'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir traduções sobrepostas no leitor</span></div><button type="button" role="switch" aria-checked={stateMap['reader.showTranslations']} class="nox-switch" class:on={stateMap['reader.showTranslations']} onclick={() => save('reader.showTranslations', !stateMap['reader.showTranslations'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pré-carregar páginas somente em conexão ilimitada</span></div><button type="button" role="switch" aria-checked={stateMap['reader.loadAheadWifiOnly']} class="nox-switch" class:on={stateMap['reader.loadAheadWifiOnly']} onclick={() => save('reader.loadAheadWifiOnly', !stateMap['reader.loadAheadWifiOnly'])}></button></div>
   </div>
 
   <div class="group-label">Exibição e imagem</div>
@@ -228,8 +228,8 @@
         onchange={(v) => save('reader.theme', String(v))}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Tela cheia ao abrir capítulo</span></div><button class="nox-switch" class:on={stateMap['reader.fullscreen']} onclick={() => save('reader.fullscreen', !stateMap['reader.fullscreen'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar número da página e progresso</span></div><button class="nox-switch" class:on={stateMap['reader.showPageNumber']} onclick={() => save('reader.showPageNumber', !stateMap['reader.showPageNumber'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Tela cheia ao abrir capítulo</span></div><button type="button" role="switch" aria-checked={stateMap['reader.fullscreen']} class="nox-switch" class:on={stateMap['reader.fullscreen']} onclick={() => save('reader.fullscreen', !stateMap['reader.fullscreen'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mostrar número da página e progresso</span></div><button type="button" role="switch" aria-checked={stateMap['reader.showPageNumber']} class="nox-switch" class:on={stateMap['reader.showPageNumber']} onclick={() => save('reader.showPageNumber', !stateMap['reader.showPageNumber'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Brilho ({stateMap['reader.brightness']}%)</span></div>
       <input type="range" min="30" max="150" value={stateMap['reader.brightness']} oninput={(e) => save('reader.brightness', Number((e.currentTarget as HTMLInputElement).value))} />
@@ -238,16 +238,16 @@
       <div class="pref-copy"><span class="pref-title">Contraste ({stateMap['reader.contrast']}%)</span></div>
       <input type="range" min="50" max="160" value={stateMap['reader.contrast']} oninput={(e) => save('reader.contrast', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Escala de cinza</span></div><button type="button" aria-label="Escala de cinza" class="nox-switch" class:on={stateMap['reader.grayscale']} onclick={() => save('reader.grayscale', !stateMap['reader.grayscale'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter cores</span></div><button type="button" aria-label="Inverter cores" class="nox-switch" class:on={stateMap['reader.invertedColors']} onclick={() => save('reader.invertedColors', !stateMap['reader.invertedColors'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Brilho personalizado do leitor</span><span class="pref-sub">Valores negativos escurecem com camada preta; positivos realçam</span></div><button type="button" aria-label="Brilho personalizado do leitor" class="nox-switch" class:on={stateMap['reader.customBrightness']} onclick={() => save('reader.customBrightness', !stateMap['reader.customBrightness'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Escala de cinza</span></div><button role="switch" aria-checked={stateMap['reader.grayscale']} type="button" aria-label="Escala de cinza" class="nox-switch" class:on={stateMap['reader.grayscale']} onclick={() => save('reader.grayscale', !stateMap['reader.grayscale'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter cores</span></div><button role="switch" aria-checked={stateMap['reader.invertedColors']} type="button" aria-label="Inverter cores" class="nox-switch" class:on={stateMap['reader.invertedColors']} onclick={() => save('reader.invertedColors', !stateMap['reader.invertedColors'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Brilho personalizado do leitor</span><span class="pref-sub">Valores negativos escurecem com camada preta; positivos realçam</span></div><button role="switch" aria-checked={stateMap['reader.customBrightness']} type="button" aria-label="Brilho personalizado do leitor" class="nox-switch" class:on={stateMap['reader.customBrightness']} onclick={() => save('reader.customBrightness', !stateMap['reader.customBrightness'])}></button></div>
     {#if stateMap['reader.customBrightness']}
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Nível de brilho personalizado ({stateMap['reader.customBrightnessValue']})</span></div>
         <input type="range" min="-75" max="100" value={stateMap['reader.customBrightnessValue']} oninput={(e) => save('reader.customBrightnessValue', Number((e.currentTarget as HTMLInputElement).value))} />
       </div>
     {/if}
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Filtro de cor (tinta sobreposta)</span><span class="pref-sub">Aplica camada ARGB com modo de mesclagem sobre as páginas</span></div><button type="button" aria-label="Filtro de cor" class="nox-switch" class:on={stateMap['reader.colorFilter']} onclick={() => save('reader.colorFilter', !stateMap['reader.colorFilter'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Filtro de cor (tinta sobreposta)</span><span class="pref-sub">Aplica camada ARGB com modo de mesclagem sobre as páginas</span></div><button role="switch" aria-checked={stateMap['reader.colorFilter']} type="button" aria-label="Filtro de cor" class="nox-switch" class:on={stateMap['reader.colorFilter']} onclick={() => save('reader.colorFilter', !stateMap['reader.colorFilter'])}></button></div>
     {#if stateMap['reader.colorFilter']}
       <div class="pref-row">
         <div class="pref-copy"><span class="pref-title">Prévia da cor</span><span class="pref-sub">ARGB: {getArgbChannel(24)}, {getArgbChannel(16)}, {getArgbChannel(8)}, {getArgbChannel(0)}</span></div>
@@ -323,11 +323,11 @@
 
   <div class="group-label">Leitura e capítulos</div>
   <div class="more-group-card">
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular capítulos já lidos</span></div><button class="nox-switch" class:on={stateMap['reader.skipRead']} onclick={() => save('reader.skipRead', !stateMap['reader.skipRead'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular capítulos filtrados</span></div><button class="nox-switch" class:on={stateMap['reader.skipFiltered']} onclick={() => save('reader.skipFiltered', !stateMap['reader.skipFiltered'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular capítulos duplicados</span></div><button class="nox-switch" class:on={stateMap['reader.skipDupe']} onclick={() => save('reader.skipDupe', !stateMap['reader.skipDupe'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Marcar duplicatas como lidas</span></div><button class="nox-switch" class:on={stateMap['reader.markDupeRead']} onclick={() => save('reader.markDupeRead', !stateMap['reader.markDupeRead'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Sempre mostrar transição de capítulo</span></div><button class="nox-switch" class:on={stateMap['reader.alwaysShowTransition']} onclick={() => save('reader.alwaysShowTransition', !stateMap['reader.alwaysShowTransition'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular capítulos já lidos</span></div><button type="button" role="switch" aria-checked={stateMap['reader.skipRead']} class="nox-switch" class:on={stateMap['reader.skipRead']} onclick={() => save('reader.skipRead', !stateMap['reader.skipRead'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular capítulos filtrados</span></div><button type="button" role="switch" aria-checked={stateMap['reader.skipFiltered']} class="nox-switch" class:on={stateMap['reader.skipFiltered']} onclick={() => save('reader.skipFiltered', !stateMap['reader.skipFiltered'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pular capítulos duplicados</span></div><button type="button" role="switch" aria-checked={stateMap['reader.skipDupe']} class="nox-switch" class:on={stateMap['reader.skipDupe']} onclick={() => save('reader.skipDupe', !stateMap['reader.skipDupe'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Marcar duplicatas como lidas</span></div><button type="button" role="switch" aria-checked={stateMap['reader.markDupeRead']} class="nox-switch" class:on={stateMap['reader.markDupeRead']} onclick={() => save('reader.markDupeRead', !stateMap['reader.markDupeRead'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Sempre mostrar transição de capítulo</span></div><button type="button" role="switch" aria-checked={stateMap['reader.alwaysShowTransition']} class="nox-switch" class:on={stateMap['reader.alwaysShowTransition']} onclick={() => save('reader.alwaysShowTransition', !stateMap['reader.alwaysShowTransition'])}></button></div>
   </div>
 
   <div class="group-label">Visualizador paginado</div>
@@ -388,11 +388,11 @@
         onchange={(v) => save('reader.zoomStart', String(v))}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Recortar bordas brancas</span></div><button class="nox-switch" class:on={stateMap['reader.cropBorders']} onclick={() => save('reader.cropBorders', !stateMap['reader.cropBorders'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Zoom automático em paisagem</span></div><button class="nox-switch" class:on={stateMap['reader.landscapeZoom']} onclick={() => save('reader.landscapeZoom', !stateMap['reader.landscapeZoom'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegar com panorâmica (pan)</span></div><button class="nox-switch" class:on={stateMap['reader.navigatePan']} onclick={() => save('reader.navigatePan', !stateMap['reader.navigatePan'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Dividir páginas duplas</span></div><button class="nox-switch" class:on={stateMap['reader.dualPageSplit']} onclick={() => save('reader.dualPageSplit', !stateMap['reader.dualPageSplit'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter ordem da divisão</span></div><button class="nox-switch" class:on={stateMap['reader.dualPageInvert']} onclick={() => save('reader.dualPageInvert', !stateMap['reader.dualPageInvert'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Recortar bordas brancas</span></div><button type="button" role="switch" aria-checked={stateMap['reader.cropBorders']} class="nox-switch" class:on={stateMap['reader.cropBorders']} onclick={() => save('reader.cropBorders', !stateMap['reader.cropBorders'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Zoom automático em paisagem</span></div><button type="button" role="switch" aria-checked={stateMap['reader.landscapeZoom']} class="nox-switch" class:on={stateMap['reader.landscapeZoom']} onclick={() => save('reader.landscapeZoom', !stateMap['reader.landscapeZoom'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegar com panorâmica (pan)</span></div><button type="button" role="switch" aria-checked={stateMap['reader.navigatePan']} class="nox-switch" class:on={stateMap['reader.navigatePan']} onclick={() => save('reader.navigatePan', !stateMap['reader.navigatePan'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Dividir páginas duplas</span></div><button type="button" role="switch" aria-checked={stateMap['reader.dualPageSplit']} class="nox-switch" class:on={stateMap['reader.dualPageSplit']} onclick={() => save('reader.dualPageSplit', !stateMap['reader.dualPageSplit'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter ordem da divisão</span></div><button type="button" role="switch" aria-checked={stateMap['reader.dualPageInvert']} class="nox-switch" class:on={stateMap['reader.dualPageInvert']} onclick={() => save('reader.dualPageInvert', !stateMap['reader.dualPageInvert'])}></button></div>
   </div>
 
   <div class="group-label">Visualizador Webtoon</div>
@@ -433,9 +433,9 @@
       <div class="pref-copy"><span class="pref-title">Velocidade de rolagem automática ({stateMap['reader.autoScrollSpeed']} px/s)</span><span class="pref-sub">Ative ou pause no leitor contínuo usando o botão ou tecla A</span></div>
       <input type="range" min="20" max="180" step="10" value={stateMap['reader.autoScrollSpeed']} oninput={(e) => save('reader.autoScrollSpeed', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Recortar bordas (Webtoon)</span></div><button class="nox-switch" class:on={stateMap['reader.cropBordersWebtoon']} onclick={() => save('reader.cropBordersWebtoon', !stateMap['reader.cropBordersWebtoon'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Zoom por duplo clique (Webtoon)</span></div><button class="nox-switch" class:on={stateMap['reader.webtoonDoubleTapZoom']} onclick={() => save('reader.webtoonDoubleTapZoom', !stateMap['reader.webtoonDoubleTapZoom'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Desativar zoom out</span></div><button class="nox-switch" class:on={stateMap['reader.webtoonDisableZoomOut']} onclick={() => save('reader.webtoonDisableZoomOut', !stateMap['reader.webtoonDisableZoomOut'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Recortar bordas (Webtoon)</span></div><button type="button" role="switch" aria-checked={stateMap['reader.cropBordersWebtoon']} class="nox-switch" class:on={stateMap['reader.cropBordersWebtoon']} onclick={() => save('reader.cropBordersWebtoon', !stateMap['reader.cropBordersWebtoon'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Zoom por duplo clique (Webtoon)</span></div><button type="button" role="switch" aria-checked={stateMap['reader.webtoonDoubleTapZoom']} class="nox-switch" class:on={stateMap['reader.webtoonDoubleTapZoom']} onclick={() => save('reader.webtoonDoubleTapZoom', !stateMap['reader.webtoonDoubleTapZoom'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Desativar zoom out</span></div><button type="button" role="switch" aria-checked={stateMap['reader.webtoonDisableZoomOut']} class="nox-switch" class:on={stateMap['reader.webtoonDisableZoomOut']} onclick={() => save('reader.webtoonDisableZoomOut', !stateMap['reader.webtoonDisableZoomOut'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Passo da roda do mouse ({stateMap['reader.mouseWheelStep']}px)</span></div>
       <input type="range" min="40" max="360" step="20" value={stateMap['reader.mouseWheelStep']} oninput={(e) => save('reader.mouseWheelStep', Number((e.currentTarget as HTMLInputElement).value))} />
@@ -468,27 +468,27 @@
         {/each}
       </div>
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical à esquerda</span></div><button type="button" aria-label="Navegador vertical à esquerda" class="nox-switch" class:on={stateMap['reader.verticalNavOnLeft']} onclick={() => save('reader.verticalNavOnLeft', !stateMap['reader.verticalNavOnLeft'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical à esquerda</span></div><button role="switch" aria-checked={stateMap['reader.verticalNavOnLeft']} type="button" aria-label="Navegador vertical à esquerda" class="nox-switch" class:on={stateMap['reader.verticalNavOnLeft']} onclick={() => save('reader.verticalNavOnLeft', !stateMap['reader.verticalNavOnLeft'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Altura do navegador vertical ({stateMap['reader.verticalNavHeight']}%)</span></div>
       <input type="range" min="40" max="100" step="5" value={stateMap['reader.verticalNavHeight']} oninput={(e) => save('reader.verticalNavHeight', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical no modo Webtoon</span></div><button type="button" aria-label="Navegador vertical no modo Webtoon" class="nox-switch" class:on={stateMap['reader.webtoonVerticalNav']} onclick={() => save('reader.webtoonVerticalNav', !stateMap['reader.webtoonVerticalNav'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Webtoon: navegador vertical à esquerda</span></div><button type="button" aria-label="Webtoon navegador à esquerda" class="nox-switch" class:on={stateMap['reader.webtoonVerticalNavOnLeft']} onclick={() => save('reader.webtoonVerticalNavOnLeft', !stateMap['reader.webtoonVerticalNavOnLeft'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegador vertical no modo Webtoon</span></div><button role="switch" aria-checked={stateMap['reader.webtoonVerticalNav']} type="button" aria-label="Navegador vertical no modo Webtoon" class="nox-switch" class:on={stateMap['reader.webtoonVerticalNav']} onclick={() => save('reader.webtoonVerticalNav', !stateMap['reader.webtoonVerticalNav'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Webtoon: navegador vertical à esquerda</span></div><button role="switch" aria-checked={stateMap['reader.webtoonVerticalNavOnLeft']} type="button" aria-label="Webtoon navegador à esquerda" class="nox-switch" class:on={stateMap['reader.webtoonVerticalNavOnLeft']} onclick={() => save('reader.webtoonVerticalNavOnLeft', !stateMap['reader.webtoonVerticalNavOnLeft'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Decodificação segmentada para tiras longas</span><span class="pref-sub">Evita travamentos em páginas webtoon muito altas</span></div>
-      <button type="button" aria-label="Decodificação segmentada para tiras longas" class="nox-switch" class:on={stateMap['reader.alwaysDecodeLongStripWithSSIV']} onclick={() => save('reader.alwaysDecodeLongStripWithSSIV', !stateMap['reader.alwaysDecodeLongStripWithSSIV'])}></button>
+      <button role="switch" aria-checked={stateMap['reader.alwaysDecodeLongStripWithSSIV']} type="button" aria-label="Decodificação segmentada para tiras longas" class="nox-switch" class:on={stateMap['reader.alwaysDecodeLongStripWithSSIV']} onclick={() => save('reader.alwaysDecodeLongStripWithSSIV', !stateMap['reader.alwaysDecodeLongStripWithSSIV'])}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Limite de textura acelerada ({stateMap['perf.hardwareBitmapThreshold']} px)</span></div>
       <input type="range" min="4096" max="32768" step="2048" value={stateMap['perf.hardwareBitmapThreshold']} oninput={(e) => save('perf.hardwareBitmapThreshold', Number((e.currentTarget as HTMLInputElement).value))} />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Toque/clique longo para opções</span><span class="pref-sub">Segurar o botão esquerdo por 0,5s em área livre abre as opções do leitor</span></div><button type="button" aria-label="Clique longo para opções" class="nox-switch" class:on={stateMap['reader.longTap']} onclick={() => save('reader.longTap', !stateMap['reader.longTap'])}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegar com teclas de página / volume</span><span class="pref-sub">Desktop: mapeado para PageUp / PageDown e teclas de volume quando repassadas pelo SO (setas ←/→ sempre funcionam)</span></div><button type="button" aria-label="Navegar com teclas de página ou volume" class="nox-switch" class:on={stateMap['reader.volumeKeys']} onclick={() => save('reader.volumeKeys', !stateMap['reader.volumeKeys'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Toque/clique longo para opções</span><span class="pref-sub">Segurar o botão esquerdo por 0,5s em área livre abre as opções do leitor</span></div><button role="switch" aria-checked={stateMap['reader.longTap']} type="button" aria-label="Clique longo para opções" class="nox-switch" class:on={stateMap['reader.longTap']} onclick={() => save('reader.longTap', !stateMap['reader.longTap'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Navegar com teclas de página / volume</span><span class="pref-sub">Desktop: mapeado para PageUp / PageDown e teclas de volume quando repassadas pelo SO (setas ←/→ sempre funcionam)</span></div><button role="switch" aria-checked={stateMap['reader.volumeKeys']} type="button" aria-label="Navegar com teclas de página ou volume" class="nox-switch" class:on={stateMap['reader.volumeKeys']} onclick={() => save('reader.volumeKeys', !stateMap['reader.volumeKeys'])}></button></div>
     {#if stateMap['reader.volumeKeys']}
-      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter teclas de página / volume</span><span class="pref-sub">Troca a direção de PageUp / PageDown e volume</span></div><button type="button" aria-label="Inverter teclas de página ou volume" class="nox-switch" class:on={stateMap['reader.volumeKeysInverted']} onclick={() => save('reader.volumeKeysInverted', !stateMap['reader.volumeKeysInverted'])}></button></div>
+      <div class="pref-row"><div class="pref-copy"><span class="pref-title">Inverter teclas de página / volume</span><span class="pref-sub">Troca a direção de PageUp / PageDown e volume</span></div><button role="switch" aria-checked={stateMap['reader.volumeKeysInverted']} type="button" aria-label="Inverter teclas de página ou volume" class="nox-switch" class:on={stateMap['reader.volumeKeysInverted']} onclick={() => save('reader.volumeKeysInverted', !stateMap['reader.volumeKeysInverted'])}></button></div>
     {/if}
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Criar pasta por obra ao salvar página</span></div><button type="button" aria-label="Criar pasta por obra ao salvar página" class="nox-switch" class:on={stateMap['reader.createFolderPerManga']} onclick={() => save('reader.createFolderPerManga', !stateMap['reader.createFolderPerManga'])}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Criar pasta por obra ao salvar página</span></div><button role="switch" aria-checked={stateMap['reader.createFolderPerManga']} type="button" aria-label="Criar pasta por obra ao salvar página" class="nox-switch" class:on={stateMap['reader.createFolderPerManga']} onclick={() => save('reader.createFolderPerManga', !stateMap['reader.createFolderPerManga'])}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Restaurar padrões do leitor</span></div>
       <button type="button" class="btn btn-tonal btn-sm" onclick={() => {
@@ -514,6 +514,6 @@
 
 <style>
   .set-col { display: flex; flex-direction: column; gap: 14px; }
-  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 6px; padding-left: 4px; }
+  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-text, var(--accent)); margin-top: 6px; padding-left: 4px; }
   .color-swatch { width: 32px; height: 24px; border-radius: 6px; border: 1px solid var(--outline-variant); background-image: linear-gradient(45deg, #444 25%, transparent 25%), linear-gradient(-45deg, #444 25%, transparent 25%); }
 </style>

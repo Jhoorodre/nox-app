@@ -252,7 +252,7 @@
         onchange={(v) => onUiScaleChange(String(v) as UiScaleMode)}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Aceleração gráfica (GPU)</span><span class="pref-sub">Recomendado para transições em 60/120 Hz</span></div><button class="nox-switch" class:on={gpuAccel} onclick={() => { gpuAccel = !gpuAccel; save('perf.gpuAccel', gpuAccel); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Aceleração gráfica (GPU)</span><span class="pref-sub">Recomendado para transições em 60/120 Hz</span></div><button type="button" role="switch" aria-checked={gpuAccel} class="nox-switch" class:on={gpuAccel} onclick={() => { gpuAccel = !gpuAccel; save('perf.gpuAccel', gpuAccel); }}></button></div>
   </div>
 
   <div class="group-label">Animações e fundo</div>
@@ -273,14 +273,14 @@
       <div class="pref-copy"><span class="pref-title">Densidade de partículas ({particleDensity})</span></div>
       <input type="range" min="0" max="90" value={particleDensity} oninput={(e) => { particleDensity = Number((e.currentTarget as HTMLInputElement).value); save('perf.particleDensity', particleDensity); }} />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Reduzir movimentos</span></div><button class="nox-switch" class:on={reduceMotion} onclick={() => { reduceMotion = !reduceMotion; save('perf.reduceMotion', reduceMotion); }}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pausar efeitos quando minimizado ou oculto</span></div><button class="nox-switch" class:on={pauseMinimized} onclick={() => { pauseMinimized = !pauseMinimized; save('perf.pauseMinimized', pauseMinimized); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Reduzir movimentos</span></div><button type="button" role="switch" aria-checked={reduceMotion} class="nox-switch" class:on={reduceMotion} onclick={() => { reduceMotion = !reduceMotion; save('perf.reduceMotion', reduceMotion); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Pausar efeitos quando minimizado ou oculto</span></div><button type="button" role="switch" aria-checked={pauseMinimized} class="nox-switch" class:on={pauseMinimized} onclick={() => { pauseMinimized = !pauseMinimized; save('perf.pauseMinimized', pauseMinimized); }}></button></div>
   </div>
 
   <div class="group-label">Memória, cache e segundo plano</div>
   <div class="more-group-card">
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Cache de imagens reduzido</span><span class="pref-sub">Recomendado para PCs com pouca memória</span></div><button class="nox-switch" class:on={reducedImageCache} onclick={() => { reducedImageCache = !reducedImageCache; profile = 'CUSTOM'; save('perf.profile', 'CUSTOM'); save('perf.reducedImageCache', reducedImageCache); }}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Modo de baixa concorrência</span><span class="pref-sub">Reduz downloads e requisições simultâneas</span></div><button class="nox-switch" class:on={lowConcurrency} onclick={() => { lowConcurrency = !lowConcurrency; profile = 'CUSTOM'; save('perf.profile', 'CUSTOM'); save('perf.lowConcurrency', lowConcurrency); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Cache de imagens reduzido</span><span class="pref-sub">Recomendado para PCs com pouca memória</span></div><button type="button" role="switch" aria-checked={reducedImageCache} class="nox-switch" class:on={reducedImageCache} onclick={() => { reducedImageCache = !reducedImageCache; profile = 'CUSTOM'; save('perf.profile', 'CUSTOM'); save('perf.reducedImageCache', reducedImageCache); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Modo de baixa concorrência</span><span class="pref-sub">Reduz downloads e requisições simultâneas</span></div><button type="button" role="switch" aria-checked={lowConcurrency} class="nox-switch" class:on={lowConcurrency} onclick={() => { lowConcurrency = !lowConcurrency; profile = 'CUSTOM'; save('perf.profile', 'CUSTOM'); save('perf.lowConcurrency', lowConcurrency); }}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Pré-carregamento no leitor ({preloadPages} páginas)</span></div>
       <input type="range" min="1" max="12" value={preloadPages} oninput={(e) => { preloadPages = Number((e.currentTarget as HTMLInputElement).value); save('perf.preloadPages', preloadPages); }} />
@@ -289,7 +289,7 @@
       <div class="pref-copy"><span class="pref-title">Limite de cache de capas/ícones ({cacheLimitMb} MB)</span></div>
       <input type="range" min="128" max="2048" step="64" value={cacheLimitMb} oninput={(e) => { cacheLimitMb = Number((e.currentTarget as HTMLInputElement).value); save('perf.cacheLimitMb', cacheLimitMb); }} />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Processamento em segundo plano</span></div><button class="nox-switch" class:on={bgWorkers} onclick={() => { bgWorkers = !bgWorkers; save('perf.bgWorkers', bgWorkers); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Processamento em segundo plano</span></div><button type="button" role="switch" aria-checked={bgWorkers} class="nox-switch" class:on={bgWorkers} onclick={() => { bgWorkers = !bgWorkers; save('perf.bgWorkers', bgWorkers); }}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Economia rápida de memória</span><span class="pref-sub">Libera workers ociosos de extensões e cache temporário</span></div>
       <button class="btn btn-tonal btn-sm" onclick={async () => {
@@ -355,7 +355,7 @@
 
 <style>
   .set-col { display: flex; flex-direction: column; gap: 14px; }
-  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 6px; padding-left: 4px; }
+  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-text, var(--accent)); margin-top: 6px; padding-left: 4px; }
   .diag-box { margin: 0 16px 14px; padding: 12px 14px; border-radius: 12px; background: var(--surface-container); border: 1px solid var(--outline-variant); display: flex; flex-direction: column; gap: 10px; }
   .diag-progress-track { width: 100%; height: 8px; border-radius: 999px; background: rgba(var(--primary-rgb, 147, 51, 234), 0.18); overflow: hidden; }
   .diag-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--primary), var(--accent)); transition: width 120ms linear; }

@@ -2,6 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import NoxSelect from './ui/NoxSelect.svelte';
   import { ensureStreamingImg, getStreamingImg, markStreamingImgFailed } from '../lib/streamingImages.svelte';
   import type { ExternalRepo } from '../lib/types';
 
@@ -600,7 +601,7 @@
             <div class="ext-card-sub">Multilíngue · {repo.format}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px">
-            <button type="button" class="nox-switch" class:on={repo.enabled} aria-label={`Ativar ou desativar ${repo.name}`} onclick={() => toggleAddon(repo)}></button>
+            <button role="switch" aria-checked={repo.enabled} type="button" class="nox-switch" class:on={repo.enabled} aria-label={`Ativar ou desativar ${repo.name}`} onclick={() => toggleAddon(repo)}></button>
             {#if repo.enabled}
               <button type="button" class="btn btn-tonal btn-sm" onclick={() => onExploreAddon(repo)}>Abrir</button>
             {/if}
@@ -629,7 +630,7 @@
             </div>
           </button>
           <div style="display:flex;align-items:center;gap:6px">
-            <button type="button" class="nox-switch" class:on={p.enabled} aria-label={`Ativar ou desativar ${p.name}`} onclick={() => togglePlugin(p)}></button>
+            <button role="switch" aria-checked={p.enabled} type="button" class="nox-switch" class:on={p.enabled} aria-label={`Ativar ou desativar ${p.name}`} onclick={() => togglePlugin(p)}></button>
             <button type="button" class="icon-btn" title="Desinstalar" aria-label={`Desinstalar ${p.name}`} onclick={() => uninstallPlugin(p.id, p.name)}>
               <Icon name="trash" size={16} />
             </button>
@@ -765,12 +766,16 @@
         {#if availableLangs.length > 0}
           <div style="display:flex;flex-direction:column;gap:8px">
             <span style="font-size:0.84rem;color:var(--text-dim)">Idioma</span>
-            <select class="nox-input" bind:value={filterLang} aria-label="Filtrar idioma">
-              <option value="all">Todos os idiomas</option>
-              {#each availableLangs as lc}
-                <option value={lc}>{langLabel(lc)}</option>
-              {/each}
-            </select>
+            <NoxSelect
+              value={filterLang}
+              ariaLabel="Filtrar idioma"
+              minWidth="100%"
+              options={[
+                { value: 'all', label: 'Todos os idiomas' },
+                ...availableLangs.map((lc) => ({ value: lc, label: langLabel(lc) })),
+              ]}
+              onchange={(v) => (filterLang = String(v))}
+            />
           </div>
         {/if}
         <div style="display:flex;justify-content:flex-end">
@@ -911,7 +916,7 @@
     border-radius: 11px;
     overflow: hidden;
     flex-shrink: 0;
-    background: linear-gradient(145deg, rgba(147, 51, 234, 0.35), rgba(46, 16, 101, 0.7));
+    background: linear-gradient(145deg, rgba(var(--primary-rgb, 147, 51, 234), 0.35), rgba(46, 16, 101, 0.7));
     display: flex;
     align-items: center;
     justify-content: center;

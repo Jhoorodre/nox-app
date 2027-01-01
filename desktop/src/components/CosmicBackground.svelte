@@ -13,6 +13,8 @@
   let animEnabled = $state(true);
   let particleDensity = $state(42);
   let customDataUrl = $state('');
+  let customDimAlpha = $state(45);
+  let customBlurPx = $state(0);
   let systemReduceMotion = $state(false);
   let accentTick = $state(0);
 
@@ -31,6 +33,8 @@
         try { if (all['ui.backgroundStyle']) bgStyle = JSON.parse(all['ui.backgroundStyle']); } catch {}
         try { if (all['ui.backgroundAnimationsEnabled'] !== undefined) animEnabled = Boolean(JSON.parse(all['ui.backgroundAnimationsEnabled'])); } catch {}
         try { if (all['perf.particleDensity'] !== undefined) particleDensity = Number(JSON.parse(all['perf.particleDensity'])); } catch {}
+        try { if (all['ui.customBgDimAlpha'] !== undefined) customDimAlpha = Math.max(0, Math.min(85, Number(JSON.parse(all['ui.customBgDimAlpha'])))); } catch {}
+        try { if (all['ui.customBgBlurPx'] !== undefined) customBlurPx = Math.max(0, Math.min(16, Number(JSON.parse(all['ui.customBgBlurPx'])))); } catch {}
         try {
           const rawPrimary = all['ui.customBgPath'] ? JSON.parse(all['ui.customBgPath']) : '';
           const rawAlt = !rawPrimary && all['appearance.customBackground'] ? JSON.parse(all['appearance.customBackground']) : '';
@@ -47,6 +51,8 @@
       if (typeof d.bgStyle === 'string') bgStyle = d.bgStyle;
       if (typeof d.animated === 'boolean') animEnabled = d.animated;
       if (typeof d.customDataUrl === 'string') customDataUrl = d.customDataUrl;
+      if (typeof d.dimAlpha === 'number') customDimAlpha = Math.max(0, Math.min(85, d.dimAlpha));
+      if (typeof d.blurPx === 'number') customBlurPx = Math.max(0, Math.min(16, d.blurPx));
     };
     const onPerf = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
@@ -253,8 +259,12 @@
         : [8, 4, 18, 16, 7, 32, 9, 4, 20]    // #080412 -> #100720 -> #090414
       : [250, 248, 255, 243, 236, 255, 250, 248, 255]; // #FAF8FF -> #F3ECFF -> #FAF8FF
 
+    // Proportional glow radii on ultrawide/16:9 monitors using geometric mean so lighting matches Android without stretched blotches
+    const geoDim = Math.sqrt(pw * ph);
     const maxDim = Math.max(pw, ph);
     const minDim = Math.min(pw, ph);
+    const nebulaR = Math.min(maxDim * 0.56, geoDim * 0.72);
+    const sideR = Math.min(minDim * 0.78, geoDim * 0.56);
 
     let gTop: RadialSpec;
     let gRight: RadialSpec;
@@ -271,13 +281,13 @@
 
     if (isDark) {
       if (isAmoled) {
-        gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, maxDim * 0.56, 124, 58, 237, 56 / 255, 76, 29, 149, 26 / 255);
-        gRight = makeThreeStopRadial(pw * 0.94, ph * 0.42, minDim * 0.62, 147, 51, 234, 50 / 255, 88, 28, 135, 22 / 255);
-        gBot = makeThreeStopRadial(pw * 0.08, ph * 0.88, minDim * 0.62, 124, 58, 237, 46 / 255, 59, 7, 100, 20 / 255);
+        gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, nebulaR, 124, 58, 237, 56 / 255, 76, 29, 149, 26 / 255);
+        gRight = makeThreeStopRadial(pw * 0.94, ph * 0.42, sideR, 147, 51, 234, 50 / 255, 88, 28, 135, 22 / 255);
+        gBot = makeThreeStopRadial(pw * 0.08, ph * 0.88, sideR, 124, 58, 237, 46 / 255, 59, 7, 100, 20 / 255);
       } else {
-        gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, maxDim * 0.56, 124, 58, 237, 62 / 255, 76, 29, 149, 28 / 255);
-        gRight = makeThreeStopRadial(pw * 0.94, ph * 0.42, minDim * 0.62, 147, 51, 234, 54 / 255, 88, 28, 135, 24 / 255);
-        gBot = makeThreeStopRadial(pw * 0.08, ph * 0.88, minDim * 0.62, 124, 58, 237, 50 / 255, 59, 7, 100, 22 / 255);
+        gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, nebulaR, 124, 58, 237, 62 / 255, 76, 29, 149, 28 / 255);
+        gRight = makeThreeStopRadial(pw * 0.94, ph * 0.42, sideR, 147, 51, 234, 54 / 255, 88, 28, 135, 24 / 255);
+        gBot = makeThreeStopRadial(pw * 0.08, ph * 0.88, sideR, 124, 58, 237, 50 / 255, 59, 7, 100, 22 / 255);
         hasVig = true;
         vigCx = pw * 0.5;
         vigCy = ph * 0.45;
@@ -286,10 +296,10 @@
         vigInvR = vr > 0 ? 1 / vr : 0;
       }
     } else {
-      gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, maxDim * 0.56, 147, 51, 234, 20 / 255, 196, 181, 253, 6 / 255);
-      gRight = makeTwoStopRadial(pw * 0.94, ph * 0.42, minDim * 0.62, 124, 58, 237, 14 / 255);
+      gTop = makeThreeStopRadial(pw * 0.5, ph * 0.04, nebulaR, 147, 51, 234, 20 / 255, 196, 181, 253, 6 / 255);
+      gRight = makeTwoStopRadial(pw * 0.94, ph * 0.42, sideR, 124, 58, 237, 14 / 255);
       // Light theme bottom-left glow derives dynamically from var(--accent)
-      gBot = makeTwoStopRadial(pw * 0.08, ph * 0.88, minDim * 0.62, accentRgb[0], accentRgb[1], accentRgb[2], 12 / 255);
+      gBot = makeTwoStopRadial(pw * 0.08, ph * 0.88, sideR, accentRgb[0], accentRgb[1], accentRgb[2], 12 / 255);
     }
 
     const diagDen = pw * pw + ph * ph;
@@ -471,7 +481,7 @@
   }
 
   const STATIC_GRAD: Record<string, string> = {
-    NONE: '#000000',
+    NONE: 'var(--bg)',
     PNG_LATTICE_CITADEL: 'linear-gradient(160deg,#1e1b4b,#312e81,#000)',
     PNG_OBSIDIAN_NEBULA: 'linear-gradient(160deg,#3b0764,#1e0f34,#000)',
     PNG_GOLD_ECLIPSE: 'radial-gradient(circle at 60% 30%,#b45309,#18100a,#000)',
@@ -710,14 +720,21 @@
 </script>
 
 {#if isCustom}
+  <div class="nox-custom-bg-base" aria-hidden="true"></div>
   <img
     src={customDataUrl}
     alt=""
     class="nox-custom-bg-img"
+    style={customBlurPx > 0 ? `filter:blur(${customBlurPx}px);transform:scale(1.04) translateZ(0);` : ''}
     decoding="async"
     aria-hidden="true"
   />
-  <div class="nox-custom-scrim" class:light={theme === 'light'} aria-hidden="true"></div>
+  <div
+    class="nox-custom-scrim"
+    class:light={theme === 'light'}
+    style={`background:${theme === 'light' ? `rgba(255,255,255,${Math.max(0.25, customDimAlpha / 100)})` : `rgba(0,0,0,${customDimAlpha / 100})`};`}
+    aria-hidden="true"
+  ></div>
 {:else if STATIC_GRAD[bgStyle]}
   <div class="nox-custom-bg" style={`background:${STATIC_GRAD[bgStyle]}`} aria-hidden="true"></div>
 {:else}
@@ -729,8 +746,9 @@
 
 <style>
   .nox-custom-bg { position: fixed; inset: 0; background-size: cover; background-position: center; pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); }
+  .nox-custom-bg-base { position: fixed; inset: 0; background: var(--bg); pointer-events: none; z-index: -3; contain: strict; }
   .nox-custom-bg-img { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); will-change: transform; }
-  .nox-custom-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.30); pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); }
+  .nox-custom-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); }
   .nox-custom-scrim.light { background: rgba(255, 255, 255, 0.45); }
   .nox-cosmic-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: -2; contain: strict; transform: translateZ(0); }
 </style>

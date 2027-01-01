@@ -640,7 +640,7 @@
   .save-badge.saving { color: var(--accent); }
   .save-badge.saved { color: #4ade80; }
   .save-badge.err { color: #f87171; }
-  .wv-panel { background: var(--surface-high); border: 1px solid rgba(147, 51, 234, 0.3); border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .wv-panel { background: var(--surface-high); border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.3); border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
   .wv-info { display: flex; align-items: center; gap: 12px; color: var(--text); }
   .wv-sub { font-size: 0.84rem; color: var(--text-dim); margin-top: 2px; }
   .wv-actions, .wv-controls-row { display: flex; flex-wrap: wrap; gap: 8px; }

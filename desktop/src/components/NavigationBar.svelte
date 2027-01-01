@@ -92,12 +92,12 @@
     right: 0;
     bottom: 0;
     height: 98px;
-    background: linear-gradient(to bottom, transparent 0%, rgba(6, 3, 14, 0.72) 52%, rgba(0, 0, 0, 0.95) 100%);
+    background: linear-gradient(to bottom, transparent 0%, rgba(var(--surface-rgb, 6, 3, 14), 0.72) 52%, rgba(var(--surface-rgb, 0, 0, 0), 0.94) 100%);
     pointer-events: none;
     z-index: 35;
   }
   :global(.theme-light) .nav-bottom-scrim {
-    background: linear-gradient(to bottom, transparent 0%, rgba(244, 240, 250, 0.74) 52%, rgba(244, 240, 250, 0.96) 100%);
+    background: linear-gradient(to bottom, transparent 0%, rgba(var(--surface-rgb, 244, 240, 250), 0.76) 52%, rgba(var(--surface-rgb, 244, 240, 250), 0.96) 100%);
   }
 
   /* === 1. Bottom Floating (DEFAULT — matches Android Nox/Tadami pill with Liquid Glass) === */
@@ -111,19 +111,19 @@
     min-width: min(560px, calc(100% - 32px));
     max-width: calc(100% - 24px);
     border-radius: 34px;
-    background: color-mix(in srgb, var(--glass-bg, var(--nav-bg, rgba(14, 9, 26, 0.96))) 92%, #08040f);
+    background: var(--nav-bg);
     background-image: var(--glass-sheen, none);
     backdrop-filter: blur(var(--glass-blur, 18px));
     -webkit-backdrop-filter: blur(var(--glass-blur, 18px));
-    border: 1px solid var(--glass-border, rgba(147, 51, 234, 0.42));
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(147, 51, 234, 0.18) inset;
+    border: 1px solid var(--glass-border, rgba(var(--primary-rgb, 147, 51, 234), 0.42));
+    box-shadow: var(--shadow-pop), 0 0 0 1px rgba(var(--primary-rgb, 147, 51, 234), 0.16) inset;
     padding: 0 14px;
   }
 
   .nox-nav.pos-bottom_floating.tadami {
     border-radius: 26px;
     border: 1.5px solid color-mix(in srgb, var(--accent) 36%, transparent);
-    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 24px rgba(147, 51, 234, 0.16);
+    box-shadow: var(--shadow-pop), 0 0 24px rgba(var(--primary-rgb, 147, 51, 234), 0.16);
   }
 
   .nox-nav.pos-bottom_floating.docked {
@@ -163,11 +163,11 @@
     min-width: min(560px, calc(100% - 32px));
     max-width: calc(100% - 24px);
     border-radius: 28px;
-    background: var(--glass-bg, var(--nav-bg, rgba(18, 11, 32, 0.96)));
+    background: var(--glass-bg, var(--nav-bg));
     background-image: var(--glass-sheen, none);
     backdrop-filter: blur(var(--glass-blur, 16px));
     -webkit-backdrop-filter: blur(var(--glass-blur, 16px));
-    border: 1px solid var(--glass-border, rgba(147, 51, 234, 0.36));
+    border: 1px solid var(--glass-border, rgba(var(--primary-rgb, 147, 51, 234), 0.36));
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
     padding: 0 14px;
   }
@@ -183,11 +183,11 @@
     position: fixed;
     top: 50%;
     transform: translateY(-50%);
-    background: var(--glass-bg, var(--nav-bg, rgba(18, 11, 32, 0.96)));
+    background: var(--glass-bg, var(--nav-bg));
     background-image: var(--glass-sheen, none);
     backdrop-filter: blur(var(--glass-blur, 16px));
     -webkit-backdrop-filter: blur(var(--glass-blur, 16px));
-    border: 1px solid var(--glass-border, rgba(147, 51, 234, 0.32));
+    border: 1px solid var(--glass-border, rgba(var(--primary-rgb, 147, 51, 234), 0.32));
     border-radius: 28px;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.50);
     padding: 12px 8px;
@@ -255,7 +255,7 @@
     transition: background-color 220ms cubic-bezier(0.2, 0, 0, 1), color 180ms ease, transform 200ms cubic-bezier(0.2, 0, 0, 1), box-shadow 220ms ease;
   }
   .nav-item:hover .nav-pill {
-    background: rgba(147, 51, 234, 0.14);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.14);
   }
   .nav-item.active .nav-pill {
     background: var(--primary-container);

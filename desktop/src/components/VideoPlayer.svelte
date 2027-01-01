@@ -1726,7 +1726,7 @@
     width: 34px;
     height: 34px;
     border-radius: 50%;
-    border: 3px solid rgba(147, 51, 234, 0.3);
+    border: 3px solid rgba(var(--primary-rgb, 147, 51, 234), 0.3);
     border-top-color: var(--accent);
     animation: spin 0.8s linear infinite;
   }
@@ -1760,7 +1760,7 @@
   }
   .hud-top .icon-btn,
   .hud-top .btn-ghost {
-    background: rgba(10, 6, 18, 0.62);
+    background: rgba(var(--surface-rgb, 10, 6, 18), 0.62);
     border: 1px solid rgba(255, 255, 255, 0.16);
     backdrop-filter: blur(8px);
     color: #fff;
@@ -1818,7 +1818,7 @@
     padding: 10px 12px;
     border-radius: 12px;
     background: rgba(12, 8, 20, 0.94);
-    border: 1px solid rgba(147, 51, 234, 0.42);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.42);
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
   }
   .extra-field {
@@ -1908,7 +1908,7 @@
     gap: 18px;
     padding: 12px 22px;
     border-radius: 999px;
-    background: rgba(10, 6, 18, 0.48);
+    background: rgba(var(--surface-rgb, 10, 6, 18), 0.48);
     backdrop-filter: blur(8px);
     pointer-events: auto;
   }
@@ -1923,7 +1923,7 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    box-shadow: 0 6px 20px rgba(147, 51, 234, 0.45);
+    box-shadow: 0 6px 20px rgba(var(--primary-rgb, 147, 51, 234), 0.45);
     transition: transform 140ms ease, box-shadow 140ms ease;
   }
   .btn-play-hero.xl {
@@ -1932,7 +1932,7 @@
   }
   .btn-play-hero:hover {
     transform: scale(1.06);
-    box-shadow: 0 8px 26px rgba(147, 51, 234, 0.62);
+    box-shadow: 0 8px 26px rgba(var(--primary-rgb, 147, 51, 234), 0.62);
   }
   .btn-transport-md,
   .btn-transport-sm {
@@ -1958,7 +1958,7 @@
   .btn-transport-md:hover,
   .btn-transport-sm:hover {
     transform: scale(1.06);
-    background: rgba(147, 51, 234, 0.36);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.36);
   }
   .skip-badge {
     position: absolute;
@@ -2045,7 +2045,7 @@
     height: 13px;
     border-radius: 50%;
     background: var(--accent);
-    border: 2px solid rgba(10, 6, 18, 0.85);
+    border: 2px solid rgba(var(--surface-rgb, 10, 6, 18), 0.85);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
     transform: translate(-50%, -50%) scale(0.92);
     pointer-events: none;
@@ -2068,8 +2068,8 @@
     transform: translateX(-50%);
     padding: 3px 8px;
     border-radius: 6px;
-    background: rgba(10, 6, 18, 0.94);
-    border: 1px solid rgba(147, 51, 234, 0.45);
+    background: rgba(var(--surface-rgb, 10, 6, 18), 0.94);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.45);
     color: #fff;
     font-size: 11.5px;
     font-weight: 600;
@@ -2097,7 +2097,7 @@
     height: 12px;
     border-radius: 50%;
     background: var(--accent);
-    border: 2px solid rgba(10, 6, 18, 0.85);
+    border: 2px solid rgba(var(--surface-rgb, 10, 6, 18), 0.85);
     cursor: pointer;
   }
   .time-label {
@@ -2126,7 +2126,7 @@
     padding: 8px 12px;
     border-radius: 10px;
     background: rgba(8, 5, 16, 0.82);
-    border: 1px solid rgba(147, 51, 234, 0.45);
+    border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.45);
     color: #e9e4f5;
     font-size: 11.5px;
     line-height: 1.45;
@@ -2163,8 +2163,8 @@
     right: 0;
     bottom: 0;
     width: min(320px, 85vw);
-    background: rgba(10, 6, 18, 0.97);
-    border-left: 1px solid rgba(147, 51, 234, 0.35);
+    background: rgba(var(--surface-rgb, 10, 6, 18), 0.97);
+    border-left: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.35);
     display: flex;
     flex-direction: column;
     z-index: 20;
@@ -2174,7 +2174,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 12px 16px;
-    border-bottom: 1px solid rgba(147, 51, 234, 0.25);
+    border-bottom: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.25);
   }
   .ep-drawer-list {
     flex: 1;
@@ -2193,6 +2193,6 @@
     border-radius: 10px;
     font-size: 0.88rem;
   }
-  .ep-drawer-item:hover { background: rgba(147, 51, 234, 0.2); }
-  .ep-drawer-item.active { background: rgba(147, 51, 234, 0.35); color: var(--accent); font-weight: 700; }
+  .ep-drawer-item:hover { background: rgba(var(--primary-rgb, 147, 51, 234), 0.2); }
+  .ep-drawer-item.active { background: rgba(var(--primary-rgb, 147, 51, 234), 0.35); color: var(--accent); font-weight: 700; }
 </style>

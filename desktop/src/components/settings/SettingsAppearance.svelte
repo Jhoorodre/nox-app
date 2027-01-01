@@ -4,12 +4,12 @@
   import {
     DEFAULT_PRIMARY_HEX,
     DEFAULT_SECONDARY_HEX,
-    applyAccentColorsToDocument,
     contrastRatio,
     hexToRgbTuple,
     normalizeHex,
     pickReadableForeground,
   } from '../../lib/colorContrast';
+  import { NOX_THEMES, applyFullThemeToDocument, getThemeDefinition } from '../../lib/themes';
   import type { LayoutStyle, LocaleCode, NavPosition, ThemeMode, UiScaleMode } from '../../lib/types';
   import Icon from '../Icon.svelte';
   import AmbientOverlay from '../AmbientOverlay.svelte';
@@ -96,6 +96,9 @@
   let customBgGifPath = $state('');
   let customBgPngPath = $state('');
   let customBgPreview = $state('');
+  let customBgDimAlpha = $state(45);
+  let customBgBlurPx = $state(0);
+  let themeSearch = $state('');
   let perfProfile = $state('AUTO');
   let bgAnimMode = $state('REDUCED');
   let reducedImageCache = $state(false);
@@ -141,28 +144,26 @@
     { id: 'Mihon', name: 'Mihon', desc: 'Minimalista fiel ao Material 3 original', cols: 3, dock: 'm3' },
   ];
 
-  const THEME_PALETTES = [
-    { id: 'NOX_OBSIDIAN_PURPLE', name: 'Obsidian Purple', bg: '#000000', card: '#1e0f34', pri: DEFAULT_PRIMARY_HEX, acc: DEFAULT_SECONDARY_HEX },
-    { id: 'DEFAULT', name: 'Padrão', bg: '#101418', card: '#1d242c', pri: '#60a5fa', acc: '#93c5fd' },
-    { id: 'CATPPUCCIN', name: 'Catppuccin', bg: '#1e1e2e', card: '#313244', pri: '#cba6f7', acc: '#f5c2e7' },
-    { id: 'MIDNIGHT_DUSK', name: 'Midnight Dusk', bg: '#16151d', card: '#282436', pri: '#f02475', acc: '#ff89b0' },
-    { id: 'NORD', name: 'Nord', bg: '#2e3440', card: '#3b4252', pri: '#88c0d0', acc: '#ebcb8b' },
-    { id: 'TOKYONIGHT', name: 'Tokyo Night', bg: '#1a1b26', card: '#24283b', pri: '#7aa2f7', acc: '#bb9af7' },
-    { id: 'DRACULA', name: 'Dracula', bg: '#282a36', card: '#383a59', pri: '#bd93f9', acc: '#ff79c6' },
-    { id: 'GREEN_APPLE', name: 'Green Apple', bg: '#0f1410', card: '#1c261d', pri: '#4ade80', acc: '#facc15' },
-    { id: 'LAVENDER', name: 'Lavanda', bg: '#14111d', card: '#251e35', pri: '#a78bfa', acc: '#f9a8d4' },
-    { id: 'EVENT_HORIZON', name: 'Horizonte de Eventos', bg: '#050208', card: '#1a0a24', pri: '#a855f7', acc: '#fb923c' },
-    { id: 'VOID_RED', name: 'Void Red', bg: '#0a0406', card: '#1f0c11', pri: '#f43f5e', acc: DEFAULT_SECONDARY_HEX },
-    { id: 'GRUVBOX_DARK', name: 'Gruvbox', bg: '#282828', card: '#3c3836', pri: '#fe8019', acc: '#fabd2f' },
-    { id: 'ROSE_PINE', name: 'Rosé Pine', bg: '#191724', card: '#26233a', pri: '#ebbcba', acc: '#f6c177' },
-    { id: 'KANAGAWA', name: 'Kanagawa', bg: '#1f1f28', card: '#2a2a37', pri: '#7e9cd8', acc: '#e6c384' },
-    { id: 'EVERFOREST', name: 'Everforest', bg: '#272e33', card: '#343f44', pri: '#a7c080', acc: '#dbbc7f' },
-    { id: 'MATRIX', name: 'Matrix', bg: '#040a05', card: '#0d2111', pri: '#22c55e', acc: '#86efac' },
-    { id: 'ONYX_GOLD', name: 'Onyx Gold', bg: '#000000', card: '#18181b', pri: '#f59e0b', acc: '#fde68a' },
-    { id: 'SAKURA_NOIR', name: 'Sakura Noir', bg: '#0d070b', card: '#23131d', pri: '#f472b6', acc: '#fbcfe8' },
-    { id: 'SOLARIZED_DARK', name: 'Solarized', bg: '#002b36', card: '#073642', pri: '#2aa198', acc: '#b58900' },
-    { id: 'MONOCHROME', name: 'Monocromático', bg: '#000000', card: '#1f1f1f', pri: '#f8fafc', acc: '#94a3b8' },
-  ];
+  const THEME_PALETTES = NOX_THEMES.map((td) => ({
+    id: td.id,
+    name: td.name,
+    bg: td.dark.background,
+    card: td.dark.surfaceContainerHigh,
+    pri: td.dark.primary,
+    sec: td.dark.secondary,
+    acc: td.dark.tertiary,
+    lightBg: td.light.background,
+    lightCard: td.light.surfaceContainerHigh,
+    lightPri: td.light.primary,
+    lightSec: td.light.secondary,
+    lightAcc: td.light.tertiary,
+  }));
+
+  const filteredPalettes = $derived(
+    themeSearch.trim()
+      ? THEME_PALETTES.filter((tp) => tp.name.toLowerCase().includes(themeSearch.trim().toLowerCase()))
+      : THEME_PALETTES
+  );
 
   const PRIMARY_COLOR_PRESETS = [
     DEFAULT_PRIMARY_HEX,
@@ -195,17 +196,21 @@
   }
 
   function palettePrimaryDefault(id = appTheme, currentTheme = theme): string {
-    if (id === 'NOX_OBSIDIAN_PURPLE' && currentTheme === 'light') return '#6b21a8';
-    return paletteEntry(id).pri;
+    const def = getThemeDefinition(id);
+    return currentTheme === 'light' ? def.light.primary : def.dark.primary;
   }
 
   function paletteSecondaryDefault(id = appTheme, currentTheme = theme): string {
-    if (id === 'NOX_OBSIDIAN_PURPLE' && currentTheme === 'light') return '#92400e';
-    return paletteEntry(id).acc;
+    const def = getThemeDefinition(id);
+    return currentTheme === 'light' ? def.light.tertiary : def.dark.tertiary;
   }
 
   const previewBgHex = $derived(
-    theme === 'light' ? '#faf8ff' : theme === 'amoled' || pureAmoled ? '#000000' : '#090610'
+    theme === 'light'
+      ? getThemeDefinition(appTheme).light.background
+      : theme === 'amoled' || pureAmoled
+        ? '#000000'
+        : getThemeDefinition(appTheme).dark.background
   );
   const effectivePrimaryHex = $derived(normalizeHex(accentPrimaryHex) || palettePrimaryDefault(appTheme, theme));
   const effectiveSecondaryHex = $derived(normalizeHex(accentSecondaryHex) || paletteSecondaryDefault(appTheme, theme));
@@ -238,7 +243,7 @@
   ];
 
   const BG_STATIC = [
-    { id: 'NONE', name: 'Nenhum (Preto puro)', grad: '#000000' },
+    { id: 'NONE', name: 'Sólido (padrão do tema)', grad: 'var(--bg)' },
     { id: 'PNG_LATTICE_CITADEL', name: 'Cidadela em Grade', grad: 'linear-gradient(160deg,#1e1b4b,#312e81,#000)' },
     { id: 'PNG_OBSIDIAN_NEBULA', name: 'Nebulosa Obsidiana', grad: 'linear-gradient(160deg,#3b0764,#1e0f34,#000)' },
     { id: 'PNG_GOLD_ECLIPSE', name: 'Eclipse Dourado', grad: 'radial-gradient(circle at 60% 30%,#b45309,#18100a,#000)' },
@@ -338,22 +343,28 @@
   });
 
   $effect(() => {
-    if (typeof document === 'undefined') return;
-    if (theme === 'obsidian' && pureAmoled) {
-      document.documentElement.style.setProperty('--bg', '#000000');
-    } else {
-      document.documentElement.style.removeProperty('--bg');
-    }
+    void theme;
+    void pureAmoled;
+    void appTheme;
+    applyFullThemeToDocument(
+      appTheme,
+      theme,
+      pureAmoled,
+      accentPrimaryHex || undefined,
+      accentSecondaryHex || undefined,
+    );
   });
 
   $effect(() => {
     Promise.all([
       readPrefValue('ui.appTheme'),
+      readPrefValue('ui.themePreset'),
       readPrefValue('ui.accentPrimaryHex'),
       readPrefValue('ui.accentSecondaryHex'),
       readPrefValue('ui.customAccentHex'),
-    ]).then(([savedTheme, savedPrimary, savedSecondary, legacyAccent]) => {
-      if (savedTheme) appTheme = String(savedTheme);
+    ]).then(([savedTheme, savedPreset, savedPrimary, savedSecondary, legacyAccent]) => {
+      const resolvedTheme = savedTheme || savedPreset;
+      if (resolvedTheme) appTheme = String(resolvedTheme);
       const normP = savedPrimary ? normalizeHex(String(savedPrimary)) : null;
       const normS = savedSecondary
         ? normalizeHex(String(savedSecondary))
@@ -368,6 +379,8 @@
     });
     loadPref('ui.backgroundStyle', (v) => { bgStyle = v; });
     loadPref('ui.backgroundAnimationsEnabled', (v) => { bgAnimEnabled = Boolean(v); });
+    loadPref('ui.customBgDimAlpha', (v) => { customBgDimAlpha = Math.max(0, Math.min(85, Number(v) || 45)); });
+    loadPref('ui.customBgBlurPx', (v) => { customBgBlurPx = Math.max(0, Math.min(16, Number(v) || 0)); });
     loadPref('ui.customBgGifPath', (v) => { customBgGifPath = String(v || ''); });
     loadPref('ui.customBgPngPath', (v) => { customBgPngPath = String(v || ''); });
     loadPref('ui.customBgPath', async (v) => {
@@ -406,17 +419,13 @@
   });
 
   function applyThemeVars(id: string) {
-    const p = paletteEntry(id);
-    const primaryTarget = normalizeHex(accentPrimaryHex) || (id === 'NOX_OBSIDIAN_PURPLE' ? null : p.pri);
-    const secondaryTarget = normalizeHex(accentSecondaryHex) || (id === 'NOX_OBSIDIAN_PURPLE' ? null : p.acc);
-    applyAccentColorsToDocument(primaryTarget, secondaryTarget);
-    if (typeof document !== 'undefined') {
-      if (theme === 'obsidian' && pureAmoled) {
-        document.documentElement.style.setProperty('--bg', '#000000');
-      } else {
-        document.documentElement.style.removeProperty('--bg');
-      }
-    }
+    applyFullThemeToDocument(
+      id,
+      theme,
+      pureAmoled,
+      normalizeHex(accentPrimaryHex) || undefined,
+      normalizeHex(accentSecondaryHex) || undefined,
+    );
   }
 
   function selectPalette(id: string) {
@@ -532,7 +541,7 @@
     save('ui.accentPrimaryHex', '');
     save('ui.accentSecondaryHex', '');
     save('ui.customAccentHex', '');
-    applyAccentColorsToDocument(null, null);
+    applyFullThemeToDocument('NOX_OBSIDIAN_PURPLE', theme, pureAmoled);
     if (notify) onNotify('Cores padrão restauradas.', 'ok');
   }
 
@@ -542,7 +551,19 @@
     if (id === 'AURORA_AMBIENT') invoke('showcase_record_event', { eventId: 'aurora_heart' }).catch(() => {});
     if (id === 'PNG_LATTICE_CITADEL') invoke('showcase_record_event', { eventId: 'lattice_resonance' }).catch(() => {});
     if (id === 'VOID_WEEPING_RED') invoke('showcase_record_event', { eventId: 'void_broadcast_unlocked' }).catch(() => {});
-    window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle: id, animated: bgAnimEnabled, customDataUrl: customBgPreview } }));
+    window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle: id, animated: bgAnimEnabled, customDataUrl: customBgPreview, dimAlpha: customBgDimAlpha, blurPx: customBgBlurPx } }));
+  }
+
+  function updateCustomDim(val: number) {
+    customBgDimAlpha = Math.max(0, Math.min(85, Math.round(val)));
+    save('ui.customBgDimAlpha', customBgDimAlpha);
+    window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { dimAlpha: customBgDimAlpha } }));
+  }
+
+  function updateCustomBlur(val: number) {
+    customBgBlurPx = Math.max(0, Math.min(16, Math.round(val)));
+    save('ui.customBgBlurPx', customBgBlurPx);
+    window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { blurPx: customBgBlurPx } }));
   }
 
   async function pickCustomBg() {
@@ -626,6 +647,10 @@
     save('ui.ambientEffect', 0);
     ambientIntensity = 2;
     save('ui.ambientIntensity', 2);
+    customBgDimAlpha = 45;
+    save('ui.customBgDimAlpha', 45);
+    customBgBlurPx = 0;
+    save('ui.customBgBlurPx', 0);
     await removeCustomBg();
   }
 </script>
@@ -695,20 +720,38 @@
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Preto puro no modo escuro</span><span class="pref-sub">Fundo totalmente preto para máximo contraste</span></div>
-      <button class="nox-switch" class:on={pureAmoled} onclick={() => { pureAmoled = !pureAmoled; save('ui.pureAmoled', pureAmoled); applyThemeVars(appTheme); }}></button>
+      <button type="button" role="switch" aria-checked={pureAmoled} aria-label="Preto puro no modo escuro" class="nox-switch" class:on={pureAmoled} onclick={() => { pureAmoled = !pureAmoled; save('ui.pureAmoled', pureAmoled); applyThemeVars(appTheme); }}></button>
     </div>
   </div>
 
-  <!-- 3. Illustrated Theme Palette Cards -->
-  <div class="group-label">Paletas de tema ({THEME_PALETTES.length})</div>
+  <!-- 3. Illustrated Theme Palette Cards (All 46 Android-parity themes) -->
+  <div class="palette-head-row">
+    <div class="group-label" style="margin-top:0">Paletas de tema ({filteredPalettes.length}/{THEME_PALETTES.length})</div>
+    <input
+      type="search"
+      class="nox-input palette-search"
+      placeholder="Filtrar paleta..."
+      aria-label="Filtrar paleta de tema"
+      bind:value={themeSearch}
+    />
+  </div>
   <div class="theme-strip">
-    {#each THEME_PALETTES as tp (tp.id)}
-      <button class="theme-card" class:selected={appTheme === tp.id} onclick={() => selectPalette(tp.id)}>
-        <div class="tp-preview" style={`background:${tp.bg};border-color:${tp.pri}`}>
-          <div class="tp-card" style={`background:${tp.card}`}></div>
-          <div class="tp-bars">
-            <span style={`background:${tp.pri}`}></span>
-            <span style={`background:${tp.acc}`}></span>
+    {#each filteredPalettes as tp (tp.id)}
+      {@const pvBg = theme === 'light' ? tp.lightBg : (theme === 'amoled' || pureAmoled ? '#000000' : tp.bg)}
+      {@const pvPri = theme === 'light' ? tp.lightPri : tp.pri}
+      {@const pvSec = theme === 'light' ? tp.lightSec : tp.sec}
+      {@const pvAcc = theme === 'light' ? tp.lightAcc : tp.acc}
+      {@const pvCard = theme === 'light' ? tp.lightCard : tp.card}
+      <button type="button" class="theme-card" class:selected={appTheme === tp.id} onclick={() => selectPalette(tp.id)}>
+        <div class="tp-preview" style={`background:${pvBg};border-color:${appTheme === tp.id ? pvPri : 'rgba(139,116,184,0.28)'}`}>
+          <div class="tp-swatches">
+            <span style={`background:linear-gradient(180deg, ${pvPri}, color-mix(in srgb, ${pvPri} 22%, transparent))`}></span>
+            <span style={`background:linear-gradient(180deg, ${pvSec}, color-mix(in srgb, ${pvSec} 22%, transparent))`}></span>
+            <span style={`background:linear-gradient(180deg, ${pvAcc}, color-mix(in srgb, ${pvAcc} 22%, transparent))`}></span>
+          </div>
+          <div class="tp-bottom-bar" style={`background:${pvCard}`}>
+            <span class="tp-dot" style={`background:${pvPri}`}></span>
+            <span class="tp-pill"></span>
           </div>
         </div>
         <div class="tp-name">{tp.name}</div>
@@ -872,50 +915,29 @@
     </div>
   </div>
 
-  <!-- 5. 3-Section Visual Background Picker -->
-  <div class="group-label">Fundos animados (GIF / WebGL)</div>
+  <!-- 5. Contiguous Background & Ambient Effects Section (§8 owner request) -->
+  <!-- 5.1 Fundo do aplicativo -->
+  <div class="group-label">Fundo do aplicativo — Animados</div>
   <div class="bg-strip">
     {#each BG_ANIMATED as b (b.id)}
-      <button class="bg-card" class:selected={bgStyle === b.id} onclick={() => selectBg(b.id)}>
+      <button type="button" class="bg-card" class:selected={bgStyle === b.id} onclick={() => selectBg(b.id)}>
         <div class="bg-swatch" style={`background:${b.grad}`}></div>
         <span>{b.name}</span>
       </button>
     {/each}
   </div>
-  <div class="group-label">Efeitos de ambiente (camada sobre o fundo)</div>
-  <div class="bg-strip">
-    {#each AMBIENT_EFFECTS as eff (eff.id)}
-      <button type="button" class="bg-card ambient-card" class:selected={ambientEffect === eff.id} onclick={() => { ambientEffect = eff.id; save('ui.ambientEffect', eff.id); }}>
-        <div class="bg-swatch ambient-preview">
-          {#if eff.id > 0}
-            <AmbientOverlay effectId={eff.id} intensity={ambientIntensity} preview={true} />
-          {/if}
-        </div>
-        <span>{eff.name}</span>
-      </button>
-    {/each}
-  </div>
-  {#if ambientEffect > 0}
-    <div class="more-group-card">
-      <div class="pref-row" style="flex-wrap:wrap;gap:10px">
-        <div class="pref-copy"><span class="pref-title">Intensidade do efeito</span><span class="pref-sub">Pausa automaticamente em leitores, player e modo de movimento reduzido</span></div>
-        <div class="seg-row">
-          {#each [{ id: 1, label: 'Baixa' }, { id: 2, label: 'Média' }, { id: 3, label: 'Alta' }] as lvl}
-            <button type="button" class="chip" class:active={ambientIntensity === lvl.id} onclick={() => { ambientIntensity = lvl.id; save('ui.ambientIntensity', lvl.id); }}>{lvl.label}</button>
-          {/each}
-        </div>
-      </div>
-    </div>
-  {/if}
-  <div class="group-label">Fundos estáticos (PNG)</div>
+  <div class="group-label">Fundo do aplicativo — Estáticos</div>
   <div class="bg-strip">
     {#each BG_STATIC as b (b.id)}
-      <button class="bg-card" class:selected={bgStyle === b.id} onclick={() => selectBg(b.id)}>
+      <button type="button" class="bg-card" class:selected={bgStyle === b.id} onclick={() => selectBg(b.id)}>
         <div class="bg-swatch" style={`background:${b.grad}`}></div>
         <span>{b.name}</span>
       </button>
     {/each}
   </div>
+
+  <!-- 5.2 Fundo personalizado + 5.3 Configurações da imagem e do fundo -->
+  <div class="group-label">Fundo personalizado e configurações da imagem</div>
   <div class="more-group-card">
     <div class="pref-row" style="flex-wrap:wrap;gap:10px">
       <div class="pref-copy">
@@ -944,8 +966,94 @@
       </div>
     {/if}
     {#if customBgPreview}
-      <div style="padding:0 16px 14px"><img src={customBgPreview} alt="Prévia fundo" style="width:100%;max-height:140px;object-fit:cover;border-radius:12px;border:1px solid var(--outline-variant)" /></div>
+      <div style="padding:0 16px 14px;position:relative">
+        <img
+          src={customBgPreview}
+          alt="Prévia fundo"
+          style={`width:100%;max-height:140px;object-fit:cover;border-radius:12px;border:1px solid var(--outline-variant);filter:${customBgBlurPx > 0 ? `blur(${Math.min(8, customBgBlurPx)}px)` : 'none'};`}
+        />
+      </div>
     {/if}
+    <div class="pref-row" style="flex-wrap:wrap;gap:12px">
+      <div class="pref-copy">
+        <span class="pref-title">Escurecimento da imagem de fundo ({customBgDimAlpha}%)</span>
+        <span class="pref-sub">Garante legibilidade dos textos mesmo em imagens claras</span>
+      </div>
+      <input
+        type="range"
+        min="0"
+        max="85"
+        step="5"
+        style="width:180px"
+        aria-label="Escurecimento da imagem de fundo"
+        value={customBgDimAlpha}
+        oninput={(e) => updateCustomDim(Number((e.currentTarget as HTMLInputElement).value))}
+      />
+    </div>
+    <div class="pref-row" style="flex-wrap:wrap;gap:12px">
+      <div class="pref-copy">
+        <span class="pref-title">Desfoque da imagem de fundo ({customBgBlurPx}px)</span>
+        <span class="pref-sub">Suaviza detalhes da imagem personalizada (0 = nítido)</span>
+      </div>
+      <input
+        type="range"
+        min="0"
+        max="16"
+        step="1"
+        style="width:180px"
+        aria-label="Desfoque da imagem de fundo"
+        value={customBgBlurPx}
+        oninput={(e) => updateCustomBlur(Number((e.currentTarget as HTMLInputElement).value))}
+      />
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Animações e partículas do fundo</span><span class="pref-sub">Pequenos flocos brancos com pausa automática quando oculto</span></div>
+      <button type="button" role="switch" aria-checked={bgAnimEnabled} aria-label="Animações e partículas do fundo" class="nox-switch" class:on={bgAnimEnabled} onclick={() => { bgAnimEnabled = !bgAnimEnabled; save('ui.backgroundAnimationsEnabled', bgAnimEnabled); window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle, animated: bgAnimEnabled } })); }}></button>
+    </div>
+    <div class="pref-row">
+      <div class="pref-copy"><span class="pref-title">Modo de animação de fundo</span><span class="pref-sub">GIFs personalizados permanecem animados suavemente durante rolagem</span></div>
+      <NoxSelect
+        value={bgAnimMode}
+        options={[
+          { value: 'DISABLED', label: 'Desativado' },
+          { value: 'REDUCED', label: 'Reduzido' },
+          { value: 'FULL', label: 'Completo' },
+        ]}
+        onchange={(v) => setBgAnimMode(String(v))}
+      />
+    </div>
+  </div>
+
+  <!-- 5.4 Efeitos de fundo + 5.5 Configurações dos efeitos disponíveis -->
+  <div class="group-label">Efeitos de fundo</div>
+  <div class="bg-strip">
+    {#each AMBIENT_EFFECTS as eff (eff.id)}
+      <button type="button" class="bg-card ambient-card" class:selected={ambientEffect === eff.id} onclick={() => { ambientEffect = eff.id; save('ui.ambientEffect', eff.id); }}>
+        <div class="bg-swatch ambient-preview">
+          {#if eff.id > 0}
+            <AmbientOverlay effectId={eff.id} intensity={ambientIntensity} preview={true} />
+          {/if}
+        </div>
+        <span>{eff.name}</span>
+      </button>
+    {/each}
+  </div>
+  {#if ambientEffect > 0}
+    <div class="more-group-card">
+      <div class="pref-row" style="flex-wrap:wrap;gap:10px">
+        <div class="pref-copy"><span class="pref-title">Intensidade do efeito</span><span class="pref-sub">Pausa automaticamente em leitores, player, janela oculta e movimento reduzido</span></div>
+        <div class="seg-row">
+          {#each [{ id: 1, label: 'Baixa' }, { id: 2, label: 'Média' }, { id: 3, label: 'Alta' }] as lvl}
+            <button type="button" class="chip" class:active={ambientIntensity === lvl.id} onclick={() => { ambientIntensity = lvl.id; save('ui.ambientIntensity', lvl.id); }}>{lvl.label}</button>
+          {/each}
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- 5.6 Desempenho da interface e efeitos visuais -->
+  <div class="group-label">Aparência e desempenho</div>
+  <div class="more-group-card">
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Perfil de desempenho da interface</span><span class="pref-sub">Sincronizado com a aba Desempenho</span></div>
       <NoxSelect
@@ -961,44 +1069,28 @@
       />
     </div>
     <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Modo de animação de fundo</span><span class="pref-sub">GIFs personalizados permanecem animados suavemente durante rolagem</span></div>
-      <NoxSelect
-        value={bgAnimMode}
-        options={[
-          { value: 'DISABLED', label: 'Desativado' },
-          { value: 'REDUCED', label: 'Reduzido' },
-          { value: 'FULL', label: 'Completo' },
-        ]}
-        onchange={(v) => setBgAnimMode(String(v))}
-      />
-    </div>
-    <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Cache de imagens reduzido</span><span class="pref-sub">Limita o cache em memória do leitor para economizar RAM</span></div>
-      <button type="button" aria-label="Cache de imagens reduzido" class="nox-switch" class:on={reducedImageCache} onclick={() => togglePerfFlag('perf.reducedImageCache', !reducedImageCache)}></button>
+      <button type="button" role="switch" aria-checked={reducedImageCache} aria-label="Cache de imagens reduzido" class="nox-switch" class:on={reducedImageCache} onclick={() => togglePerfFlag('perf.reducedImageCache', !reducedImageCache)}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Modo de baixa concorrência</span><span class="pref-sub">Reduz pré-carregamento simultâneo de páginas no leitor</span></div>
-      <button type="button" aria-label="Modo de baixa concorrência" class="nox-switch" class:on={lowConcurrencyMode} onclick={() => togglePerfFlag('perf.lowConcurrency', !lowConcurrencyMode)}></button>
-    </div>
-    <div class="pref-row">
-      <div class="pref-copy"><span class="pref-title">Animações e partículas do fundo</span><span class="pref-sub">Pequenos flocos 100% brancos com pausa automática quando oculto</span></div>
-      <button class="nox-switch" class:on={bgAnimEnabled} onclick={() => { bgAnimEnabled = !bgAnimEnabled; save('ui.backgroundAnimationsEnabled', bgAnimEnabled); window.dispatchEvent(new CustomEvent('nox-bg-changed', { detail: { bgStyle, animated: bgAnimEnabled } })); }}></button>
+      <button type="button" role="switch" aria-checked={lowConcurrencyMode} aria-label="Modo de baixa concorrência" class="nox-switch" class:on={lowConcurrencyMode} onclick={() => togglePerfFlag('perf.lowConcurrency', !lowConcurrencyMode)}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Cor dinâmica baseada na capa</span><span class="pref-sub">Adapta o destaque na página de detalhes da obra</span></div>
-      <button class="nox-switch" class:on={coverBasedTheme} onclick={() => { coverBasedTheme = !coverBasedTheme; save('ui.coverBasedTheme', coverBasedTheme); }}></button>
+      <button type="button" role="switch" aria-checked={coverBasedTheme} aria-label="Cor dinâmica baseada na capa" class="nox-switch" class:on={coverBasedTheme} onclick={() => { coverBasedTheme = !coverBasedTheme; save('ui.coverBasedTheme', coverBasedTheme); }}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Efeito Liquid Glass</span><span class="pref-sub">Cabeçalhos, navegação e botões translúcidos com desfoque suave</span></div>
-      <button type="button" aria-label="Efeito Liquid Glass" class="nox-switch" class:on={glassEnabled} onclick={() => { glassEnabled = !glassEnabled; save('ui.glassEnabled', glassEnabled); }}></button>
+      <button type="button" role="switch" aria-checked={glassEnabled} aria-label="Efeito Liquid Glass" class="nox-switch" class:on={glassEnabled} onclick={() => { glassEnabled = !glassEnabled; save('ui.glassEnabled', glassEnabled); }}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Animações do perfil e vitrine</span><span class="pref-sub">Aura, anel do avatar, brilho de XP, parallax e cartões de troféus</span></div>
-      <button type="button" aria-label="Animações do perfil e vitrine" class="nox-switch" class:on={profileEffects} onclick={() => { profileEffects = !profileEffects; save('ui.profileEffects', profileEffects); }}></button>
+      <button type="button" role="switch" aria-checked={profileEffects} aria-label="Animações do perfil e vitrine" class="nox-switch" class:on={profileEffects} onclick={() => { profileEffects = !profileEffects; save('ui.profileEffects', profileEffects); }}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Restaurar padrões Nox</span><span class="pref-sub">Volta para Obsidian Purple + AMOLED #000000 + Nox Cósmico</span></div>
-      <button class="btn btn-tonal btn-sm" onclick={restoreDefaults}>Restaurar</button>
+      <button type="button" class="btn btn-tonal btn-sm" onclick={restoreDefaults}>Restaurar</button>
     </div>
   </div>
 
@@ -1013,25 +1105,25 @@
         {/each}
       </div>
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar barra automaticamente ao rolar</span></div><button type="button" aria-label="Ocultar barra automaticamente ao rolar" class="nox-switch" class:on={navAutoHide} onclick={() => onNavAutoHideChange(!navAutoHide)}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar barra automaticamente ao rolar</span></div><button role="switch" aria-checked={navAutoHide} type="button" aria-label="Ocultar barra automaticamente ao rolar" class="nox-switch" class:on={navAutoHide} onclick={() => onNavAutoHideChange(!navAutoHide)}></button></div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Ocultar mangás</span><span class="pref-sub">{!hideMangas && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Mangás dos seletores principais sem apagar seus dados'}</span></div>
-      <button type="button" aria-label="Ocultar mangás" class="nox-switch" class:on={hideMangas} disabled={!hideMangas && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideMangasChange(!hideMangas)}></button>
+      <button role="switch" aria-checked={hideMangas} type="button" aria-label="Ocultar mangás" class="nox-switch" class:on={hideMangas} disabled={!hideMangas && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideMangasChange(!hideMangas)}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Ocultar animes</span><span class="pref-sub">{!hideAnimes && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Animes dos seletores principais sem apagar seus dados'}</span></div>
-      <button type="button" aria-label="Ocultar animes" class="nox-switch" class:on={hideAnimes} disabled={!hideAnimes && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideAnimesChange(!hideAnimes)}></button>
+      <button role="switch" aria-checked={hideAnimes} type="button" aria-label="Ocultar animes" class="nox-switch" class:on={hideAnimes} disabled={!hideAnimes && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideAnimesChange(!hideAnimes)}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Ocultar light novels</span><span class="pref-sub">{!hideNovels && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Light Novels dos seletores principais sem apagar seus dados'}</span></div>
-      <button type="button" aria-label="Ocultar light novels" class="nox-switch" class:on={hideNovels} disabled={!hideNovels && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideNovelsChange(!hideNovels)}></button>
+      <button role="switch" aria-checked={hideNovels} type="button" aria-label="Ocultar light novels" class="nox-switch" class:on={hideNovels} disabled={!hideNovels && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideNovelsChange(!hideNovels)}></button>
     </div>
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">Ocultar streaming</span><span class="pref-sub">{!hideStreaming && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1 ? 'Pelo menos uma categoria deve permanecer visível.' : 'Esconde Streaming sem apagar dados; animes de addons seguem em Animes'}</span></div>
-      <button type="button" aria-label="Ocultar streaming" class="nox-switch" class:on={hideStreaming} disabled={!hideStreaming && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideStreamingChange(!hideStreaming)}></button>
+      <button role="switch" aria-checked={hideStreaming} type="button" aria-label="Ocultar streaming" class="nox-switch" class:on={hideStreaming} disabled={!hideStreaming && [hideMangas, hideAnimes, hideNovels, hideStreaming].filter((x) => !x).length <= 1} onclick={() => onHideStreamingChange(!hideStreaming)}></button>
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar aba Feed</span><span class="pref-sub">Remove a aba Feed da tela Explorar</span></div><button class="nox-switch" class:on={hideFeedTab} onclick={() => onHideFeedChange(!hideFeedTab)}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir pesquisas anteriores no Feed</span><span class="pref-sub">Mantém os dados salvos mesmo quando desativado</span></div><button class="nox-switch" class:on={showSavedSearches} onclick={() => onShowSavedSearchesChange(!showSavedSearches)}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Ocultar aba Feed</span><span class="pref-sub">Remove a aba Feed da tela Explorar</span></div><button type="button" role="switch" aria-checked={hideFeedTab} class="nox-switch" class:on={hideFeedTab} onclick={() => onHideFeedChange(!hideFeedTab)}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Exibir pesquisas anteriores no Feed</span><span class="pref-sub">Mantém os dados salvos mesmo quando desativado</span></div><button type="button" role="switch" aria-checked={showSavedSearches} class="nox-switch" class:on={showSavedSearches} onclick={() => onShowSavedSearchesChange(!showSavedSearches)}></button></div>
     <div class="pref-row">
       <div class="pref-copy">
         <span class="pref-title">Tempo limite de carregamento do Feed</span>
@@ -1050,7 +1142,7 @@
         onchange={(v) => onFeedTimeoutChange?.(Number(v) || 45)}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mover Histórico para Mais</span></div><button class="nox-switch" class:on={moveHistoryToMore} onclick={() => onMoveHistoryChange(!moveHistoryToMore)}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Mover Histórico para Mais</span></div><button type="button" role="switch" aria-checked={moveHistoryToMore} class="nox-switch" class:on={moveHistoryToMore} onclick={() => onMoveHistoryChange(!moveHistoryToMore)}></button></div>
   </div>
 
   <!-- 7. Display Group -->
@@ -1127,10 +1219,10 @@
         onchange={(v) => { timeFormat = String(v); save('ui.timeFormat', timeFormat); }}
       />
     </div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Tempo relativo</span><span class="pref-sub">Exibe "Hoje", "Ontem" e "Há 2 dias"</span></div><button class="nox-switch" class:on={relativeTime} onclick={() => { relativeTime = !relativeTime; save('ui.relativeTime', relativeTime); }}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Renderizar imagens na descrição</span></div><button class="nox-switch" class:on={renderDescImages} onclick={() => { renderDescImages = !renderDescImages; save('ui.renderDescImages', renderDescImages); }}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Capa panorâmica na obra</span></div><button class="nox-switch" class:on={panoramaCover} onclick={() => { panoramaCover = !panoramaCover; save('ui.panoramaCover', panoramaCover); }}></button></div>
-    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Agrupar atualizações por título</span></div><button type="button" aria-label="Agrupar atualizações por título" class="nox-switch" class:on={groupUpdates} onclick={() => { groupUpdates = !groupUpdates; save('ui.groupUpdates', groupUpdates); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Tempo relativo</span><span class="pref-sub">Exibe "Hoje", "Ontem" e "Há 2 dias"</span></div><button type="button" role="switch" aria-checked={relativeTime} class="nox-switch" class:on={relativeTime} onclick={() => { relativeTime = !relativeTime; save('ui.relativeTime', relativeTime); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Renderizar imagens na descrição</span></div><button type="button" role="switch" aria-checked={renderDescImages} class="nox-switch" class:on={renderDescImages} onclick={() => { renderDescImages = !renderDescImages; save('ui.renderDescImages', renderDescImages); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Capa panorâmica na obra</span></div><button type="button" role="switch" aria-checked={panoramaCover} class="nox-switch" class:on={panoramaCover} onclick={() => { panoramaCover = !panoramaCover; save('ui.panoramaCover', panoramaCover); }}></button></div>
+    <div class="pref-row"><div class="pref-copy"><span class="pref-title">Agrupar atualizações por título</span></div><button role="switch" aria-checked={groupUpdates} type="button" aria-label="Agrupar atualizações por título" class="nox-switch" class:on={groupUpdates} onclick={() => { groupUpdates = !groupUpdates; save('ui.groupUpdates', groupUpdates); }}></button></div>
   </div>
 
   <!-- 8. Página de detalhes da obra & Nox Ambient (Adendo 01 §03/§04) -->
@@ -1163,7 +1255,7 @@
         <span class="pref-title">Nox Ambient</span>
         <span class="pref-sub">Extrai a paleta da capa com cache local e ilumina discretamente os detalhes</span>
       </div>
-      <button type="button" aria-label="Ativar Nox Ambient" data-testid="nox-ambient-toggle" class="nox-switch" class:on={noxAmbientEnabled} onclick={() => { noxAmbientEnabled = !noxAmbientEnabled; save('ui.noxAmbientEnabled', noxAmbientEnabled); }}></button>
+      <button role="switch" aria-checked={noxAmbientEnabled} type="button" aria-label="Ativar Nox Ambient" data-testid="nox-ambient-toggle" class="nox-switch" class:on={noxAmbientEnabled} onclick={() => { noxAmbientEnabled = !noxAmbientEnabled; save('ui.noxAmbientEnabled', noxAmbientEnabled); }}></button>
     </div>
     {#if noxAmbientEnabled}
       <div class="pref-row" style="flex-wrap:wrap;gap:10px">
@@ -1180,7 +1272,7 @@
         <span class="pref-title">Modo Big Picture (TV / Controle)</span>
         <span class="pref-sub">Cards maiores e navegação espacial por gamepad (atalho Shift+F11)</span>
       </div>
-      <button type="button" aria-label="Ativar Modo Big Picture" data-testid="big-picture-toggle" class="nox-switch" class:on={bigPictureMode} onclick={() => { bigPictureMode = !bigPictureMode; save('ui.bigPictureMode', bigPictureMode); }}></button>
+      <button role="switch" aria-checked={bigPictureMode} type="button" aria-label="Ativar Modo Big Picture" data-testid="big-picture-toggle" class="nox-switch" class:on={bigPictureMode} onclick={() => { bigPictureMode = !bigPictureMode; save('ui.bigPictureMode', bigPictureMode); }}></button>
     </div>
   </div>
   <div class="more-group-card">
@@ -1213,7 +1305,7 @@
 
 <style>
   .ap-wrap { display: flex; flex-direction: column; gap: 14px; }
-  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); margin-top: 8px; padding-left: 4px; }
+  .group-label { font-size: 0.82rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-text, var(--accent)); margin-top: 8px; padding-left: 4px; }
   .layout-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; width: 100%; }
   .layout-card { position: relative; text-align: left; padding: 12px; border-radius: 16px; border: 1px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
   .layout-card.selected { border-color: var(--accent); background: rgba(var(--primary-rgb), 0.24); box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.4); }
@@ -1253,15 +1345,19 @@
   .lc-name { font-weight: 700; font-size: 0.96rem; }
   .lc-desc { font-size: 0.76rem; color: var(--text-dim); line-height: 1.3; }
   .selected-dot { position: absolute; top: 8px; right: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: 0.8rem; font-weight: 900; display: flex; align-items: center; justify-content: center; }
-  .theme-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 10px; }
+  .palette-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+  .palette-search { width: 200px; padding: 6px 12px; font-size: var(--type-body-sm); border-radius: var(--radius-pill); }
+  .theme-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 10px; max-height: 360px; overflow-y: auto; padding: 2px; }
   .theme-card { padding: 8px; border-radius: 14px; border: 2px solid var(--outline-variant); background: var(--surface-glass); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 6px; align-items: center; transition: border-color 220ms cubic-bezier(0.2, 0, 0, 1), box-shadow 220ms ease, transform 140ms ease; }
   .theme-card:active { transform: scale(0.965); }
-  .theme-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-  .tp-preview { width: 100%; height: 64px; border-radius: 9px; border: 2px solid; padding: 6px; display: flex; flex-direction: column; justify-content: space-between; }
-  .tp-card { height: 28px; border-radius: 5px; background: linear-gradient(180deg, rgba(255,255,255,0.16), rgba(0,0,0,0.18)); }
-  .tp-bars { display: flex; gap: 4px; }
-  .tp-bars span { flex: 1; height: 8px; border-radius: 999px; }
-  .tp-name { font-size: 0.76rem; font-weight: 600; text-align: center; }
+  .theme-card.selected { border-color: var(--primary); box-shadow: 0 0 0 1px var(--active-color); }
+  .tp-preview { width: 100%; height: 82px; border-radius: 11px; border: 2px solid; padding: 6px; display: flex; flex-direction: column; justify-content: space-between; gap: 5px; overflow: hidden; }
+  .tp-swatches { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; min-height: 0; }
+  .tp-swatches span { border-radius: 5px; display: block; }
+  .tp-bottom-bar { height: 18px; border-radius: 6px; padding: 0 6px; display: flex; align-items: center; gap: 5px; }
+  .tp-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .tp-pill { flex: 1; height: 6px; border-radius: 999px; background: currentColor; opacity: 0.35; }
+  .tp-name { font-size: var(--type-label-sm); font-weight: 600; text-align: center; line-height: 1.25; }
   .ambient-preview { position: relative; overflow: hidden; background: radial-gradient(circle at 50% 45%, #1e1038, #07040e 85%); }
   .color-custom-card { padding: 16px; gap: 14px; }
   .color-custom-intro { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

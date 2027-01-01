@@ -989,7 +989,7 @@
     </div>
   </div>
   {#if selectMode}
-    <div class="wd-ch-controls" style="gap:8px;padding:8px 12px;border-radius:12px;background:rgba(147,51,234,0.12);border:1px solid rgba(147,51,234,0.32)">
+    <div class="wd-ch-controls" style="gap:8px;padding:8px 12px;border-radius:12px;background:rgba(var(--primary-rgb, 147, 51, 234),0.12);border:1px solid rgba(var(--primary-rgb, 147, 51, 234),0.32)">
       <strong style="font-size:0.84rem">{selectedChapters.length} selecionado(s)</strong>
       <button type="button" class="chip" onclick={selectAllVisible}>Selecionar todos</button>
       {#if mediaTab !== 'anime' && Object.keys(translatedInfo).length > 0}
@@ -1016,7 +1016,7 @@
     </div>
   {/if}
   {#if batchTranslateStatus?.running}
-    <div class="surface-card" style="padding:10px 14px;display:flex;align-items:center;gap:12px;margin-bottom:8px;border-color:rgba(147,51,234,0.4)">
+    <div class="surface-card" style="padding:10px 14px;display:flex;align-items:center;gap:12px;margin-bottom:8px;border-color:rgba(var(--primary-rgb, 147, 51, 234),0.4)">
       <div style="flex:1;min-width:0">
         <div style="font-size:0.84rem;font-weight:600">
           Baixando traduções: {batchTranslateStatus.done}/{batchTranslateStatus.total} {batchTranslateStatus.current ? `• ${batchTranslateStatus.current}` : ''}
@@ -1337,9 +1337,9 @@
   .wd-lightbox-close { position: fixed; top: 18px; right: 20px; width: 40px; height: 40px; border-radius: 999px; background: rgba(30, 18, 48, 0.85); color: #fff; border: 1px solid rgba(255,255,255,0.18); }
   .wd-topbar { display: flex; justify-content: flex-end; align-items: center; }
   .wd-hero { position: relative; border-radius: 22px; overflow: hidden; border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.1)); background: linear-gradient(165deg, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 0.55)) 0%, rgba(13, 8, 22, 0.96) 52%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.22)) 100%); background-image: var(--glass-sheen, none); backdrop-filter: blur(var(--glass-blur, 16px)); -webkit-backdrop-filter: blur(var(--glass-blur, 16px)); }
-  .wd-cine-banner { position: absolute; inset: 0 0 auto 0; height: 240px; pointer-events: none; overflow: hidden; background: radial-gradient(ellipse 75% 90% at 18% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.5)), transparent 68%), radial-gradient(ellipse 65% 85% at 88% 8%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.72)), transparent 62%), linear-gradient(180deg, rgba(20, 11, 34, 0.92), rgba(10, 6, 18, 0.98)); }
+  .wd-cine-banner { position: absolute; inset: 0 0 auto 0; height: 240px; pointer-events: none; overflow: hidden; background: radial-gradient(ellipse 75% 90% at 18% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.5)), transparent 68%), radial-gradient(ellipse 65% 85% at 88% 8%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.72)), transparent 62%), linear-gradient(180deg, rgba(20, 11, 34, 0.92), rgba(var(--surface-rgb, 10, 6, 18), 0.98)); }
   .wd-cine-banner-img { width: 100%; height: 100%; object-fit: cover; opacity: 0.34; display: block; mask-image: linear-gradient(180deg, rgba(0,0,0,1) 25%, rgba(0,0,0,0) 100%); -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,1) 25%, rgba(0,0,0,0) 100%); }
-  .wd-cine-gradient { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(10, 6, 18, 0.14) 0%, rgba(13, 8, 22, 0.94) 94%); }
+  .wd-cine-gradient { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(var(--surface-rgb, 10, 6, 18), 0.14) 0%, rgba(13, 8, 22, 0.94) 94%); }
   .wd-ambient-glow { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 68% 65% at 48% 18%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.2)), transparent 64%), radial-gradient(ellipse 52% 58% at 82% 76%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.45)), transparent 60%); }
   .wd-hero-inner { position: relative; z-index: 1; display: flex; gap: 22px; padding: 22px 24px; align-items: flex-start; flex-wrap: wrap; }
   .wd-hero.style-nox { border: none; border-radius: 24px; background: radial-gradient(ellipse 80% 90% at 14% 12%, rgba(var(--nox-ambient-rgb, 147, 51, 234), calc(var(--nox-ambient-alpha, 0.23) * 1.15)), transparent 66%), radial-gradient(ellipse 65% 75% at 88% 22%, rgba(var(--nox-ambient-sec-rgb, 251, 191, 36), calc(var(--nox-ambient-alpha, 0.23) * 0.42)), transparent 62%), linear-gradient(180deg, rgba(16, 10, 28, 0.55) 0%, transparent 100%); backdrop-filter: none; -webkit-backdrop-filter: none; }
@@ -1364,8 +1364,8 @@
   .wd-progress-text { font-size: 0.78rem; font-weight: 700; color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .wd-cover-frame { width: 176px; aspect-ratio: 2/3; border-radius: 16px; overflow: hidden; flex-shrink: 0; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 18px 34px -8px rgba(0,0,0,0.68); background: #160c26; }
   .wd-cover-frame img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; display: block; }
-  .ptr-pill { display: inline-flex; align-items: center; gap: 8px; align-self: center; padding: 6px 14px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: var(--accent); background: rgba(147, 51, 234, 0.16); border: 1px solid rgba(147, 51, 234, 0.35); pointer-events: none; }
-  .ptr-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(147, 51, 234, 0.35); border-top-color: var(--accent); animation: wd-spin 0.7s linear infinite; }
+  .ptr-pill { display: inline-flex; align-items: center; gap: 8px; align-self: center; padding: 6px 14px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: var(--accent); background: rgba(var(--primary-rgb, 147, 51, 234), 0.16); border: 1px solid rgba(var(--primary-rgb, 147, 51, 234), 0.35); pointer-events: none; }
+  .ptr-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(var(--primary-rgb, 147, 51, 234), 0.35); border-top-color: var(--accent); animation: wd-spin 0.7s linear infinite; }
   .ptr-spin.ready { border-top-color: #4ade80; }
   @keyframes wd-spin { to { transform: rotate(360deg); } }
   .wd-cover-fallback { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 3rem; font-weight: 800; color: var(--accent); }
@@ -1394,9 +1394,9 @@
   :global(.app.theme-light) .wd-pill { color: #1c1230; }
   :global(.app.theme-light) .wd-action-row { background: rgba(22, 13, 38, 0.045); border-color: rgba(22, 13, 38, 0.1); }
   :global(.app.theme-light) .wd-act-icon { background: rgba(22, 13, 38, 0.08); }
-  :global(.app.theme-light) .wd-action-btn.active { background: #5b21b6; border-color: rgba(251, 191, 36, 0.78); color: #fef3c7; }
-  :global(.app.theme-light) .wd-action-btn.active .wd-act-icon { background: rgba(251, 191, 36, 0.22); color: #fde68a; }
-  :global(.app.theme-light) .wd-rec-cover { background: linear-gradient(145deg, #ede9fe, #f8f5ff); color: #6b21a8; border-color: rgba(107, 33, 168, 0.22); }
+  :global(.app.theme-light) .wd-action-btn.active { background: var(--primary); border-color: rgba(var(--accent-rgb, 251, 191, 36), 0.78); color: var(--on-primary); }
+  :global(.app.theme-light) .wd-action-btn.active .wd-act-icon { background: rgba(var(--accent-rgb, 251, 191, 36), 0.22); color: var(--on-primary); }
+  :global(.app.theme-light) .wd-rec-cover { background: linear-gradient(145deg, var(--primary-container), var(--surface)); color: var(--primary); border-color: rgba(var(--primary-rgb), 0.22); }
   :global(.app.theme-light) .wd-synopsis { color: #241936; }
   @media (max-width: 680px) { .wd-action-row { border-radius: 20px; width: 100%; justify-content: flex-start; } .wd-action-btn { height: 38px; padding: 0 12px 0 6px; font-size: 0.78rem; } }
   @keyframes wd-fav-pulse { 0% { transform: scale(1); } 45% { transform: scale(1.04); } 100% { transform: scale(1); } }

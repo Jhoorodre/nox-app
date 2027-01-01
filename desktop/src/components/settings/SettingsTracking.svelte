@@ -436,7 +436,7 @@
       <span class="pref-title">Sincronizar progresso após ler capítulo</span>
       <span class="pref-sub">Envia automaticamente o último capítulo/episódio aos serviços conectados</span>
     </div>
-    <button type="button" aria-label="Sincronizar progresso após ler capítulo" class="nox-switch" class:on={prefs['track.autoUpdateMangaSync']} onclick={() => save('track.autoUpdateMangaSync', !prefs['track.autoUpdateMangaSync'])}></button>
+    <button role="switch" aria-checked={prefs['track.autoUpdateMangaSync']} type="button" aria-label="Sincronizar progresso após ler capítulo" class="nox-switch" class:on={prefs['track.autoUpdateMangaSync']} onclick={() => save('track.autoUpdateMangaSync', !prefs['track.autoUpdateMangaSync'])}></button>
   </div>
   <div class="pref-row">
     <div class="pref-copy"><span class="pref-title">Atualizar ao marcar como lido</span></div>
@@ -451,7 +451,7 @@
       <span class="pref-title">Importar progresso automaticamente dos rastreadores</span>
       <span class="pref-sub">Mantém capítulos lidos sincronizados entre seus serviços</span>
     </div>
-    <button type="button" aria-label="Importar progresso automaticamente dos rastreadores" class="nox-switch" class:on={prefs['track.autoSyncProgressFromTrackers']} onclick={() => save('track.autoSyncProgressFromTrackers', !prefs['track.autoSyncProgressFromTrackers'])}></button>
+    <button role="switch" aria-checked={prefs['track.autoSyncProgressFromTrackers']} type="button" aria-label="Importar progresso automaticamente dos rastreadores" class="nox-switch" class:on={prefs['track.autoSyncProgressFromTrackers']} onclick={() => save('track.autoSyncProgressFromTrackers', !prefs['track.autoSyncProgressFromTrackers'])}></button>
   </div>
 
   <div class="pref-divider"></div>
@@ -698,7 +698,7 @@
   ] as [key, label]}
     <div class="pref-row">
       <div class="pref-copy"><span class="pref-title">{label}</span></div>
-      <button type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
+      <button role="switch" aria-checked={prefs[key]} type="button" aria-label={label} class="nox-switch" class:on={prefs[key]} onclick={() => save(key, !prefs[key])}></button>
     </div>
   {/each}
 
@@ -742,7 +742,7 @@
     padding: 11px 14px;
     border-radius: var(--radius-sm, 10px);
     background: var(--surface-container, #120a1f);
-    border: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.24));
+    border: 1px solid var(--outline-variant, rgba(var(--outline-rgb, 139, 116, 184), 0.24));
     flex-wrap: wrap;
     transition: border-color var(--transition-fast, 140ms), background var(--transition-fast, 140ms);
   }
@@ -780,9 +780,9 @@
     font-weight: 600;
     padding: 2px 8px;
     border-radius: var(--radius-pill, 999px);
-    background: rgba(139, 116, 184, 0.16);
+    background: rgba(var(--outline-rgb, 139, 116, 184), 0.16);
     color: var(--text-dim, #9c8bc4);
-    border: 1px solid var(--outline-variant, rgba(139, 116, 184, 0.24));
+    border: 1px solid var(--outline-variant, rgba(var(--outline-rgb, 139, 116, 184), 0.24));
   }
   .status-pill.ok {
     background: var(--ok-container, rgba(6, 78, 59, 0.55));

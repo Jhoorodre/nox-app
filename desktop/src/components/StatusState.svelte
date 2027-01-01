@@ -33,6 +33,31 @@
   let showDetails = $state(false);
   let copied = $state(false);
 
+  const ERROR_FACES = [
+    '(･o･;)',
+    'Σ(ಠ_ಠ)',
+    'ಥ_ಥ',
+    '(˘･_･˘)',
+    '(；￣Д￣)',
+    '(･Д･。',
+    '(╬ಠ益ಠ)',
+    '(╥﹏╥)',
+    '(⋟﹏⋞)',
+    'Ò︵Ó',
+    ' ˙ᯅ˙)',
+    '(¬_¬)',
+  ];
+  const face = $derived(
+    ERROR_FACES[
+      Math.abs(
+        Array.from((title || '') + (message || '') + (error?.title || '') + mode).reduce(
+          (acc, ch) => acc * 31 + ch.charCodeAt(0),
+          7
+        )
+      ) % ERROR_FACES.length
+    ]
+  );
+
   function copyTech() {
     if (!error?.technical) return;
     navigator.clipboard?.writeText(error.technical).then(() => {
@@ -51,9 +76,7 @@
       <button type="button" class="btn btn-tonal" onclick={onCancel}>{cancelLabel}</button>
     {/if}
   {:else if mode === 'error' && error}
-    <div class="status-icon error">
-      <Icon name={error.kind === 'auth' || error.kind === 'challenge' ? 'lock' : 'alert'} size={28} />
-    </div>
+    <div class="status-face error" dir="ltr" aria-hidden="true">{face}</div>
     <h3 class="status-title">{error.title}</h3>
     <p class="status-msg">{error.message}</p>
     <div class="status-actions">
@@ -89,9 +112,7 @@
       </div>
     {/if}
   {:else}
-    <div class="status-icon">
-      <Icon name={icon} size={30} />
-    </div>
+    <div class="status-face" dir="ltr" aria-hidden="true">{face}</div>
     <h3 class="status-title">{title}</h3>
     {#if message}<p class="status-msg">{message}</p>{/if}
     {#if onRetry}
@@ -119,18 +140,30 @@
     width: 44px;
     height: 44px;
     border-radius: 50%;
-    border: 3.5px solid rgba(147, 51, 234, 0.22);
-    border-top-color: var(--accent);
+    border: 3.5px solid rgba(var(--primary-rgb, 147, 51, 234), 0.22);
+    border-top-color: var(--active-color, var(--accent));
     animation: nox-spin 0.8s linear infinite;
   }
   @keyframes nox-spin {
     to { transform: rotate(360deg); }
   }
+  .status-face {
+    font-size: var(--type-display-md, 2.5rem);
+    line-height: 1.15;
+    font-weight: 500;
+    color: var(--text-muted);
+    letter-spacing: -0.01em;
+    user-select: none;
+    opacity: 0.82;
+  }
+  .status-face.error {
+    color: var(--error);
+  }
   .status-icon {
     width: 60px;
     height: 60px;
     border-radius: 50%;
-    background: rgba(147, 51, 234, 0.16);
+    background: rgba(var(--primary-rgb, 147, 51, 234), 0.16);
     color: var(--secondary);
     display: flex;
     align-items: center;

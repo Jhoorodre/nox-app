@@ -16,6 +16,7 @@
   } from '../lib/feedSections';
   import { langBadge, langDisplayName } from '../lib/lang';
   import Icon from './Icon.svelte';
+  import NoxSelect from './ui/NoxSelect.svelte';
 
   type MediaType = 'manga' | 'anime' | 'novel';
   type FeedSectionKind = 'search' | 'latest' | 'popular';
@@ -2119,11 +2120,16 @@
             </div>
           {:else}
             <div class="ss-form-grid">
-              <select class="nox-select ss-select" aria-label="Extensão" bind:value={ssFormSourceKey}>
-                {#each compatibleSources as src (src.key)}
-                  <option value={src.key}>{formatSourceLabel(src)} ({langBadge(src.lang)})</option>
-                {/each}
-              </select>
+              <NoxSelect
+                value={ssFormSourceKey}
+                ariaLabel="Extensão"
+                minWidth="200px"
+                options={compatibleSources.map((src) => ({
+                  value: src.key,
+                  label: `${formatSourceLabel(src)} (${langBadge(src.lang)})`,
+                }))}
+                onchange={(v) => (ssFormSourceKey = String(v))}
+              />
 
               <div class="feed-segmented compact" role="group" aria-label="Tipo de linha">
                 {#if activeMedia !== 'novel'}
@@ -2180,14 +2186,18 @@
               <div class="source-manage-row enabled">
                 {#if ssEditingId === sec.id}
                   <div class="ss-edit-inline">
-                    <select class="nox-select" aria-label="Tipo" bind:value={ssEditKind}>
-                      {#if activeMedia !== 'novel'}
-                        <option value="latest">Recentes</option>
-                      {/if}
-                      <option value="popular">Populares</option>
-                      <option value="search">Busca</option>
-                      <option value="saved_search">Busca salva</option>
-                    </select>
+                    <NoxSelect
+                      value={ssEditKind}
+                      ariaLabel="Tipo"
+                      minWidth="136px"
+                      options={[
+                        ...(activeMedia !== 'novel' ? [{ value: 'latest', label: 'Recentes' }] : []),
+                        { value: 'popular', label: 'Populares' },
+                        { value: 'search', label: 'Busca' },
+                        { value: 'saved_search', label: 'Busca salva' },
+                      ]}
+                      onchange={(v) => (ssEditKind = String(v) as any)}
+                    />
                     <input type="text" class="nox-input" placeholder="Nome exibido" bind:value={ssEditName} />
                     {#if ssEditKind === 'search' || ssEditKind === 'saved_search'}
                       <input type="text" class="nox-input" placeholder="Termo de busca" bind:value={ssEditQuery} />

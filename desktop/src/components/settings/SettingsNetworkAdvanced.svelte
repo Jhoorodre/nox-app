@@ -68,7 +68,7 @@
 
 <div class="pref-row">
   <div class="pref-copy"><span class="pref-title">Logs detalhados de diagnóstico</span></div>
-  <button type="button" aria-label="Logs detalhados" class="nox-switch" class:on={prefs['network.verboseLogging']} onclick={() => save('network.verboseLogging', !prefs['network.verboseLogging'])}></button>
+  <button role="switch" aria-checked={prefs['network.verboseLogging']} type="button" aria-label="Logs detalhados" class="nox-switch" class:on={prefs['network.verboseLogging']} onclick={() => save('network.verboseLogging', !prefs['network.verboseLogging'])}></button>
 </div>
 
 <div class="pref-row">
@@ -76,7 +76,7 @@
     <span class="pref-title">Usar FlareSolverr / Solverr externo</span>
     <span class="pref-sub">Opcional, apenas se você executar seu próprio servidor local</span>
   </div>
-  <button type="button" aria-label="Solverr externo" class="nox-switch" class:on={prefs['network.solverrEnabled']} onclick={() => save('network.solverrEnabled', !prefs['network.solverrEnabled'])}></button>
+  <button role="switch" aria-checked={prefs['network.solverrEnabled']} type="button" aria-label="Solverr externo" class="nox-switch" class:on={prefs['network.solverrEnabled']} onclick={() => save('network.solverrEnabled', !prefs['network.solverrEnabled'])}></button>
 </div>
 
 {#if prefs['network.solverrEnabled']}
@@ -109,5 +109,5 @@
 {/each}
 <div class="pref-row">
   <div class="pref-copy"><span class="pref-title">Ocultar scanlators excluídos nas atualizações</span></div>
-  <button type="button" aria-label="Ocultar scanlators excluídos" class="nox-switch" class:on={prefs['updates.hideExcludedScanlators']} onclick={() => save('updates.hideExcludedScanlators', !prefs['updates.hideExcludedScanlators'])}></button>
+  <button role="switch" aria-checked={prefs['updates.hideExcludedScanlators']} type="button" aria-label="Ocultar scanlators excluídos" class="nox-switch" class:on={prefs['updates.hideExcludedScanlators']} onclick={() => save('updates.hideExcludedScanlators', !prefs['updates.hideExcludedScanlators'])}></button>
 </div>

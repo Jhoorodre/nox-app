@@ -688,11 +688,11 @@
     justify-content: center;
     flex-shrink: 0;
     background: rgba(var(--primary-rgb, 147, 51, 234), 0.16);
-    color: var(--primary-light, #c084fc);
+    color: var(--primary);
   }
   .pref-icon-medallion[data-group="personalization"] {
     background: rgba(var(--primary-rgb, 147, 51, 234), 0.18);
-    color: #d8b4fe;
+    color: var(--secondary);
   }
   .pref-icon-medallion[data-group="content"] {
     background: rgba(56, 189, 248, 0.15);
@@ -700,7 +700,7 @@
   }
   .pref-icon-medallion[data-group="services"] {
     background: rgba(var(--accent-rgb, 251, 191, 36), 0.14);
-    color: var(--accent, #fcd34d);
+    color: var(--active-color);
   }
   .pref-icon-medallion[data-group="system"] {
     background: rgba(148, 163, 184, 0.16);
@@ -708,7 +708,7 @@
   }
   :global(.app.theme-light) .pref-icon-medallion[data-group="personalization"] {
     background: rgba(var(--primary-rgb, 147, 51, 234), 0.12);
-    color: #6b21a8;
+    color: var(--primary);
   }
   :global(.app.theme-light) .pref-icon-medallion[data-group="content"] {
     background: rgba(2, 132, 199, 0.12);
