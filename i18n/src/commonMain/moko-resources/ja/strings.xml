@@ -3161,4 +3161,6 @@
     <string name="filter_translated_pending">保留中</string>
     <string name="filter_translated_failed">失敗</string>
     <string name="filter_translated_all_langs">すべての言語</string>
+    <string name="pref_category_debrid">Debrid サービス</string>
+    <string name="pref_debrid_summary">TorBox、Real-Debrid、AllDebrid、Premiumize、Debrid-Link</string>
 </resources>

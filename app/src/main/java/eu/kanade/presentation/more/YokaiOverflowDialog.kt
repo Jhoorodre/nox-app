@@ -58,9 +58,13 @@ import tachiyomi.i18n.label_stats
 import tachiyomi.i18n.pref_category_about
 import tachiyomi.i18n.pref_incognito_mode
 import tachiyomi.presentation.core.i18n.stringResource
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Translate
 import tachiyomi.i18n.action_manage_duplicates
 import tachiyomi.i18n.label_showcase
 import tachiyomi.i18n.label_support_us
+import tachiyomi.i18n.label_translation_queue
+import tachiyomi.i18n.nox_sync_title
 
 /**
  * Yōkai-inspired quick overflow card dialog invoked from top bars when using [AppLayoutStyle.YOKAI].
@@ -74,9 +78,11 @@ fun YokaiOverflowDialog(
     onClickShowcase: (() -> Unit)? = null,
     onClickDuplicates: (() -> Unit)? = null,
     onClickDownloadQueue: () -> Unit,
+    onClickTranslationQueue: (() -> Unit)? = null,
     onClickCategories: () -> Unit,
     onClickStats: () -> Unit,
     onClickDataAndStorage: () -> Unit,
+    onClickNoxSync: (() -> Unit)? = null,
     onClickSettings: () -> Unit,
     onClickSupportUs: () -> Unit = {},
     onClickAbout: () -> Unit,
@@ -181,6 +187,16 @@ fun YokaiOverflowDialog(
                         onClickDownloadQueue()
                     },
                 )
+                if (onClickTranslationQueue != null) {
+                    OverflowActionRow(
+                        icon = Icons.Outlined.Translate,
+                        title = stringResource(MR.strings.label_translation_queue),
+                        onClick = {
+                            onDismissRequest()
+                            onClickTranslationQueue()
+                        },
+                    )
+                }
                 OverflowActionRow(
                     icon = Icons.AutoMirrored.Outlined.Label,
                     title = stringResource(MR.strings.categories),
@@ -205,6 +221,16 @@ fun YokaiOverflowDialog(
                         onClickDataAndStorage()
                     },
                 )
+                if (onClickNoxSync != null) {
+                    OverflowActionRow(
+                        icon = Icons.Outlined.Sync,
+                        title = stringResource(MR.strings.nox_sync_title),
+                        onClick = {
+                            onDismissRequest()
+                            onClickNoxSync()
+                        },
+                    )
+                }
 
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 6.dp),

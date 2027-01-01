@@ -80,6 +80,10 @@ data object RecentsTab : Tab {
             requestedSubTab = null
         }
 
+        androidx.activity.compose.BackHandler(enabled = activeSubTab != 0) {
+            activeSubTab = 0
+        }
+
         val bgColor = if (LocalNoxBackgroundActive.current) {
             MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
         } else {

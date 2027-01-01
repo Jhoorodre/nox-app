@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -188,8 +189,8 @@ fun TabbedScreen(
                             CompositionLocalProvider(LocalContentColor provides contentColor) {
                                 Box(
                                     modifier = Modifier
-                                        .height(30.dp)
-                                        .padding(horizontal = 2.dp)
+                                        .defaultMinSize(minHeight = 30.dp)
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .then(
                                             if (selected) {

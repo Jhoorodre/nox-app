@@ -3168,4 +3168,6 @@
     <string name="filter_translated_pending">Ожидание</string>
     <string name="filter_translated_failed">Ошибка</string>
     <string name="filter_translated_all_langs">Все языки</string>
+    <string name="pref_category_debrid">Сервисы Debrid</string>
+    <string name="pref_debrid_summary">TorBox, Real-Debrid, AllDebrid, Premiumize и Debrid-Link</string>
 </resources>

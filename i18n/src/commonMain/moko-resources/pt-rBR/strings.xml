@@ -2530,8 +2530,8 @@
     <string name="pref_save_translation_directly_in_cbz_confirm">Entendi os riscos, ativar</string>
     <string name="tg_ext_all_topics_auto_badge">Todos os tópicos sincronizam automaticamente</string>
     <string name="pref_category_navigation_visibility">Navegação e visibilidade</string>
-    <string name="pref_hide_novels">Ocultar Novels</string>
-    <string name="pref_hide_novels_summary">Remove a aba Novels da Biblioteca e de Explorar</string>
+    <string name="pref_hide_novels">Ocultar light novels</string>
+    <string name="pref_hide_novels_summary">Oculta Light Novels em todas as telas sem apagar seus dados.</string>
     <string name="pref_hide_feed_tab">Ocultar aba Feed</string>
     <string name="pref_hide_feed_tab_summary">Remove a aba Feed de Explorar</string>
     <string name="pref_feed_show_saved_searches">Exibir pesquisas anteriores</string>
@@ -3189,4 +3189,6 @@
     <string name="filter_translated_pending">Pendentes</string>
     <string name="filter_translated_failed">Falhou</string>
     <string name="filter_translated_all_langs">Todos idiomas</string>
+    <string name="pref_category_debrid">Serviços Debrid</string>
+    <string name="pref_debrid_summary">TorBox, Real-Debrid, AllDebrid, Premiumize e Debrid-Link</string>
 </resources>

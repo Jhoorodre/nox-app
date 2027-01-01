@@ -15,12 +15,19 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import eu.kanade.domain.ui.MediaVisibility
+import eu.kanade.domain.ui.rememberMediaVisibility
+import tachiyomi.domain.manga.repository.EntryMediaTypeRepository
+import tachiyomi.domain.merge.model.ContentType
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -73,47 +80,49 @@ fun HistoryScreen(
     onDialogChange: (HistoryViewModel.Dialog?) -> Unit,
     navigateUp: (() -> Unit)? = null,
 ) {
+    BackHandler(enabled = state.searchQuery != null) {
+        onSearchQueryChange(null)
+    }
+
     var selectedMediaFilter by rememberSaveable { mutableStateOf("ALL") }
     val sourceManager = remember { Injekt.get<SourceManager>() }
-    val filteredList = remember(state.list, selectedMediaFilter) {
-        val list = state.list ?: return@remember null
-        if (selectedMediaFilter == "ALL") {
-            list
-        } else {
-            val items = list.mapNotNull { if (it is HistoryUiModel.Item) it.item else null }
-            val filtered = items.filter { history ->
-                val fastBucket = sourceManager.getFastSourceBucket(history.coverData.sourceId)
-                val mediaType = when (fastBucket) {
-                    "Anime" -> "ANIME"
-                    "Novel" -> "NOVEL"
-                    "Manga" -> "MANGA"
-                    else -> {
-                        val source = sourceManager.get(history.coverData.sourceId)
-                        when {
-                            source is AnimeSource || source?.javaClass?.name?.contains(
-                                "anime",
-                                ignoreCase = true,
-                            ) == true -> "ANIME"
-                            source is eu.kanade.tachiyomi.novelsource.NovelSource ||
-                                source is eu.kanade.tachiyomi.source.INovelSource ||
-                                source?.javaClass?.name?.contains("novel", ignoreCase = true) == true -> "NOVEL"
-                            else -> "MANGA"
-                        }
-                    }
-                }
-                mediaType == selectedMediaFilter
-            }
-            filtered
-                .map { HistoryUiModel.Item(it) }
-                .insertSeparators { before, after ->
-                    val beforeDate = before?.item?.readAt?.time?.toLocalDate()
-                    val afterDate = after?.item?.readAt?.time?.toLocalDate()
-                    when {
-                        beforeDate != afterDate && afterDate != null -> HistoryUiModel.Header(afterDate)
-                        else -> null
-                    }
-                }
+    val entryMediaTypeRepository = remember { Injekt.get<EntryMediaTypeRepository>() }
+    val mediaVisibility by rememberMediaVisibility()
+
+    val entryMediaTypes by produceState<Map<Long, ContentType>>(initialValue = emptyMap(), state.list?.size) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { entryMediaTypeRepository.all() }.getOrDefault(emptyMap())
         }
+    }
+
+    LaunchedEffect(mediaVisibility) {
+        val coerced = mediaVisibility.coerceFilterKey(selectedMediaFilter)
+        if (coerced != selectedMediaFilter) {
+            selectedMediaFilter = coerced
+        }
+    }
+
+    val filteredList = remember(state.list, selectedMediaFilter, mediaVisibility, entryMediaTypes) {
+        val list = state.list ?: return@remember null
+        val itemModels = list.filterIsInstance<HistoryUiModel.Item>()
+        val visibleItems = itemModels.filter { model ->
+            val mediaType = MediaVisibility.resolveContentTypeFilterKey(
+                sourceId = model.item.coverData.sourceId,
+                storedContentType = entryMediaTypes[model.item.mangaId],
+                sourceManager = sourceManager,
+            )
+            mediaVisibility.isVisibleKey(mediaType) &&
+                (selectedMediaFilter == "ALL" || mediaType == selectedMediaFilter)
+        }
+        visibleItems
+            .insertSeparators { before, after ->
+                val beforeDate = before?.item?.readAt?.time?.toLocalDate()
+                val afterDate = after?.item?.readAt?.time?.toLocalDate()
+                when {
+                    beforeDate != afterDate && afterDate != null -> HistoryUiModel.Header(afterDate)
+                    else -> null
+                }
+            }
     }
 
     val openYokaiOverflow = LocalOpenYokaiOverflow.current
@@ -167,7 +176,7 @@ fun HistoryScreen(
         val bottomInset = maxOf(
             contentPadding.calculateBottomPadding(),
             homeBottomBarPadding,
-        ) + 56.dp
+        ) + 24.dp
         val listContentPadding = PaddingValues(bottom = bottomInset)
         Column(
             modifier = Modifier
@@ -184,6 +193,7 @@ fun HistoryScreen(
                     selectedMedia = selectedMediaFilter,
                     onSelectMedia = { selectedMediaFilter = it },
                     modifier = Modifier.fillMaxWidth(),
+                    visibility = mediaVisibility,
                 )
             }
             Box(

@@ -87,7 +87,14 @@ data object BrowseTab : Tab {
         }
 
     override suspend fun onReselect(navigator: Navigator) {
-        val lastMedia = Injekt.get<eu.kanade.domain.ui.UiPreferences>().lastUsedBrowseMedia.get()
+        val uiPreferences = Injekt.get<eu.kanade.domain.ui.UiPreferences>()
+        val visibility = eu.kanade.domain.ui.MediaVisibility.fromHiddenFlags(
+            hideMangas = uiPreferences.hideMangas.get(),
+            hideAnimes = uiPreferences.hideAnimes.get(),
+            hideNovels = uiPreferences.hideNovels.get(),
+            hideStreaming = uiPreferences.hideStreaming.get(),
+        )
+        val lastMedia = visibility.coerceMediaKey(uiPreferences.lastUsedBrowseMedia.get())
         when (lastMedia) {
             "Anime" -> navigator.push(GlobalAnimeSearchScreen())
             "Novel" -> navigator.push(GlobalNovelSearchScreen())

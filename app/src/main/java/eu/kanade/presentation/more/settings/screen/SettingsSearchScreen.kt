@@ -15,8 +15,17 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.saveable.rememberSaveable
+import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsAdvancedScreen
+import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsAudioScreen
+import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsDecoderScreen
+import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsGesturesScreen
+import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsPlayerScreen
+import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsSubtitleScreen
+import java.text.Normalizer
+import java.util.Locale
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.HorizontalDivider
@@ -86,7 +95,7 @@ class SettingsSearchScreen : Screen() {
             focusRequester.requestFocus()
         }
 
-        val textFieldState = rememberTextFieldState()
+        val textFieldState = rememberSaveable(saver = TextFieldState.Saver) { TextFieldState() }
         Scaffold(
             topBar = {
                 Column {
@@ -146,7 +155,7 @@ class SettingsSearchScreen : Screen() {
                 contentPadding = contentPadding,
             ) { result ->
                 SearchableSettings.highlightKey = result.highlightKey
-                navigator.replace(result.route)
+                navigator.push(result.route)
             }
         }
     }
@@ -163,7 +172,8 @@ private fun SearchResult(
     if (searchKey.isEmpty()) return
 
     val index = getIndex()
-    val result by produceState<List<SearchResultItem>?>(initialValue = null, searchKey) {
+    val normalizedQuery = remember(searchKey) { normalizeSettingsSearch(searchKey) }
+    val result by produceState<List<SearchResultItem>?>(initialValue = null, normalizedQuery) {
         value = index.asSequence()
             .flatMap { settingsData ->
                 settingsData.contents.asSequence()
@@ -186,11 +196,13 @@ private fun SearchResult(
                     }
                     // Don't show info preference
                     .filterNot { it.second is Preference.PreferenceItem.InfoPreference }
-                    // Filter by search query
-                    .filter { (_, p) ->
-                        val inTitle = p.title.contains(searchKey, true)
-                        val inSummary = p.subtitle?.contains(searchKey, true) ?: false
-                        inTitle || inSummary
+                    // Filter by normalized (case + diacritic insensitive) search query
+                    .filter { (groupTitle, p) ->
+                        val inTitle = normalizeSettingsSearch(p.title).contains(normalizedQuery)
+                        val inSummary = p.subtitle?.let { normalizeSettingsSearch(it).contains(normalizedQuery) } ?: false
+                        val inScreen = normalizeSettingsSearch(settingsData.title).contains(normalizedQuery)
+                        val inGroup = groupTitle?.let { normalizeSettingsSearch(it).contains(normalizedQuery) } ?: false
+                        inTitle || inSummary || inScreen || inGroup
                     }
                     // Map result data
                     .map { (categoryTitle, p) ->
@@ -205,7 +217,8 @@ private fun SearchResult(
                         )
                     }
             }
-            .take(10) // Just take top 10 result for quicker result
+            .distinctBy { "${it.route::class.qualifiedName}|${it.breadcrumbs}|${it.title}" }
+            .take(50)
             .toList()
     }
 
@@ -276,11 +289,27 @@ private fun getLocalizedBreadcrumb(path: String, node: String?): String {
     }
 }
 
+private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+
+internal fun normalizeSettingsSearch(input: String): String {
+    if (input.isEmpty()) return ""
+    return Normalizer.normalize(input, Normalizer.Form.NFD)
+        .replace(DIACRITICS_REGEX, "")
+        .lowercase(Locale.ROOT)
+        .trim()
+}
+
 private val settingScreens = listOf(
     SettingsAppearanceScreen,
     SettingsPerformanceScreen,
     SettingsLibraryScreen,
     SettingsReaderScreen,
+    PlayerSettingsPlayerScreen,
+    PlayerSettingsGesturesScreen,
+    PlayerSettingsDecoderScreen,
+    PlayerSettingsSubtitleScreen,
+    PlayerSettingsAudioScreen,
+    PlayerSettingsAdvancedScreen,
     SettingsDownloadScreen,
     SettingsTelegramScreen,
     SettingsTelegramCloudScreen,
@@ -291,6 +320,7 @@ private val settingScreens = listOf(
     SettingsNovelTranslationScreen,
     SettingsNovelAdvancedTranslationScreen,
     SettingsTrackingScreen,
+    SettingsDiscordScreen,
     SettingsBrowseScreen,
     SettingsDataScreen,
     SettingsSecurityScreen,

@@ -16,6 +16,9 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.datetime.yearMonth
+import eu.kanade.domain.ui.MediaVisibility
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.domain.ui.mediaVisibilityFlow
 import mihon.core.viewmodel.StateViewModel
 import mihon.domain.upcoming.interactor.GetUpcomingManga
 import tachiyomi.core.common.preference.getAndSet
@@ -23,6 +26,8 @@ import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.repository.EntryMediaTypeRepository
+import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.upcoming.service.UpcomingPreferences
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -32,6 +37,9 @@ class UpcomingViewModel(
     private val getUpcomingManga: GetUpcomingManga = Injekt.get(),
     val getCategories: GetCategories = Injekt.get(),
     val upcomingPreferences: UpcomingPreferences = Injekt.get(),
+    private val uiPreferences: UiPreferences = Injekt.get(),
+    private val sourceManager: SourceManager = Injekt.get(),
+    private val entryMediaTypeRepository: EntryMediaTypeRepository = Injekt.get(),
 ) : StateViewModel<UpcomingViewModel.State>(State()) {
 
     val excludedCategories = upcomingPreferences.filterExcludedCategories
@@ -39,15 +47,28 @@ class UpcomingViewModel(
 
     init {
         viewModelScope.launchIO {
-            getUpcomingItemPreferenceFlow()
-                .distinctUntilChanged()
-                .flatMapLatest {
-                    getUpcomingManga.subscribe(
-                        excludedCategories = it.filterExcludedCategories,
-                        includedCategories = it.filterIncludedCategories,
+            combine(
+                getUpcomingItemPreferenceFlow()
+                    .distinctUntilChanged()
+                    .flatMapLatest {
+                        getUpcomingManga.subscribe(
+                            excludedCategories = it.filterExcludedCategories,
+                            includedCategories = it.filterIncludedCategories,
+                        )
+                            .distinctUntilChanged()
+                    },
+                uiPreferences.mediaVisibilityFlow(),
+            ) { items, visibility ->
+                val storedTypes = runCatching { entryMediaTypeRepository.all() }.getOrDefault(emptyMap())
+                items.filter { manga ->
+                    val key = MediaVisibility.resolveContentTypeFilterKey(
+                        sourceId = manga.source,
+                        storedContentType = storedTypes[manga.id],
+                        sourceManager = sourceManager,
                     )
-                        .distinctUntilChanged()
+                    visibility.isVisibleKey(key)
                 }
+            }
                 .collectLatest {
                     mutableState.update { state ->
                         val upcomingItems = it.toUpcomingUIModels()

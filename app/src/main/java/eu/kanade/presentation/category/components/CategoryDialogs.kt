@@ -57,8 +57,14 @@ fun CategoryCreateDialog(
     onCreate: (String, Long) -> Unit,
     categories: List<String>,
 ) {
+    val mediaVisibility by eu.kanade.domain.ui.rememberMediaVisibility()
+    val defaultMedia = remember(mediaVisibility) {
+        tachiyomi.domain.category.model.Category.MediaType.valueOf(mediaVisibility.visibleFilterKeys.first())
+    }
     var name by remember { mutableStateOf("") }
-    var selectedMedia by remember { mutableStateOf(tachiyomi.domain.category.model.Category.MediaType.MANGA) }
+    var selectedMedia by remember(defaultMedia) {
+        mutableStateOf(defaultMedia)
+    }
 
     val focusRequester = remember { FocusRequester() }
     val nameAlreadyExists = remember(name) { categories.contains(name) }
@@ -112,26 +118,34 @@ fun CategoryCreateDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly,
                 ) {
-                    androidx.compose.material3.FilterChip(
-                        selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.MANGA,
-                        onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.MANGA },
-                        label = { Text(stringResource(MR.strings.media_type_manga)) },
-                    )
-                    androidx.compose.material3.FilterChip(
-                        selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.ANIME,
-                        onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.ANIME },
-                        label = { Text(stringResource(MR.strings.label_anime)) },
-                    )
-                    androidx.compose.material3.FilterChip(
-                        selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.NOVEL,
-                        onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.NOVEL },
-                        label = { Text(stringResource(MR.strings.media_type_novel)) },
-                    )
-                    androidx.compose.material3.FilterChip(
-                        selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.STREAMING,
-                        onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.STREAMING },
-                        label = { Text("Streaming") },
-                    )
+                    if (mediaVisibility.showMangas) {
+                        androidx.compose.material3.FilterChip(
+                            selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.MANGA,
+                            onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.MANGA },
+                            label = { Text(stringResource(MR.strings.media_type_manga)) },
+                        )
+                    }
+                    if (mediaVisibility.showAnimes) {
+                        androidx.compose.material3.FilterChip(
+                            selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.ANIME,
+                            onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.ANIME },
+                            label = { Text(stringResource(MR.strings.label_anime)) },
+                        )
+                    }
+                    if (mediaVisibility.showNovels) {
+                        androidx.compose.material3.FilterChip(
+                            selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.NOVEL,
+                            onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.NOVEL },
+                            label = { Text(stringResource(MR.strings.media_type_novel)) },
+                        )
+                    }
+                    if (mediaVisibility.showStreaming) {
+                        androidx.compose.material3.FilterChip(
+                            selected = selectedMedia == tachiyomi.domain.category.model.Category.MediaType.STREAMING,
+                            onClick = { selectedMedia = tachiyomi.domain.category.model.Category.MediaType.STREAMING },
+                            label = { Text("Streaming") },
+                        )
+                    }
                 }
             }
         },

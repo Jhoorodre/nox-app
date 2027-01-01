@@ -125,6 +125,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
                 val lastUsedIndex = when (media) {
                     "Anime" -> libraryPreferences.lastUsedCategoryAnime.get()
                     "Novel" -> libraryPreferences.lastUsedCategoryNovel.get()
+                    "Streaming" -> libraryPreferences.lastUsedCategoryStreaming.get()
                     else -> libraryPreferences.lastUsedCategory.get()
                 }
                 mutableState.update { state -> state.copy(activeCategoryIndex = lastUsedIndex) }
@@ -1319,6 +1320,7 @@ class LibraryViewModel : StateViewModel<LibraryViewModel.State>(State()) {
         when (uiPreferences.lastUsedLibraryMedia.get()) {
             "Anime" -> libraryPreferences.lastUsedCategoryAnime.set(newIndex)
             "Novel" -> libraryPreferences.lastUsedCategoryNovel.set(newIndex)
+            "Streaming" -> libraryPreferences.lastUsedCategoryStreaming.set(newIndex)
             else -> libraryPreferences.lastUsedCategory.set(newIndex)
         }
     }

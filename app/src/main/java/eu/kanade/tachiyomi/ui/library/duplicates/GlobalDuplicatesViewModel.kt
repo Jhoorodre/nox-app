@@ -4,8 +4,13 @@ import cafe.adriel.voyager.core.model.StateScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
 import eu.kanade.domain.manga.MangaMergeManager
 import eu.kanade.domain.manga.interactor.UpdateManga
+import eu.kanade.domain.ui.MediaVisibility
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.domain.ui.currentMediaVisibility
+import eu.kanade.domain.ui.mediaVisibilityFlow
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.util.removeCovers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.domain.library.model.LibraryManga
@@ -24,13 +29,15 @@ class GlobalDuplicatesViewModel(
     private val coverCache: CoverCache = Injekt.get(),
     private val mangaMergeManager: MangaMergeManager = Injekt.get(),
     private val libraryPreferences: LibraryPreferences = Injekt.get(),
-) : StateScreenModel<GlobalDuplicatesViewModel.State>(State()) {
+    private val uiPreferences: UiPreferences = Injekt.get(),
+) : StateScreenModel<GlobalDuplicatesViewModel.State>(State(visibility = uiPreferences.currentMediaVisibility())) {
 
     enum class MediaFilter {
         ALL,
         MANGA,
         ANIME,
         NOVEL,
+        STREAMING,
     }
 
     sealed interface StatusEvent {
@@ -45,14 +52,19 @@ class GlobalDuplicatesViewModel(
         val selectedFilter: MediaFilter = MediaFilter.ALL,
         val sourceNames: Map<Long, String> = emptyMap(),
         val mergingEnabled: Boolean = true,
+        val visibility: MediaVisibility = MediaVisibility.ALL_VISIBLE,
         val statusEvent: StatusEvent? = null,
     ) {
+        val allowedGroups: List<DuplicateLibraryGroup>
+            get() = groups.filter { visibility.isVisible(it.mediaType) }
+
         val visibleGroups: List<DuplicateLibraryGroup>
             get() = when (selectedFilter) {
-                MediaFilter.ALL -> groups
-                MediaFilter.MANGA -> groups.filter { it.mediaType == ContentType.MANGA }
-                MediaFilter.ANIME -> groups.filter { it.mediaType == ContentType.ANIME }
-                MediaFilter.NOVEL -> groups.filter { it.mediaType == ContentType.NOVEL }
+                MediaFilter.ALL -> allowedGroups
+                MediaFilter.MANGA -> allowedGroups.filter { it.mediaType == ContentType.MANGA }
+                MediaFilter.ANIME -> allowedGroups.filter { it.mediaType == ContentType.ANIME }
+                MediaFilter.NOVEL -> allowedGroups.filter { it.mediaType == ContentType.NOVEL }
+                MediaFilter.STREAMING -> allowedGroups.filter { it.mediaType == ContentType.STREAMING }
             }
 
         val totalEntriesInVisible: Int
@@ -60,6 +72,15 @@ class GlobalDuplicatesViewModel(
     }
 
     init {
+        screenModelScope.launchIO {
+            uiPreferences.mediaVisibilityFlow().collectLatest { vis ->
+                mutableState.update { state ->
+                    val coercedName = vis.coerceFilterKey(state.selectedFilter.name)
+                    val coerced = runCatching { MediaFilter.valueOf(coercedName) }.getOrDefault(MediaFilter.ALL)
+                    state.copy(visibility = vis, selectedFilter = coerced)
+                }
+            }
+        }
         refresh()
     }
 

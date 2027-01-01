@@ -362,7 +362,19 @@ data object LibraryTab : Tab {
                         },
                         onRefresh = { onClickRefresh(state.activeCategory) },
                         onGlobalSearchClicked = {
-                            navigator.push(GlobalSearchScreen(viewModel.state.value.searchQuery ?: ""))
+                            val q = viewModel.state.value.searchQuery ?: ""
+                            when (selectedMedia) {
+                                "Anime" -> navigator.push(
+                                    eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalAnimeSearchScreen(q),
+                                )
+                                "Novel" -> navigator.push(
+                                    eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalNovelSearchScreen(q),
+                                )
+                                "Streaming" -> navigator.push(
+                                    eu.kanade.tachiyomi.ui.browse.external.GlobalStreamingSearchScreen(q),
+                                )
+                                else -> navigator.push(GlobalSearchScreen(q))
+                            }
                         },
                         getItemCountForCategory = { state.getItemCountForCategory(it) },
                         getDisplayMode = { viewModel.getDisplayMode() },

@@ -2677,7 +2677,7 @@
     <string name="tg_ext_all_topics_auto_badge">All topics sync automatically</string>
     <string name="pref_category_navigation_visibility">Navigation &amp; visibility</string>
     <string name="pref_hide_novels">Hide Light Novels</string>
-    <string name="pref_hide_novels_summary">Remove the Novels tab from Library and Browse</string>
+    <string name="pref_hide_novels_summary">Hide Light Novels across all screens without deleting your data.</string>
     <string name="pref_hide_feed_tab">Hide Feed tab</string>
     <string name="pref_hide_feed_tab_summary">Remove the Feed tab from Browse</string>
     <string name="pref_feed_show_saved_searches">Show previous searches</string>
@@ -3335,4 +3335,6 @@
     <string name="filter_translated_pending">Pending</string>
     <string name="filter_translated_failed">Failed</string>
     <string name="filter_translated_all_langs">All languages</string>
+    <string name="pref_category_debrid">Debrid services</string>
+    <string name="pref_debrid_summary">TorBox, Real-Debrid, AllDebrid, Premiumize, and Debrid-Link</string>
 </resources>

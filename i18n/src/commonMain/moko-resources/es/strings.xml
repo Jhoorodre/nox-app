@@ -3170,4 +3170,6 @@
     <string name="filter_translated_pending">Pendientes</string>
     <string name="filter_translated_failed">Fallido</string>
     <string name="filter_translated_all_langs">Todos los idiomas</string>
+    <string name="pref_category_debrid">Servicios Debrid</string>
+    <string name="pref_debrid_summary">TorBox, Real-Debrid, AllDebrid, Premiumize y Debrid-Link</string>
 </resources>

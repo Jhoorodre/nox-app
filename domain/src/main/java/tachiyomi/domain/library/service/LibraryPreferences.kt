@@ -157,6 +157,7 @@ class LibraryPreferences(
     val lastUsedCategory: Preference<Int> = preferenceStore.getInt(Preference.appStateKey("last_used_category"), 0)
     val lastUsedCategoryAnime: Preference<Int> = preferenceStore.getInt(Preference.appStateKey("last_used_category_anime"), 0)
     val lastUsedCategoryNovel: Preference<Int> = preferenceStore.getInt(Preference.appStateKey("last_used_category_novel"), 0)
+    val lastUsedCategoryStreaming: Preference<Int> = preferenceStore.getInt(Preference.appStateKey("last_used_category_streaming"), 0)
 
     val categoryTabs: Preference<Boolean> = preferenceStore.getBoolean("display_category_tabs", true)
 

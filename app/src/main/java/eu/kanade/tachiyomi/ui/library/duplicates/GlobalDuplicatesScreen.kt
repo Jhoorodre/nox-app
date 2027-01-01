@@ -149,20 +149,30 @@ class GlobalDuplicatesScreen : Screen() {
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val counts = remember(state.groups) {
+                    val allowed = state.allowedGroups
+                    val counts = remember(allowed) {
                         mapOf(
-                            GlobalDuplicatesViewModel.MediaFilter.ALL to state.groups.size,
-                            GlobalDuplicatesViewModel.MediaFilter.MANGA to state.groups.count { it.mediaType == ContentType.MANGA },
-                            GlobalDuplicatesViewModel.MediaFilter.ANIME to state.groups.count { it.mediaType == ContentType.ANIME },
-                            GlobalDuplicatesViewModel.MediaFilter.NOVEL to state.groups.count { it.mediaType == ContentType.NOVEL },
+                            GlobalDuplicatesViewModel.MediaFilter.ALL to allowed.size,
+                            GlobalDuplicatesViewModel.MediaFilter.MANGA to allowed.count { it.mediaType == ContentType.MANGA },
+                            GlobalDuplicatesViewModel.MediaFilter.ANIME to allowed.count { it.mediaType == ContentType.ANIME },
+                            GlobalDuplicatesViewModel.MediaFilter.NOVEL to allowed.count { it.mediaType == ContentType.NOVEL },
+                            GlobalDuplicatesViewModel.MediaFilter.STREAMING to allowed.count { it.mediaType == ContentType.STREAMING },
                         )
                     }
-                    GlobalDuplicatesViewModel.MediaFilter.entries.forEach { filter ->
+                    val visibleFilters = buildList {
+                        if (state.visibility.visibleCount > 1) add(GlobalDuplicatesViewModel.MediaFilter.ALL)
+                        if (state.visibility.showMangas) add(GlobalDuplicatesViewModel.MediaFilter.MANGA)
+                        if (state.visibility.showAnimes) add(GlobalDuplicatesViewModel.MediaFilter.ANIME)
+                        if (state.visibility.showNovels) add(GlobalDuplicatesViewModel.MediaFilter.NOVEL)
+                        if (state.visibility.showStreaming) add(GlobalDuplicatesViewModel.MediaFilter.STREAMING)
+                    }
+                    visibleFilters.forEach { filter ->
                         val baseLabel = when (filter) {
                             GlobalDuplicatesViewModel.MediaFilter.ALL -> stringResource(MR.strings.duplicates_media_all)
                             GlobalDuplicatesViewModel.MediaFilter.MANGA -> stringResource(MR.strings.duplicates_media_manga)
                             GlobalDuplicatesViewModel.MediaFilter.ANIME -> stringResource(MR.strings.duplicates_media_anime)
                             GlobalDuplicatesViewModel.MediaFilter.NOVEL -> stringResource(MR.strings.duplicates_media_novel)
+                            GlobalDuplicatesViewModel.MediaFilter.STREAMING -> "Streaming"
                         }
                         val label = stringResource(MR.strings.duplicates_filter_count, baseLabel, counts[filter] ?: 0)
                         FilterChip(

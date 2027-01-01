@@ -25,10 +25,14 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Offset
@@ -262,11 +266,18 @@ object HomeScreen : Screen() {
                     }
 
                     val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    val bottomBarOverlayClearance = HomeChromeLayout.floatingOverlayBottomClearance(
+                    val density = LocalDensity.current
+                    val defaultClearance = HomeChromeLayout.floatingOverlayBottomClearance(
                         layoutStyle = layoutStyle,
                         isTablet = tabletUi,
                         navBarBottomInset = navBarBottomInset,
                     )
+                    var measuredBarHeightDp by remember(layoutStyle, tabletUi) { mutableStateOf(0.dp) }
+                    val bottomBarOverlayClearance = if (tabletUi) {
+                        0.dp
+                    } else {
+                        maxOf(defaultClearance, measuredBarHeightDp)
+                    }
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         Scaffold(
@@ -374,6 +385,12 @@ object HomeScreen : Screen() {
                             HomeBottomBarOverlay(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
+                                    .onGloballyPositioned { coords ->
+                                        val hDp = with(density) { coords.size.height.toDp() }
+                                        if (hDp > 0.dp && hDp != measuredBarHeightDp) {
+                                            measuredBarHeightDp = hDp
+                                        }
+                                    }
                                     .graphicsLayer {},
                                 scrollBottomNavVisibleState = scrollBottomNavVisibleState,
                                 forceShowBottomNavState = forceShowBottomNavState,
@@ -396,11 +413,15 @@ object HomeScreen : Screen() {
                                 navigator.push(eu.kanade.tachiyomi.ui.library.duplicates.GlobalDuplicatesScreen())
                             },
                             onClickDownloadQueue = { navigator.push(DownloadQueueScreen) },
+                            onClickTranslationQueue = {
+                                navigator.push(eu.kanade.tachiyomi.ui.translation.TranslationQueueScreen)
+                            },
                             onClickCategories = { navigator.push(CategoryScreen()) },
                             onClickStats = { navigator.push(StatsScreen()) },
                             onClickDataAndStorage = {
                                 navigator.push(SettingsScreen(SettingsScreen.Destination.DataAndStorage))
                             },
+                            onClickNoxSync = { navigator.push(eu.kanade.tachiyomi.ui.more.NoxSyncScreen()) },
                             onClickSettings = { navigator.push(SettingsScreen()) },
                             onClickSupportUs = { navigator.push(mihon.feature.support.SupportUsScreen()) },
                             onClickAbout = { navigator.push(SettingsScreen(SettingsScreen.Destination.About)) },
@@ -610,7 +631,7 @@ object HomeScreen : Screen() {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(68.dp)
+                                .heightIn(min = 68.dp)
                                 .selectableGroup(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -663,7 +684,7 @@ object HomeScreen : Screen() {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(66.dp)
+                                .heightIn(min = 66.dp)
                                 .selectableGroup(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -717,6 +738,13 @@ object HomeScreen : Screen() {
         } else {
             Color(0xFFB45309)
         }
+        val fontScale = LocalDensity.current.fontScale
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+        val adaptiveAlwaysShowLabel = if (alwaysShowLabel && fontScale >= 1.45f && screenWidthDp < 410 && !selected) {
+            false
+        } else {
+            alwaysShowLabel
+        }
         NavigationBarItem(
             selected = selected,
             onClick = {
@@ -741,7 +769,7 @@ object HomeScreen : Screen() {
                 selectedIconColor = activeLabelColor,
                 indicatorColor = MaterialTheme.colorScheme.primaryContainer,
             ),
-            alwaysShowLabel = alwaysShowLabel,
+            alwaysShowLabel = adaptiveAlwaysShowLabel,
         )
     }
 
@@ -769,7 +797,7 @@ object HomeScreen : Screen() {
             label = {
                 Text(
                     text = tab.options.title,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

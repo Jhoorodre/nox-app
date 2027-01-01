@@ -190,17 +190,25 @@ class LibraryUpdateJob(private val context: Context, workerParams: WorkerParamet
             }
         }.filter { item ->
             if (mangaIds != null) return@filter item.manga.id in mangaIds
-            if (mediaType == null) return@filter true
-            val source = sourceManager.get(item.manga.source)
+            val uiPreferences = Injekt.get<eu.kanade.domain.ui.UiPreferences>()
+            val visibility = eu.kanade.domain.ui.MediaVisibility.fromHiddenFlags(
+                hideMangas = uiPreferences.hideMangas.get(),
+                hideAnimes = uiPreferences.hideAnimes.get(),
+                hideNovels = uiPreferences.hideNovels.get(),
+                hideStreaming = uiPreferences.hideStreaming.get(),
+            )
+            val storedType = runCatching { entryMediaTypeRepository.get(item.manga.id) }.getOrNull()
+            val resolvedKey = eu.kanade.domain.ui.MediaVisibility.resolveContentTypeFilterKey(
+                sourceId = item.manga.source,
+                storedContentType = storedType,
+                sourceManager = sourceManager,
+            )
+            if (mediaType == null) return@filter visibility.isVisibleKey(resolvedKey)
             when (mediaType) {
-                "Anime" -> source is eu.kanade.tachiyomi.animesource.AnimeSource
-                "Novel" ->
-                    source is eu.kanade.tachiyomi.novelsource.NovelSource ||
-                        source is eu.kanade.tachiyomi.source.INovelSource
-                else ->
-                    source !is eu.kanade.tachiyomi.animesource.AnimeSource &&
-                        source !is eu.kanade.tachiyomi.novelsource.NovelSource &&
-                        source !is eu.kanade.tachiyomi.source.INovelSource
+                "Anime" -> resolvedKey == "ANIME"
+                "Novel" -> resolvedKey == "NOVEL"
+                "Streaming" -> resolvedKey == "STREAMING"
+                else -> resolvedKey == "MANGA"
             }
         }
 

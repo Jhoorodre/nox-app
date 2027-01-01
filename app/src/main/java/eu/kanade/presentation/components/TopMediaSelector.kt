@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -174,7 +175,7 @@ private fun NoxIntegratedMediaTabs(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(38.dp)
+                                .defaultMinSize(minHeight = 38.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .semantics { selected = isSelected }
                                 .clickable(
@@ -288,7 +289,7 @@ private fun TadamiMediaPills(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .defaultMinSize(minHeight = 34.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(containerColor)
                         .semantics { selected = isSelected }
@@ -336,7 +337,7 @@ private fun YokaiMediaStrip(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
+                    .defaultMinSize(minHeight = 32.dp)
                     .semantics { selected = isSelected },
                 shape = RoundedCornerShape(50),
                 color = if (isSelected) {

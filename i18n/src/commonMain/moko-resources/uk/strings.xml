@@ -3164,4 +3164,6 @@
     <string name="filter_translated_pending">Очікування</string>
     <string name="filter_translated_failed">Помилка</string>
     <string name="filter_translated_all_langs">Усі мови</string>
+    <string name="pref_category_debrid">Сервіси Debrid</string>
+    <string name="pref_debrid_summary">TorBox, Real-Debrid, AllDebrid, Premiumize та Debrid-Link</string>
 </resources>

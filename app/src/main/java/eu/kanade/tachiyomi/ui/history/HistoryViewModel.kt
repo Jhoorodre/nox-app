@@ -137,7 +137,26 @@ class HistoryViewModel(
     }
 
     suspend fun getNextChapter(): Chapter? {
-        return withIOContext { getNextChapters.await(onlyUnread = false).firstOrNull() }
+        return withIOContext {
+            val uiPrefs = Injekt.get<eu.kanade.domain.ui.UiPreferences>()
+            val entryRepo = Injekt.get<tachiyomi.domain.manga.repository.EntryMediaTypeRepository>()
+            val visibility = eu.kanade.domain.ui.MediaVisibility.fromHiddenFlags(
+                hideMangas = uiPrefs.hideMangas.get(),
+                hideAnimes = uiPrefs.hideAnimes.get(),
+                hideNovels = uiPrefs.hideNovels.get(),
+                hideStreaming = uiPrefs.hideStreaming.get(),
+            )
+            getNextChapters.await(onlyUnread = false).firstOrNull { ch ->
+                val manga = runCatching { getManga.await(ch.mangaId) }.getOrNull() ?: return@firstOrNull false
+                val stored = runCatching { entryRepo.get(manga.id) }.getOrNull()
+                val key = eu.kanade.domain.ui.MediaVisibility.resolveContentTypeFilterKey(
+                    sourceId = manga.source,
+                    storedContentType = stored,
+                    sourceManager = sourceManager,
+                )
+                visibility.isVisibleKey(key)
+            }
+        }
     }
 
     fun getNextChapterForManga(mangaId: Long, chapterId: Long) {

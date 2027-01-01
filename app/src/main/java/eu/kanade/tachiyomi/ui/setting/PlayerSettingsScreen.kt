@@ -29,6 +29,7 @@ object PlayerSettingsScreen : Screen() {
         if (!isTabletUi()) {
             Navigator(
                 screen = PlayerSettingsMainScreen,
+                onBackPressed = null,
                 content = {
                     val pop: () -> Unit = {
                         if (it.canPop) {

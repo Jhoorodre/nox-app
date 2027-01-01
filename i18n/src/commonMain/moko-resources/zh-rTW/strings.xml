@@ -3167,4 +3167,6 @@
     <string name="filter_translated_pending">待處理</string>
     <string name="filter_translated_failed">失敗</string>
     <string name="filter_translated_all_langs">所有語言</string>
+    <string name="pref_category_debrid">Debrid 服務</string>
+    <string name="pref_debrid_summary">TorBox、Real-Debrid、AllDebrid、Premiumize 與 Debrid-Link</string>
 </resources>

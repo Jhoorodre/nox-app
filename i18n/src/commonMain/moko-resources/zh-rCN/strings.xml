@@ -3175,4 +3175,6 @@
     <string name="filter_translated_pending">待处理</string>
     <string name="filter_translated_failed">失败</string>
     <string name="filter_translated_all_langs">所有语言</string>
+    <string name="pref_category_debrid">Debrid 服务</string>
+    <string name="pref_debrid_summary">TorBox、Real-Debrid、AllDebrid、Premiumize 和 Debrid-Link</string>
 </resources>

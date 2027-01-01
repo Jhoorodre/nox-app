@@ -85,7 +85,9 @@ import tachiyomi.i18n.pref_browse_summary
 import tachiyomi.i18n.pref_category_about
 import tachiyomi.i18n.pref_category_advanced
 import tachiyomi.i18n.pref_category_appearance
+import tachiyomi.i18n.pref_category_debrid
 import tachiyomi.i18n.pref_category_discord
+import tachiyomi.i18n.pref_debrid_summary
 import tachiyomi.i18n.pref_category_downloads
 import tachiyomi.i18n.pref_category_library
 import tachiyomi.i18n.pref_category_performance
@@ -437,11 +439,10 @@ object SettingsMainScreen : Screen() {
         ),
         Item(
             section = Section.SERVICES,
-            titleRes = MR.strings.pref_telegram,
+            titleRes = MR.strings.pref_category_debrid,
+            subtitleRes = MR.strings.pref_debrid_summary,
             icon = Icons.Outlined.CloudUpload,
             screen = SettingsDebridScreen,
-            titleOverride = "Serviços Debrid",
-            subtitleOverride = "TorBox, Real-Debrid, AllDebrid, Premiumize e Debrid-Link",
         ),
         // System
         Item(

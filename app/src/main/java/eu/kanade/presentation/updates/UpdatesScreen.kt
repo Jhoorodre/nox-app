@@ -54,7 +54,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAll
 import androidx.compose.ui.util.fastAny
 import eu.kanade.core.util.insertSeparators
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
+import eu.kanade.domain.ui.MediaVisibility
 import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.domain.ui.rememberMediaVisibility
+import tachiyomi.domain.manga.repository.EntryMediaTypeRepository
+import tachiyomi.domain.merge.model.ContentType
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.MediaFilterChips
@@ -125,34 +131,62 @@ fun UpdateScreen(
     var selectedMediaFilter by rememberSaveable { mutableStateOf("ALL") }
     var selectedSourceId by rememberSaveable { mutableStateOf<Long?>(null) }
     val sourceManager = remember { Injekt.get<SourceManager>() }
+    val entryMediaTypeRepository = remember { Injekt.get<EntryMediaTypeRepository>() }
     val uiPreferences = remember { Injekt.get<UiPreferences>() }
+    val mediaVisibility by rememberMediaVisibility(uiPreferences)
     val groupUpdatesByTitle by uiPreferences.groupUpdatesByTitle.collectAsState()
     var expandedGroupKeys by rememberSaveable { mutableStateOf(setOf<String>()) }
 
-    val preparedDayGroups = remember(state.items, selectedMediaFilter, selectedSourceId, groupUpdatesByTitle) {
+    val entryMediaTypes by produceState<Map<Long, ContentType>>(initialValue = emptyMap(), state.items.size) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { entryMediaTypeRepository.all() }.getOrDefault(emptyMap())
+        }
+    }
+
+    // Coerce selected media filter immediately if the active category gets hidden.
+    LaunchedEffect(mediaVisibility) {
+        val coerced = mediaVisibility.coerceFilterKey(selectedMediaFilter)
+        if (coerced != selectedMediaFilter) {
+            selectedMediaFilter = coerced
+            selectedSourceId = null
+        }
+    }
+
+    // Single source of truth: exclude all items belonging to hidden categories before computing
+    // day groups, unread badge counts, Mark-All-Read actions, and source filter chips.
+    val visibilityFilteredItems = remember(state.items, mediaVisibility, entryMediaTypes) {
+        state.items.filter { item ->
+            val key = MediaVisibility.resolveContentTypeFilterKey(
+                sourceId = item.update.sourceId,
+                storedContentType = entryMediaTypes[item.update.mangaId],
+                sourceManager = sourceManager,
+            )
+            mediaVisibility.isVisibleKey(key)
+        }
+    }
+
+    LaunchedEffect(visibilityFilteredItems, selectedSourceId) {
+        if (selectedSourceId != null && visibilityFilteredItems.none { it.update.sourceId == selectedSourceId }) {
+            selectedSourceId = null
+        }
+    }
+
+    val preparedDayGroups = remember(
+        visibilityFilteredItems,
+        selectedMediaFilter,
+        selectedSourceId,
+        groupUpdatesByTitle,
+        entryMediaTypes,
+    ) {
         val byMedia = if (selectedMediaFilter == "ALL") {
-            state.items
+            visibilityFilteredItems
         } else {
-            state.items.filter { item ->
-                val fastBucket = sourceManager.getFastSourceBucket(item.update.sourceId)
-                val mediaType = when (fastBucket) {
-                    "Anime" -> "ANIME"
-                    "Novel" -> "NOVEL"
-                    "Manga" -> "MANGA"
-                    else -> {
-                        val source = sourceManager.get(item.update.sourceId)
-                        when {
-                            source is AnimeSource || source?.javaClass?.name?.contains(
-                                "anime",
-                                ignoreCase = true,
-                            ) == true -> "ANIME"
-                            source is eu.kanade.tachiyomi.novelsource.NovelSource ||
-                                source is eu.kanade.tachiyomi.source.INovelSource ||
-                                source?.javaClass?.name?.contains("novel", ignoreCase = true) == true -> "NOVEL"
-                            else -> "MANGA"
-                        }
-                    }
-                }
+            visibilityFilteredItems.filter { item ->
+                val mediaType = MediaVisibility.resolveContentTypeFilterKey(
+                    sourceId = item.update.sourceId,
+                    storedContentType = entryMediaTypes[item.update.mangaId],
+                    sourceManager = sourceManager,
+                )
                 mediaType == selectedMediaFilter
             }
         }
@@ -220,11 +254,11 @@ fun UpdateScreen(
             MaterialTheme.colorScheme.background
         },
         topBar = { scrollBehavior ->
-            val unreadCount = state.items.count { !it.update.read }
+            val unreadCount = visibilityFilteredItems.count { !it.update.read }
             UpdatesAppBar(
                 unreadCount = unreadCount,
                 onMarkAllRead = {
-                    onMultiMarkAsReadClicked(state.items.filter { !it.update.read }, true)
+                    onMultiMarkAsReadClicked(visibilityFilteredItems.filter { !it.update.read }, true)
                 },
                 onCalendarClicked = { onCalendarClicked() },
                 onUpdateLibrary = { onUpdateLibrary() },
@@ -290,6 +324,7 @@ fun UpdateScreen(
                     selectedMedia = selectedMediaFilter,
                     onSelectMedia = { selectedMediaFilter = it },
                     modifier = Modifier.fillMaxWidth(),
+                    visibility = mediaVisibility,
                 )
             }
             Box(
@@ -299,7 +334,7 @@ fun UpdateScreen(
             ) {
                 when {
                     state.isLoading -> UpdatesSkeleton(listContentPadding)
-                    state.items.isEmpty() -> EmptyScreen(
+                    visibilityFilteredItems.isEmpty() -> EmptyScreen(
                         stringRes = MR.strings.information_no_recent,
                         actions = listOf(
                             EmptyScreenAction(
@@ -315,8 +350,8 @@ fun UpdateScreen(
                     else -> {
                         val scope = rememberCoroutineScope()
                         var isRefreshing by remember { mutableStateOf(false) }
-                        val sourceOptions = remember(state.items) {
-                            state.items.map { it.update.sourceId }.distinct().map { id ->
+                        val sourceOptions = remember(visibilityFilteredItems) {
+                            visibilityFilteredItems.map { it.update.sourceId }.distinct().map { id ->
                                 id to runCatching { sourceManager.getOrStub(id).name }.getOrDefault("Fonte $id")
                             }.sortedBy { it.second.lowercase() }
                         }

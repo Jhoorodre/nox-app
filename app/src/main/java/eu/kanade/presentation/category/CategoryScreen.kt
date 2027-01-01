@@ -91,10 +91,20 @@ private fun CategoryContent(
     onClickDelete: (Category) -> Unit,
     onChangeOrder: (Category, Int) -> Unit,
 ) {
+    val mediaVisibility by eu.kanade.domain.ui.rememberMediaVisibility()
     // Filter by media type, like the library tabs. "All" keeps the original single-list behavior.
     var mediaFilter by rememberSaveable { mutableStateOf<Category.MediaType?>(null) }
-    val visibleCategories = remember(categories, mediaFilter) {
-        CategoryMediaFilter.filter(categories, mediaFilter)
+    LaunchedEffect(mediaVisibility) {
+        val current = mediaFilter
+        if (current != null && !mediaVisibility.isVisible(current)) {
+            mediaFilter = null
+        } else if (current == null && mediaVisibility.visibleFilterKeys.size <= 1) {
+            mediaFilter = Category.MediaType.valueOf(mediaVisibility.visibleFilterKeys.first())
+        }
+    }
+    val visibleCategories = remember(categories, mediaFilter, mediaVisibility) {
+        val base = CategoryMediaFilter.filter(categories, mediaFilter)
+        base.filter { cat -> mediaVisibility.isVisible(cat.mediaType) }
     }
 
     val categoriesState = remember(mediaFilter) { visibleCategories.toMutableStateList() }
@@ -129,6 +139,7 @@ private fun CategoryContent(
             onSelectMedia = { key ->
                 mediaFilter = if (key == "ALL") null else Category.MediaType.valueOf(key)
             },
+            visibility = mediaVisibility,
         )
         LazyColumn(
             modifier = Modifier.weight(1f),

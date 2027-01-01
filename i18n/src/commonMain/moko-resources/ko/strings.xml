@@ -3168,4 +3168,6 @@
     <string name="filter_translated_pending">대기 중</string>
     <string name="filter_translated_failed">실패</string>
     <string name="filter_translated_all_langs">모든 언어</string>
+    <string name="pref_category_debrid">Debrid 서비스</string>
+    <string name="pref_debrid_summary">TorBox, Real-Debrid, AllDebrid, Premiumize, Debrid-Link</string>
 </resources>

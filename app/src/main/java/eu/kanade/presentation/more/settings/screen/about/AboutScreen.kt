@@ -89,7 +89,10 @@ object AboutScreen : Screen() {
             },
         ) { contentPadding ->
             ScrollbarLazyColumn(
-                contentPadding = contentPadding,
+                contentPadding = PaddingValues(
+                    top = contentPadding.calculateTopPadding(),
+                    bottom = contentPadding.calculateBottomPadding() + 24.dp,
+                ),
             ) {
                 item {
                     Column(modifier = Modifier.fillMaxWidth()) {

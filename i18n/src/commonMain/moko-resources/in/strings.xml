@@ -3168,4 +3168,6 @@
     <string name="filter_translated_pending">Tertunda</string>
     <string name="filter_translated_failed">Gagal</string>
     <string name="filter_translated_all_langs">Semua bahasa</string>
+    <string name="pref_category_debrid">Layanan Debrid</string>
+    <string name="pref_debrid_summary">TorBox, Real-Debrid, AllDebrid, Premiumize, dan Debrid-Link</string>
 </resources>
